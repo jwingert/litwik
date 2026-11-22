@@ -118,6 +118,13 @@ CLAUDE_TURN_NOTE = {
                "turn; use get_passage, find_citations and the other paper tools, and quote passages with their IDs. The wiki's "
                "pages are not available in this turn.]\n\n"),
 }
+# Whether a chat may change things is the user's switch in the pane, and it can be flipped between two messages.
+# Claude Code keeps its conversation, so it is told at the head of the next message.
+CLAUDE_MODE_NOTE = {
+    "edit": ("[The user has now allowed this chat to make changes: to their documents with edit_document, and to the wiki's "
+             "files. Each change is put to them to allow first.]\n\n"),
+    "read": "[The user has made this chat read-only again: change nothing.]\n\n",
+}
 # the tools of each system; a tool not listed (the corpus's size, the user's documents) is offered whatever the choice
 TOOL_SYSTEM = {
     "search_wiki": "wiki", "list_wiki_pages": "wiki", "read_wiki_page": "wiki",
@@ -443,9 +450,13 @@ class OpenAIRuntime:
     def __init__(self, session: "Session"):
         self.session = session
         self.tools = WikiTools(session.wiki)
-        self.may_edit = session.mode == "edit"
         self.messages: list[dict] = [{"role": "system", "content": self._system("auto")}]
         self.stop = threading.Event()
+
+    @property
+    def may_edit(self) -> bool:
+        """Read at every message: the user can let a chat edit, or stop it, without starting the chat again."""
+        return self.session.mode == "edit"
 
     def _system(self, knowledge: str) -> str:
         return OPENAI_SYSTEM.format(title=self.session.wiki.title, editing=EDIT_NOTE if self.may_edit else READ_ONLY_NOTE,
@@ -560,6 +571,7 @@ class ClaudeRuntime:
         self.streamed = False
         self.tools = WikiTools(session.wiki)
         self.knowledge = "auto"
+        self.told_mode = session.mode  # what Claude Code last knew about its permission to change things
 
     async def _guard(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
         """Before each tool Claude Code runs: hold it to the knowledge system the user chose for this message. With
@@ -634,8 +646,9 @@ class ClaudeRuntime:
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
         if self.session.mode != "edit":
-            return PermissionResultDeny(message="This chat is read-only, so that tool is not available. The user can start "
-                                                "a chat that may edit from the app.")
+            return PermissionResultDeny(message="This chat is read-only at the moment, so that tool is not available. Tell the "
+                                                "user that they can let this chat make changes with the switch in the chat "
+                                                "pane, and that nothing was changed.")
         request_id = uuid.uuid4().hex[:12]
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.session.pending[request_id] = future
@@ -681,7 +694,11 @@ class ClaudeRuntime:
         self.knowledge = knowledge
         if self.client is None:
             await self._connect()
-        await self.client.query(CLAUDE_TURN_NOTE.get(knowledge, "") + text)
+        note = CLAUDE_TURN_NOTE.get(knowledge, "")
+        if self.session.mode != self.told_mode:  # the user flipped the switch since the last message
+            note += CLAUDE_MODE_NOTE[self.session.mode]
+            self.told_mode = self.session.mode
+        await self.client.query(note + text)
         self.streamed = False
         async for message in self.client.receive_response():
             if isinstance(message, StreamEvent):
@@ -761,14 +778,17 @@ class Session:
             finally:
                 self._put(None)
 
-    async def turn(self, text: str, knowledge: str = "auto") -> AsyncIterator[dict]:
+    async def turn(self, text: str, knowledge: str = "auto", mode: str | None = None) -> AsyncIterator[dict]:
         """Send one message and yield the agent's events until its turn ends. `knowledge` says which knowledge
-        system this message is put to: "wiki", "papers", or "auto" for the agent to choose."""
+        system this message is put to: "wiki", "papers", or "auto" for the agent to choose. `mode` ("read" or
+        "edit"), when given, sets whether the chat may change things from this message on; the conversation goes on."""
         knowledge = knowledge_of(knowledge)
         if self.busy:
             yield {"type": "error", "message": "This chat is still answering the last message."}
             return
         self.busy = True
+        if mode in ("read", "edit"):
+            self.mode = mode
         while not self._events.empty():
             self._events.get_nowait()
         yield {"type": "start", "session": self.id, "agent": self.agent, "model": self.model, "mode": self.mode, "knowledge": knowledge}

@@ -77,11 +77,19 @@ export const agentApi = {
   close: (chat: string) => send<{ ok: boolean }>(`/api/agent/sessions/${chat}`, 'DELETE'),
 
   /** Send one message and call `onEvent` for each event of the answer, in order, until the turn ends. */
-  async turn(chat: string, text: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal, knowledge: Knowledge = 'auto'): Promise<void> {
+  async turn(
+    chat: string,
+    text: string,
+    onEvent: (event: AgentEvent) => void,
+    signal?: AbortSignal,
+    knowledge: Knowledge = 'auto',
+    /** whether the chat may change things, from this message on; left out, it stays as it was opened */
+    mode?: 'read' | 'edit',
+  ): Promise<void> {
     const response = await fetch(`/api/agent/sessions/${chat}/turn`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ text, knowledge }),
+      body: JSON.stringify(mode ? { text, knowledge, mode } : { text, knowledge }),
       signal: signal ?? null,
     });
     if (!response.ok || !response.body) {

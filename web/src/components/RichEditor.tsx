@@ -10,8 +10,9 @@ import StarterKit from '@tiptap/starter-kit';
 import { Bold, Bot, Italic, TextSearch, Underline } from 'lucide-react';
 import { type CSSProperties, forwardRef, type JSX, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
-import { BlockId, Citation, Figure, findText, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
+import { BlockId, Citation, Figure, findText, KeptSelection, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
 import { Footnote, type FootnoteView } from '../editor/footnote';
+import type { DocumentPlace } from '../lib/bridge';
 import { chatToHtml } from '../lib/draft';
 import { type Band, bandEdge, bandLine, bands, pageBox, type PageSetup, pageStarts } from '../lib/page';
 import { EditorToolbar } from './EditorToolbar';
@@ -30,6 +31,8 @@ export interface RichEditorHandle {
   reveal: (text: string) => boolean;
   /** the selected text, or '' */
   selection: () => string;
+  /** the selected text and the ids of the blocks it is in, or of the one the cursor is in */
+  place: () => DocumentPlace;
 }
 
 interface Props {
@@ -46,13 +49,18 @@ interface Props {
   onWantFigure: () => void;
   /** an image file was chosen, pasted or dropped: store it and give back its place in the document's folder */
   onPicture: (file: File) => Promise<string | null>;
+  /** the selection or the cursor moved: where the user now is */
+  onPlace?: (place: DocumentPlace) => void;
 }
+
+/** the blocks an agent's outline of the document lists by id (a table's cells and a list's items are paragraphs) */
+const PLACED = new Set(['paragraph', 'heading', 'codeBlock', 'figure']);
 
 const SENTENCE_END = /[.!?]$/;
 
 /** The document as a page: what you see is what is saved, and what Word will show. */
 export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEditor(
-  { value, page, onChange, onPage, citeLabel, resolveFile, onFindCitation, onWantFigure, onPicture },
+  { value, page, onChange, onPage, citeLabel, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace },
   ref,
 ): JSX.Element {
   const written = useRef(value); // the HTML this editor last reported or was given
@@ -84,6 +92,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       Figure.extend({ addStorage: () => ({ resolve: (src: string) => fileOf.current(src) }) }),
       PageBreak,
       MoveBlock,
+      KeptSelection,
       Footnote,
     ],
     content: value,
@@ -159,6 +168,40 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     const { from, to } = editor.state.selection;
     return from === to ? '' : editor.state.doc.textBetween(from, to, ' ').trim();
   };
+  const place = (): DocumentPlace => {
+    if (!editor) return { selected: '', blocks: [] };
+    const inNote = note();
+    if (inNote) return { selected: inNote.selected(), blocks: [String(inNote.node.attrs.id ?? '')].filter(Boolean) };
+    const { from, to } = editor.state.selection;
+    const blocks: string[] = [];
+    editor.state.doc.nodesBetween(from, to, (node) => {
+      if (!PLACED.has(node.type.name)) return true;
+      if (node.attrs.id) blocks.push(String(node.attrs.id));
+      return false;
+    });
+    return { selected: selected(), blocks };
+  };
+  const placed = useRef(onPlace);
+  placed.current = onPlace;
+  const whereNow = useRef(place);
+  whereNow.current = place;
+  // tell the chat where the user is, a moment after the selection settles (typing moves it at every key)
+  useEffect(() => {
+    if (!editor) return;
+    let timer = 0;
+    const report = (): void => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => placed.current?.(whereNow.current()), 150);
+    };
+    report();
+    editor.on('selectionUpdate', report);
+    editor.on('focus', report);
+    return () => {
+      window.clearTimeout(timer);
+      editor.off('selectionUpdate', report);
+      editor.off('focus', report);
+    };
+  }, [editor]);
   const findCitation = (): void => {
     if (!editor) return;
     const { from, to } = editor.state.selection;
@@ -223,6 +266,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
         return inNote ? editor.storage.footnote.focus(inNote) : false;
       },
       selection: selected,
+      place,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [editor],
@@ -321,9 +365,9 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
             <button
               type="button"
               className="bubble__action"
-              title="Put the selected text to the chat agent"
+              title="Ask the chat agent about the selected text, or for a change to it: the chat is told what is selected"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => window.dispatchEvent(new CustomEvent('litwik:ask', { detail: `About this passage of my draft:\n\n"${selected()}"\n\n` }))}
+              onClick={() => window.dispatchEvent(new CustomEvent('litwik:chat'))}
             >
               <Bot size={14} /> Ask the agent
             </button>

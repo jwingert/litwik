@@ -1644,11 +1644,7 @@ mark {
 
 /* ------------------------------------------------------------------ the writer: a page, as in Word */
 .write__body--page {
-  grid-template-columns: minmax(0, 1fr) 340px;
-}
-
-.shell--agent .write__body--page {
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1fr) clamp(330px, 27vw, 430px);
 }
 
 .writer {
@@ -2074,7 +2070,7 @@ mark {
 
 @media (max-width: 1250px) {
   .write__body--page {
-    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-columns: minmax(0, 1fr) 320px;
   }
 }
 
@@ -3059,7 +3055,7 @@ mark {
   padding-left: 10px;
 }
 
-/* Ask pane: which knowledge system the next message is put to */
+/* The chat pane: which knowledge system the next message is put to */
 .agent__ask {
   display: flex;
   gap: 4px;
@@ -3095,4 +3091,120 @@ mark {
 
 .msg__asked {
   margin-right: 6px;
+}
+
+/* The chat as a tab of the writer's side panel, and what it shows about the open document */
+.write__side .sidehead {
+  padding: 8px 10px 0;
+}
+
+.write__side .sidehead .tabs {
+  flex-wrap: wrap;
+}
+
+.write__side .sidehead .tabs button {
+  padding: 6px 8px;
+}
+
+.write__side .scroll[hidden] {
+  display: none;
+}
+
+.agent--embedded {
+  flex: 1;
+  border-left: 0;
+}
+
+.agent__head .btn {
+  flex: none;
+}
+
+.agent__selection {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  min-width: 0;
+  padding: 4px 8px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 12.5px;
+}
+
+.agent__selection svg {
+  flex: none;
+  align-self: center;
+}
+
+.agent__selection span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent__quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.agent__quick button {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.agent__quick button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.agent__quick button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.agent__may {
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.sheet .kept-selection {
+  background: rgb(99 132 255 / 30%);
+}
+
+/* In a narrow window the writer's side panel (chat, citations, figures, checks, review) slides over the page */
+.write__side .sidehead .tabs .write__sideclose {
+  display: none;
+  margin-left: auto;
+  color: var(--text-3);
+}
+
+@media (max-width: 1100px) {
+  .write__body--page {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .write__body--drawer .write__side {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: flex;
+    width: min(400px, 94%);
+    box-shadow: -10px 0 30px rgb(0 0 0 / 35%);
+  }
+
+  .write__side .sidehead .tabs .write__sideclose {
+    display: inline-flex;
+  }
 }

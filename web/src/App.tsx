@@ -3,6 +3,7 @@ import type { JSX } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 
 import { api } from './api';
+import { WikiChat } from './components/ChatProvider';
 import { ErrorNote, Spinner } from './components/common';
 import { Shell } from './components/Shell';
 import { BuildView } from './views/BuildView';
@@ -19,7 +20,14 @@ export function App(): JSX.Element {
   return (
     <Routes>
       <Route path="/" element={<Landing />} />
-      <Route path="/:wiki" element={<Shell />}>
+      <Route
+        path="/:wiki"
+        element={
+          <WikiChat>
+            <Shell />
+          </WikiChat>
+        }
+      >
         <Route index element={<HomeView />} />
         <Route path="library" element={<LibraryView />} />
         <Route path="search" element={<SearchView />} />

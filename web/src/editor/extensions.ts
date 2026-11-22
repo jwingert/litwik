@@ -8,6 +8,7 @@
    Figure           a picture with its caption: resized by its corner, placed left, centre or right, with text
                     wrapping around it on one side if wanted
    MoveBlock        moves the block under the cursor up or down
+   KeptSelection    shows what is selected while the cursor is elsewhere (in the chat's box), as Word's grey selection does
    PageBreak        a forced page break
 
    Footnotes are in footnote.ts. The HTML these write is the document format the service reads (richdoc.py). */
@@ -15,6 +16,7 @@
 import { type Editor, Extension, mergeAttributes, Node } from '@tiptap/core';
 import type { Node as ProseNode } from '@tiptap/pm/model';
 import { NodeSelection, Plugin, PluginKey } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 import { parsePoints } from '../lib/page';
 
@@ -463,3 +465,42 @@ export function findText(doc: ProseNode, text: string): { from: number; to: numb
   });
   return found;
 }
+
+const KEPT = new PluginKey<boolean>('keptSelection');
+
+/**
+ * While the editor does not have the cursor, the browser stops drawing its selection. The chat is told what is
+ * selected, so the page goes on showing it: the selected text is marked until the cursor comes back.
+ */
+export const KeptSelection = Extension.create({
+  name: 'keptSelection',
+  addProseMirrorPlugins() {
+    const away = (view: import('@tiptap/pm/view').EditorView, is: boolean): boolean => {
+      if (KEPT.getState(view.state) !== is) view.dispatch(view.state.tr.setMeta(KEPT, is).setMeta('addToHistory', false));
+      return false;
+    };
+    return [
+      new Plugin<boolean>({
+        key: KEPT,
+        state: {
+          init: () => false,
+          apply: (tr, was) => {
+            const now = tr.getMeta(KEPT) as boolean | undefined;
+            return typeof now === 'boolean' ? now : was;
+          },
+        },
+        props: {
+          decorations: (state) => {
+            const { from, to, empty } = state.selection;
+            if (!KEPT.getState(state) || empty || state.selection instanceof NodeSelection) return null;
+            return DecorationSet.create(state.doc, [Decoration.inline(from, to, { class: 'kept-selection' })]);
+          },
+          handleDOMEvents: {
+            blur: (view) => away(view, true),
+            focus: (view) => away(view, false),
+          },
+        },
+      }),
+    ];
+  },
+});

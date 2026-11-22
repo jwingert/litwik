@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { type AgentEvent, drainEvents } from '../agentApi';
-import { answerPermission, applyEvent, type Block, toolName, toolSummary, viewContext } from './chat';
+import { answerPermission, applyEvent, type Block, placeContext, reportsChange, selectionNote, toolName, toolSummary, viewContext, WRITING_ACTIONS } from './chat';
 import { linkPassageIds } from './markdown';
 
 const fold = (events: AgentEvent[], start: Block[] = []): Block[] => events.reduce(applyEvent, start);
@@ -83,5 +83,70 @@ describe('passage links in answers', () => {
     expect(linkPassageIds(already, link)).toBe(already);
     expect(linkPassageIds('issue #12 and a-b#heading', link)).toBe('issue #12 and a-b#heading');
     expect(linkPassageIds('```\nx-2014-y#p1\n```', link)).toBe('```\nx-2014-y#p1\n```');
+  });
+});
+
+describe('the chat in the writer', () => {
+  it('tells the agent where the user is in the document, by the ids of its outline', () => {
+    expect(placeContext('review', null)).toBe('the document "review" is open in the editor');
+    expect(placeContext('review', { selected: '', blocks: [] })).toBe('the document "review" is open in the editor');
+    expect(placeContext('review', { selected: '', blocks: ['b12'] })).toBe('the document "review" is open in the editor; the cursor is in block b12 of its outline');
+    expect(placeContext('review', { selected: 'Locomotion suppresses responses.', blocks: ['b1', 'b2'] })).toBe(
+      'the document "review" is open in the editor; the user has selected this text, in blocks b1, b2 of its outline: "Locomotion suppresses responses."',
+    );
+    const many = placeContext('review', { selected: 'x', blocks: Array.from({ length: 12 }, (_, i) => `b${i}`) });
+    expect(many).toContain('in the 12 blocks from b0 to b11 of its outline');
+    const long = placeContext('review', { selected: 'word '.repeat(900), blocks: ['b1'] });
+    expect(long).toContain('(the first 2000 characters of 4500)');
+    expect(long.length).toBeLessThan(2300);
+  });
+
+  it('says in one line what is selected', () => {
+    expect(selectionNote('Locomotion')).toBe('1 word selected: "Locomotion"');
+    expect(selectionNote('Locomotion  suppresses\n tone-evoked responses')).toBe('4 words selected: "Locomotion suppresses tone-evoked responses"');
+    const note = selectionNote('word '.repeat(40));
+    expect(note.startsWith('40 words selected: "word word')).toBe(true);
+    expect(note.endsWith('…"')).toBe(true);
+  });
+
+  it('offers requests for a selection and others for none, each a full sentence', () => {
+    const forSelection = WRITING_ACTIONS.filter((a) => a.selection);
+    const forNone = WRITING_ACTIONS.filter((a) => !a.selection);
+    expect(forSelection.length).toBeGreaterThanOrEqual(3);
+    expect(forNone.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(WRITING_ACTIONS.map((a) => a.id)).size).toBe(WRITING_ACTIONS.length);
+    expect(forSelection.every((a) => a.prompt.includes('selected text'))).toBe(true);
+    expect(WRITING_ACTIONS.every((a) => /[.]$/.test(a.prompt) && a.label.length <= 20)).toBe(true);
+  });
+
+  it('knows which answers only report a change the agent made itself', () => {
+    const blocks = fold([{ type: 'text', delta: 'Here is a tighter version.' }], [{ kind: 'user', text: 'shorten it' }]);
+    const changed = fold(
+      [
+        { type: 'tool', id: 't1', name: 'mcp__litwik-docs__edit_document', input: { document: 'review' } },
+        { type: 'tool_result', id: 't1', ok: true, summary: '{"applied": ["rewrote the paragraph"]}' },
+        { type: 'text', delta: 'Done.' },
+      ],
+      [...blocks, { kind: 'user', text: 'do it' }],
+    );
+    const refused = fold(
+      [
+        { type: 'tool', id: 't2', name: 'edit_document', input: { document: 'review' } },
+        { type: 'tool_result', id: 't2', ok: false, summary: 'The user did not allow this change.' },
+        { type: 'text', delta: 'Then here is the text instead.' },
+      ],
+      [...changed, { kind: 'user', text: 'again' }],
+    );
+    expect(reportsChange(blocks)).toEqual([false, false]);
+    expect(reportsChange(changed)).toEqual([false, false, true, true, true]);
+    expect(reportsChange(refused).slice(5)).toEqual([false, false, false]);
+    expect(reportsChange([])).toEqual([]);
+  });
+
+  it('tells the agent how to hand over text for a document it may not change', () => {
+    const view = viewContext('/ac/write/review', '', 'C:/docs/');
+    expect(view).toContain('Its folder is C:/docs/review.');
+    expect(view).toContain('change it with edit_document');
+    expect(view).toContain('give the new text in your answer');
   });
 });

@@ -43,7 +43,7 @@ SEATS = {
     "rerank": "Reranker: reorders the first search hits by how well each passage answers the query.",
     "decision": "Decision model: answers the screening and tagging questions about each candidate's title and abstract.",
     "reading": "Reading agent: reads full text at ingest, extracts claims, writes and maintains the wiki's pages.",
-    "chat": "Chat: the agent the Ask pane opens with.",
+    "chat": "Chat: the agent the chat pane opens with.",
 }
 KEYS = {
     "openalex": ("OpenAlex", "bibliographic records, discovery queries and citation links", "OPENALEX_API_KEY"),
@@ -679,7 +679,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     for agent in agents.describe():
         add("Chat agents", f"agent-{agent['id']}", agent["label"], "ok" if agent["available"] else "optional",
             f"Ready. It sends to {agent['sends_to']}." if agent["available"] else "Not ready.",
-            "the Ask pane and the stages an agent does (screening, ingest)", agent["note"])
+            "the chat pane and the stages an agent does (screening, ingest)", agent["note"])
     # writing
     pandoc = documents.pandoc()
     add("Writing", "pandoc", "Pandoc", "ok" if pandoc else "optional", pandoc or "Not found.", "formatting citations and the reference list in an export",

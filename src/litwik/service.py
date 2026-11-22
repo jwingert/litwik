@@ -575,10 +575,13 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         knowledge = data.get("knowledge", "auto")  # which knowledge system this message is put to
         if knowledge not in agent_mod.KNOWLEDGE:
             return fail(400, f"knowledge is one of {', '.join(agent_mod.KNOWLEDGE)}")
+        mode = data.get("mode")  # optional: whether the chat may change things, from this message on
+        if mode not in (None, "read", "edit"):
+            return fail(400, "mode is read or edit")
 
         async def stream():
             try:
-                async for event in session.turn(text, knowledge):
+                async for event in session.turn(text, knowledge, mode):
                     yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
             except asyncio.CancelledError:  # the reader went away: stop the agent too
                 await session.stop()

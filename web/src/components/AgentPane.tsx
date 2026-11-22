@@ -1,191 +1,97 @@
 import { useQuery } from '@tanstack/react-query';
-import { Check, CircleAlert, Plus, Send, Square, Wrench, X } from 'lucide-react';
-import { type JSX, type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Check, CircleAlert, Plus, Quote, Send, Square, Wrench, X } from 'lucide-react';
+import { type JSX, type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 import { api } from '../api';
-import { agentApi, type AgentInfo } from '../agentApi';
-import { bridge, changesDocuments } from '../lib/bridge';
-import { answerPermission, applyEvent, type Block, KNOWLEDGE, knowledgeOf, toolName, toolSummary, viewContext } from '../lib/chat';
+import { bridge, usePlace } from '../lib/bridge';
+import { type Block, KNOWLEDGE, reportsChange, selectionNote, toolName, toolSummary, WRITING_ACTIONS } from '../lib/chat';
 import { linkPassageIds, renderPage } from '../lib/markdown';
+import { useChat } from './ChatProvider';
 import { Spinner } from './common';
 
-const REMEMBER = 'litwik.agent';
-
-interface Choice {
-  agent: string;
-  model: string;
-  mode: 'read' | 'edit';
-  /** which knowledge system the next message is put to; it can change from one message to the next */
-  knowledge: 'auto' | 'wiki' | 'papers';
-}
-
-function remembered(): Partial<Choice> {
-  try {
-    return JSON.parse(localStorage.getItem(REMEMBER) ?? '{}') as Partial<Choice>;
-  } catch {
-    return {};
-  }
-}
-
-/** The chat pane: one conversation with the chosen agent about the open wiki. It stays open across views. */
-export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; documentsDir: string; onClose: () => void }): JSX.Element {
-  const location = useLocation();
-  const agents = useQuery({ queryKey: ['agents'], queryFn: () => agentApi.list(), staleTime: 20_000 });
+/**
+ * The chat pane: the conversation with the chosen agent about the open wiki (ChatProvider holds it). It stands beside
+ * the page in most views; while a document is open it is a tab of the writer's side panel (`embedded`), where it also
+ * shows what is selected in the document and offers the usual requests about it.
+ */
+export function AgentPane({ onClose, embedded = false }: { onClose?: () => void; embedded?: boolean }): JSX.Element {
+  const chat = useChat();
+  const place = usePlace();
+  const { agent, choice, blocks, busy, wiki } = chat;
   const pages = useQuery({ queryKey: ['pages', wiki], queryFn: ({ signal }) => api.pages(wiki, signal), staleTime: 60_000 });
-  const [choice, setChoice] = useState<Choice>(() => {
-    const kept = remembered();
-    return { agent: 'claude', model: '', mode: 'read', ...kept, knowledge: knowledgeOf(kept.knowledge) };
-  });
-  const [blocks, setBlocks] = useState<Block[]>([]);
-  const [chat, setChat] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [withView, setWithView] = useState(true);
   const scroller = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
 
-  const agent: AgentInfo | undefined = agents.data?.find((a) => a.id === choice.agent) ?? agents.data?.[0];
-  const view = viewContext(location.pathname, location.search, documentsDir);
-  const writing = /\/write\/[^/]+$/.test(location.pathname);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(REMEMBER, JSON.stringify(choice));
-    } catch {
-      /* remembering the choice is a convenience only */
-    }
-  }, [choice]);
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
   }, [blocks]);
-  // a request prepared elsewhere in the app arrives as an event and is put in the box, to be read and sent by hand
+  // something elsewhere in the app called for the chat (a prepared request, "Ask the agent" on a selection): take the cursor, once
   useEffect(() => {
-    const onAsk = (event: Event): void => setDraft(String((event as CustomEvent<string>).detail ?? ''));
-    window.addEventListener('litwik:ask', onAsk);
-    return () => window.removeEventListener('litwik:ask', onAsk);
-  }, []);
-  // a chat belongs to one wiki: leaving the wiki ends it
-  useEffect(() => () => void (chat && agentApi.close(chat).catch(() => undefined)), [chat]);
-
-  const reset = (next?: Partial<Choice>): void => {
-    if (chat) void agentApi.close(chat).catch(() => undefined);
-    setChat(null);
-    setBlocks([]);
-    setBusy(false);
-    if (next) setChoice({ ...choice, ...next });
-  };
-
-  const send = async (): Promise<void> => {
-    const text = draft.trim();
-    if (!text || busy || !agent?.available) return;
-    setDraft('');
-    setBusy(true);
-    const knowledge = choice.knowledge;
-    setBlocks((b) => [...b, knowledge === 'auto' ? { kind: 'user', text } : { kind: 'user', text, asked: knowledge }]);
-    try {
-      let id = chat;
-      if (!id) {
-        const opened = await agentApi.open(wiki, agent.id, choice.model || agent.model, agent.edits ? choice.mode : 'read');
-        id = opened.id;
-        setChat(id);
-      }
-      await bridge.flush(); // what is typed in an open document is saved before the agent reads or changes it
-      const seen = withView ? [view, bridge.context()].filter(Boolean).join(' Also: ') : '';
-      const tools = new Map<string, string>();
-      await agentApi.turn(
-        id,
-        seen ? `${text}\n\n[${seen}]` : text,
-        (event) => {
-          if (event.type === 'tool') tools.set(event.id, event.name);
-          if ((event.type === 'tool_result' && changesDocuments(tools.get(event.id) ?? '')) || event.type === 'done') bridge.changed();
-          setBlocks((b) => applyEvent(b, event));
-        },
-        undefined,
-        knowledge,
-      );
-    } catch (error) {
-      setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error) }]);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const decide = (requestId: string, allow: boolean): void => {
-    if (!chat) return;
-    setBlocks((b) => answerPermission(b, requestId, allow ? 'allow' : 'deny'));
-    void agentApi.permission(chat, requestId, allow).catch(() => undefined);
-  };
+    if (chat.attention === chat.attended.current) return;
+    chat.attended.current = chat.attention;
+    box.current?.focus();
+  }, [chat.attention, chat.attended]);
 
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      void send();
+      void chat.send();
     }
   };
 
   const known = useMemo(() => new Set((pages.data ?? []).map((p) => p.slug)), [pages.data]);
   const models = agent?.models ?? [];
+  const reports = useMemo(() => reportsChange(blocks), [blocks]);
+  const told = chat.writing && chat.withView; // the agent is told which document is open and what is selected in it
+  const selected = told ? (place?.selected ?? '') : '';
+  const actions = told ? WRITING_ACTIONS.filter((a) => a.selection === (selected !== '')) : [];
 
   return (
-    <aside className="agent" aria-label="Agent">
+    <aside className={`agent${embedded ? ' agent--embedded' : ''}`} aria-label="Chat with an agent">
       <header className="agent__head">
-        <select
-          className="input"
-          aria-label="Agent"
-          value={agent?.id ?? ''}
-          onChange={(e) => reset({ agent: e.target.value, model: '' })}
-        >
-          {(agents.data ?? []).map((a) => (
+        <select className="input" aria-label="Agent" value={agent?.id ?? ''} onChange={(e) => chat.choose({ agent: e.target.value, model: '' })}>
+          {(chat.agents ?? []).map((a) => (
             <option key={a.id} value={a.id}>
               {a.label}
               {a.available ? '' : ' (not ready)'}
             </option>
           ))}
         </select>
-        <button type="button" className="btn small" title="Start a new chat" onClick={() => reset()}>
+        {agent?.kind === 'claude-code' ? (
+          <select className="input" aria-label="Model" value={choice.model} onChange={(e) => chat.choose({ model: e.target.value })}>
+            {models.map((m) => (
+              <option key={m} value={m}>
+                {m || 'Default model'}
+              </option>
+            ))}
+          </select>
+        ) : agent ? (
+          <>
+            <input
+              className="input"
+              aria-label="Model"
+              list="agent-models"
+              placeholder="Model name"
+              value={choice.model || agent.model}
+              onChange={(e) => chat.choose({ model: e.target.value })}
+            />
+            <datalist id="agent-models">
+              {models.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+          </>
+        ) : null}
+        <button type="button" className="btn small" title="Start a new chat" onClick={() => chat.reset()}>
           <Plus size={13} /> New
         </button>
-        <button type="button" className="btn small" title="Close the pane" onClick={onClose} aria-label="Close the agent pane">
-          <X size={13} />
-        </button>
+        {onClose ? (
+          <button type="button" className="btn small" title="Close the pane (the conversation is kept)" onClick={onClose} aria-label="Close the chat pane">
+            <X size={13} />
+          </button>
+        ) : null}
       </header>
-      {agent ? (
-        <div className="agent__options">
-          {agent.kind === 'claude-code' ? (
-            <select className="input" aria-label="Model" value={choice.model} onChange={(e) => reset({ model: e.target.value })}>
-              {models.map((m) => (
-                <option key={m} value={m}>
-                  {m || "Claude Code's default model"}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <>
-              <input
-                className="input"
-                aria-label="Model"
-                list="agent-models"
-                placeholder="Model name"
-                value={choice.model || agent.model}
-                onChange={(e) => reset({ model: e.target.value })}
-              />
-              <datalist id="agent-models">
-                {models.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </>
-          )}
-          {agent.edits ? (
-            <select className="input" aria-label="What the agent may do" value={choice.mode} onChange={(e) => reset({ mode: e.target.value as Choice['mode'] })}>
-              <option value="read">Read only</option>
-              <option value="edit">May edit {agent.edit_scope || 'the wiki'} (asks first)</option>
-            </select>
-          ) : (
-            <span className="badge">read only</span>
-          )}
-        </div>
-      ) : null}
       {agent && !agent.available ? (
         <div className="agent__note warn">
           <CircleAlert size={14} /> {agent.note}
@@ -197,15 +103,16 @@ export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; docum
       ) : null}
 
       <div className="agent__log" ref={scroller}>
-        {agents.isLoading ? <Spinner /> : null}
+        {chat.loading ? <Spinner /> : null}
         {blocks.length === 0 && agent?.available ? (
           <p className="muted" style={{ margin: 0 }}>
-            Ask about the papers, a claim you want to cite, or the page you have open. Answers quote passages with their IDs, which
-            open in the reader.
+            {chat.writing
+              ? 'Ask for help with this document: draft or rewrite a passage, find support for a claim, check what you wrote, or just talk it through. The agent sees the document and what you have selected in it, and can put its text into the page.'
+              : 'Ask about the papers, a claim you want to cite, or the page you have open. Answers quote passages with their IDs, which open in the reader.'}
           </p>
         ) : null}
         {blocks.map((block, i) => (
-          <BlockView key={i} block={block} wiki={wiki} known={known} onDecide={decide} writing={writing && !busy} />
+          <BlockView key={i} block={block} wiki={wiki} known={known} onDecide={chat.decide} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} />
         ))}
         {busy ? <Spinner label="Working" /> : null}
       </div>
@@ -221,34 +128,67 @@ export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; docum
               aria-checked={choice.knowledge === k.id}
               className={choice.knowledge === k.id ? 'on' : ''}
               title={k.about}
-              onClick={() => setChoice({ ...choice, knowledge: k.id })}
+              onClick={() => chat.choose({ knowledge: k.id })}
             >
               {k.label}
             </button>
           ))}
         </div>
-        <div className="agent__askhint muted">{KNOWLEDGE.find((k) => k.id === choice.knowledge)?.about}</div>
+        {embedded ? null : <div className="agent__askhint muted">{KNOWLEDGE.find((k) => k.id === choice.knowledge)?.about}</div>}
+        {selected ? (
+          <div className="agent__selection" title={selected}>
+            <Quote size={12} /> <span>{selectionNote(selected)}</span>
+          </div>
+        ) : null}
+        {actions.length ? (
+          <div className="agent__quick" aria-label="Requests about this document">
+            {actions.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                title={a.prompt}
+                disabled={!agent?.available}
+                onClick={() => {
+                  chat.setDraft(a.prompt);
+                  box.current?.focus();
+                }}
+              >
+                {a.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <textarea
+          ref={box}
           className="input"
           rows={3}
-          placeholder={agent?.available ? 'Ask the agent (Enter to send, Shift+Enter for a new line)' : 'This agent is not ready yet'}
-          value={draft}
+          placeholder={
+            !agent?.available ? 'This agent is not ready yet' : chat.writing ? 'Ask about your document, or for a change to it (Enter to send)' : 'Ask the agent (Enter to send, Shift+Enter for a new line)'
+          }
+          value={chat.draft}
           disabled={!agent?.available}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => chat.setDraft(e.target.value)}
           onKeyDown={onKey}
+          onFocus={() => bridge.refresh()}
           aria-label="Message"
         />
+        {agent?.edits ? (
+          <label className="agent__may" title="Off: the agent only reads, and answers in the chat. On: it may make changes itself, and each one is put to you first. You can switch between two messages.">
+            <input type="checkbox" checked={choice.mode === 'edit'} onChange={(e) => chat.choose({ mode: e.target.checked ? 'edit' : 'read' })} /> Let it change{' '}
+            {agent.edit_scope || 'your documents'} <span className="muted">(it asks before each change)</span>
+          </label>
+        ) : null}
         <div className="agent__actions">
-          <label className="muted" title={view || 'Nothing specific is open'}>
-            <input type="checkbox" checked={withView && view !== ''} disabled={view === ''} onChange={(e) => setWithView(e.target.checked)} /> Tell it
-            what I have open
+          <label className="muted" title={chat.view || 'Nothing specific is open'}>
+            <input type="checkbox" checked={chat.withView && chat.view !== ''} disabled={chat.view === ''} onChange={(e) => chat.setWithView(e.target.checked)} /> Tell it what I
+            have open
           </label>
           {busy ? (
-            <button type="button" className="btn" onClick={() => chat && void agentApi.stop(chat)}>
+            <button type="button" className="btn" onClick={chat.stop}>
               <Square size={13} /> Stop
             </button>
           ) : (
-            <button type="button" className="btn primary" disabled={!draft.trim() || !agent?.available} onClick={() => void send()}>
+            <button type="button" className="btn primary" disabled={!chat.draft.trim() || !agent?.available} onClick={() => void chat.send()}>
               <Send size={13} /> Send
             </button>
           )}
@@ -264,12 +204,15 @@ function BlockView({
   known,
   onDecide,
   writing,
+  replaces,
 }: {
   block: Block;
   wiki: string;
   known: Set<string>;
   onDecide: (requestId: string, allow: boolean) => void;
   writing: boolean;
+  /** text is selected in the open document, so text put into it takes the selection's place */
+  replaces: boolean;
 }): JSX.Element | null {
   const navigate = useNavigate();
   const follow = (event: MouseEvent<HTMLDivElement>): void => {
@@ -301,10 +244,10 @@ function BlockView({
             type="button"
             className="btn small"
             style={{ marginTop: 6 }}
-            title="Put this text into the draft at the cursor"
+            title={replaces ? 'Put this text in place of what is selected in the document' : 'Put this text into the document where the cursor is'}
             onClick={() => window.dispatchEvent(new CustomEvent('litwik:insert', { detail: block.text }))}
           >
-            Insert into draft
+            {replaces ? 'Replace the selection' : 'Insert at the cursor'}
           </button>
         ) : null}
       </div>

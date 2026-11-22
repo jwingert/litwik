@@ -75,8 +75,8 @@ one interface:
 
 - **Claude Code**: the `claude` program installed on this machine, driven through the Claude Agent SDK. It runs
   in the wiki's folder with the wiki's CLAUDE.md and this service's knowledge-base tools. It uses its own
-  sign-in (`claude auth login`); litwik never handles a login. A chat is read-only unless you choose "may edit",
-  and then every edit or command asks first.
+  sign-in (`claude auth login`); litwik never handles a login. A chat is read-only unless you tick "Let it
+  change ...", and then every edit or command asks first.
 - **OpenAI-compatible endpoints**: OpenRouter, Ollama, a llama-server such as the one Unsloth starts, or any
   other. litwik runs the tool loop and offers 18 read-only tools (the knowledge base's lookups, the wiki's
   pages, the works in scope, the documents you are writing). These agents never edit the wiki's files.
@@ -95,11 +95,13 @@ text) is best for exact findings, numbers, methods and anything to cite.
 - The choice can change from one message to the next in the same chat. "The wiki" needs the wiki's pages indexed
   (Build, Pipeline, "Index the wiki's pages for search"); until then the agent lists and reads pages instead.
 
-Either kind can change the documents you write, in a chat you set to "may edit": `document_outline` gives a draft
+Either kind can change the documents you write, in a chat you let make changes: `document_outline` gives a draft
 block by block with ids, and `edit_document` inserts, rewrites or deletes blocks, adds a citation after given
 words, or places a picture with its caption, width and text wrapping. Every change is put to you in words first
 (Allow or Refuse), the draft as it stood is kept in the document's history, and the editor shows the result at
-once. A read-only chat is not offered the tool.
+once. A read-only chat is not offered the tool. The switch holds per message, not per chat: a turn's request may
+carry `"mode": "read"` or `"edit"`, the conversation goes on, and Claude Code is told once at the head of its next
+message that it may now make changes, or no longer may.
 
 Agents are listed in `~/.litwik/agents.toml` on top of the built-in ones (`claude`, `openrouter`, `ollama`,
 `llama-server`); see the top of `agents.py`. A key lives in a file under `~/.litwik/keys/` or in an environment
@@ -227,18 +229,25 @@ What it has so far:
   papers, from a file, or pasted or dropped in; a picture is resized by its corner, moved by dragging, placed left,
   centre or right, and text can wrap around it, with the same result in Word. Tables are inserted by size, their
   columns dragged to width, their cells merged. The draft saves itself a second after you stop typing, and earlier
-  versions are kept. The chat pane can read the draft and its answers can be
-  inserted. The Review tab sends a round to co-authors as a Word file, takes in the copies that come back, and
+  versions are kept. The **Chat** tab of the side panel is the app's chat, in the writer: the agent is told
+  which document is open, what you have selected and in which blocks (the ids its outline of the document gives),
+  and the selection stays marked on the page while you type to it. It offers the usual requests (improve,
+  shorten, expand or check the selection; continue, review or outline the document), an answer goes into the page
+  at the cursor or in place of the selection with one click, and with "Let it change ..." ticked the agent makes
+  the change itself, each one put to you in words first. In a narrow window the side panel slides over the page
+  from the Chat button. The Review tab sends a round to co-authors as a Word file, takes in the copies that come back, and
   shows each tracked change and comment to accept, reject or resolve; accepted changes are merged into the draft.
   The editor is built on Tiptap and ProseMirror (MIT); the document format and the Word reading and writing are
   litwik's own.
-- **Ask**: a chat pane that stays open beside every view. Answers stream in, tool use is shown, and passage IDs
-  and page names in an answer are links into the reader and the wiki.
+- **Chat**: a chat pane beside every view, opened with the Chat button; while a document is open it is a tab of
+  the writer's side panel instead. It is one conversation: it goes on as you move between views, and closing the
+  pane keeps it. Answers stream in, tool use is shown, and passage IDs and page names in an answer are links into
+  the reader and the wiki.
 - **Build**: the wikis on this machine and, for the open one, its scope and sources, its questions and tags, the
   model in each seat, and the pipeline (next section).
 
 The app reads the wiki's pages and the knowledge base. It writes your documents and, from the Build screens, the
-wiki's settings and topic files; a Claude Code chat that you set to "may edit" can change files after asking.
+wiki's settings and topic files; a Claude Code chat that you let make changes can change files after asking.
 Node.js is needed to build it, not to run it.
 
 ## Build: making and shaping a wiki
@@ -295,7 +304,7 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   `<kb dir>/jobs/` and shown while it runs; one step runs per wiki at a time, and only the steps listed in
   `jobs.py` can be started. A step that is billed needs a second click, and the screening steps have a practice
   run that makes answers up and sends nothing. The stages an agent does (screening the calibration sample, the
-  LLM check of the shortlist, checking uncertain duplicate pairs, ingest) put a prepared request into the Ask pane.
+  LLM check of the shortlist, checking uncertain duplicate pairs, ingest) put a prepared request into the chat pane.
   The stages, in order:
   1. Find candidates: the sources' queries, and the citations of what is already included.
   2. Prefilter: a local score against the probes.
@@ -367,7 +376,7 @@ each parses and that the screening prompts name the wiki's topic. It makes no re
 litwik's Python:  python tests/test_builder.py
 ```
 
-`tests/test_agents.py` covers the chat agents (56 checks) with a fake model endpoint and a stand-in for the Claude
+`tests/test_agents.py` covers the chat agents (60 checks) with a fake model endpoint and a stand-in for the Claude
 client, so it spends nothing and needs no sign-in. `LITWIK_TEST_CLAUDE=1` adds one real, read-only message through
 your signed-in Claude Code.
 

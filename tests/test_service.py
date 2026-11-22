@@ -235,8 +235,9 @@ check(r_mini["hits"] and {h["pid"].split("#")[0] for h in r_mini["hits"]} <= set
       "search on mini returns only mini's two papers (text search, no embeddings)")
 from litwik.kb import Kb  # noqa: E402
 
-direct = [h["pid"] for h in Kb(AC).search_literature("pupil-linked arousal and tone detection", k=8)]
-check([h["pid"] for h in r_ac["hits"]] == direct, "the service's hits and order equal a direct search")
+# the route searches the papers unless asked otherwise; the tool's own default is both layers, and the AC wiki's pages are indexed
+direct = [h["pid"] for h in Kb(AC).search_literature("pupil-linked arousal and tone detection", k=8, layer="paper")]
+check([h["pid"] for h in r_ac["hits"]] == direct, "the service's hits and order equal a direct search of the papers")
 status, fast, _ = call(f"/api/wikis/ac/search?q={Q}&k=8&rerank=0")
 check(status == 200 and not fast["reranked"] and len(fast["hits"]) == 8 and "relevance" not in fast["hits"][0],
       "rerank=0 returns first-stage hits")

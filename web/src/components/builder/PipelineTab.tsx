@@ -230,7 +230,7 @@ function StageCard({
         <div className="step">
           <div className="step__text">
             <b>Done by an agent</b>
-            <div className="muted small">This stage needs reading and judgement. The request below goes into the Ask pane, where you can change it before sending; choose an agent that may edit.</div>
+            <div className="muted small">This stage needs reading and judgement. The request below goes into the chat pane, where you can change it before sending; tick "Let it change ..." there, so that the agent may write its results.</div>
             <div className="quote">{stage.agent_request}</div>
           </div>
           <div className="step__run">

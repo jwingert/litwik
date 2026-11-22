@@ -139,10 +139,10 @@ def call(path: str, body: dict | None = None, method: str | None = None, headers
         return exc.code, json.loads(exc.read() or b"{}")
 
 
-def turn(session_id: str, text: str, on_event=None, knowledge: str | None = None) -> list[dict]:
+def turn(session_id: str, text: str, on_event=None, knowledge: str | None = None, mode: str | None = None) -> list[dict]:
     """Send a message and read the event stream to its end."""
     req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn",
-                                 data=json.dumps({"text": text} | ({"knowledge": knowledge} if knowledge else {})).encode(),
+                                 data=json.dumps({"text": text} | ({"knowledge": knowledge} if knowledge else {}) | ({"mode": mode} if mode else {})).encode(),
                                  headers={"Content-Type": "application/json"})
     events = []
     with urllib.request.urlopen(req, timeout=300) as r:
@@ -370,6 +370,36 @@ described = {t["function"]["name"]: t["function"]["description"] for t in SEEN[-
 check('"op": "footnote"' in described["edit_document"] and "^[the note's text]" in described["document_outline"] and "^[the note's text]" in described["read_document"],
       "the tools' own descriptions tell a model how footnotes are read and written")
 
+# the same conversation can be allowed to edit, and stopped again, from one message to the next
+status, switched = call("/api/wikis/ac/agent/sessions", {"agent": "fake"})
+turn(switched["id"], "thank you")
+told_read = "cannot change anything" in SEEN[-1]["body"]["messages"][0]["content"] and "edit_document" not in [t["function"]["name"] for t in SEEN[-1]["body"]["tools"]]
+asked = []
+
+
+def on_switch(event):
+    if event["type"] == "permission":
+        asked.append(event)
+        threading.Thread(target=call, args=(f"/api/agent/sessions/{switched['id']}/permission", {"request_id": event["request_id"], "allow": False})).start()
+
+
+events = turn(switched["id"], "add a sentence about movement to my draft", on_switch, mode="edit")
+first_edit = next(s["body"] for s in SEEN[::-1] if s["body"]["messages"][-1]["role"] == "user")
+check(told_read and events[0]["mode"] == "edit" and len(asked) == 1 and "edit_document" in [t["function"]["name"] for t in first_edit["tools"]]
+      and "edit_document" in first_edit["messages"][0]["content"] and [m["content"] for m in first_edit["messages"] if m["role"] == "user"][0] == "thank you",
+      "a read-only chat that is allowed to edit at its second message asks before the change, and keeps its conversation")
+events = turn(switched["id"], "add a sentence about movement to my draft", on_switch, mode="read")
+result = next((e for e in events if e["type"] == "tool_result"), {})
+check(events[0]["mode"] == "read" and len(asked) == 1 and not result.get("ok") and "read-only" in result.get("summary", ""),
+      "made read-only again, it is refused without the user being asked")
+status, refused = 0, {}
+try:
+    turn(switched["id"], "hello", mode="everything")
+except urllib.error.HTTPError as exc:
+    status, refused = exc.code, json.loads(exc.read() or b"{}")
+check(status == 400 and "read or edit" in refused.get("error", "") and call(f"/api/agent/sessions/{switched['id']}", method="DELETE")[0] == 200,
+      "a mode that is neither is refused")
+
 print("\n== 4. The Claude Code agent, with a stand-in for the SDK client")
 import claude_agent_sdk  # noqa: E402
 from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage  # noqa: E402
@@ -467,6 +497,18 @@ check(len(asked) == 1 and asked[0]["title"] == "Change the document agent-draft"
       and "".join(e["delta"] for e in events if e["type"] == "text").endswith("Edit was allow."),
       "a change to a document by Claude Code is asked about in words too")
 check(call(f"/api/agent/sessions/{chat['id']}/permission", {"request_id": "nope", "allow": True})[0] == 404, "an answer to no question is refused")
+status, chat = call("/api/wikis/ac/agent/sessions", {"agent": "claude"})
+first = turn(chat["id"], "write a note")
+asked = []
+second = turn(chat["id"], "write a note", on_event, mode="edit")
+third = turn(chat["id"], "write a note", on_event)
+fourth = turn(chat["id"], "write a note", mode="read")
+check("".join(e["delta"] for e in first if e["type"] == "text").endswith("Write was deny.") and PROMPTS[-4] == "write a note"
+      and PROMPTS[-3].startswith("[The user has now allowed this chat to make changes") and PROMPTS[-3].endswith("write a note")
+      and PROMPTS[-2] == "write a note" and len(asked) == 2 and second[0]["mode"] == "edit" and third[0]["mode"] == "edit"
+      and PROMPTS[-1].startswith("[The user has made this chat read-only again") and fourth[0]["mode"] == "read"
+      and "".join(e["delta"] for e in fourth if e["type"] == "text").endswith("Write was deny.") and not any(e["type"] == "permission" for e in fourth),
+      "Claude Code is told once when the user lets the chat edit or stops it, asks from then on, and keeps the same conversation")
 claude_agent_sdk.ClaudeSDKClient = real_client
 
 print("\n== 5. One real message through your signed-in Claude Code")

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Bot, FileText, Home, Library, PenLine, Search, Settings2 } from 'lucide-react';
+import { BookOpen, FileText, Home, Library, MessageSquare, PenLine, Search, Settings2 } from 'lucide-react';
 import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { NavLink, Outlet, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
@@ -15,6 +15,7 @@ export function Shell(): JSX.Element {
   const wikis = useQuery({ queryKey: ['wikis'], queryFn: ({ signal }) => api.wikis(signal) });
   const health = useQuery({ queryKey: ['health'], queryFn: ({ signal }) => api.health(signal), refetchInterval: 15_000 });
   const onSearch = useMatch('/:wiki/search') !== null; // the bar shows the query only on the search view
+  const onDocument = useMatch('/:wiki/write/:doc') !== null; // the writer shows the chat in its own side panel
   const shownQuery = onSearch ? (params.get('q') ?? '') : '';
   const [text, setText] = useState(shownQuery);
   const [agentOpen, setAgentOpen] = useState(() => localStorage.getItem('litwik.agent.open') === '1');
@@ -23,18 +24,15 @@ export function Shell(): JSX.Element {
     localStorage.setItem('litwik.agent.open', open ? '1' : '0');
   };
   useEffect(() => setText(shownQuery), [shownQuery]);
-  // a request prepared elsewhere in the app (the Build screen's agent stages) opens the Ask pane; the pane takes the text
+  // a request prepared elsewhere in the app (the Build screen's agent stages) opens the chat pane; the chat takes the text
   useEffect(() => {
-    const onAsk = (event: Event): void => {
-      const request = (event as CustomEvent<string>).detail;
-      if (agentOpen) return;
+    const onAsk = (): void => {
       setAgentOpen(true);
       localStorage.setItem('litwik.agent.open', '1');
-      window.setTimeout(() => window.dispatchEvent(new CustomEvent('litwik:ask', { detail: request })), 150); // once the pane is there to hear it
     };
     window.addEventListener('litwik:ask', onAsk);
     return () => window.removeEventListener('litwik:ask', onAsk);
-  }, [agentOpen]);
+  }, []);
 
   const current = wikis.data?.find((w) => w.name === wiki);
   const submit = (event: FormEvent): void => {
@@ -45,8 +43,9 @@ export function Shell(): JSX.Element {
   const ready = states.length > 0 && states.every((s) => s === 'loaded');
   const failed = health.isError || states.some((s) => s.startsWith('failed'));
 
+  const beside = agentOpen && !onDocument; // the chat's own column; with a document open the writer holds the chat
   return (
-    <div className={`shell${agentOpen ? ' shell--agent' : ''}`}>
+    <div className={`shell${beside ? ' shell--agent' : ''}`}>
       <aside className="rail">
         <div className="brand">
           litwik <small>{health.data ? `v${health.data.version}` : ''}</small>
@@ -101,9 +100,21 @@ export function Shell(): JSX.Element {
               aria-label="Search full text"
             />
           </form>
-          <button type="button" className={`btn${agentOpen ? ' primary' : ''}`} aria-pressed={agentOpen} onClick={() => toggleAgent(!agentOpen)}>
-            <Bot size={15} /> Ask
-          </button>
+          {onDocument ? (
+            <button type="button" className="btn" title="Chat with an agent about this document: it is the Chat tab beside the page" onClick={() => window.dispatchEvent(new CustomEvent('litwik:chat', { detail: 'toggle' }))}>
+              <MessageSquare size={15} /> Chat
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`btn${agentOpen ? ' primary' : ''}`}
+              aria-pressed={agentOpen}
+              title="Chat with an agent about this wiki, its papers and what you have open"
+              onClick={() => toggleAgent(!agentOpen)}
+            >
+              <MessageSquare size={15} /> Chat
+            </button>
+          )}
         </header>
         <main className="content">
           {wikis.isLoading ? (
@@ -123,7 +134,7 @@ export function Shell(): JSX.Element {
           )}
         </main>
       </div>
-      {agentOpen && current ? <AgentPane key={current.name} wiki={current.name} documentsDir={current.documents_dir} onClose={() => toggleAgent(false)} /> : null}
+      {beside && current ? <AgentPane onClose={() => toggleAgent(false)} /> : null}
     </div>
   );
 }
