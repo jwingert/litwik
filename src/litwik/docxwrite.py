@@ -267,7 +267,7 @@ class _Writer:
         return len(self.lists)
 
     def blocks(self, parent: Node, lst: tuple[int, int] | None = None, f: dict | None = None, quote: bool = False) -> str:
-        out = []
+        out: list[str] = []
         first_in_item = True
         for node in parent.children:
             if isinstance(node, str):
@@ -296,16 +296,7 @@ class _Writer:
             elif tag == "blockquote":
                 out.append(self.blocks(node, lst, f, True))
             elif tag == "figure":
-                img = next(iter(node.find("img")), None)
-                caption = next(iter(node.find("figcaption")), None)
-                try:
-                    width = float(node.attrs.get("data-width") or 100)
-                except ValueError:
-                    width = 100.0
-                if img is not None:
-                    out.append(f'<w:p><w:pPr><w:keepNext/><w:jc w:val="center"/></w:pPr>{self.picture(img.attrs.get("src", ""), width)}</w:p>')
-                if caption is not None and (richdoc.inline_text(caption).strip() or self.anchors):
-                    out.append(self.paragraph(caption, "Caption", anchor_from=node))
+                out.append(self.figure(node))
             elif tag == "table":
                 out.append(self.table(node))
             elif tag == "hr":
@@ -316,26 +307,88 @@ class _Writer:
                 out.append(self.blocks(node, lst, f, quote))
         return "".join(out)
 
+    def figure(self, node: Node) -> str:
+        """A picture and its caption. It takes its share of the text width and sits left, centred or right; with
+        wrapping, both paragraphs go in one frame, which Word lets the text flow around."""
+        img = next(iter(node.find("img")), None)
+        caption = next(iter(node.find("figcaption")), None)
+        try:
+            share = max(5.0, min(100.0, float(node.attrs.get("data-width") or 100)))
+        except ValueError:
+            share = 100.0
+        wrap, align = node.attrs.get("data-wrap", "none"), node.attrs.get("data-align", "center")
+        wide = self.text_width * share / 100
+        frame, ind, jc = "", "", "center"
+        if wrap in ("left", "right"):
+            frame = (f'<w:framePr w:w="{twips(wide)}" w:hSpace="180" w:vSpace="60" w:wrap="around" w:vAnchor="text" w:hAnchor="margin" '
+                     f'w:xAlign="{wrap}" w:y="1"/>')
+        elif share < 100:  # the caption sits under the picture, not across the page
+            spare = self.text_width - wide
+            left = 0.0 if align == "left" else spare if align == "right" else spare / 2
+            ind = f'<w:ind w:left="{twips(left)}" w:right="{twips(spare - left)}"/>'
+            jc = align if align in ("left", "right") else "center"
+        out = []
+        if img is not None:
+            out.append(f'<w:p><w:pPr><w:keepNext/>{frame}<w:spacing w:after="0"/><w:jc w:val="{jc}"/></w:pPr>'
+                       f'{self.picture(img.attrs.get("src", ""), share)}</w:p>')
+        if caption is not None and (richdoc.inline_text(caption).strip() or self.anchors):
+            runs = "".join(self.inline(c, {}) for c in caption.children)
+            out.append(f'<w:p><w:pPr><w:pStyle w:val="Caption"/>{frame}{ind}</w:pPr>{self.anchor(node)}{runs}</w:p>')
+        return "".join(out)
+
     def table(self, node: Node) -> str:
         rows = [[c for c in tr.children if isinstance(c, Node) and c.tag in ("td", "th")] for tr in node.find("tr")]
         rows = [r for r in rows if r]
         if not rows:
             return ""
-        span = lambda c: max(1, int(c.attrs.get("colspan", "1") or 1)) if str(c.attrs.get("colspan", "1")).isdigit() else 1  # noqa: E731
-        columns = max(sum(span(c) for c in r) for r in rows)
-        col_w = twips(self.text_width) // columns
-        grid = "".join(f'<w:gridCol w:w="{col_w}"/>' for _ in range(columns))
-        body = []
+
+        def count(cell: Node, name: str) -> int:
+            value = str(cell.attrs.get(name, "1") or "1")
+            return max(1, int(value)) if value.isdigit() else 1
+
+        columns = max(sum(count(c, "colspan") for c in r) for r in rows)
+        # column widths: the ones set by dragging in the editor (pixels), the rest sharing what is left
+        set_widths: dict[int, float] = {}
         for r in rows:
-            cells = []
+            col = 0
             for c in r:
-                n = span(c)
+                given = [float(x) * 0.75 for x in re.split(r"[,\s]+", str(c.attrs.get("colwidth", ""))) if re.fullmatch(r"\d+(\.\d+)?", x)]
+                for i, width in enumerate(given[:count(c, "colspan")]):
+                    set_widths.setdefault(col + i, width)
+                col += count(c, "colspan")
+        free = [i for i in range(columns) if i not in set_widths]
+        left = max(self.text_width - sum(set_widths.values()), 24.0 * len(free))
+        widths = [set_widths.get(i, left / len(free) if free else 0.0) for i in range(columns)]
+        scale = min(1.0, self.text_width / sum(widths)) if sum(widths) else 1.0
+        cols = [twips(w * scale) for w in widths]
+        grid = "".join(f'<w:gridCol w:w="{w}"/>' for w in cols)
+        body, carried = [], {}  # carried: a cell merged downwards still fills its column: {column: (rows left, columns it spans)}
+        for r in rows:
+            cells, col, waiting = [], 0, list(r)
+            while col < columns:
+                if col in carried:
+                    rows_left, span = carried[col]
+                    merged = f'<w:gridSpan w:val="{span}"/>' if span > 1 else ""
+                    cells.append(f'<w:tc><w:tcPr><w:tcW w:w="{sum(cols[col:col + span])}" w:type="dxa"/>{merged}<w:vMerge/></w:tcPr><w:p/></w:tc>')
+                    if rows_left <= 1:
+                        del carried[col]
+                    else:
+                        carried[col] = (rows_left - 1, span)
+                    col += span
+                    continue
+                if not waiting:
+                    break
+                c = waiting.pop(0)
+                span, down = min(count(c, "colspan"), columns - col), count(c, "rowspan")
                 inner = self.blocks(c, f={"bold": True} if c.tag == "th" else None) or "<w:p/>"
-                merged = f'<w:gridSpan w:val="{n}"/>' if n > 1 else ""
-                cells.append(f'<w:tc><w:tcPr><w:tcW w:w="{col_w * n}" w:type="dxa"/>{merged}</w:tcPr>{inner}</w:tc>')
+                merged = (f'<w:gridSpan w:val="{span}"/>' if span > 1 else "") + ('<w:vMerge w:val="restart"/>' if down > 1 else "")
+                cells.append(f'<w:tc><w:tcPr><w:tcW w:w="{sum(cols[col:col + span])}" w:type="dxa"/>{merged}</w:tcPr>{inner}</w:tc>')
+                if down > 1:
+                    carried[col] = (down - 1, span)
+                col += span
             body.append(f"<w:tr>{''.join(cells)}</w:tr>")
-        return (f'<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLook w:val="04A0"/></w:tblPr>'
-                f"<w:tblGrid>{grid}</w:tblGrid>{''.join(body)}</w:tbl>")
+        return (f'<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="{sum(cols)}" w:type="dxa"/><w:tblLayout w:type="fixed"/>'
+                f'<w:tblLook w:val="04A0"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{"".join(body)}</w:tbl>')
 
 
 def _styles(page: dict) -> str:

@@ -495,6 +495,14 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         Route(f"{base}/documents/{{doc}}/check", document_route(lambda d, r, data: d.check(doc_id(r))), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}/export", document_route(document_export, body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}/file", document_route(document_file)),
+        Route(f"{base}/documents/{{doc}}/support", document_route(lambda d, r, data: d.support(doc_id(r), str(data.get("claim", ""))), body=True),
+              methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/outline", document_route(lambda d, r, data: d.outline(doc_id(r)))),
+        Route(f"{base}/documents/{{doc}}/edit", document_route(lambda d, r, data: d.edit(doc_id(r), data.get("operations"), "edit"), body=True),
+              methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/history", document_route(lambda d, r, data: d.history(doc_id(r)))),
+        Route(f"{base}/documents/{{doc}}/history/restore", document_route(lambda d, r, data: d.restore(doc_id(r), str(data.get("name", ""))), body=True),
+              methods=["POST"]),
     ]
 
     # ------------------------------------------------------------------ chat agents

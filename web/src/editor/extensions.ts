@@ -5,14 +5,16 @@
    BlockId          a `data-id` on every block that stays with it while it is edited, so a reviewed Word copy can be
                     matched back to the draft paragraph by paragraph
    Citation         an inline citation of one or more works, each with the passage it rests on
-   Figure           an image with its caption
+   Figure           a picture with its caption: resized by its corner, placed left, centre or right, with text
+                    wrapping around it on one side if wanted
+   MoveBlock        moves the block under the cursor up or down
    PageBreak        a forced page break
 
    The HTML these write is the document format the service reads (richdoc.py). */
 
 import { Extension, mergeAttributes, Node } from '@tiptap/core';
 import type { Node as ProseNode } from '@tiptap/pm/model';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { NodeSelection, Plugin, PluginKey } from '@tiptap/pm/state';
 
 import { parsePoints } from '../lib/page';
 
@@ -35,7 +37,11 @@ declare module '@tiptap/core' {
       shiftIndent: (points: number) => ReturnType;
     };
     citation: { insertCitation: (cites: string) => ReturnType };
-    figure: { insertFigure: (src: string, caption: string) => ReturnType };
+    figure: {
+      insertFigure: (src: string, caption: string) => ReturnType;
+      setFigure: (attrs: { width?: number; wrap?: FigureWrap; align?: FigureAlign }) => ReturnType;
+    };
+    moveBlock: { moveBlock: (direction: 'up' | 'down') => ReturnType };
     pageBreak: { insertPageBreak: () => ReturnType };
   }
   interface Storage {
@@ -212,18 +218,37 @@ export const Citation = Node.create({
     return {
       insertCitation:
         (cites) =>
-        ({ commands }) =>
-          commands.insertContent({ type: 'citation', attrs: { cites } }),
+        ({ state, commands }) => {
+          const selected = (state.selection as { node?: ProseNode }).node;
+          if (selected?.type.name === 'citation') {
+            const all = [...String(selected.attrs.cites).split(';'), ...cites.split(';')].filter(Boolean);
+            const keys = new Set<string>();
+            const merged = all.filter((c) => {
+              const key = c.split('#')[0] ?? c;
+              if (keys.has(key)) return false;
+              keys.add(key);
+              return true;
+            });
+            return commands.updateAttributes('citation', { cites: merged.join(';') });
+          }
+          return commands.insertContent({ type: 'citation', attrs: { cites } });
+        },
     };
   },
 });
 
+export type FigureWrap = 'none' | 'left' | 'right';
+export type FigureAlign = 'left' | 'center' | 'right';
+
+/** A picture with its caption. It takes a share of the text width, sits left, centred or right, and text can wrap
+    around it on one side, as with Word's "Square" wrapping. */
 export const Figure = Node.create({
   name: 'figure',
   group: 'block',
   content: 'inline*',
   draggable: true,
   isolating: true,
+  selectable: true,
   addStorage() {
     return { resolve: (src: string) => src };
   },
@@ -235,6 +260,17 @@ export const Figure = Node.create({
         default: 100,
         parseHTML: (element: HTMLElement) => Number(element.getAttribute('data-width')) || 100,
         renderHTML: (attrs: Record<string, unknown>) => ({ 'data-width': String(attrs.width ?? 100) }),
+      },
+      /** text flows past the picture on its other side */
+      wrap: {
+        default: 'none',
+        parseHTML: (element: HTMLElement) => (['left', 'right'].includes(element.getAttribute('data-wrap') ?? '') ? element.getAttribute('data-wrap') : 'none'),
+        renderHTML: (attrs: Record<string, unknown>) => (attrs.wrap && attrs.wrap !== 'none' ? { 'data-wrap': String(attrs.wrap) } : {}),
+      },
+      align: {
+        default: 'center',
+        parseHTML: (element: HTMLElement) => (['left', 'right'].includes(element.getAttribute('data-align') ?? '') ? element.getAttribute('data-align') : 'center'),
+        renderHTML: (attrs: Record<string, unknown>) => (attrs.align && attrs.align !== 'center' ? { 'data-align': String(attrs.align) } : {}),
       },
     };
   },
@@ -251,19 +287,54 @@ export const Figure = Node.create({
     return ['figure', mergeAttributes(HTMLAttributes), ['img', { src: String(node.attrs.src) }], ['figcaption', 0]];
   },
   addNodeView() {
-    return ({ node, editor }) => {
+    return ({ node, editor, getPos }) => {
       const dom = document.createElement('figure');
+      const frame = document.createElement('div');
       const img = document.createElement('img');
+      const grip = document.createElement('span');
       const caption = document.createElement('figcaption');
-      img.contentEditable = 'false';
+      frame.className = 'figure__frame';
+      frame.contentEditable = 'false';
       img.draggable = false;
+      grip.className = 'figure__grip';
+      grip.title = 'Drag to resize';
+      frame.append(img, grip);
+      dom.append(frame, caption);
+      let current = node;
       const draw = (n: ProseNode): void => {
-        img.src = editor.storage.figure.resolve(String(n.attrs.src));
-        img.style.width = `${Number(n.attrs.width) || 100}%`;
-        dom.setAttribute('data-id', String(n.attrs.id ?? ''));
+        current = n;
+        const src = editor.storage.figure.resolve(String(n.attrs.src));
+        if (img.getAttribute('src') !== src) img.src = src;
+        dom.style.width = `${Number(n.attrs.width) || 100}%`;
+        dom.dataset.wrap = String(n.attrs.wrap ?? 'none');
+        dom.dataset.align = String(n.attrs.align ?? 'center');
+        dom.dataset.id = String(n.attrs.id ?? '');
+        caption.dataset.empty = n.content.size === 0 ? 'true' : 'false';
       };
       draw(node);
-      dom.append(img, caption);
+      grip.addEventListener('mousedown', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const text = dom.closest('.sheet__text');
+        const box = dom.getBoundingClientRect();
+        const full = text ? text.getBoundingClientRect().width : box.width; // both measured on screen, so zoom cancels out
+        const grows = current.attrs.wrap === 'right' || (current.attrs.wrap === 'none' && current.attrs.align === 'right') ? -1 : 1;
+        const twice = current.attrs.wrap === 'none' && current.attrs.align === 'center' ? 2 : 1; // a centred picture grows on both sides
+        let width = Number(current.attrs.width) || 100;
+        const move = (e: MouseEvent): void => {
+          const wide = box.width + (e.clientX - event.clientX) * grows * twice;
+          width = Math.round(Math.min(100, Math.max(10, (wide / full) * 100)));
+          dom.style.width = `${width}%`;
+        };
+        const up = (): void => {
+          document.removeEventListener('mousemove', move);
+          document.removeEventListener('mouseup', up);
+          const pos = getPos();
+          if (typeof pos === 'number' && width !== current.attrs.width) editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...current.attrs, width }));
+        };
+        document.addEventListener('mousemove', move);
+        document.addEventListener('mouseup', up);
+      });
       return {
         dom,
         contentDOM: caption,
@@ -272,6 +343,8 @@ export const Figure = Node.create({
           draw(next);
           return true;
         },
+        stopEvent: (event) => event.target === grip,
+        ignoreMutation: (mutation) => !caption.contains(mutation.target),
       };
     };
   },
@@ -284,6 +357,46 @@ export const Figure = Node.create({
             { type: 'figure', attrs: { src }, content: caption ? [{ type: 'text', text: caption }] : [] },
             { type: 'paragraph' },
           ]),
+      setFigure:
+        (attrs) =>
+        ({ commands }) =>
+          commands.updateAttributes('figure', attrs),
+    };
+  },
+});
+
+/** Move the block the cursor is in (a paragraph, a picture, a table) one block up or down. */
+export const MoveBlock = Extension.create({
+  name: 'moveBlock',
+  addCommands() {
+    return {
+      moveBlock:
+        (direction) =>
+        ({ state, dispatch }) => {
+          const { $from } = state.selection;
+          if ($from.depth < 1 && !(state.selection as { node?: ProseNode }).node) return false;
+          const index = $from.index(0);
+          const target = direction === 'up' ? index - 1 : index + 1;
+          if (target < 0 || target >= state.doc.childCount) return false;
+          if (dispatch) {
+            const node = state.doc.child(index);
+            let start = 0;
+            for (let i = 0; i < index; i += 1) start += state.doc.child(i).nodeSize;
+            const other = state.doc.child(target);
+            const tr = state.tr.delete(start, start + node.nodeSize);
+            const at = direction === 'up' ? start - other.nodeSize : start + other.nodeSize;
+            tr.insert(at, node);
+            tr.setSelection(NodeSelection.create(tr.doc, at)).scrollIntoView();
+            dispatch(tr);
+          }
+          return true;
+        },
+    };
+  },
+  addKeyboardShortcuts() {
+    return {
+      'Alt-Shift-ArrowUp': () => this.editor.commands.moveBlock('up'),
+      'Alt-Shift-ArrowDown': () => this.editor.commands.moveBlock('down'),
     };
   },
 });

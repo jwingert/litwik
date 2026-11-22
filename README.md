@@ -78,8 +78,14 @@ one interface:
   sign-in (`claude auth login`); litwik never handles a login. A chat is read-only unless you choose "may edit",
   and then every edit or command asks first.
 - **OpenAI-compatible endpoints**: OpenRouter, Ollama, a llama-server such as the one Unsloth starts, or any
-  other. litwik runs the tool loop and offers 16 read-only tools (the knowledge base's lookups, the wiki's
-  pages, the works in scope, the documents you are writing). These agents cannot edit files.
+  other. litwik runs the tool loop and offers 17 read-only tools (the knowledge base's lookups, the wiki's
+  pages, the works in scope, the documents you are writing). These agents never edit the wiki's files.
+
+Either kind can change the documents you write, in a chat you set to "may edit": `document_outline` gives a draft
+block by block with ids, and `edit_document` inserts, rewrites or deletes blocks, adds a citation after given
+words, or places a picture with its caption, width and text wrapping. Every change is put to you in words first
+(Allow or Refuse), the draft as it stood is kept in the document's history, and the editor shows the result at
+once. A read-only chat is not offered the tool.
 
 Agents are listed in `~/.litwik/agents.toml` on top of the built-in ones (`claude`, `openrouter`, `ollama`,
 `llama-server`); see the top of `agents.py`. A key lives in a file under `~/.litwik/keys/` or in an environment
@@ -103,7 +109,11 @@ citation style, page setup), `refs.json` (the bibliography in CSL-JSON, each ent
   puts them. Citations and the reference list are formatted by Pandoc's citation processor in any CSL style
   (without Pandoc they are plain author-year). The PDF is the one Word makes from that file.
 - **Check** scores each sentence against the passage or paper it cites and finds a passage for uncited sentences
-  the corpus covers.
+  the corpus covers. **Support** does the same for one claim: the passages that could be cited for it, best first,
+  each with the reranker's relevance and whether that is a strong, plausible or weak fit against the calibrated
+  cutoff, and works in scope that are close by abstract.
+- **Versions.** A copy of the draft is kept in `history/` every ten minutes while you write, and before an agent,
+  an edit tool or a review change alters it; any of them can be brought back.
 
 `/api/wikis/<wiki>/documents/<doc>/reviews` serves the Word round trip (`review.py`, standard library only: it reads
 the .docx XML directly):
@@ -149,8 +159,13 @@ What it has so far:
 - **Write**: documents that cite the corpus, written on a page as in Word. A toolbar sets paragraph styles, fonts,
   sizes, colours, alignment, indents, spacing and lists; dialogs set a paragraph's indents and spacing and the
   page's paper, margins and body text; there is no markup to type. A panel finds passages for a claim and puts the
-  citation in, figures come from cited papers or your own files, a check scores each sentence against the corpus,
-  and the document exports to Word and PDF as it looks. The chat pane can read the draft and its answers can be
+  citation in, a check scores each sentence against the corpus, and the document exports to Word and PDF as it
+  looks. Select text and choose "Find a citation" to see what could be cited for that claim and how well each
+  passage fits; pick one or several and the citation goes in at the end of the claim. Pictures come from cited
+  papers, from a file, or pasted or dropped in; a picture is resized by its corner, moved by dragging, placed left,
+  centre or right, and text can wrap around it, with the same result in Word. Tables are inserted by size, their
+  columns dragged to width, their cells merged. The draft saves itself a second after you stop typing, and earlier
+  versions are kept. The chat pane can read the draft and its answers can be
   inserted. The Review tab sends a round to co-authors as a Word file, takes in the copies that come back, and
   shows each tracked change and comment to accept, reject or resolve; accepted changes are merged into the draft.
   The editor is built on Tiptap and ProseMirror (MIT); the document format and the Word reading and writing are
@@ -184,8 +199,9 @@ litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 rule, MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder, and needs the GPU models. Its last line reports search timings.
 
-`tests/test_documents.py` covers the writer (48 checks): the document format, documents in a temp folder, page
-setup, an earlier Markdown draft, citations and figures from the AC corpus, the sentence check, and export: the
+`tests/test_documents.py` covers the writer (64 checks): the document format, documents in a temp folder, page
+setup, an earlier Markdown draft, citations and figures from the AC corpus, the sentence check, what could be cited
+for a claim, edits block by block, versions, and export: the
 .docx is read back for its formatting, citations are formatted with the real Pandoc, and the real Word opens the
 file for the PDF. The lookup by DOI is replaced by a stand-in.
 
@@ -193,7 +209,7 @@ file for the PDF. The lookup by DOI is replaced by a stand-in.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, and a revision sent as tracked changes through Word's Compare.
 
-`tests/test_agents.py` covers the chat agents (32 checks) with a fake model endpoint and a stand-in for the Claude
+`tests/test_agents.py` covers the chat agents (43 checks) with a fake model endpoint and a stand-in for the Claude
 client, so it spends nothing and needs no sign-in. `LITWIK_TEST_CLAUDE=1` adds one real, read-only message through
 your signed-in Claude Code.
 

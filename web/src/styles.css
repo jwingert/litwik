@@ -2077,3 +2077,278 @@ mark {
     grid-template-columns: minmax(0, 1fr) 300px;
   }
 }
+
+/* ------------------------------------------------------------------ the writer: pictures, tables, selection bubble, citation fit */
+.sheet figure {
+  position: relative;
+  max-width: 100%;
+  margin: 6pt auto var(--after, 8pt);
+}
+
+.sheet figure[data-align='left'] {
+  margin-left: 0;
+}
+
+.sheet figure[data-align='right'] {
+  margin-right: 0;
+}
+
+.sheet figure[data-wrap='left'] {
+  float: left;
+  clear: left;
+  margin: 3pt 12pt 6pt 0;
+}
+
+.sheet figure[data-wrap='right'] {
+  float: right;
+  clear: right;
+  margin: 3pt 0 6pt 12pt;
+}
+
+.sheet figure img {
+  display: block;
+  width: 100%;
+}
+
+.figure__frame {
+  position: relative;
+  line-height: 0;
+  cursor: grab;
+}
+
+.figure__grip {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  display: none;
+  width: 11px;
+  height: 11px;
+  border: 1px solid #fff;
+  border-radius: 2px;
+  background: #3257d6;
+  cursor: nwse-resize;
+}
+
+.sheet figure[data-wrap='right'] .figure__grip,
+.sheet figure[data-wrap='none'][data-align='right'] .figure__grip {
+  right: auto;
+  left: -5px;
+  cursor: nesw-resize;
+}
+
+.sheet figure.ProseMirror-selectednode .figure__grip,
+.sheet figure:hover .figure__grip,
+.sheet figure:focus-within .figure__grip {
+  display: block;
+}
+
+.sheet figure.ProseMirror-selectednode .figure__frame {
+  outline: 2px solid #3257d6;
+}
+
+.sheet figure.ProseMirror-selectednode img {
+  outline: none;
+}
+
+.sheet figcaption[data-empty='true']::before {
+  color: #aaa;
+  content: 'Caption (optional)';
+  pointer-events: none;
+}
+
+.sheet .tableWrapper {
+  margin: 0 0 var(--after, 8pt);
+  overflow-x: auto;
+}
+
+.sheet .tableWrapper table {
+  margin: 0;
+}
+
+.sheet td,
+.sheet th {
+  position: relative;
+}
+
+.sheet .column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: 0;
+  width: 4px;
+  background: #3257d6;
+  pointer-events: none;
+}
+
+.sheet .resize-cursor {
+  cursor: col-resize;
+}
+
+.tablegrid {
+  display: grid;
+  grid-template-columns: repeat(8, 16px);
+  gap: 2px;
+  padding: 8px 10px 4px;
+}
+
+.popover.menu .tablegrid button {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: var(--surface);
+}
+
+.popover.menu .tablegrid button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.popover.menu button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ribbon__row--context {
+  gap: 10px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.ribbon__row--context label {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--text-2);
+}
+
+.bubble {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  padding: 3px 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.bubble .sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border);
+}
+
+.bubble__action {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bubble__action:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.citebar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.support__head {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.fit {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 5px 0;
+}
+
+.fit__bar {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-3);
+}
+
+.fit__fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 3px;
+  background: var(--text-3);
+}
+
+.fit__fill.ok {
+  background: var(--ok);
+}
+
+.fit__fill.warn {
+  background: var(--warn);
+}
+
+.fit__fill.bad {
+  background: var(--bad);
+}
+
+.fit__cut {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--text-2);
+}
+
+.popover.menu.versions {
+  right: 0;
+  left: auto;
+  width: 300px;
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.write__bar .pop .popover {
+  top: 36px;
+}
+
+.ask__what {
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+/* a list beside a wrapped picture keeps its bullets: it sits next to the picture as a block, as in Word */
+.sheet ul,
+.sheet ol {
+  display: flow-root;
+}
+
+.ribbon__row--context .muted {
+  flex-basis: 100%;
+}

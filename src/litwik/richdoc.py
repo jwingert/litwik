@@ -405,3 +405,40 @@ def rebuild(leaves: list[tuple]) -> list:
         return out
 
     return build(leaves, 0)
+
+
+def insert_inline(holder: Node, after: str, node: Node) -> bool:
+    """Put an inline node (a citation) into a block, after the first place its text reads `after` (formatting
+    aside), or, with no `after`, at the end of the block before its closing full stop. A space is put before it
+    when the text does not already end in one. False when `after` is not in the block."""
+    leaves = flatten(holder)
+    text = "".join(leaf if isinstance(leaf, str) else "\ue000" for leaf, _ in leaves)
+    words = after.split()
+    if words:
+        m = re.search(r"\s+".join(map(re.escape, words)), text)
+        if not m:
+            return False
+        pos = m.end()
+    else:
+        stripped = text.rstrip()
+        pos = len(stripped) - (1 if stripped.endswith((".", "!", "?")) else 0)
+    gap = [(" ", ())] if pos > 0 and not text[pos - 1].isspace() else []
+    out, seen, placed = [], 0, False
+    for leaf, marks in leaves:
+        size = len(leaf) if isinstance(leaf, str) else 1
+        if placed or pos > seen + size:
+            out.append((leaf, marks))
+        elif isinstance(leaf, str):
+            head, tail = leaf[:pos - seen], leaf[pos - seen:]
+            out += ([(head, marks)] if head else []) + gap + [(node, ())] + ([(tail, marks)] if tail else [])
+            placed = True
+        else:
+            out += [(leaf, marks)] if pos > seen else []
+            out += gap + [(node, ())]
+            out += [] if pos > seen else [(leaf, marks)]
+            placed = True
+        seen += size
+    if not placed:
+        out += gap + [(node, ())]
+    holder.children = rebuild(out)
+    return True

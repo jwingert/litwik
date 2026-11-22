@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, ImagePlus } from 'lucide-react';
+import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, History, ImagePlus } from 'lucide-react';
 import { type FormEvent, type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 
@@ -7,7 +7,8 @@ import { api, type WikiInfo } from '../api';
 import { Empty, ErrorNote, Spinner, StatusBadge } from '../components/common';
 import { ReviewPanel } from '../components/ReviewPanel';
 import { RichEditor, type RichEditorHandle } from '../components/RichEditor';
-import { type CheckReport, type DocumentFull, documentsApi, type ExportResult } from '../documentsApi';
+import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type Support } from '../documentsApi';
+import { connectDocument } from '../lib/bridge';
 import { citeLabel, citesIn, citeValue, wordCount } from '../lib/draft';
 import type { PageSetup } from '../lib/page';
 import { figureLabel, plural, shortCite } from '../lib/text';
@@ -84,6 +85,8 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const [text, setText] = useState('');
   const [state, setState] = useState<SaveState>('saved');
   const [panel, setPanel] = useState<Panel>('cite');
+  const [claim, setClaim] = useState({ text: '', n: 0 });
+  const [savedAt, setSavedAt] = useState('');
   const [exported, setExported] = useState<ExportResult | null>(null);
   const [working, setWorking] = useState('');
   const [problem, setProblem] = useState<unknown>(null);
@@ -120,7 +123,10 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         }
         live.current.stamp = result.stamp;
         setLoaded((d) => (d ? { ...d, title: result.title, style: result.style, page: result.page } : d));
-        if (!settingsOnly) setState(live.current.text === sent ? 'saved' : 'unsaved');
+        if (!settingsOnly) {
+          setState(live.current.text === sent ? 'saved' : 'unsaved');
+          setSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        }
       } catch (e) {
         setProblem(e);
         setState('error');
@@ -129,12 +135,36 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     [wiki.name, doc],
   );
 
-  // save a moment after the last change
+  // autosave: a moment after the last change
   useEffect(() => {
     if (state !== 'unsaved') return;
-    const timer = window.setTimeout(() => void save(), 1200);
+    const timer = window.setTimeout(() => void save(), 1000);
     return () => window.clearTimeout(timer);
   }, [state, text, save]);
+
+  // and at once when the window is hidden or closed, so nothing typed is lost
+  useEffect(() => {
+    const hidden = (): void => {
+      if (document.visibilityState === 'hidden' && live.current.state === 'unsaved') void save();
+    };
+    const closing = (event: BeforeUnloadEvent): void => {
+      if (live.current.state !== 'unsaved') return;
+      const request = documentsApi.saveRequest(wiki.name, doc, live.current.text, live.current.stamp);
+      if (request.body.length < 60_000) {
+        // a request the browser finishes after the page is gone (it takes bodies up to about 64 kB)
+        void fetch(request.url, { method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: request.body });
+      } else {
+        void save();
+        event.preventDefault(); // a long document: ask the browser to wait for the save
+      }
+    };
+    document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('beforeunload', closing);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      window.removeEventListener('beforeunload', closing);
+    };
+  }, [wiki.name, doc, save]);
 
   // pick up changes made on disk (by the agent, or in another window) while nothing here is unsaved
   useEffect(() => {
@@ -192,6 +222,44 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const fileUrl = useCallback((src: string): string => (/^(https?:|data:|\/)/.test(src) ? src : documentsApi.fileUrl(wiki.name, doc, src)), [wiki.name, doc]);
   const cited = useMemo(() => citesIn(text), [text]);
 
+  // the chat pane's side of the document: save before an agent reads or changes it, load what it changed
+  useEffect(
+    () =>
+      connectDocument({
+        flush: () => (live.current.state === 'unsaved' ? save() : Promise.resolve()),
+        changed: () => {
+          if (live.current.state === 'unsaved') return; // typing wins; the notice about a change on disk follows
+          void documentsApi
+            .get(wiki.name, doc)
+            .then((d) => d.stamp !== live.current.stamp && adopt(d))
+            .catch(() => undefined);
+        },
+        context: () => {
+          const selected = editor.current?.selection() ?? '';
+          return `the document "${doc}" is open in the editor${selected ? `; selected text: "${selected.slice(0, 1500)}"` : ''}`;
+        },
+      }),
+    [wiki.name, doc, save, adopt],
+  );
+
+  const addPicture = async (file: File): Promise<string | null> => {
+    setProblem(null);
+    try {
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+        reader.onerror = () => reject(new Error('the file could not be read'));
+        reader.readAsDataURL(file);
+      });
+      const made = await documentsApi.addFigure(wiki.name, doc, { name: file.name || 'picture.png', data });
+      void refresh();
+      return made.file;
+    } catch (e) {
+      setProblem(e);
+      return null;
+    }
+  };
+
   const runExport = async (format: 'docx' | 'pdf'): Promise<void> => {
     setWorking(format);
     setProblem(null);
@@ -227,13 +295,17 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           aria-label="Document title"
           onBlur={(e) => e.target.value.trim() && e.target.value !== loaded.title && void save({ title: e.target.value.trim() })}
         />
-        <span className={`badge ${state === 'saved' ? 'ok' : state === 'conflict' || state === 'error' ? 'bad' : 'warn'}`}>
+        <span
+          className={`badge ${state === 'saved' ? 'ok' : state === 'conflict' || state === 'error' ? 'bad' : 'warn'}`}
+          title={`Saved automatically a second after you stop typing${savedAt ? `; last saved at ${savedAt}` : ''}`}
+        >
           {state === 'saved' ? 'saved' : state === 'saving' ? 'saving' : state === 'unsaved' ? 'not saved yet' : state === 'conflict' ? 'changed on disk' : 'not saved'}
         </span>
         <span className="muted">
           {plural(wordCount(text), 'word')} · {plural(cited.length, 'citation')}
         </span>
         <span style={{ flex: 1 }} />
+        <HistoryMenu wiki={wiki.name} doc={doc} onRestored={adopt} />
         <select className="input" aria-label="Citation style" value={loaded.style} onChange={(e) => void save({ style: e.target.value })} title="Citation style of the export">
           {STYLES.map((s) => (
             <option key={s} value={s}>
@@ -276,8 +348,12 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           onPage={(page) => void save({ page })}
           citeLabel={label}
           resolveFile={fileUrl}
-          onWantCitation={() => setPanel('cite')}
+          onFindCitation={(found) => {
+            setPanel('cite');
+            if (found) setClaim({ text: found, n: Date.now() });
+          }}
           onWantFigure={() => setPanel('figures')}
+          onPicture={addPicture}
         />
         <aside className="reader__side write__side">
           <div className="sidehead">
@@ -298,7 +374,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           </div>
           <div className="scroll">
             {panel === 'cite' ? (
-              <CitePanel wiki={wiki.name} doc={doc} onCite={(cites) => editor.current?.insertCitation(cites)} onChanged={() => void refresh()} />
+              <CitePanel wiki={wiki.name} doc={doc} claim={claim} onCite={(cites) => editor.current?.cite(cites)} onChanged={() => void refresh()} />
             ) : panel === 'figures' ? (
               <FigurePanel
                 wiki={wiki.name}
@@ -309,7 +385,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
                 onChanged={() => void refresh()}
               />
             ) : panel === 'check' ? (
-              <CheckPanel wiki={wiki.name} doc={doc} beforeCheck={flush} onReveal={(t) => editor.current?.reveal(t) ?? false} onCite={(cites) => editor.current?.insertCitation(cites)} onChanged={() => void refresh()} />
+              <CheckPanel wiki={wiki.name} doc={doc} beforeCheck={flush} onReveal={(t) => editor.current?.reveal(t) ?? false} onCite={(cites) => editor.current?.cite(cites)} onChanged={() => void refresh()} />
             ) : (
               <ReviewPanel wiki={wiki.name} doc={doc} canSend={loaded.can_export.docx} canTrack={loaded.can_export.pdf} beforeAct={flush} onDraft={adoptText} onReveal={(t) => editor.current?.reveal(t) ?? false} />
             )}
@@ -320,24 +396,47 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   );
 }
 
-function CitePanel({ wiki, doc, onCite, onChanged }: { wiki: string; doc: string; onCite: (cites: string) => void; onChanged: () => void }): JSX.Element {
-  const [draft, setDraft] = useState('');
-  const [q, setQ] = useState('');
-  const [doi, setDoi] = useState('');
-  const [error, setError] = useState<unknown>(null);
-  const passages = useQuery({ queryKey: ['search', wiki, q, 'cite'], queryFn: ({ signal }) => api.search(wiki, q, { k: 6, rerank: true }, signal), enabled: q !== '' });
-  const works = useQuery({ queryKey: ['works', wiki, q, 'cite'], queryFn: ({ signal }) => api.works(wiki, { q, limit: 6 }, signal), enabled: q !== '' });
+const FIT: Record<Support['passages'][number]['fit'], { label: string; tone: string }> = {
+  strong: { label: 'Strong match', tone: 'ok' },
+  plausible: { label: 'Plausible match', tone: 'warn' },
+  weak: { label: 'Weak match', tone: 'bad' },
+};
 
-  const cite = async (source: { citekey?: string; work?: string; doi?: string }, pid?: string): Promise<void> => {
+/** What could be cited for a claim: passages with how well each fits, picked singly or several at once. */
+function CitePanel({ wiki, doc, claim, onCite, onChanged }: { wiki: string; doc: string; claim: { text: string; n: number }; onCite: (cites: string) => void; onChanged: () => void }): JSX.Element {
+  const [draft, setDraft] = useState(claim.text);
+  const [q, setQ] = useState(claim.text);
+  const [doi, setDoi] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const [error, setError] = useState<unknown>(null);
+  // a new selection in the document is a new claim to look up
+  useEffect(() => {
+    if (!claim.text) return;
+    setDraft(claim.text);
+    setQ(claim.text);
+    setPicked([]);
+  }, [claim]);
+  const support = useQuery({ queryKey: ['support', wiki, doc, q], queryFn: () => documentsApi.support(wiki, doc, q), enabled: q.trim().split(/\s+/).length >= 3, staleTime: 30_000 });
+
+  const cite = async (pids: string[], source?: { work?: string; doi?: string }): Promise<void> => {
     setError(null);
     try {
-      const entry = await documentsApi.cite(wiki, doc, source);
+      const values: string[] = [];
+      for (const pid of pids) {
+        const entry = await documentsApi.cite(wiki, doc, { citekey: pid.split('#')[0] ?? '' });
+        values.push(citeValue(entry.key, pid));
+      }
+      if (source) values.push((await documentsApi.cite(wiki, doc, source)).key);
       onChanged();
-      onCite(citeValue(entry.key, pid));
+      if (values.length) onCite(values.join(';'));
+      setPicked([]);
     } catch (e) {
       setError(e);
     }
   };
+  const toggle = (pid: string): void => setPicked((p) => (p.includes(pid) ? p.filter((x) => x !== pid) : [...p, pid]));
+  const data = support.data;
+  const best = data?.passages[0];
 
   return (
     <div className="panel">
@@ -345,37 +444,93 @@ function CitePanel({ wiki, doc, onCite, onChanged }: { wiki: string; doc: string
         onSubmit={(e) => {
           e.preventDefault();
           setQ(draft.trim());
+          setPicked([]);
         }}
       >
-        <input className="input" style={{ width: '100%' }} placeholder="The claim you want to support" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="The claim you want to support" />
+        <textarea
+          className="input"
+          rows={3}
+          style={{ width: '100%', resize: 'vertical' }}
+          placeholder="Select a claim in the document and choose Find a citation, or type the claim here"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              setQ(draft.trim());
+              setPicked([]);
+            }
+          }}
+          aria-label="The claim you want to support"
+        />
+        <button type="submit" className="btn small" style={{ marginTop: 6 }} disabled={draft.trim().split(/\s+/).length < 3}>
+          Find passages for this claim
+        </button>
       </form>
-      <p className="muted small">
-        Finds passages in the papers read in full text, and works in scope by abstract. The citation goes in at the cursor and the work joins this
-        document's reference list.
-      </p>
       {error ? <ErrorNote error={error} /> : null}
-      {passages.isFetching ? <Spinner label="Searching" /> : null}
-      {passages.data?.hits.length ? <h4>Passages</h4> : null}
-      {(passages.data?.hits ?? []).map((h) => (
-        <div className="ref" key={h.pid}>
-          <b>{h.cite}</b> <span className="muted">{h.kind === 'figure' ? figureLabel(h.pid) : h.section}</span>
-          <div className="quote">{h.text.length > 320 ? `${h.text.slice(0, 320)}…` : h.text}</div>
-          <button type="button" className="btn small" onClick={() => void cite({ citekey: h.pid.split('#')[0] ?? '' }, h.pid)}>
+      {support.isError ? <ErrorNote error={support.error} /> : null}
+      {support.isFetching ? <Spinner label="Searching and scoring" /> : null}
+      {data && !support.isFetching ? (
+        <p className="small" style={{ margin: '10px 16px 4px' }}>
+          {best && best.fit !== 'weak' ? (
+            <>
+              Best fit: <b>{FIT[best.fit].label.toLowerCase()}</b> ({best.relevance.toFixed(2)}).
+            </>
+          ) : (
+            <>
+              <b>Nothing in the corpus clearly covers this claim</b>
+              {best ? ` (best ${best.relevance.toFixed(2)}, and ${data.cutoff.toFixed(2)} is where coverage starts)` : ''}.
+            </>
+          )}{' '}
+          <span className="muted">The score says how closely a passage is about the same thing; whether it supports the claim is yours to read.</span>
+        </p>
+      ) : null}
+      {picked.length > 0 ? (
+        <div className="citebar">
+          <button type="button" className="btn primary small" onClick={() => void cite(picked)}>
+            Cite the {picked.length} selected together
+          </button>
+          <button type="button" className="btn small" onClick={() => setPicked([])}>
+            Clear
+          </button>
+        </div>
+      ) : null}
+      {data?.passages.length ? <h4>Passages</h4> : null}
+      {(data?.passages ?? []).map((h) => (
+        <div className={`ref support support--${h.fit}`} key={h.pid}>
+          <label className="support__head">
+            <input type="checkbox" checked={picked.includes(h.pid)} onChange={() => toggle(h.pid)} aria-label={`Select ${h.cite} ${h.pid}`} />
+            <b>{h.cite}</b>
+            <span className="muted">{h.kind === 'figure' ? figureLabel(h.pid) : h.section}</span>
+          </label>
+          <div className="fit" title={`Relevance ${h.relevance.toFixed(3)}; the corpus clearly covers a claim from ${data?.cutoff.toFixed(2)}`}>
+            <span className="fit__bar">
+              <span className={`fit__fill ${FIT[h.fit].tone}`} style={{ width: `${Math.round(h.relevance * 100)}%` }} />
+              <span className="fit__cut" style={{ left: `${Math.round((data?.cutoff ?? 0.5) * 100)}%` }} />
+            </span>
+            <span className={`badge ${FIT[h.fit].tone}`}>
+              {FIT[h.fit].label} {h.relevance.toFixed(2)}
+            </span>
+          </div>
+          <div className="quote">{h.text.length > 420 ? `${h.text.slice(0, 420)}…` : h.text}</div>
+          <button type="button" className="btn small" onClick={() => void cite([h.pid])}>
             Cite this passage
           </button>{' '}
-          <Link className="small" to={`/${wiki}/paper/${h.pid.split('#')[0]}?p=${encodeURIComponent(h.pid)}`}>
+          <Link className="small" to={`/${wiki}/paper/${h.citekey}?p=${encodeURIComponent(h.pid)}`}>
             Read it
           </Link>
+          {h.in_bibliography ? <span className="muted small"> · already in the reference list</span> : null}
         </div>
       ))}
-      {works.data?.items.length ? <h4>Works in scope</h4> : null}
-      {(works.data?.items ?? []).map((w) => (
+      {data?.works.length ? <h4>Works in scope, not read in full text</h4> : null}
+      {(data?.works ?? []).map((w) => (
         <div className="ref" key={w.id}>
           {w.title}
           <div className="meta muted">
             {shortCite(w)} {w.venue ? `· ${w.venue}` : ''} <StatusBadge work={w} />
           </div>
-          <button type="button" className="btn small" onClick={() => void cite(w.citekey ? { citekey: w.citekey } : { work: w.id })}>
+          <div className="muted small">Close by its abstract. There is no passage to score it against.</div>
+          <button type="button" className="btn small" onClick={() => void cite([], { work: w.id })}>
             Cite
           </button>
         </div>
@@ -386,7 +541,7 @@ function CitePanel({ wiki, doc, onCite, onChanged }: { wiki: string; doc: string
         style={{ margin: '0 16px 16px' }}
         onSubmit={(e) => {
           e.preventDefault();
-          if (doi.trim()) void cite({ doi: doi.trim() });
+          if (doi.trim()) void cite([], { doi: doi.trim() });
         }}
       >
         <input className="input" style={{ flex: 1, minWidth: 0 }} placeholder="10.1038/…" value={doi} onChange={(e) => setDoi(e.target.value)} aria-label="DOI" />
@@ -394,7 +549,49 @@ function CitePanel({ wiki, doc, onCite, onChanged }: { wiki: string; doc: string
           Cite
         </button>
       </form>
+      <p className="muted small">
+        A citation goes at the end of the claim you selected, or at the cursor. With a citation selected in the document, the work is added to
+        it.
+      </p>
     </div>
+  );
+}
+
+/** Earlier versions of the draft, kept while you write and before an agent or a review changes it. */
+function HistoryMenu({ wiki, doc, onRestored }: { wiki: string; doc: string; onRestored: (d: DocumentFull) => void }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const [sure, setSure] = useState('');
+  const [error, setError] = useState<unknown>(null);
+  const versions = useQuery({ queryKey: ['history', wiki, doc], queryFn: () => documentsApi.history(wiki, doc), enabled: open, staleTime: 0 });
+  const restore = async (name: string): Promise<void> => {
+    if (sure !== name) return setSure(name);
+    try {
+      onRestored(await documentsApi.restore(wiki, doc, name));
+      setOpen(false);
+      setSure('');
+    } catch (e) {
+      setError(e);
+    }
+  };
+  return (
+    <span className="pop">
+      <button type="button" className="btn" title="Earlier versions of this document" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <History size={14} /> Versions
+      </button>
+      {open ? (
+        <div className="popover menu versions">
+          {versions.isLoading ? <Spinner /> : null}
+          {error ? <ErrorNote error={error} /> : null}
+          {versions.data?.length === 0 ? <div className="muted small" style={{ padding: 8 }}>No earlier version has been kept yet. One is kept every ten minutes while you write, and before an agent or a review changes the draft.</div> : null}
+          {(versions.data ?? []).map((v) => (
+            <button type="button" key={v.name} onClick={() => void restore(v.name)}>
+              <b>{v.at}</b> · {plural(v.words, 'word')}
+              <div className="muted small">{sure === v.name ? 'Click again to go back to this version (the current one is kept)' : `kept ${v.why}`}</div>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </span>
   );
 }
 

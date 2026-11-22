@@ -6,7 +6,7 @@ export type Block =
   | { kind: 'user'; text: string }
   | { kind: 'text'; text: string }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown>; ok?: boolean; summary?: string }
-  | { kind: 'permission'; requestId: string; tool: string; input: Record<string, unknown>; answer?: 'allow' | 'deny' }
+  | { kind: 'permission'; requestId: string; tool: string; input: Record<string, unknown>; title?: string; description?: string; answer?: 'allow' | 'deny' }
   | { kind: 'error'; message: string }
   | { kind: 'done'; note: string };
 
@@ -23,7 +23,7 @@ export function applyEvent(blocks: Block[], event: AgentEvent): Block[] {
     case 'tool_result':
       return blocks.map((b) => (b.kind === 'tool' && b.id === event.id ? { ...b, ok: event.ok, summary: event.summary } : b));
     case 'permission':
-      return [...blocks, { kind: 'permission', requestId: event.request_id, tool: event.tool, input: event.input }];
+      return [...blocks, { kind: 'permission', requestId: event.request_id, tool: event.tool, input: event.input, title: event.title ?? '', description: event.description ?? '' }];
     case 'error':
       return [...blocks, { kind: 'error', message: event.message }];
     case 'done':
@@ -75,9 +75,9 @@ export function viewContext(pathname: string, search: string, documentsDir = '')
   if (view === 'work' && name) return `The user has the work ${name} open (known by title and abstract only; use get_work).`;
   if (view === 'wiki' && name) return `The user has the wiki page ${name} open.`;
   if (view === 'write' && name) {
-    const where = documentsDir ? ` Its draft is the file ${documentsDir.replace(/[\\/]+$/, '')}/${name}/draft.md` : '';
-    return `The user is writing the document "${name}" in the app.${where}${where ? ';' : ''} the read_document tool, where you have it, reads it. `
-      + 'Citations in a draft look like [@citekey] or, with the supporting passage, [@citekey#p12].';
+    const where = documentsDir ? ` Its folder is ${documentsDir.replace(/[\\/]+$/, '')}/${name}.` : '';
+    return `The user is writing the document "${name}" in the app.${where} Read it with read_document or document_outline; in a chat that may edit, `
+      + 'change it with edit_document, not by editing its files. In text for it, write citations as [@citekey] or, with the supporting passage, [@citekey#p12].';
   }
   if (view === 'search') {
     const q = new URLSearchParams(search).get('q');
