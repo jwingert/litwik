@@ -15,6 +15,7 @@ import os
 import shutil
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -193,6 +194,11 @@ check(call(f"{W}/builder/settings", {"embed": "not a model"}, "PUT")[0] == 400 a
 
 print("\n== 5. Scope and sources")
 sc = state["scope"]
+check(sc["topic"] == TOPIC, "a new wiki keeps its topic sentence in the scope file, for the screening prompts")
+status, saved = call(f"{W}/builder/scope", {"topic": "  how sleep   consolidates memories. "}, "PUT")
+check(status == 200 and saved["topic"] == "how sleep consolidates memories" and saved["rules"] == sc["rules"]
+      and json.loads((T / "wikis" / "sleep" / "config" / "scope.json").read_text(encoding="utf-8"))["topic"] == "how sleep consolidates memories",
+      "the topic can be reworded on its own; it is tidied and written to the file")
 check(sc["rules"].startswith("IN SCOPE") and sc["probes"] == [TOPIC] and [s["id"] for s in sc["sources"]] == ["openalex", "pubmed", "europepmc", "crossref", "arxiv", "biorxiv"]
       and all(s["queries"] == {} and s["syntax"] and s["note"] for s in sc["sources"]), "the scope starts from the topic; six sources are offered, none used yet")
 scope_file = T / "wikis" / "sleep" / "config" / "scope.json"
@@ -511,6 +517,51 @@ status, imported = run("import")
 decided = dict(sqlite3.connect(db).execute("SELECT openalex, decision FROM candidates WHERE decision IS NOT NULL").fetchall())
 check(imported["ok"] and "import: 2 decisions" in imported["log"] and decided == {some[0]: "include", some[1]: "exclude"},
       "decision files in the knowledge-base folder are imported by one step, with no file to name")
+
+print("\n== The screening workflow scripts")
+node = shutil.which("node") or next((str(c) for c in [Path.home() / "AppData/Local/Programs/nodejs/node.exe"] if c.is_file()), "")
+scripts = sorted((SRC / "litwik" / "workflows").glob("*.js"))
+if node:
+    # each script is the body of an async function with these names in scope: it must parse, and a screening prompt must
+    # name the wiki's topic when one is given and the AC wiki's when none is
+    probe = """
+const fs = require('fs');
+const out = {};
+(async () => {
+  for (const file of process.argv.slice(1)) {
+    const src = fs.readFileSync(file, 'utf8').replace(/^export const meta/m, 'const meta');
+    const prompts = [];
+    const args = {scopeFile: 'S', outDir: 'O', decisionsDir: 'D', dir: 'D', themes: ['a'], change: 'c', tag: 't', adjTag: 'u', defsFile: 'F',
+                  topic: process.env.LW_TOPIC || undefined, batches: [{name: 'b', file: 'F', n: 2}], screeners: [{key: 'a', tag: 't'}],
+                  pairBatches: [{name: 'p', file: 'F', n: 1}], conflictBatches: [{name: 'c', file: 'F', n: 1}], papers: [], files: []};
+    const agent = async (p) => { prompts.push(String(p)); return {batch: 'b', borderline: 1, n: 2, include: 1, exclude: 1, flagged: [], excluded: 1, file_written: 'x'}; };
+    const parallel = async (fns) => Promise.all(fns.map((f) => f()));
+    const pipeline = async (items, ...stages) => { const r = []; for (const it of items) { let v = it; for (const st of stages) v = await st(v, it); r.push(v); } return r; };
+    let parses = true;
+    try {
+      const run = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'return (async () => {' + src + '})()');
+      try { await run(args, agent, parallel, pipeline, () => {}, () => {}); } catch (e) { /* a stand-in result the script cannot use: it still parsed */ }
+    } catch (e) { parses = false; }
+    out[file] = {parses, prompts};
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+
+    def run_scripts(topic: str) -> dict:
+        got = subprocess.run([node, "-e", probe, *map(str, scripts)], capture_output=True, text=True, encoding="utf-8", env=os.environ | {"LW_TOPIC": topic})
+        return json.loads(got.stdout) if got.stdout.strip().startswith("{") else {}
+
+    plain, topical = run_scripts(""), run_scripts("how sleep consolidates memories")
+    broken = [Path(f).name for f, r in plain.items() if not r["parses"]]
+    check(len(plain) == len(scripts) > 5 and not broken, f"every workflow script parses ({len(scripts)} scripts{'; broken: ' + ', '.join(broken) if broken else ''})")
+    screening = [str(f) for f in scripts if f.name in ("screen.js", "dual-screen.js", "adjudicate.js", "screen-adjudicate.js")]
+    check(len(screening) == 4 and len(topical) == len(scripts)
+          and all(topical[f]["prompts"] and all("knowledge base on how sleep consolidates memories." in t and "non-auditory" not in t for t in topical[f]["prompts"]) for f in screening)
+          and all(plain[f]["prompts"] and all("shape auditory cortex" in t and "non-auditory" in t for t in plain[f]["prompts"]) for f in screening),
+          "the screening prompts name the wiki's topic when given one, and are the AC wiki's when given none")
+else:
+    print("  skipped: Node.js is not installed here")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

@@ -210,7 +210,8 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   from the topic. A folder that is already a wiki can be added to the list; forgetting a wiki only takes it off
   the list. A wiki made or added while the service runs is served at once; agents get its knowledge-base tools
   (MCP) after a restart. A wiki with no knowledge base yet answers empty, not with an error.
-- **Scope and sources.** The scope rules (the text screeners apply), the prefilter's probes, and the searches of
+- **Scope and sources.** The topic (one sentence saying what the knowledge base is about, which the screening
+  agents are told first), the scope rules (the text screeners apply), the prefilter's probes, and the searches of
   each source: OpenAlex, PubMed, Europe PMC, Crossref, arXiv, and bioRxiv and medRxiv (searched through Europe
   PMC's preprint index, because bioRxiv's own API has no keyword search). A source other than OpenAlex only says
   which works match (DOIs and PMIDs); `litwik discover query [--source NAME]` then asks OpenAlex for each record,
@@ -236,8 +237,23 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   A step is one litwik tool started as its own process on that wiki, with its output kept under
   `<kb dir>/jobs/` and shown while it runs; one step runs per wiki at a time, and only the steps listed in
   `jobs.py` can be started. A step that is billed needs a second click, and the screening steps have a practice
-  run that makes answers up and sends nothing. The stages an agent does (the LLM check of the shortlist, ingest)
-  put a prepared request into the Ask pane.
+  run that makes answers up and sends nothing. The stages an agent does (screening the calibration sample, the
+  LLM check of the shortlist, checking uncertain duplicate pairs, ingest) put a prepared request into the Ask pane.
+  The stages, in order:
+  1. Find candidates: the sources' queries, and the citations of what is already included.
+  2. Prefilter: a local score against the probes.
+  3. Decision-model verdict: an in-scope probability for each undecided candidate.
+  4. Calibration: a random sample of the undecided candidates, drawn within rank strata and screened twice and
+     independently, says how many in-scope papers the pool holds (`discovery/calib-report.md`) and how well the
+     verdict finds them (`discovery/facets-eval-<version>.md`), so the cut is chosen from a measured recall. A
+     pool of a few hundred can be screened whole this way.
+  5. Shortlist and LLM check: the cut makes the shortlist, an agent screens it, the decisions are imported.
+  6. Duplicates: a work's preprint, published article and other records are grouped, so each work is ingested
+     once (`discovery/dedupe-report.md`). Uncertain pairs go to two blind checkers.
+  7. Tags, 8. Ingest, 9. Checks.
+
+  The screening workflows (`src/litwik/workflows/`) take the wiki's topic as `args.topic`; without it their
+  prompts are the AC wiki's, for which they were first written.
   On a new wiki the steps adapt to what is not there yet:
   - the prefilter scores every candidate against the probes and parks none until 20 papers are known to be in
     scope, because its cutoff comes from those papers;
@@ -282,12 +298,13 @@ stand-in.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
-`tests/test_builder.py` covers the builder (82 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
+`tests/test_builder.py` covers the builder (87 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
 the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
 steps run as processes (a report, a practice run of the screening question), the decision seat against an
 OpenAI-compatible stand-in on this computer, and the other literature sources and `discover query` against a
-stood-in network. It makes no request to any outside service.
+stood-in network. With Node.js installed it also runs every workflow script with stand-in agents, to check that
+each parses and that the screening prompts name the wiki's topic. It makes no request to any outside service.
 
 ```
 litwik's Python:  python tests/test_builder.py
