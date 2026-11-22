@@ -432,7 +432,11 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
 
     def document_file(d, request, data):
         path = d.file(doc_id(request), request.query_params.get("path", ""))
-        return FileResponse(path, filename=path.name) if request.query_params.get("download") else FileResponse(path)
+        if not request.query_params.get("download"):
+            return FileResponse(path)
+        # "as" names the download: a round's file is sent.docx on disk, and <document>-round-2.docx for whoever receives it
+        name = re.sub(r"[^\w .()-]", "_", Path(request.query_params.get("as", "")).name).strip(" .")
+        return FileResponse(path, filename=name if name.lower().endswith(path.suffix.lower()) and len(name) > len(path.suffix) else path.name)
 
     def document_figure(d, request, data):
         import base64
@@ -448,6 +452,33 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         result = d.export(doc_id(request), str(data.get("format", "docx")))
         return {"name": result["name"], "warnings": result["warnings"], "path": result["file"],
                 "url": f"/api/wikis/{request.path_params['wiki']}/documents/{doc_id(request)}/file?path=exports/{result['name']}&download=1"}
+
+    def document_returned(d, request, data):
+        import base64
+        import binascii
+
+        try:
+            raw = base64.b64decode(data.get("data", ""), validate=True)
+        except (binascii.Error, ValueError):
+            raise DocumentError("the returned file is not valid base64")
+        # with no round in the address, the copy is filed under the round it was made from
+        return d.receive(doc_id(request), int(request.path_params.get("round", 0)), str(data.get("name", "")), raw)
+
+    def document_send(d, request, data):
+        sent = d.send(doc_id(request), str(data.get("note", "")), bool(data.get("tracked")))
+        return sent | {"url": f"/api/wikis/{request.path_params['wiki']}/documents/{doc_id(request)}/file?path={sent['file']}&download=1"
+                              f"&as={doc_id(request)}-round-{sent['n']}.docx"}
+
+    review_routes = [
+        Route(f"{base}/documents/{{doc}}/reviews", document_route(lambda d, r, data: d.rounds(doc_id(r)))),
+        Route(f"{base}/documents/{{doc}}/reviews", document_route(document_send, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/reviews/returned", document_route(document_returned, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}", document_route(lambda d, r, data: d.review_state(doc_id(r), r.path_params["round"]))),
+        Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}/returned", document_route(document_returned, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}/decide", document_route(
+            lambda d, r, data: d.decide(doc_id(r), r.path_params["round"], int(data.get("returned", 0)), str(data.get("item", "")),
+                                        str(data.get("decision", ""))), body=True), methods=["POST"]),
+    ]
 
     document_routes = [
         Route(f"{base}/documents", document_route(lambda d, r, data: {"folder": str(d.root), "documents": d.listing()})),
@@ -558,6 +589,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         Route(f"{base}/works/{{work}}/citations", work_citations),
         Route(f"{base}/asset", asset),
         *document_routes,
+        *review_routes,
         Route("/api/agents", agent_list),
         Route(f"{base}/agent/sessions", agent_open, methods=["POST"]),
         Route("/api/agent/sessions/{session}/turn", agent_turn, methods=["POST"]),

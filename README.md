@@ -95,6 +95,22 @@ against the passage or paper it cites and finds a passage for uncited sentences 
 a .docx through Pandoc (formatted citations, reference list, embedded figures, any CSL style) and a PDF through
 Word. Export needs Pandoc; the PDF needs Microsoft Word.
 
+`/api/wikis/<wiki>/documents/<doc>/reviews` serves the Word round trip (`review.py`, standard library only; a
+.docx is a zip of XML defined by a published standard, and it is read directly):
+
+- **Send.** A round writes `reviews/round-N/sent.docx`, in which every heading, paragraph and list item carries a
+  hidden bookmark (`_lwb0`, `_lwb1`, ...), and keeps what was sent. With `tracked`, Word's own Compare writes
+  `tracked.docx`, which shows what changed since the previous round as tracked changes.
+- **Receive.** A copy that comes back is filed under the round it was made from and read into items: an edited
+  paragraph (tracked or not), an added paragraph, a removed one, a comment with the text it is on. Table cells,
+  code and the reference list have no bookmark and are matched by their text.
+- **Decide.** Accepting an edit carries it, word by word, from Word's plain text into the Markdown, leaving
+  emphasis, citations (`[@key#p7]`), link addresses, code and maths as they are. A change with no certain place
+  (inside a rendered citation, say) is never guessed at: what can be placed is applied and the rest is named for
+  you, or the paragraph is left alone. A paragraph you have edited since sending is found by its wording.
+
+The round trip needs Pandoc; tracked revisions need Microsoft Word.
+
 The nine lookups are the methods of `kb.Kb(wiki)`; both the MCP server and the JSON routes call them. Requests
 not addressed to a local name, and browser requests from another site, are refused. Batch tools (`build`,
 `discover`, `dedupe`, `facets`) stay separate commands.
@@ -123,6 +139,8 @@ What it has so far:
 - **Write**: documents that cite the corpus. A Markdown editor with a live preview, a panel that finds passages
   for a claim and inserts the citation, figures from cited papers or your own files, a sentence-by-sentence check
   against the corpus, and export to Word and PDF. The chat pane can read the draft and its answers can be inserted.
+  The Review tab sends a round to co-authors as a Word file, takes in the copies that come back, and shows each
+  tracked change and comment to accept, reject or resolve; accepted changes are merged into the draft.
 - **Ask**: a chat pane that stays open beside every view. Answers stream in, tool use is shown, and passage IDs
   and page names in an answer are links into the reader and the wiki.
 
@@ -155,6 +173,10 @@ a temp folder, and needs the GPU models. Its last line reports search timings.
 `tests/test_documents.py` covers the writer (34 checks): documents in a temp folder, citations and figures from the
 AC corpus, the sentence check, and export with the real Pandoc and Word. The lookup by DOI is replaced by a
 stand-in.
+
+`tests/test_review.py` covers the Word round trip (55 checks): the anchors, the merge into Markdown, reviewed
+copies made by editing the XML as Word records changes and, when Word is installed, by Word itself with change
+tracking on, and a revision sent as tracked changes through Word's Compare.
 
 `tests/test_agents.py` covers the chat agents (32 checks) with a fake model endpoint and a stand-in for the Claude
 client, so it spends nothing and needs no sign-in. `LITWIK_TEST_CLAUDE=1` adds one real, read-only message through

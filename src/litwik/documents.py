@@ -10,6 +10,7 @@ A document is a folder under the wiki's documents root (wiki.toml `[writer] dir`
       figures/        images the draft embeds: ![caption](figures/name.png)
       context/        other files you add for the agent to read
       exports/        the .docx and .pdf files produced
+      reviews/        one folder per round sent to co-authors: what was sent, what came back, what was decided
 
 Citations are Pandoc's: [@schneider-2014-corollary-discharge], several as [@a; @b]. A citation can also record
 the passage it rests on: [@schneider-2014-corollary-discharge#p12]. The passage part is litwik's own; it is used to
@@ -21,6 +22,8 @@ from memory. When the lookup cannot be made, the entry is built from what the wi
 
 from __future__ import annotations
 
+import contextlib
+import difflib
 import json
 import os
 import re
@@ -33,6 +36,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from . import review
 from .common import connect
 from .config import Wiki, home
 from .kb import Kb, _brief, _sentences
@@ -42,6 +46,7 @@ from .works import Works
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
 CITATION = re.compile(r"(?<![\w.])@(?P<key>[A-Za-z0-9](?:[A-Za-z0-9_:.-]*[A-Za-z0-9])?)(?:#(?P<pid>[A-Za-z0-9][A-Za-z0-9_.-]*))?")
 GROUP = re.compile(r"\[[^\[\]]*@[^\[\]]*\]")  # a bracketed citation group: [@a; see @b, p. 3]
+REVISION_AUTHOR = "Your revision (litwik)"  # the author Word gives the changes between two rounds
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".tif", ".tiff", ".webp")
 CSL_FIELDS = ("type", "title", "author", "issued", "container-title", "container-title-short", "volume", "issue", "page",
               "DOI", "URL", "publisher", "editor", "PMID", "PMCID")
@@ -413,9 +418,16 @@ class Documents:
             if key in corpus:  # cited by hand, by citekey: add its entry
                 self.cite(doc, citekey=key)
         (folder / "exports").mkdir(exist_ok=True)
-        prepared = folder / "exports" / "_draft.md"
-        self._write(prepared, without_passages(text))
         out = folder / "exports" / f"{doc}.docx"
+        warnings = self._to_docx(exe, folder, meta, text, out)
+        if fmt == "pdf":
+            out = self._pdf_through_word(out)
+        return {"file": str(out), "name": out.name, "warnings": warnings}
+
+    def _to_docx(self, exe: str, folder: Path, meta: dict, markdown: str, out: Path) -> list[str]:
+        """Markdown to .docx through Pandoc, with this document's bibliography, style and template. Returns warnings."""
+        prepared = out.with_name(f"_{out.stem}.md")
+        self._write(prepared, without_passages(markdown))
         cmd = [exe, str(prepared), "--from", "markdown", "--to", "docx", "--output", str(out), "--citeproc",
                "--bibliography", str(folder / "refs.json"), "--resource-path", str(folder),
                "--metadata", "link-citations=true", "--metadata", "reference-section-title=References"]
@@ -431,10 +443,216 @@ class Documents:
             prepared.unlink(missing_ok=True)
         if done.returncode != 0 or not out.is_file():
             raise DocumentError(f"Pandoc could not write the document: {done.stderr.strip()[:600]}", 500)
-        warnings = [line.strip() for line in done.stderr.splitlines() if line.strip()]
-        if fmt == "pdf":
-            out = self._pdf_through_word(out)
-        return {"file": str(out), "name": out.name, "warnings": warnings}
+        return [line.strip() for line in done.stderr.splitlines() if line.strip()]
+
+    # -- rounds of review in Word
+    def _round(self, doc: str, n: int) -> tuple[Path, dict]:
+        folder = self.folder(doc) / "reviews" / f"round-{int(n)}"
+        try:
+            return folder, json.loads((folder / "round.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise DocumentError(f"no review round {n} for this document", 404)
+
+    def _save_round(self, folder: Path, data: dict) -> None:
+        self._write(folder / "round.json", json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+
+    def rounds(self, doc: str) -> list[dict]:
+        out = []
+        for folder in sorted((self.folder(doc) / "reviews").glob("round-*"), key=lambda p: int(p.name.split("-")[1])) \
+                if (self.folder(doc) / "reviews").is_dir() else []:
+            with contextlib.suppress(OSError, ValueError):
+                data = json.loads((folder / "round.json").read_text(encoding="utf-8"))
+                back = [{"name": r["name"], "received": r["received"], "items": len(r["items"]), "open": self._open(r)} for r in data["returned"]]
+                out.append({"n": data["n"], "sent": data["sent"], "note": data["note"], "file": data["file"], "tracked": data["tracked"],
+                            "returned": back, "open": sum(r["open"] for r in back)})
+        return out
+
+    @staticmethod
+    def _open(returned: dict) -> int:
+        """Items still waiting: not decided, or accepted with all or part of the change left to apply by hand."""
+        return sum(1 for i in returned["items"] if returned["decisions"].get(i["id"], {}).get("outcome", "by hand") in ("by hand", "in part"))
+
+    def send(self, doc: str, note: str = "", tracked: bool = False) -> dict:
+        """Start a round: write the .docx to send, with a hidden anchor on every paragraph, and keep what was sent.
+        With `tracked`, the file shows the changes since the previous round as tracked changes (made by Word's own
+        Compare), so co-authors see what is new."""
+        exe = pandoc()
+        if exe is None:
+            raise DocumentError("Pandoc is not installed, and it writes the Word file", 501)
+        folder = self.folder(doc)
+        text = (folder / "draft.md").read_text(encoding="utf-8")
+        previous = self.rounds(doc)
+        n = (previous[-1]["n"] + 1) if previous else 1
+        here = folder / "reviews" / f"round-{n}"
+        here.mkdir(parents=True)
+        anchored, units = review.anchor(text)
+        self._write(here / "sent.md", text)
+        warnings = self._to_docx(exe, folder, self._meta(folder), anchored, here / "sent.docx")
+        file = "sent.docx"
+        if tracked:
+            if not previous:
+                raise DocumentError("there is no earlier round to show changes against")
+            self._compare(folder / "reviews" / f"round-{previous[-1]['n']}" / "sent.docx", here / "sent.docx", here / "tracked.docx")
+            file = "tracked.docx"
+        data = {"n": n, "sent": time.strftime("%Y-%m-%d %H:%M"), "note": note, "file": file, "tracked": tracked, "units": units,
+                "current": {u["id"]: u["markdown"] for u in units}, "returned": [], "warnings": warnings}
+        self._save_round(here, data)
+        return {"n": n, "file": f"reviews/round-{n}/{file}", "path": str(here / file), "units": len(units), "warnings": warnings}
+
+    @staticmethod
+    def _word(script: str, values: dict[str, str], timeout: int = 240) -> str:
+        """Run a PowerShell script that drives Microsoft Word; returns "" or what went wrong. The values reach the
+        script as environment variables ($env:LW_OLD, ...), so a path or a name with spaces, quotes or brackets is
+        never read as PowerShell."""
+        shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+        script = ("$ErrorActionPreference = 'Stop'; $word = New-Object -ComObject Word.Application; $word.Visible = $false; "
+                  f"$word.DisplayAlerts = 0; try {{ {script} }} finally {{ $word.Quit() }}")
+        try:
+            done = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, timeout=timeout,
+                                  env=os.environ | {f"LW_{k.upper()}": str(v) for k, v in values.items()},
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return type(exc).__name__
+        return "" if done.returncode == 0 else re.sub(r"\x1b\[[0-9;]*m", "", (done.stderr or done.stdout).strip())[:400] or "PowerShell failed"
+
+    @staticmethod
+    def _compare(old: Path, new: Path, out: Path) -> None:
+        """Word's own comparison of two files, saved as a document with tracked changes."""
+        if os.name != "nt":
+            raise DocumentError("showing changes as tracked changes goes through Microsoft Word, which this system does not have", 501)
+        out.unlink(missing_ok=True)
+        # CompareDocuments(original, revised, destination: new document = 2, granularity: word level = 1, formatting off,
+        #                  then case, whitespace, tables, headers, footnotes, textboxes, fields, comments on, moves on, author)
+        wrong = Documents._word("$a = $word.Documents.Open($env:LW_OLD, $false, $true); $b = $word.Documents.Open($env:LW_NEW, $false, $true); "
+                                "$c = $word.CompareDocuments($a, $b, 2, 1, $false, $true, $true, $true, $true, $true, $true, $true, $true, $true, "
+                                "$env:LW_AUTHOR, $true); $c.SaveAs2($env:LW_OUT, 16); $c.Close($false); $a.Close($false); $b.Close($false)",
+                                {"old": old, "new": new, "out": out, "author": REVISION_AUTHOR})
+        if wrong or not out.is_file():
+            raise DocumentError(f"Word did not produce the comparison: {wrong or 'no file was written'}", 500)
+
+    def receive(self, doc: str, n: int, name: str, data: bytes) -> dict:
+        """Read a reviewed copy that came back: its tracked changes, added and removed paragraphs, comments.
+        With n = 0 the copy is filed under the round whose text it starts from (the latest, when they are equal)."""
+        if not data[:2] == b"PK":
+            raise DocumentError("that is not a .docx file")
+        rounds = [self._round(doc, n)] if n else [self._round(doc, r["n"]) for r in self.rounds(doc)]
+        if not rounds:
+            raise DocumentError("nothing has been sent for review from this document yet", 404)
+        incoming = self.folder(doc) / "reviews" / "_incoming.docx"
+        incoming.write_bytes(data)
+        try:
+            fits = []
+            for here, state in rounds:
+                sent = review.read(here / "sent.docx")
+                # in a round sent as tracked changes, our own revision marks are not the reviewer's: they are the text sent
+                back = review.read(incoming, accept={REVISION_AUTHOR} if state["tracked"] else frozenset())
+                was = {p["anchor"]: " ".join(p["original"].split()) for p in sent if p["anchor"]}
+                same = sum(1 for p in back if p["anchor"] and was.get(p["anchor"]) == " ".join(p["original"].split()))
+                fits.append((same / max(len(was), 1), state["n"], here, state, sent, back))
+        except Exception as exc:  # noqa: BLE001 - a file Word wrote oddly should not take the service down
+            incoming.unlink(missing_ok=True)
+            raise DocumentError(f"the file could not be read as a Word document ({type(exc).__name__}: {exc})")
+        _, n, here, state, sent, back = max(fits, key=lambda f: (f[0], f[1]))
+        saved = here / f"returned-{len(state['returned']) + 1}.docx"
+        incoming.replace(saved)
+        items = review.review(sent, back, state["units"])
+        where = {p["anchor"]: " ".join(p["original"].split()) for p in sent if p["anchor"]}
+        for item in items:
+            if item["kind"] == "edit":
+                item["diff"] = review.inline_diff(item["sent"], item["revised"])
+            item["where"] = where.get(item.get("unit") or item.get("after") or "", "")[:160]  # the paragraph it is at
+        state["returned"].append({"file": saved.name, "name": Path(name).name or saved.name, "received": time.strftime("%Y-%m-%d %H:%M"),
+                                  "items": items, "decisions": {}})
+        self._save_round(here, state)
+        return self.review_state(doc, n)
+
+    def review_state(self, doc: str, n: int) -> dict:
+        _, state = self._round(doc, n)
+        return {"n": state["n"], "sent": state["sent"], "note": state["note"], "file": f"reviews/round-{state['n']}/{state['file']}",
+                "tracked": state["tracked"], "returned": state["returned"]}
+
+    def decide(self, doc: str, n: int, returned: int, item_id: str, decision: str) -> dict:
+        """Accept or reject one item of a returned copy. Accepting an edit carries it into the draft's Markdown. What
+        has no certain place there (a change on a citation, say) is not guessed at: the outcome is then "in part", with
+        the rest named for you to apply by hand, or "by hand" when nothing could be placed and the draft is as it was."""
+        if decision not in ("accept", "reject", "resolve", "reopen"):
+            raise DocumentError("decide accept, reject, resolve or reopen")
+        here, state = self._round(doc, n)
+        try:
+            back = state["returned"][int(returned)]
+            item = next(i for i in back["items"] if i["id"] == item_id)
+        except (IndexError, StopIteration, ValueError):
+            raise DocumentError("no such item in this round", 404)
+        folder = self.folder(doc)
+        draft = folder / "draft.md"
+        text = draft.read_text(encoding="utf-8")
+        current = state["current"]
+        outcome, why = {"accept": "accepted", "reject": "rejected", "resolve": "resolved"}.get(decision, ""), ""
+        if decision == "reopen":
+            back["decisions"].pop(item_id, None)
+        elif decision == "accept" and item["kind"] != "comment":
+            new_text, why, outcome = self._apply(text, current, item)
+            if new_text is not None:
+                self._write(draft, new_text)
+        if decision != "reopen":
+            back["decisions"][item_id] = {"outcome": outcome, "why": why, "at": time.strftime("%Y-%m-%d %H:%M")}
+        self._save_round(here, state)
+        return {"item": item_id, "outcome": outcome, "why": why, "stamp": self._stamp(draft), "markdown": draft.read_text(encoding="utf-8")}
+
+    @staticmethod
+    def _apply(text: str, current: dict, item: dict) -> tuple[str | None, str, str]:
+        """The draft with one accepted item applied, a note, and the outcome: "accepted", "in part" or "by hand" (the
+        draft is then None: nothing changed). `current` maps each unit sent to its Markdown as it stands in the draft,
+        and is updated."""
+        gone = "this paragraph is no longer in the draft as it was sent, so the change has no certain place"
+        since = "applied to the paragraph as it now stands in the draft, which has been edited since it was sent: check the result"
+        marker = r"[ \t]*(?:#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+)?"
+        if item["kind"] == "added":
+            if not item["after"]:  # before the first paragraph: after any metadata block at the top of the draft
+                head = re.match(r"---\n.*?\n(?:---|\.\.\.)[ \t]*\n+", text, flags=re.S)
+                at = head.end() if head else 0
+                return f"{text[:at]}{item['text']}\n\n{text[at:]}", "", "accepted"
+            before, exact = Documents._locate(text, current.get(item["after"], ""))
+            if before is None:
+                return None, gone, "by hand"
+            line = re.search(rf"^({marker}){re.escape(before)}", text, flags=re.M)
+            bullet = line.group(1) if line and re.search(r"[-*+)]|\d\.", line.group(1)) and "#" not in line.group(1) else None
+            new = f"{before}\n{bullet}{item['text']}" if bullet else f"{before}\n\n{item['text']}"  # after a list item: a list item
+            return text.replace(before, new, 1), "" if exact else since, "accepted"
+        if not item.get("unit"):
+            return None, ("this change is in a table, code, a caption or the reference list, which are not matched to the draft "
+                          "paragraph by paragraph"), "by hand"
+        unit, exact = Documents._locate(text, current.get(item["unit"], ""))
+        if unit is None:
+            return None, gone, "by hand"
+        if item["kind"] == "removed":
+            if not exact:
+                return None, "this paragraph has been edited in the draft since it was sent: remove it by hand if you agree", "by hand"
+            current[item["unit"]] = ""
+            whole = re.compile(rf"^{marker}{re.escape(unit)}[ \t]*\n?", flags=re.M)  # with its bullet or heading marks
+            new = whole.sub("", text, count=1) if len(whole.findall(text)) == 1 else text.replace(unit, "", 1)
+            return re.sub(r"\n{3,}", "\n\n", new), "", "accepted"
+        merged, skipped = review.merge_parts(unit, item["sent"], item["revised"])
+        left = f"{'; '.join(skipped)} ({'these fall' if len(skipped) > 1 else 'this falls'} {review.UNPLACED})" if skipped else ""
+        if merged == unit and skipped:
+            return None, left, "by hand"
+        current[item["unit"]] = merged
+        note = ". ".join(n for n in (f"left for you: {left}" if left else "", "" if exact else since) if n)
+        return text.replace(unit, merged, 1), note, "in part" if skipped else "accepted"
+
+    @staticmethod
+    def _locate(text: str, unit: str) -> tuple[str | None, bool]:
+        """A unit's Markdown as it stands in the draft now, and whether that is word for word what was sent (or last
+        merged). A paragraph edited since is found by its wording, when one paragraph of the draft clearly matches."""
+        if unit and text.count(unit) == 1:
+            return unit, True
+        if not unit:
+            return None, False
+        scored = sorted(((difflib.SequenceMatcher(None, unit, u["markdown"], autojunk=False).ratio(), u["markdown"])
+                         for u in review.anchor(text)[1]), reverse=True)
+        if scored and scored[0][0] >= 0.6 and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.15) and text.count(scored[0][1]) == 1:
+            return scored[0][1], False
+        return None, False
 
     @staticmethod
     def _pdf_through_word(docx: Path) -> Path:
@@ -443,15 +661,8 @@ class Documents:
             raise DocumentError("PDF export goes through Microsoft Word, which this system does not have", 501)
         pdf = docx.with_suffix(".pdf")
         pdf.unlink(missing_ok=True)
-        script = ("$ErrorActionPreference = 'Stop'; $word = New-Object -ComObject Word.Application; $word.Visible = $false; "
-                  "$word.DisplayAlerts = 0; try { $doc = $word.Documents.Open($args[0], $false, $true); "
-                  "$doc.ExportAsFixedFormat($args[1], 17); $doc.Close($false) } finally { $word.Quit() }")
-        shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
-        try:
-            done = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", f"& {{ {script} }}", str(docx), str(pdf)],
-                                  capture_output=True, text=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise DocumentError(f"Word did not produce the PDF ({type(exc).__name__}); the .docx is at {docx}", 500)
-        if done.returncode != 0 or not pdf.is_file():
-            raise DocumentError(f"Word did not produce the PDF: {(done.stderr or done.stdout).strip()[:400]}; the .docx is at {docx}", 500)
+        wrong = Documents._word("$doc = $word.Documents.Open($env:LW_DOCX, $false, $true); $doc.ExportAsFixedFormat($env:LW_PDF, 17); $doc.Close($false)",
+                                {"docx": docx, "pdf": pdf}, timeout=180)
+        if wrong or not pdf.is_file():
+            raise DocumentError(f"Word did not produce the PDF: {wrong or 'no file was written'}; the .docx is at {docx}", 500)
         return pdf

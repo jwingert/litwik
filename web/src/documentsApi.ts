@@ -72,6 +72,88 @@ export interface ExportResult {
   url: string;
 }
 
+/* Rounds of review in Word: what was sent, the copies that came back, what was decided on each change. */
+
+export interface DiffRun {
+  op: 'same' | 'del' | 'ins';
+  text: string;
+}
+
+/** 'in part': what had a certain place was merged, the rest is named for the author; 'by hand': nothing could be placed */
+export type Outcome = 'accepted' | 'in part' | 'rejected' | 'resolved' | 'by hand';
+
+export interface ReviewItem {
+  id: string;
+  kind: 'edit' | 'added' | 'removed' | 'comment';
+  unit?: string | null;
+  after?: string | null;
+  author: string;
+  date: string;
+  /** the paragraph the item is at, as it was sent: used to find it in the draft */
+  where: string;
+  sent?: string;
+  revised?: string;
+  diff?: DiffRun[];
+  /** an edit made without change tracking, found by comparing with what was sent */
+  untracked?: boolean;
+  tracked?: boolean;
+  text?: string;
+  quote?: string;
+  structural?: boolean;
+}
+
+export interface ReviewDecision {
+  outcome: Outcome;
+  why: string;
+  at: string;
+}
+
+export interface ReturnedCopy {
+  file: string;
+  name: string;
+  received: string;
+  items: ReviewItem[];
+  decisions: Record<string, ReviewDecision>;
+}
+
+export interface ReviewRound {
+  n: number;
+  sent: string;
+  note: string;
+  file: string;
+  tracked: boolean;
+  returned: ReturnedCopy[];
+}
+
+export interface RoundRow {
+  n: number;
+  sent: string;
+  note: string;
+  file: string;
+  tracked: boolean;
+  returned: { name: string; received: string; items: number; open: number }[];
+  open: number;
+}
+
+export interface SentRound {
+  n: number;
+  file: string;
+  path: string;
+  units: number;
+  warnings: string[];
+  url: string;
+}
+
+export interface Decided {
+  item: string;
+  outcome: Outcome | '';
+  why: string;
+  stamp: string;
+  markdown: string;
+}
+
+export type Decision = 'accept' | 'reject' | 'resolve' | 'reopen';
+
 async function send<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method,
@@ -99,4 +181,14 @@ export const documentsApi = {
   check: (wiki: string, doc: string) => send<CheckReport>(`${one(wiki, doc)}/check`, 'POST', {}),
   export: (wiki: string, doc: string, format: 'docx' | 'pdf') => send<ExportResult>(`${one(wiki, doc)}/export`, 'POST', { format }),
   fileUrl: (wiki: string, doc: string, path: string) => `${one(wiki, doc)}/file?path=${encodeURIComponent(path)}`,
+
+  rounds: (wiki: string, doc: string) => send<RoundRow[]>(`${one(wiki, doc)}/reviews`),
+  sendRound: (wiki: string, doc: string, note: string, tracked: boolean) => send<SentRound>(`${one(wiki, doc)}/reviews`, 'POST', { note, tracked }),
+  round: (wiki: string, doc: string, n: number) => send<ReviewRound>(`${one(wiki, doc)}/reviews/${n}`),
+  /** A reviewed copy that came back; the service files it under the round it was made from. */
+  returned: (wiki: string, doc: string, name: string, data: string) => send<ReviewRound>(`${one(wiki, doc)}/reviews/returned`, 'POST', { name, data }),
+  decide: (wiki: string, doc: string, n: number, returned: number, item: string, decision: Decision) =>
+    send<Decided>(`${one(wiki, doc)}/reviews/${n}/decide`, 'POST', { returned, item, decision }),
+  roundUrl: (wiki: string, doc: string, round: { n: number; file: string }) =>
+    `${one(wiki, doc)}/file?path=${encodeURIComponent(round.file.startsWith('reviews/') ? round.file : `reviews/round-${round.n}/${round.file}`)}&download=1&as=${encodeURIComponent(`${doc}-round-${round.n}.docx`)}`,
 };

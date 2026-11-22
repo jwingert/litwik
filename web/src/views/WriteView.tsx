@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, BookMarked, Download, FileCheck2, ImagePlus } from 'lucide-react';
+import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, ImagePlus } from 'lucide-react';
 import { type FormEvent, type JSX, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 
 import { api, type WikiInfo } from '../api';
 import { Empty, ErrorNote, Spinner, StatusBadge } from '../components/common';
 import { type CiteOption, DraftEditor, type DraftEditorHandle } from '../components/DraftEditor';
+import { ReviewPanel } from '../components/ReviewPanel';
 import { type CheckReport, type DocumentFull, documentsApi, type ExportResult } from '../documentsApi';
 import { citationsIn, citationText, renderDraft, wordCount } from '../lib/draft';
 import { figureLabel, plural, shortCite } from '../lib/text';
@@ -72,7 +73,7 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
 }
 
 type SaveState = 'saved' | 'unsaved' | 'saving' | 'conflict' | 'error';
-type Panel = 'cite' | 'figures' | 'check';
+type Panel = 'cite' | 'figures' | 'check' | 'review';
 
 function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const navigate = useNavigate();
@@ -91,6 +92,8 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   live.current.state = state;
 
   const papers = useQuery({ queryKey: ['papers', wiki.name], queryFn: ({ signal }) => api.papers(wiki.name, signal), staleTime: 60_000 });
+  const rounds = useQuery({ queryKey: ['rounds', wiki.name, doc], queryFn: () => documentsApi.rounds(wiki.name, doc), staleTime: 0 });
+  const toDecide = (rounds.data ?? []).reduce((sum, r) => sum + r.open, 0);
 
   const adopt = useCallback((d: DocumentFull): void => {
     setLoaded(d);
@@ -161,6 +164,14 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     },
     [wiki.name, doc, queryClient],
   );
+
+  // the draft after a reviewer's change was merged into it on disk
+  const adoptText = useCallback((markdown: string, stamp: string): void => {
+    setText(markdown);
+    live.current.text = markdown;
+    live.current.stamp = stamp;
+    setState('saved');
+  }, []);
 
   const onChange = (value: string): void => {
     setText(value);
@@ -291,6 +302,9 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
               <button type="button" role="tab" aria-selected={panel === 'check'} onClick={() => setPanel('check')}>
                 <FileCheck2 size={13} /> Check
               </button>
+              <button type="button" role="tab" aria-selected={panel === 'review'} onClick={() => setPanel('review')} title="Send to co-authors as a Word file, and merge what comes back">
+                <FileDiff size={13} /> Review{toDecide ? <span className="count">{toDecide}</span> : null}
+              </button>
             </div>
           </div>
           <div className="scroll">
@@ -298,8 +312,18 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
               <CitePanel wiki={wiki.name} doc={doc} onInsert={(t) => editor.current?.insert(t)} onChanged={() => void refresh()} />
             ) : panel === 'figures' ? (
               <FigurePanel wiki={wiki.name} doc={doc} loaded={loaded} cited={[...new Set(citationsIn(text).map((c) => c.key))].filter((k) => corpus.has(k))} onInsert={(t) => editor.current?.insert(t)} onChanged={() => void refresh()} />
-            ) : (
+            ) : panel === 'check' ? (
               <CheckPanel wiki={wiki.name} doc={doc} beforeCheck={() => (live.current.state === 'unsaved' ? save() : Promise.resolve())} onReveal={(t) => editor.current?.reveal(t) ?? false} onInsert={(t) => editor.current?.insert(t)} onChanged={() => void refresh()} />
+            ) : (
+              <ReviewPanel
+                wiki={wiki.name}
+                doc={doc}
+                canSend={loaded.can_export.docx}
+                canTrack={loaded.can_export.pdf}
+                beforeAct={() => (live.current.state === 'unsaved' ? save() : Promise.resolve())}
+                onDraft={adoptText}
+                onReveal={(t) => editor.current?.reveal(t) ?? false}
+              />
             )}
           </div>
         </aside>

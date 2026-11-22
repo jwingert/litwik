@@ -1511,3 +1511,133 @@ mark {
     display: none;
   }
 }
+
+/* ------------------------------------------------------------------ review rounds (the Word round trip) */
+.tabs .count {
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.review__send {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 16px 8px;
+}
+
+.review__send label,
+.review__actions label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--text-2);
+}
+
+.review__round {
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.review__roundhead {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.review__roundhead .badge {
+  margin-left: 6px;
+}
+
+.review__copy {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: 5px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.review__copy:hover {
+  border-color: var(--border-strong);
+}
+
+.review__copy[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.review__copyname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review__item.done {
+  opacity: 0.7;
+}
+
+.review__itemhead {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.review__comment {
+  margin: 5px 0;
+  white-space: pre-wrap;
+}
+
+.review__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 7px;
+}
+
+.diff {
+  margin: 6px 0;
+  color: var(--text-2);
+  font-family: var(--font-read);
+  font-size: 13.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff del {
+  border-radius: 2px;
+  background: var(--bad-soft);
+  color: var(--bad);
+  text-decoration: line-through;
+}
+
+.diff ins {
+  border-radius: 2px;
+  background: var(--ok-soft);
+  color: var(--ok);
+  text-decoration: none;
+}
+
+.review__itemhead .badge,
+.review__copy .badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}

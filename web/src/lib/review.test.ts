@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest';
+
+import type { ReturnedCopy, ReviewItem } from '../documentsApi';
+import { acceptable, anchorText, findable, isOpen, kindLabel, openCount, summary, unfinished } from './review';
+
+const item = (id: string, kind: ReviewItem['kind'], more: Partial<ReviewItem> = {}): ReviewItem => ({ id, kind, author: 'A', date: '2026-11-21', where: '', ...more });
+
+const copy: ReturnedCopy = {
+  file: 'returned-1.docx',
+  name: 'from A.docx',
+  received: '2026-11-21 10:00',
+  items: [item('i0', 'edit', { unit: 'lwb1' }), item('i1', 'comment'), item('i2', 'added'), item('i3', 'removed', { unit: 'lwb3' }), item('i4', 'edit', { unit: null })],
+  decisions: {
+    i0: { outcome: 'accepted', why: '', at: '' },
+    i4: { outcome: 'by hand', why: 'in a table', at: '' },
+  },
+};
+
+describe('what is open in a returned copy', () => {
+  it('counts undecided items and those left to apply by hand', () => {
+    expect(isOpen(copy, { id: 'i0' })).toBe(false);
+    expect(isOpen(copy, { id: 'i1' })).toBe(true);
+    expect(isOpen(copy, { id: 'i4' })).toBe(true);
+    expect(openCount(copy)).toBe(4);
+  });
+  it('keeps an edit that was applied in part open', () => {
+    expect(unfinished('in part')).toBe(true);
+    expect(unfinished('accepted')).toBe(false);
+    expect(isOpen({ decisions: { i0: { outcome: 'in part', why: 'left for you', at: '' } } }, { id: 'i0' })).toBe(true);
+  });
+  it('offers only undecided changes to "accept all", never comments', () => {
+    expect(acceptable(copy).map((i) => i.id)).toEqual(['i2', 'i3']);
+  });
+});
+
+describe('labels', () => {
+  it('names each kind of item', () => {
+    expect(copy.items.map(kindLabel)).toEqual(['Edit', 'Comment', 'New paragraph', 'Paragraph removed', 'Edit in a table, code or the reference list']);
+    expect(kindLabel({ kind: 'comment', structural: true })).toBe('Paragraphs joined');
+  });
+  it('sums a copy up', () => {
+    expect(summary(copy)).toBe('2 edits, 1 new paragraph, 1 removed paragraph, 1 comment');
+    expect(summary({ items: [] })).toBe('no changes or comments');
+  });
+});
+
+describe('finding a paragraph in the draft', () => {
+  it('tries short runs of words, the first ones first', () => {
+    const tries = findable('Movement strongly suppresses tone-evoked responses in mouse auditory cortex (Schneider et al. 2014).');
+    expect(tries[0]).toBe('Movement strongly suppresses tone-evoked responses in');
+    expect(tries).toContain('Movement strongly suppresses');
+    expect(tries).toContain('strongly suppresses tone-evoked responses');
+  });
+  it('gives nothing for text too short to find safely', () => {
+    expect(findable('Yes.')).toEqual([]);
+  });
+  it('looks for the new wording once an edit is accepted', () => {
+    const edit = item('i0', 'edit', { sent: 'Old words here.', revised: 'New words here.', where: 'Old words here.' });
+    expect(anchorText(edit, true)).toBe('New words here.');
+    expect(anchorText(edit, false)).toBe('Old words here.');
+    expect(anchorText(item('i1', 'added', { text: 'Added.', where: 'The one before.' }), false)).toBe('The one before.');
+    expect(anchorText(item('i2', 'comment', { quote: 'synaptic input', where: 'Whole paragraph.' }), false)).toBe('synaptic input');
+  });
+});
