@@ -1,0 +1,99 @@
+/* The chat agents' routes (agents.py): list them, open a chat, send a message and read its event stream. */
+
+export interface AgentInfo {
+  id: string;
+  kind: 'claude-code' | 'openai-compatible';
+  label: string;
+  model: string;
+  models: string[];
+  edits: boolean;
+  available: boolean;
+  local: boolean;
+  note: string;
+  sends_to: string;
+}
+
+export interface ChatInfo {
+  id: string;
+  wiki: string;
+  agent: string;
+  model: string;
+  mode: 'read' | 'edit';
+}
+
+export type AgentEvent =
+  | { type: 'start'; session: string; agent: string; model: string; mode: string }
+  | { type: 'text'; delta: string }
+  | { type: 'tool'; id: string; name: string; input: Record<string, unknown> }
+  | { type: 'tool_result'; id: string; ok: boolean; summary: string }
+  | { type: 'permission'; request_id: string; tool: string; input: Record<string, unknown>; title?: string; description?: string }
+  | { type: 'done'; duration_ms?: number; cost_usd?: number | null; turns?: number; stopped?: boolean; usage?: Record<string, number> }
+  | { type: 'error'; message: string };
+
+async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? null : JSON.stringify(body),
+  });
+  const data = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) throw new Error(data.error ?? `${response.status} ${response.statusText}`);
+  return data;
+}
+
+/** Split a buffer of server-sent events into complete `data:` payloads, returning what is left over. */
+export function drainEvents(buffer: string): { events: AgentEvent[]; rest: string } {
+  const parts = buffer.replace(/\r\n/g, '\n').split('\n\n');
+  const rest = parts.pop() ?? '';
+  const events: AgentEvent[] = [];
+  for (const part of parts) {
+    const data = part
+      .split('\n')
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trim())
+      .join('\n');
+    if (!data) continue;
+    try {
+      events.push(JSON.parse(data) as AgentEvent);
+    } catch {
+      /* a frame that is not JSON carries nothing for us */
+    }
+  }
+  return { events, rest };
+}
+
+export const agentApi = {
+  list: () => send<AgentInfo[]>('/api/agents', 'GET'),
+  open: (wiki: string, agent: string, model: string, mode: string) =>
+    send<ChatInfo>(`/api/wikis/${encodeURIComponent(wiki)}/agent/sessions`, 'POST', { agent, model, mode }),
+  permission: (chat: string, requestId: string, allow: boolean) =>
+    send<{ ok: boolean }>(`/api/agent/sessions/${chat}/permission`, 'POST', { request_id: requestId, allow }),
+  stop: (chat: string) => send<{ ok: boolean }>(`/api/agent/sessions/${chat}/stop`, 'POST', {}),
+  close: (chat: string) => send<{ ok: boolean }>(`/api/agent/sessions/${chat}`, 'DELETE'),
+
+  /** Send one message and call `onEvent` for each event of the answer, in order, until the turn ends. */
+  async turn(chat: string, text: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal): Promise<void> {
+    const response = await fetch(`/api/agent/sessions/${chat}/turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({ text }),
+      signal: signal ?? null,
+    });
+    if (!response.ok || !response.body) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error ?? `${response.status} ${response.statusText}`);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const { events, rest } = drainEvents(buffer);
+      buffer = rest;
+      events.forEach(onEvent);
+    }
+    drainEvents(`${buffer}\n\n`).events.forEach(onEvent);
+  },
+};

@@ -4,6 +4,7 @@ import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { NavLink, Outlet, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { api } from '../api';
+import { AgentPane } from './AgentPane';
 import { ErrorNote, Spinner } from './common';
 
 /** The frame around every view of one wiki: the rail (wiki, navigation, service state) and the search bar. */
@@ -16,6 +17,11 @@ export function Shell(): JSX.Element {
   const onSearch = useMatch('/:wiki/search') !== null; // the bar shows the query only on the search view
   const shownQuery = onSearch ? (params.get('q') ?? '') : '';
   const [text, setText] = useState(shownQuery);
+  const [agentOpen, setAgentOpen] = useState(() => localStorage.getItem('litwik.agent.open') === '1');
+  const toggleAgent = (open: boolean): void => {
+    setAgentOpen(open);
+    localStorage.setItem('litwik.agent.open', open ? '1' : '0');
+  };
   useEffect(() => setText(shownQuery), [shownQuery]);
 
   const current = wikis.data?.find((w) => w.name === wiki);
@@ -28,7 +34,7 @@ export function Shell(): JSX.Element {
   const failed = health.isError || states.some((s) => s.startsWith('failed'));
 
   return (
-    <div className="shell">
+    <div className={`shell${agentOpen ? ' shell--agent' : ''}`}>
       <aside className="rail">
         <div className="brand">
           litwik <small>{health.data ? `v${health.data.version}` : ''}</small>
@@ -59,9 +65,6 @@ export function Shell(): JSX.Element {
             <PenLine size={16} /> Write
           </a>
           <a className="soon">
-            <Bot size={16} /> Agent
-          </a>
-          <a className="soon">
             <Settings2 size={16} /> Build a wiki
           </a>
         </nav>
@@ -87,6 +90,9 @@ export function Shell(): JSX.Element {
               aria-label="Search full text"
             />
           </form>
+          <button type="button" className={`btn${agentOpen ? ' primary' : ''}`} aria-pressed={agentOpen} onClick={() => toggleAgent(!agentOpen)}>
+            <Bot size={15} /> Ask
+          </button>
         </header>
         <main className="content">
           {wikis.isLoading ? (
@@ -106,6 +112,7 @@ export function Shell(): JSX.Element {
           )}
         </main>
       </div>
+      {agentOpen && current ? <AgentPane key={current.name} wiki={current.name} onClose={() => toggleAgent(false)} /> : null}
     </div>
   );
 }

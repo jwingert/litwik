@@ -70,6 +70,22 @@ Beyond the ingested corpus, `/api/wikis/<wiki>/works` serves every work screened
 table (`works.py`): a filtered or similarity-ranked list, one work in full, `similar`, and `citations`. A paper
 also has `similar`, `references` and `pdf` routes.
 
+`/api/agents` and `/api/agent/...` serve the app's chat pane (`agents.py`). Two kinds of agent answer through
+one interface:
+
+- **Claude Code**: the `claude` program installed on this machine, driven through the Claude Agent SDK. It runs
+  in the wiki's folder with the wiki's CLAUDE.md and this service's knowledge-base tools. It uses its own
+  sign-in (`claude auth login`); litwik never handles a login. A chat is read-only unless you choose "may edit",
+  and then every edit or command asks first.
+- **OpenAI-compatible endpoints**: OpenRouter, Ollama, a llama-server such as the one Unsloth starts, or any
+  other. litwik runs the tool loop and offers 14 read-only tools (the knowledge base's lookups, the wiki's
+  pages, the works in scope). These agents cannot edit files.
+
+Agents are listed in `~/.litwik/agents.toml` on top of the built-in ones (`claude`, `openrouter`, `ollama`,
+`llama-server`); see the top of `agents.py`. A key lives in a file under `~/.litwik/keys/` or in an environment
+variable, is read when a request is sent, and is never returned by a route. What an agent reads goes to its
+provider, and the pane says which.
+
 The nine lookups are the methods of `kb.Kb(wiki)`; both the MCP server and the JSON routes call them. Requests
 not addressed to a local name, and browser requests from another site, are refused. Batch tools (`build`,
 `discover`, `dedupe`, `facets`) stay separate commands.
@@ -95,8 +111,11 @@ What it has so far:
 - **Reader**: a paper's parsed text with passage IDs, its figures, its PDF and its wiki page, beside the related
   works: similar by content, cited by, cites, and the reference list.
 - **Wiki pages**: the wiki's own pages, with links, callouts and embedded figures.
+- **Ask**: a chat pane that stays open beside every view. Answers stream in, tool use is shown, and passage IDs
+  and page names in an answer are links into the reader and the wiki.
 
-The app only reads. Node.js is needed to build it, not to run it.
+The app only reads, except through a Claude Code chat that you set to "may edit". Node.js is needed to build it,
+not to run it.
 
 ## Install
 
@@ -119,6 +138,10 @@ litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 `tests/test_service.py` covers the service (58 checks): two wikis in one process, every JSON route, the local-only
 rule, MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder, and needs the GPU models. Its last line reports search timings.
+
+`tests/test_agents.py` covers the chat agents (32 checks) with a fake model endpoint and a stand-in for the Claude
+client, so it spends nothing and needs no sign-in. `LITWIK_TEST_CLAUDE=1` adds one real, read-only message through
+your signed-in Claude Code.
 
 ## What is still specific to the AC wiki
 

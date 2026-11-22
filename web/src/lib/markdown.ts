@@ -85,6 +85,37 @@ function callouts(html: string): string {
   });
 }
 
+const PASSAGE_ID =
+  /(^|[\s(["'*])([a-z0-9]+(?:-[a-z0-9]+)+#(?:p\d+(?:\.\d+)?|a\d+|fig[\w-]+|edfig\d+|table\d+|supp[\w.-]*))(?=$|[\s).,;:"'\]*])/g;
+
+/** Turn bare passage IDs (schneider-2014-corollary-discharge#p12) into links to that passage in the reader.
+ * IDs inside code spans, code fences and existing links are left alone. */
+export function linkPassageIds(text: string, paperLink: (citekey: string, pid: string) => string): string {
+  let fenced = false;
+  return text
+    .split('\n')
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        fenced = !fenced;
+        return line;
+      }
+      if (fenced) return line;
+      return line
+        .split(/(`[^`]*`|\[[^\]]*\]\([^)]*\))/)
+        .map((part) =>
+          part.startsWith('`') || part.startsWith('[')
+            ? part
+            : part.replace(
+                PASSAGE_ID,
+                (_m, before: string, pid: string) =>
+                  `${before}[${pid}](${encodeURI(paperLink(pid.split('#')[0] ?? '', pid)).replace(/#/g, '%23')})`,
+              ),
+        )
+        .join('');
+    })
+    .join('\n');
+}
+
 export function renderPage(markdown: string, target: PageTarget): string {
   const html = md.render(expandWikiSyntax(stripFrontmatter(markdown), target));
   return callouts(html)

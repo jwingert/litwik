@@ -6,6 +6,7 @@ Usage:
 It serves, on this computer only (127.0.0.1):
   /api/...          JSON for the app: wikis, search, papers, passages, figures, wiki pages, citation checks,
                     and the included works beyond the ingested corpus (list, similar works, citation links)
+  /api/agents, /api/agent/...   chat agents for the app: your own Claude Code, or an OpenAI-compatible endpoint
   /                 the app itself, when it has been built (web/dist)
   /mcp/<wiki>/      the wiki's MCP server over HTTP, the same nine tools `litwik server` gives over stdio
 
@@ -22,6 +23,7 @@ the cache; without it the model libraries make no outside requests.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import json
 import os
@@ -91,21 +93,23 @@ class LocalOnly:
         await self.app(scope, receive, send)
 
 
-def create_app(wikis: dict[str, config.Wiki]):
+def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     """The ASGI app. Imports the query code here, after the process's first wiki is settled (common.py reads it)."""
     from starlette.applications import Starlette
-    from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+    from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
     from starlette.routing import Mount, Route
 
     os.environ.setdefault("LITWIK_WIKI", str(next(iter(wikis.values())).config_path))
     from .common import frontmatter
     from .kb import Kb, _brief
     from .search import embedder, reranker
+    from . import agents as agent_mod
     from .server import make_server
     from .works import Works
 
     kbs = {name: Kb(wiki) for name, wiki in wikis.items()}
     works = {name: Works(wiki) for name, wiki in wikis.items()}
+    chats = agent_mod.Sessions(wikis, f"http://127.0.0.1:{port}")
     servers = {name: make_server(wiki) for name, wiki in wikis.items()}
 
     def warm() -> None:
@@ -401,13 +405,72 @@ def create_app(wikis: dict[str, config.Wiki]):
                                  "Build it with `npm install` and `npm run build` in the repo's web/ folder.\n"
                                  "The JSON routes are under /api/ (try /api/wikis).\n")
 
+    # ------------------------------------------------------------------ chat agents
+    async def agent_list(request):
+        from starlette.concurrency import run_in_threadpool
+
+        return JSONResponse(await run_in_threadpool(agent_mod.describe))  # may probe local model servers
+
+    async def agent_open(request):
+        data = await body_of(request)
+        try:
+            session = chats.open(request.path_params["wiki"], str(data.get("agent", "claude")), str(data.get("model", "")),
+                                 str(data.get("mode", "read")))
+        except KeyError as exc:
+            return fail(404, str(exc).strip("'\""))
+        except ValueError as exc:
+            return fail(400, str(exc))
+        return JSONResponse(session.info())
+
+    def chat_of(request):
+        return chats.sessions.get(request.path_params["session"])
+
+    async def agent_turn(request):
+        """Send one message; the answer streams back as server-sent events, one JSON event per `data:` line."""
+        session = chat_of(request)
+        if session is None:
+            return fail(404, "no such chat (chats end when the service restarts)")
+        text = str((await body_of(request)).get("text", "")).strip()
+        if not text:
+            return fail(400, 'send JSON with "text"')
+
+        async def stream():
+            try:
+                async for event in session.turn(text):
+                    yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+            except asyncio.CancelledError:  # the reader went away: stop the agent too
+                await session.stop()
+                raise
+
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+    async def agent_permission(request):
+        session = chat_of(request)
+        data = await body_of(request)
+        if session is None or not session.answer(str(data.get("request_id", "")), bool(data.get("allow"))):
+            return fail(404, "no such request waiting for an answer")
+        return JSONResponse({"ok": True})
+
+    async def agent_stop(request):
+        session = chat_of(request)
+        if session is None:
+            return fail(404, "no such chat")
+        await session.stop()
+        return JSONResponse({"ok": True})
+
+    async def agent_close(request):
+        return JSONResponse({"ok": True}) if await chats.close(request.path_params["session"]) else fail(404, "no such chat")
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
         threading.Thread(target=warm, daemon=True).start()
         async with contextlib.AsyncExitStack() as stack:
             for server in servers.values():
                 await stack.enter_async_context(server.session_manager.run())
-            yield
+            try:
+                yield
+            finally:
+                await chats.close_all()
 
     base = "/api/wikis/{wiki}"
     routes = [
@@ -435,6 +498,12 @@ def create_app(wikis: dict[str, config.Wiki]):
         Route(f"{base}/works/{{work}}/similar", work_similar),
         Route(f"{base}/works/{{work}}/citations", work_citations),
         Route(f"{base}/asset", asset),
+        Route("/api/agents", agent_list),
+        Route(f"{base}/agent/sessions", agent_open, methods=["POST"]),
+        Route("/api/agent/sessions/{session}/turn", agent_turn, methods=["POST"]),
+        Route("/api/agent/sessions/{session}/permission", agent_permission, methods=["POST"]),
+        Route("/api/agent/sessions/{session}/stop", agent_stop, methods=["POST"]),
+        Route("/api/agent/sessions/{session}", agent_close, methods=["DELETE"]),
     ]
     routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/"))
                for name, server in servers.items()]
@@ -455,7 +524,7 @@ def main() -> int:
     wikis = served_wikis(args.only)
     import uvicorn
 
-    app = create_app(wikis)
+    app = create_app(wikis, args.port)
     print(f"litwik service {__version__} on http://127.0.0.1:{args.port}  (wikis: {', '.join(wikis)})", flush=True)
     for name in wikis:
         print(f"  MCP for {name}: http://127.0.0.1:{args.port}/mcp/{name}/", flush=True)

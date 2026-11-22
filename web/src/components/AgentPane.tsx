@@ -1,0 +1,280 @@
+import { useQuery } from '@tanstack/react-query';
+import { Check, CircleAlert, Plus, Send, Square, Wrench, X } from 'lucide-react';
+import { type JSX, type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+
+import { api } from '../api';
+import { agentApi, type AgentInfo } from '../agentApi';
+import { answerPermission, applyEvent, type Block, toolName, toolSummary, viewContext } from '../lib/chat';
+import { linkPassageIds, renderPage } from '../lib/markdown';
+import { Spinner } from './common';
+
+const REMEMBER = 'litwik.agent';
+
+interface Choice {
+  agent: string;
+  model: string;
+  mode: 'read' | 'edit';
+}
+
+function remembered(): Partial<Choice> {
+  try {
+    return JSON.parse(localStorage.getItem(REMEMBER) ?? '{}') as Partial<Choice>;
+  } catch {
+    return {};
+  }
+}
+
+/** The chat pane: one conversation with the chosen agent about the open wiki. It stays open across views. */
+export function AgentPane({ wiki, onClose }: { wiki: string; onClose: () => void }): JSX.Element {
+  const location = useLocation();
+  const agents = useQuery({ queryKey: ['agents'], queryFn: () => agentApi.list(), staleTime: 20_000 });
+  const pages = useQuery({ queryKey: ['pages', wiki], queryFn: ({ signal }) => api.pages(wiki, signal), staleTime: 60_000 });
+  const [choice, setChoice] = useState<Choice>(() => ({ agent: 'claude', model: '', mode: 'read', ...remembered() }));
+  const [blocks, setBlocks] = useState<Block[]>([]);
+  const [chat, setChat] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [withView, setWithView] = useState(true);
+  const scroller = useRef<HTMLDivElement>(null);
+
+  const agent: AgentInfo | undefined = agents.data?.find((a) => a.id === choice.agent) ?? agents.data?.[0];
+  const view = viewContext(location.pathname, location.search);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(REMEMBER, JSON.stringify(choice));
+    } catch {
+      /* remembering the choice is a convenience only */
+    }
+  }, [choice]);
+  useEffect(() => {
+    scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
+  }, [blocks]);
+  // a chat belongs to one wiki: leaving the wiki ends it
+  useEffect(() => () => void (chat && agentApi.close(chat).catch(() => undefined)), [chat]);
+
+  const reset = (next?: Partial<Choice>): void => {
+    if (chat) void agentApi.close(chat).catch(() => undefined);
+    setChat(null);
+    setBlocks([]);
+    setBusy(false);
+    if (next) setChoice({ ...choice, ...next });
+  };
+
+  const send = async (): Promise<void> => {
+    const text = draft.trim();
+    if (!text || busy || !agent?.available) return;
+    setDraft('');
+    setBusy(true);
+    setBlocks((b) => [...b, { kind: 'user', text }]);
+    try {
+      let id = chat;
+      if (!id) {
+        const opened = await agentApi.open(wiki, agent.id, choice.model || agent.model, agent.edits ? choice.mode : 'read');
+        id = opened.id;
+        setChat(id);
+      }
+      await agentApi.turn(id, withView && view ? `${text}\n\n[${view}]` : text, (event) => setBlocks((b) => applyEvent(b, event)));
+    } catch (error) {
+      setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error) }]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const decide = (requestId: string, allow: boolean): void => {
+    if (!chat) return;
+    setBlocks((b) => answerPermission(b, requestId, allow ? 'allow' : 'deny'));
+    void agentApi.permission(chat, requestId, allow).catch(() => undefined);
+  };
+
+  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      void send();
+    }
+  };
+
+  const known = useMemo(() => new Set((pages.data ?? []).map((p) => p.slug)), [pages.data]);
+  const models = agent?.models ?? [];
+
+  return (
+    <aside className="agent" aria-label="Agent">
+      <header className="agent__head">
+        <select
+          className="input"
+          aria-label="Agent"
+          value={agent?.id ?? ''}
+          onChange={(e) => reset({ agent: e.target.value, model: '' })}
+        >
+          {(agents.data ?? []).map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.label}
+              {a.available ? '' : ' (not ready)'}
+            </option>
+          ))}
+        </select>
+        <button type="button" className="btn small" title="Start a new chat" onClick={() => reset()}>
+          <Plus size={13} /> New
+        </button>
+        <button type="button" className="btn small" title="Close the pane" onClick={onClose} aria-label="Close the agent pane">
+          <X size={13} />
+        </button>
+      </header>
+      {agent ? (
+        <div className="agent__options">
+          {agent.kind === 'claude-code' ? (
+            <select className="input" aria-label="Model" value={choice.model} onChange={(e) => reset({ model: e.target.value })}>
+              {models.map((m) => (
+                <option key={m} value={m}>
+                  {m || "Claude Code's default model"}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <>
+              <input
+                className="input"
+                aria-label="Model"
+                list="agent-models"
+                placeholder="Model name"
+                value={choice.model || agent.model}
+                onChange={(e) => reset({ model: e.target.value })}
+              />
+              <datalist id="agent-models">
+                {models.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </>
+          )}
+          {agent.edits ? (
+            <select className="input" aria-label="What the agent may do" value={choice.mode} onChange={(e) => reset({ mode: e.target.value as Choice['mode'] })}>
+              <option value="read">Read only</option>
+              <option value="edit">May edit the wiki (asks first)</option>
+            </select>
+          ) : (
+            <span className="badge">read only</span>
+          )}
+        </div>
+      ) : null}
+      {agent && !agent.available ? (
+        <div className="agent__note warn">
+          <CircleAlert size={14} /> {agent.note}
+        </div>
+      ) : agent && !agent.local ? (
+        <div className="agent__note">What the agent reads here is sent to {agent.sends_to}.</div>
+      ) : agent ? (
+        <div className="agent__note">This agent runs on {agent.sends_to}.</div>
+      ) : null}
+
+      <div className="agent__log" ref={scroller}>
+        {agents.isLoading ? <Spinner /> : null}
+        {blocks.length === 0 && agent?.available ? (
+          <p className="muted" style={{ margin: 0 }}>
+            Ask about the papers, a claim you want to cite, or the page you have open. Answers quote passages with their IDs, which
+            open in the reader.
+          </p>
+        ) : null}
+        {blocks.map((block, i) => (
+          <BlockView key={i} block={block} wiki={wiki} known={known} onDecide={decide} />
+        ))}
+        {busy ? <Spinner label="Working" /> : null}
+      </div>
+
+      <footer className="agent__compose">
+        <textarea
+          className="input"
+          rows={3}
+          placeholder={agent?.available ? 'Ask the agent (Enter to send, Shift+Enter for a new line)' : 'This agent is not ready yet'}
+          value={draft}
+          disabled={!agent?.available}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKey}
+          aria-label="Message"
+        />
+        <div className="agent__actions">
+          <label className="muted" title={view || 'Nothing specific is open'}>
+            <input type="checkbox" checked={withView && view !== ''} disabled={view === ''} onChange={(e) => setWithView(e.target.checked)} /> Tell it
+            what I have open
+          </label>
+          {busy ? (
+            <button type="button" className="btn" onClick={() => chat && void agentApi.stop(chat)}>
+              <Square size={13} /> Stop
+            </button>
+          ) : (
+            <button type="button" className="btn primary" disabled={!draft.trim() || !agent?.available} onClick={() => void send()}>
+              <Send size={13} /> Send
+            </button>
+          )}
+        </div>
+      </footer>
+    </aside>
+  );
+}
+
+function BlockView({
+  block,
+  wiki,
+  known,
+  onDecide,
+}: {
+  block: Block;
+  wiki: string;
+  known: Set<string>;
+  onDecide: (requestId: string, allow: boolean) => void;
+}): JSX.Element | null {
+  const navigate = useNavigate();
+  const follow = (event: MouseEvent<HTMLDivElement>): void => {
+    const anchor = (event.target as HTMLElement).closest('a');
+    const href = anchor?.getAttribute('href') ?? '';
+    if (anchor && href.startsWith('/') && !anchor.target) {
+      event.preventDefault();
+      navigate(href);
+    } else if (anchor?.dataset.missing !== undefined) event.preventDefault();
+  };
+
+  if (block.kind === 'user') return <div className="msg msg--user">{block.text}</div>;
+  if (block.kind === 'text') {
+    const html = renderPage(
+      linkPassageIds(block.text, (citekey, pid) => `/${wiki}/paper/${citekey}?p=${pid}`),
+      { link: (slug) => (known.has(slug) ? `/${wiki}/wiki/${slug}` : null), image: (name) => api.assetImage(wiki, name) },
+    );
+    return <div className="msg msg--agent" onClick={follow} dangerouslySetInnerHTML={{ __html: html }} />;
+  }
+  if (block.kind === 'tool')
+    return (
+      <div className={`toolline${block.ok === false ? ' bad' : ''}`} title={block.summary ?? ''}>
+        {block.ok === undefined ? <span className="spinner" /> : block.ok ? <Check size={13} /> : <CircleAlert size={13} />}
+        <Wrench size={12} /> <b>{toolName(block.name)}</b> <span>{toolSummary(block.input)}</span>
+      </div>
+    );
+  if (block.kind === 'permission')
+    return (
+      <div className="ask">
+        <div>
+          The agent wants to use <b>{toolName(block.tool)}</b>
+          {toolSummary(block.input) ? (
+            <>
+              : <code>{toolSummary(block.input)}</code>
+            </>
+          ) : null}
+        </div>
+        {block.answer ? (
+          <span className={`badge ${block.answer === 'allow' ? 'ok' : 'bad'}`}>{block.answer === 'allow' ? 'allowed' : 'refused'}</span>
+        ) : (
+          <div className="agent__actions">
+            <button type="button" className="btn small primary" onClick={() => onDecide(block.requestId, true)}>
+              Allow once
+            </button>
+            <button type="button" className="btn small" onClick={() => onDecide(block.requestId, false)}>
+              Refuse
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  if (block.kind === 'error') return <div className="error" style={{ margin: 0 }}>{block.message}</div>;
+  return block.note ? <div className="muted" style={{ fontSize: 12 }}>{block.note}</div> : null;
+}
