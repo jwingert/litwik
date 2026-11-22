@@ -248,7 +248,7 @@ wiki's `raw/papers`, so it needs that wiki:
 litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 ```
 
-`tests/test_service.py` covers the service (58 checks): two wikis in one process, every JSON route, the local-only
+`tests/test_service.py` covers the service (60 checks): two wikis in one process, every JSON route, the local-only
 rule, MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder, and needs the GPU models. Its last line reports search timings.
 

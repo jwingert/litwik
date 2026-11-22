@@ -20,6 +20,10 @@ from .common import connect
 from .config import Wiki
 from .search import hydrate, rerank_scores, search
 
+# A claim that passed both checks. Anything that serves claim rows filters on this (or reads the verified_claims
+# view, which has the same condition): flagged claims never reach the wiki or an answer.
+VERIFIED_CLAIM = "verified_span = 1 AND verified_support = 1"
+
 CITATION = re.compile(r"\b([A-Z][A-Za-z'\-]+)(?: et al\.?| (?:and|&) [A-Z][A-Za-z'\-]+)?,? \(?((?:19|20)\d{2})[a-z]?\)?")
 
 
@@ -225,9 +229,17 @@ class Kb:
         return [dict(r) for r in rows]
 
     def corpus_stats(self) -> dict:
-        """Size of the corpus, models in use, last build time and the latest retrieval-accuracy scores."""
+        """Size of the corpus, models in use, last build time and the latest retrieval-accuracy scores.
+
+        "claims" counts only the claims that passed both checks (the span is in the paper, and a second reader found
+        that it supports the claim): the ones the wiki and answers may use. "claims_flagged" counts the rest, which
+        failed a check or have not been checked yet."""
         conn = self.conn()
-        stats = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages", "refs", "claims")}
+        stats = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages", "refs")}
+        # the condition is on the table, not the verified_claims view: every claims table has these two columns,
+        # and the view exists only in a knowledge base where claim extraction has been set up
+        stats["claims"] = conn.execute(f"SELECT count(*) FROM claims WHERE {VERIFIED_CLAIM}").fetchone()[0]
+        stats["claims_flagged"] = conn.execute("SELECT count(*) FROM claims").fetchone()[0] - stats["claims"]
         stats["figures_with_images"] = conn.execute("SELECT count(*) FROM passages WHERE kind = 'figure' AND image != ''").fetchone()[0]
         stats["corpus_citation_edges"] = conn.execute("SELECT count(*) FROM refs WHERE target IS NOT NULL").fetchone()[0]
         stats |= {r[0]: r[1] for r in conn.execute("SELECT key, value FROM meta")}

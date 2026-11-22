@@ -56,6 +56,15 @@ built = subprocess.run([sys.executable, "-m", "litwik", "--wiki", str(mini), "bu
 MINI = config.load(config.find(str(mini)))
 check(built.returncode == 0 and MINI.db_path.exists(), f"`litwik --wiki <folder> build --no-embed` builds {MINI.db_path.name}"
       + ("" if built.returncode == 0 else f": {built.stderr[-300:]}"))
+import sqlite3  # noqa: E402
+
+# three claims in the small wiki: one that passed both checks, one whose support check failed, one not checked yet
+c = sqlite3.connect(MINI.db_path)
+c.executemany("INSERT INTO claims (citekey, claim, verified_span, verified_support) VALUES (?, ?, ?, ?)",
+              [(MINI_KEYS[0], "a claim that passed both checks", 1, 1), (MINI_KEYS[0], "a claim a second reader did not find supported", 1, 0),
+               (MINI_KEYS[1], "a claim nobody has checked", None, None)])
+c.commit()
+c.close()
 ac_db = AC.db_path.stat()
 
 # ---------------------------------------------------------------- start the service
@@ -98,13 +107,12 @@ status, health, _ = call("/api/health")
 check(set(health["models"].values()) == {"loaded"} and len(health["models"]) == 2, f"both models report loaded: {health['models']}")
 
 print("\n== 3. Each route answers from the wiki it names")
-import sqlite3  # noqa: E402
 
 
-def count(wiki, table):
+def count(wiki, table, where: str = "1"):
     c = sqlite3.connect(f"file:{wiki.db_path.as_posix()}?mode=ro", uri=True)
     try:
-        return c.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+        return c.execute(f"SELECT count(*) FROM {table} WHERE {where}").fetchone()[0]
     finally:
         c.close()
 
@@ -117,6 +125,11 @@ status, s_ac, _ = call("/api/wikis/ac/stats")
 status, s_mini, _ = call("/api/wikis/mini/stats")
 check(s_ac["passages"] == count(AC, "passages") and s_mini["passages"] == count(MINI, "passages") and s_mini["embed_model"] == "none",
       "stats come from each wiki's own database")
+check(s_mini["claims"] == 1 and s_mini["claims_flagged"] == 2,
+      f"stats count only claims that passed both checks, and the rest as flagged ({s_mini['claims']} and {s_mini['claims_flagged']})")
+PASSED = "verified_span = 1 AND verified_support = 1"
+check(s_ac["claims"] == count(AC, "claims", PASSED) and s_ac["claims"] + s_ac["claims_flagged"] == count(AC, "claims"),
+      f"the same on the AC knowledge base ({s_ac['claims']} verified, {s_ac['claims_flagged']} flagged)")
 Q = "pupil-linked%20arousal%20and%20tone%20detection"
 status, r_ac, _ = call(f"/api/wikis/ac/search?q={Q}&k=8")
 status, r_mini, _ = call(f"/api/wikis/mini/search?q={Q}&k=8")

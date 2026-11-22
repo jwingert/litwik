@@ -201,7 +201,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         missing = isinstance(result, dict) and "error" in result
         return JSONResponse(result, status_code=404 if missing else 200)
 
-    @or_empty(lambda request, kb: {"papers": 0, "passages": 0, "refs": 0, "claims": 0, "figures_with_images": 0, "corpus_citation_edges": 0,
+    @or_empty(lambda request, kb: {"papers": 0, "passages": 0, "refs": 0, "claims": 0, "claims_flagged": 0, "figures_with_images": 0, "corpus_citation_edges": 0,
                                    "embed_model_loaded": kb.wiki.embed_model, "empty": True})
     def stats(request, kb):
         return JSONResponse(kb.corpus_stats())
