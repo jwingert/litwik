@@ -109,15 +109,22 @@ def matches(tag: str, finding: dict, paper_tags: list[str]) -> bool:
     return tag in paper_tags
 
 
-def _brief(conn, r: dict) -> dict:
+def _brief(conn, r: dict, evidence: bool = True) -> dict:
+    """A finding as the integration agents see it. Current members go without their evidence quotes (evidence=False):
+    those were checked when they joined the page, and with quotes the largest pages' inputs outgrew an agent's context
+    (2026-11-22: 584 KB for primary-auditory-cortex, where 410 KB already filled about 199k tokens)."""
+    brief = {"citekey": r["citekey"], "gid": r["gid"], "statement": r["statement"], "species": r["species"],
+             "area": r["area"], "layer": r["layer"], "cell_type": r["cell_type"], "state_variable": r["state_variable"],
+             "direction": r["direction"], "figure": r["figure"], "other_states": r["other_states"]}
+    if not evidence:
+        return brief
     ev = {c["cid"]: dict(c) for c in conn.execute("SELECT cid, claim, span, pid, figure FROM verified_claims WHERE "
                                                   "citekey = ?", (r["citekey"],))}
     ids = [v.strip() for v in (r["evidence"] or "").split(";") if v.strip()]
-    return {"citekey": r["citekey"], "gid": r["gid"], "statement": r["statement"], "species": r["species"],
-            "area": r["area"], "layer": r["layer"], "cell_type": r["cell_type"], "state_variable": r["state_variable"],
-            "direction": r["direction"], "figure": r["figure"], "other_states": r["other_states"],
-            "evidence": [{"id": i, "claim": ev[i]["claim"], "span": ev[i]["span"], "pid": ev[i]["pid"],
-                          "figure": ev[i]["figure"]} for i in ids if i in ev][:3]}
+    # the verbatim span is the ground truth; the claim's paraphrase passed the span check and is left out for size
+    brief["evidence"] = [{"id": i, "span": ev[i]["span"], "pid": ev[i]["pid"], "figure": ev[i]["figure"]}
+                         for i in ids if i in ev][:2]
+    return brief
 
 
 def cmd_route(conn, citekeys: list[str]) -> int:
@@ -157,12 +164,15 @@ def cmd_route(conn, citekeys: list[str]) -> int:
     for name, fs in sorted(new.items()):
         cur = [verified[m] for m in sorted(members.get(name, set())) if m in verified]
         involved = {(f["citekey"], f["gid"]) for f in cur + fs}
+        fresh = {(f["citekey"], f["gid"]) for f in fs}
+        # links among current members were used when they joined; keep those that touch a new candidate
         links = [dict(r) for r in conn.execute("SELECT citekey_a, gid_a, citekey_b, gid_b, relation, confidence, note "
                                                "FROM finding_links WHERE relation != 'unrelated'")
-                 if (r["citekey_a"], r["gid_a"]) in involved and (r["citekey_b"], r["gid_b"]) in involved]
+                 if (r["citekey_a"], r["gid_a"]) in involved and (r["citekey_b"], r["gid_b"]) in involved
+                 and ((r["citekey_a"], r["gid_a"]) in fresh or (r["citekey_b"], r["gid_b"]) in fresh)]
         page = topics[name]
         data = {"page": name, "path": str(page["path"]), "type": page["type"], "title": page["title"],
-                "topic_tags": page["topic_tags"], "members": [_brief(conn, f) for f in cur],
+                "topic_tags": page["topic_tags"], "members": [_brief(conn, f, evidence=False) for f in cur],
                 "candidates": [_brief(conn, f) for f in fs], "links": links}
         path = WORK / "input" / f"{name}.json"
         path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")

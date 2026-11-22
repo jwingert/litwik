@@ -110,6 +110,22 @@ def embed_text(row) -> str:
     return f"{row['section']}: {head}{row['text']}" if row["section"] else head + row["text"]
 
 
+LONG_PASSAGE = 4000  # characters; longer passages are embedded a few at a time
+
+
+def _encode(model, texts: list[str]):
+    """Embed passages in full (not truncated), in batches of 64, except long ones, which go two at a time.
+    The encoder pads each batch to its longest text, so a 27,000-character legend (otazu-2009, Supplementary Fig. 8)
+    in a batch of 64 asked for 6 GB of GPU memory and stopped the build (2026-11-22)."""
+    import numpy as np
+    vecs = np.zeros((len(texts), EMBED_DIM), dtype="float32")
+    for idx, size in (([i for i, t in enumerate(texts) if len(t) <= LONG_PASSAGE], 64),
+                      ([i for i, t in enumerate(texts) if len(t) > LONG_PASSAGE], 2)):
+        if idx:
+            vecs[idx] = model.encode([texts[i] for i in idx], batch_size=size, normalize_embeddings=True)
+    return vecs
+
+
 def remove_paper(conn, citekey: str, old_version: str, why: str) -> None:
     with conn:
         n = drop_claims(conn, citekey)
@@ -182,7 +198,7 @@ def build(citekeys: list[str], embed: bool, full: bool = False) -> None:
                 from sentence_transformers import SentenceTransformer
                 model = SentenceTransformer(EMBED_MODEL, device="cuda")
             rows = conn.execute("SELECT id, section, label, text FROM passages WHERE citekey = ?", (key,)).fetchall()
-            vecs = model.encode([embed_text(r) for r in rows], batch_size=64, normalize_embeddings=True)
+            vecs = _encode(model, [embed_text(r) for r in rows])
             with conn:
                 conn.executemany("INSERT INTO passages_vec(rowid, embedding) VALUES (?, ?)",
                                  [(r["id"], v.astype("float32").tobytes()) for r, v in zip(rows, vecs)])
