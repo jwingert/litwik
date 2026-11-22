@@ -248,12 +248,20 @@ check(json.loads(facets_file.read_text(encoding="utf-8")) == on_disk, "and a ref
 
 print("\n== 7. The pipeline, and steps run from the app")
 status, pipe = call(f"{W}/pipeline")
-check(status == 200 and [s["id"] for s in pipe["stages"]] == ["find", "prefilter", "verdict", "check", "tags", "ingest", "checks"] and pipe["has_kb"] is False
+check(status == 200 and [s["id"] for s in pipe["stages"]] == ["find", "prefilter", "verdict", "calibrate", "check", "duplicates", "tags", "ingest", "checks"]
+      and pipe["has_kb"] is False
       and pipe["running"] is None and pipe["decision_seat"]["agent"] == "fake", "the stages, in order, with the decision model in the seat")
 steps = {s["id"]: s for stage in pipe["stages"] for s in stage["steps"]}
 check(steps["screen"]["paid"] and not steps["screen-cost"]["paid"] and steps["query"]["command"] == "litwik discover query" and "argv" not in steps["query"]
-      and steps["prefilter"]["calls"] == [] and all(pipe["stages"][i]["agent_request"] for i in (3, 5)) and not pipe["stages"][0]["agent_request"],
-      "each step says what it runs, what it calls and whether it is billed; the two agent stages carry the request to put to the agent")
+      and steps["prefilter"]["calls"] == [] and {s["id"] for s in pipe["stages"] if s["agent_request"]} == {"calibrate", "check", "duplicates", "ingest"},
+      "each step says what it runs, what it calls and whether it is billed; the stages an agent does carry the request to put to it")
+by_stage = {stage["id"]: [s["id"] for s in stage["steps"]] for stage in pipe["stages"]}
+check(by_stage["calibrate"] == ["rank", "calib-sample", "calib-merge", "calib-report", "screen-labeled", "model-test"]
+      and by_stage["check"][:2] == ["shortlist-preview", "shortlist"] and by_stage["verdict"] == ["screen-cost", "screen"]
+      and by_stage["duplicates"] == ["dedupe-links", "dedupe-cost", "dedupe-score", "dedupe-plan", "dedupe-preview", "dedupe-apply"]
+      and steps["dedupe-score"]["paid"] and steps["screen-labeled"]["paid"] and not steps["dedupe-cost"]["paid"]
+      and steps["dedupe-preview"]["command"] == "litwik dedupe apply --dry-run",
+      "calibration and duplicates are stages of their own; the billed steps among them are marked")
 from litwik import common  # noqa: E402  (bound to the seed wiki, the first one the service was given)
 
 db = T / "kb" / "sleep" / "sleep.sqlite"

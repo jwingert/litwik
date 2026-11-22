@@ -1073,11 +1073,11 @@ def cmd_apply(conn, dry_run: bool) -> None:
                                                       "what it reports"))
     if not dry_run:
         conn.commit()
-    left = conn.execute("SELECT count(*) FROM candidates WHERE decision = 'include' AND duplicate_of IS NULL").fetchone()[0] \
-        if not dry_run else None
+    left = conn.execute("SELECT count(*) FROM candidates WHERE decision = 'include' AND duplicate_of IS NULL").fetchone()[0]
     print(f"apply{' (dry run)' if dry_run else ''}: {report['groups']} groups, {report['records']} records; "
           f"{report['marked']} marked duplicate ({dict(report['relations'])}); {report['added']} published versions "
-          f"added; {report['decisions_set']} decisions aligned; unique included works now: {left}")
+          f"added; {report['decisions_set']} decisions aligned; unique included works "
+          f"{'before this merge' if dry_run else 'now'}: {left}")
     if report["unadjudicated"]:
         print(f"  WARNING: {len(report['unadjudicated'])} works have records screened include and exclude, with no "
               f"adjudication, so the include default {'would decide' if dry_run else 'decided'} them. Run dedupe.py plan "

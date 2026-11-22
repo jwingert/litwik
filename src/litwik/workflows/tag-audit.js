@@ -19,7 +19,7 @@ const SCHEMA = {
 }
 
 function prompt(b, reader) {
-  return `You are reading scientific abstracts to answer fixed questions about each study, for a research knowledge base on how behavioral state, movement and task context shape sensory processing.
+  return `You are reading scientific abstracts to answer fixed questions about each study, for a research knowledge base on ${args.topic || 'how behavioral state, movement and task context shape sensory processing'}.
 
 1. Read the question definitions in ${args.defsFile}. Yes/no questions (type "noul") have an instruction and criteria saying when the answer is true and when it is false; a choice question (such as "species") lists its options. Apply the criteria exactly as written, including every listed exclusion.
 2. Read the batch file ${b.file} (JSONL; fields openalex, title, year, venue, type, abstract). It holds ${b.n} papers. Answer every question in the definitions file for every paper, from the title and abstract only.

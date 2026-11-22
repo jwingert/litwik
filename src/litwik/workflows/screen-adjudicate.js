@@ -36,10 +36,19 @@ const opts = (label, phase, schema) => ({
   ...(args.effort ? { effort: args.effort } : {}),
 })
 
-function screenPrompt(b) {
-  return `You are screening scientific papers for an exhaustive research knowledge base on how behavioral state, movement, task engagement and context shape auditory cortex, and on active or moving behavior in other sensory areas.
+// args.topic: what the knowledge base is about, completing "a research knowledge base on ..." (the wiki's "topic" in its
+// scope file). args.scopeNote: an optional reminder of the scope rule screeners most often miss. With neither, the
+// prompts are the AC wiki's, for which these workflows were first written.
+const TOPIC = args.topic || 'how behavioral state, movement, task engagement and context shape auditory cortex, and on active or moving behavior in other sensory areas'
+const GENERAL = Boolean(args.topic || args.scopeNote)
+const NOTE = args.scopeNote ? ` ${args.scopeNote}` : ''
+const EXACT = GENERAL ? `Apply them exactly.${NOTE}` : 'Apply them exactly. Note the restriction for non-auditory areas: attention, reward, learning or task context alone does not qualify there.'
+const STRICT = GENERAL ? `Apply them strictly.${NOTE}` : 'Apply them strictly, including the restriction that for non-auditory areas attention, reward, learning or task context alone does not qualify.'
 
-1. Read the scope rules: the "rules" field of ${args.scopeFile}. Apply them exactly. Note the restriction for non-auditory areas: attention, reward, learning or task context alone does not qualify there.
+function screenPrompt(b) {
+  return `You are screening scientific papers for an exhaustive research knowledge base on ${TOPIC}.
+
+1. Read the scope rules: the "rules" field of ${args.scopeFile}. ${EXACT}
 2. Read the batch file ${b.file} (JSONL; fields openalex, title, year, venue, type, abstract). It holds ${b.n} candidates. Judge every candidate from its title and abstract only. Reviews and methods papers that fall in scope are included. With no abstract, judge from the title; mark "borderline" if the title alone cannot decide. When unsure between include and exclude, choose "borderline".
 3. Write ${args.decisionsDir}\\${b.name}.jsonl with the Write tool: one JSON object per line, one line per candidate (all ${b.n} of them), exactly these keys:
 {"openalex": "<id>", "decision": "include" | "exclude" | "borderline", "reason": "<one sentence, at most 25 words, naming the scope criterion met or missed>", "themes": [<0-3 of: ${args.themes.join(', ')}>], "species": [<e.g. mouse, rat, ferret, gerbil, marmoset, macaque, human, songbird, cat, other>], "areas": [<e.g. A1, auditory cortex, MGB, IC, V1, S1, barrel cortex, olfactory bulb, piriform, M2, brainwide>], "paper_kind": "primary" | "review" | "methods" | "commentary" | "other", "screened_by": "${args.tag}"}
@@ -49,9 +58,9 @@ Return the summary: batch name, the path written, and the counts.`
 }
 
 function adjudicatePrompt(b, k) {
-  return `You are the second-pass adjudicator for unsettled candidates in an exhaustive research knowledge base on how behavioral state, movement, task engagement and context shape auditory cortex, and on active or moving behavior in other sensory areas.
+  return `You are the second-pass adjudicator for unsettled candidates in an exhaustive research knowledge base on ${TOPIC}.
 
-1. Read the scope rules: the "rules" field of ${args.scopeFile}. Apply them strictly, including the restriction that for non-auditory areas attention, reward, learning or task context alone does not qualify.
+1. Read the scope rules: the "rules" field of ${args.scopeFile}. ${STRICT}
 2. Read the first-pass decisions in ${args.decisionsDir}\\${b.name}.jsonl and take the ${k} candidates whose decision is "borderline", with the first screener's reason. Read their titles and abstracts in ${b.file}. Weigh the screener's reason, but decide from the scope rules, title and abstract.
 3. Decide include or exclude for every one of them (no borderline). The knowledge base aims to be exhaustive: include when the paper plausibly studies an in-scope variable together with an in-scope area or system; exclude when the connection is only incidental, when it is outside the listed systems, or when a title without an abstract gives no evidence of an in-scope manipulation.
 4. Write ${args.decisionsDir}\\${b.name}-adjudicated.jsonl with the Write tool, one JSON object per line, one line per borderline candidate (${k} lines), exactly these keys:

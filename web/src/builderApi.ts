@@ -73,6 +73,7 @@ export interface SourceInfo {
 export interface Scope {
   path: string;
   exists: boolean;
+  topic: string;
   rules: string;
   probes: string[];
   limits: Record<string, number>;
@@ -183,7 +184,7 @@ export const builderApi = {
   forget: (name: string) => send<{ forgotten: string; note: string }>(`/api/builder/wikis/${encodeURIComponent(name)}`, 'DELETE'),
   state: (wiki: string) => send<BuilderState>(`${of(wiki)}/builder`),
   saveSettings: (wiki: string, changes: Record<string, unknown>) => send<Settings>(`${of(wiki)}/builder/settings`, 'PUT', changes),
-  saveScope: (wiki: string, scope: { rules: string; probes: string[]; queries: Record<string, Record<string, string>>; limits: Record<string, number>; note: string }) =>
+  saveScope: (wiki: string, scope: { topic: string; rules: string; probes: string[]; queries: Record<string, Record<string, string>>; limits: Record<string, number>; note: string }) =>
     send<Scope>(`${of(wiki)}/builder/scope`, 'PUT', scope),
   saveFacets: (
     wiki: string,

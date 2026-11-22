@@ -48,6 +48,7 @@ from .discover import BATCH_DIR, add_row, epmc_get, epmc_links, epmc_row, now
 
 THREADS = 8
 AUDIT_FRACTION = 0.02
+MIN_EACH = 10  # decisions of each kind before `rank` fits its classifier
 POOL = "decision IS NULL AND status IN ('harvested', 'parked', 'pending')"  # every undecided candidate
 CALIB_DIR = KB_DIR / "calib"  # the two independent screenings of each calibration batch
 DECISION_DIR = KB_DIR / "decisions"
@@ -198,8 +199,11 @@ def cmd_rank(conn, recall: float, dry_run: bool, depth: float | None = None) -> 
     if not unl:
         print("rank: nothing to rank")
         return
-    print(f"rank: {len(labeled)} labeled ({sum(r['decision'] == 'include' for r in labeled)} include), "
-          f"{len(unl)} undecided to rank", flush=True)
+    included = sum(r["decision"] == "include" for r in labeled)
+    print(f"rank: {len(labeled)} labeled ({included} include), {len(unl)} undecided to rank", flush=True)
+    if min(included, len(labeled) - included) < MIN_EACH:
+        sys.exit(f"rank: the ranking is learned from decisions, and needs at least {MIN_EACH} included and {MIN_EACH} excluded papers "
+                 f"({included} and {len(labeled) - included} so far). Screen a first batch, then rank.")
     counts = link_counts(conn)
 
     def feats(rows):
@@ -284,7 +288,8 @@ def cmd_sample(conn, per_stratum: int, prefix: str, size: int = 100) -> None:
     rows = conn.execute("SELECT openalex, title, abstract, year, venue, type, score FROM candidates "
                         f"WHERE {POOL} ORDER BY score DESC").fetchall()
     if ranked.get("pool") != len(rows):
-        sys.exit("sample: the pool changed since the last `snowball.py rank` (without --dry-run); rank again first")
+        sys.exit("sample: the undecided candidates have not been ranked, or have changed since they were. Run `litwik snowball rank` "
+                 "(without --dry-run) first")
     taken = {r[0] for r in conn.execute("SELECT openalex FROM calib")}
     rows = [r for r in rows if r["openalex"] not in taken]
     n_pool = len(rows)

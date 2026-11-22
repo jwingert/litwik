@@ -20,6 +20,11 @@ const CONFLICTS = {
   required: ['batch', 'file_written', 'n', 'include', 'exclude'],
 }
 
+// args.topic: what the knowledge base is about (the wiki's "topic" in its scope file); args.scopeNote: an optional reminder of the
+// scope rule adjudicators most often miss. With neither, the adjudicator's prompt is the AC wiki's.
+const KB = args.topic ? `The knowledge base covers ${args.topic}.` : 'The knowledge base covers how behavioral state, movement, task engagement and context shape auditory cortex, and active or moving behavior in other sensory areas.'
+const STRICT = args.topic || args.scopeNote ? `Apply them strictly.${args.scopeNote ? ' ' + args.scopeNote : ''}` : 'Apply them strictly. That includes the restriction that, for non-auditory areas, attention, reward, learning or task context alone does not qualify, and the exclusion of human-only studies whose only in-scope variable is stimulus expectation or selective attention.'
+
 function pairPrompt(b, reader) {
   return `You are checking whether two bibliographic records describe the same scientific work, for a literature knowledge base that must ingest each work once.
 
@@ -47,9 +52,9 @@ Return: batch name, reader ("${reader}"), the path written, n, and how many pair
 }
 
 function conflictPrompt(b) {
-  return `You are the adjudicator for works that entered a literature knowledge base as several records (for example a preprint and its published article) and got different screening decisions. The knowledge base covers how behavioral state, movement, task engagement and context shape auditory cortex, and active or moving behavior in other sensory areas.
+  return `You are the adjudicator for works that entered a literature knowledge base as several records (for example a preprint and its published article) and got different screening decisions. ${KB}
 
-1. Read the scope rules: the "rules" field of ${args.scopeFile}. Apply them strictly. That includes the restriction that, for non-auditory areas, attention, reward, learning or task context alone does not qualify, and the exclusion of human-only studies whose only in-scope variable is stimulus expectation or selective attention.
+1. Read the scope rules: the "rules" field of ${args.scopeFile}. ${STRICT}
 2. Read the batch file ${b.file} (JSONL). It holds ${b.n} works. Each line has "group" (an ID) and "records". Each record has id, title, first_author, year, venue, type, abstract, and the earlier screening decision and reason. All records in a group are the same work.
 3. Decide include or exclude once for each work as a whole, from all its records' titles and abstracts. Published abstracts are final, but preprint abstracts can describe the same study more fully. The knowledge base aims to be exhaustive: include when the work plausibly studies an in-scope variable together with an in-scope area or system; exclude when the connection is only incidental or outside the listed systems.
 4. Write ${args.dir}\\${b.name}-adjudicated.jsonl with the Write tool, one JSON object per line, one line per work (${b.n} lines):

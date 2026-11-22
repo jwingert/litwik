@@ -27,6 +27,7 @@ from .config import Wiki
 
 OPENALEX = "OpenAlex"
 EPMC = "Europe PMC"
+CROSSREF = "Crossref"
 JEV = "the decision model's provider"
 # id, stage, label, what it does, the tool's arguments, outside services it calls, whether it is billed, its options
 STEPS: list[dict] = [
@@ -51,11 +52,36 @@ STEPS: list[dict] = [
               "names and publication types are sent.",
      "options": {"limit": {"kind": "int", "min": 1, "max": 1000000, "label": "At most this many papers", "flag": "--limit"},
                  "backend": {"kind": "choice", "choices": ["", "mock"], "label": "Practice run with made-up answers (sends nothing)", "flag": "--backend"}}},
-    {"id": "shortlist-preview", "stage": "verdict", "label": "Preview the shortlist", "argv": ["facets", "shortlist"], "calls": [],
+    {"id": "rank", "stage": "calibrate", "label": "Rank the undecided candidates", "argv": ["snowball", "rank"], "calls": [],
+     "about": "A small classifier, trained on every include and exclude decision so far (abstract embedding plus citation links to included "
+              "papers), ranks the undecided candidates. Those above its cut stay pending; the rest are parked, apart from a 2% audit sample. "
+              "It needs at least ten papers decided each way.",
+     "options": {"recall": {"kind": "float", "min": 0.5, "max": 0.999, "label": "Share of known in-scope papers the cut must keep", "flag": "--recall",
+                            "default": 0.95}}},
+    {"id": "calib-sample", "stage": "calibrate", "label": "Draw the calibration sample", "argv": ["snowball", "sample"], "calls": [],
+     "about": "A random sample of the undecided candidates, drawn within ten rank strata, written as batch files (calib-NNN.jsonl under batches/ in "
+              "the knowledge-base folder) for two independent screeners. A stratum smaller than the number asked for is taken whole. Rank first.",
+     "options": {"per_stratum": {"kind": "int", "min": 5, "max": 5000, "label": "Candidates per stratum", "flag": "--per-stratum", "default": 100}}},
+    {"id": "calib-merge", "stage": "calibrate", "label": "Combine the two screenings", "argv": ["snowball", "merge"], "calls": [],
+     "about": "Where the two screeners agree, that is the decision; where they disagree or say borderline, the candidate goes into a batch for "
+              "an adjudicator (calibx-NNN.jsonl). Prints how well the screeners agree (kappa)."},
+    {"id": "calib-report", "stage": "calibrate", "label": "Estimate what the pool holds", "argv": ["snowball", "calib"], "calls": [],
+     "about": "After the decisions are imported: the in-scope rate in each stratum, the estimated number of in-scope papers among the undecided "
+              "candidates, and what each screener missed. Writes discovery/calib-report.md."},
+    {"id": "screen-labeled", "stage": "calibrate", "label": "Ask the in-scope question of decided papers",
+     "argv": ["facets", "ask", "--set", "screen", "--sample", "labeled"], "calls": [JEV], "paid": True,
+     "about": "The decision model answers the in-scope question for the papers that already have a decision and lack an answer, so that its "
+              "verdicts can be compared with the decisions.",
+     "options": {"backend": {"kind": "choice", "choices": ["", "mock"], "label": "Practice run with made-up answers (sends nothing)", "flag": "--backend"}}},
+    {"id": "model-test", "stage": "calibrate", "label": "Test the decision model against the decisions", "argv": ["facets", "eval"], "calls": [],
+     "about": "How well the verdict ranks in-scope papers above the rest (AUC), and what share of the pool must be screened to keep 90, 95 or "
+              "98% of them, estimated on the calibration sample. Writes discovery/facets-eval-<version>.md. It needs 200 decided papers with "
+              "answers, 100 of them from the calibration sample."},
+    {"id": "shortlist-preview", "stage": "check", "label": "Preview the shortlist", "argv": ["facets", "shortlist"], "calls": [],
      "about": "How many candidates sit at or above the cut, and what the audit sample below it would be. Changes nothing.",
      "options": {"cut": {"kind": "float", "min": 0.01, "max": 0.99, "label": "In-scope probability cut", "flag": "--cut", "default": 0.2},
                  "backend": {"kind": "choice", "choices": ["", "mock"], "label": "Read the made-up answers of a practice run", "flag": "--backend"}}},
-    {"id": "shortlist", "stage": "verdict", "label": "Send the shortlist to the check", "argv": ["facets", "shortlist", "--apply"], "calls": [],
+    {"id": "shortlist", "stage": "check", "label": "Send the shortlist to the check", "argv": ["facets", "shortlist", "--apply"], "calls": [],
      "about": "Candidates at or above the cut, plus a 2% audit sample below it, become pending for the LLM check; the rest are parked.",
      "options": {"cut": {"kind": "float", "min": 0.01, "max": 0.99, "label": "In-scope probability cut", "flag": "--cut", "default": 0.2}}},
     {"id": "batches", "stage": "check", "label": "Write the screening batches", "argv": ["discover", "batches"], "calls": [],
@@ -66,6 +92,24 @@ STEPS: list[dict] = [
     {"id": "embed", "stage": "check", "label": "Make the included works comparable", "argv": ["discover", "embed"], "calls": [],
      "about": "Stores an embedding of title and abstract for each included work that lacks one. The library's similar-works lists and its "
               "ranking by a description read these."},
+    {"id": "dedupe-links", "stage": "duplicates", "label": "Look up published versions of preprints", "argv": ["dedupe", "links"],
+     "calls": [EPMC, CROSSREF, OPENALEX],
+     "about": "For each included preprint, the publishers' own links to its published article, and records OpenAlex has merged."},
+    {"id": "dedupe-cost", "stage": "duplicates", "label": "Estimate the cost", "argv": ["dedupe", "score", "--dry-run"], "calls": [],
+     "about": "How many pairs of records look like one work (close abstracts, matching titles, linked records) and what asking the decision "
+              "model about them would cost. Sends nothing."},
+    {"id": "dedupe-score", "stage": "duplicates", "label": "Ask whether each pair is one work", "argv": ["dedupe", "score"], "calls": [JEV], "paid": True,
+     "about": "The decision model gives each candidate pair a probability of being one work. Titles, abstracts, first authors, journals, years, "
+              "publication types and DOIs of both records are sent. Answers are kept, so a later run asks only new pairs."},
+    {"id": "dedupe-plan", "stage": "duplicates", "label": "Group the records", "argv": ["dedupe", "plan"], "calls": [],
+     "about": "Certain links (a publisher's link, a shared DOI or PMID) are applied by rule. Uncertain pairs, and works whose records got "
+              "different decisions, are written as batches for checkers (under dedupe/ in the knowledge-base folder). Run it again after "
+              "the checkers' verdicts arrive."},
+    {"id": "dedupe-preview", "stage": "duplicates", "label": "Preview the merge", "argv": ["dedupe", "apply", "--dry-run"], "calls": [OPENALEX],
+     "about": "What applying the groups would do: which record each work keeps and which become duplicates of it. Changes nothing."},
+    {"id": "dedupe-apply", "stage": "duplicates", "label": "Merge the duplicate records", "argv": ["dedupe", "apply"], "calls": [OPENALEX],
+     "about": "Keeps the version of record of each work and marks its other records as duplicates of it (they stay in the table). Adds a "
+              "published version that is missing, gives each work one decision, and writes discovery/dedupe-report.md."},
     {"id": "tags-cost", "stage": "tags", "label": "Estimate the cost", "argv": ["facets", "dry", "--set", "tags", "--sample", "included"], "calls": [],
      "about": "What asking the tag questions of every included work would send and cost. Sends nothing."},
     {"id": "tags-ask", "stage": "tags", "label": "Ask the tag questions", "argv": ["facets", "ask", "--set", "tags", "--sample", "included"],
@@ -86,15 +130,31 @@ STEPS: list[dict] = [
 STAGES = [
     ("find", "Find candidates", "Each source's queries and the citations of what is already included bring in candidate records."),
     ("prefilter", "Prefilter", "A local score against the scope probes parks what is clearly off topic."),
-    ("verdict", "Decision-model verdict", "The decision model gives each undecided candidate an in-scope probability; a cut makes the shortlist."),
-    ("check", "LLM check", "An agent screens the shortlist against the scope rules, title and abstract; a second pass decides borderline cases."),
+    ("verdict", "Decision-model verdict", "The decision model gives each undecided candidate an in-scope probability."),
+    ("calibrate", "Calibration", "A sample of the undecided candidates, screened twice and independently, says how many in-scope papers the pool "
+                                 "holds and how well the decision model finds them. Do it before trusting a cut on the verdict; a small pool can "
+                                 "be screened whole this way."),
+    ("check", "Shortlist and LLM check", "A cut on the verdict makes the shortlist. An agent screens it against the scope rules, title and "
+                                         "abstract; a second pass decides borderline cases."),
+    ("duplicates", "Duplicates", "A work can enter as a preprint and as its published article, or be indexed twice. Its records are grouped so "
+                                 "that each work is ingested once, from its version of record."),
     ("tags", "Tags", "The decision model answers the tag questions for included works; the full text corrects them at ingest."),
     ("ingest", "Ingest", "An agent fetches each included paper, reads it, writes its source page and updates the wiki; then the knowledge base is rebuilt."),
     ("checks", "Checks", "Reports and health checks. They change nothing but their own output files."),
 ]
 AGENT_REQUESTS = {
+    "calibrate": "Screen this wiki's calibration batches (calib-NNN.jsonl under batches/ in the knowledge-base folder) twice and independently "
+                 "with the dual-screen workflow from the litwik workflows README (give it the scope file's topic as its `topic`). Then run "
+                 "`litwik snowball merge`, settle the conflict batches it writes (calibx-NNN.jsonl) with the adjudicate workflow, and run "
+                 "`litwik discover import` and `litwik snowball calib`. Tell me how well the two screeners agreed, how many in-scope papers "
+                 "the pool is estimated to hold, and which kinds of paper were hard to decide.",
+    "duplicates": "Check this wiki's uncertain duplicate pairs (pairs-NNN.jsonl and conflicts-NNN.jsonl under dedupe/ in the knowledge-base "
+                  "folder) with the dedupe-verify workflow from the litwik workflows README: two blind checkers per pair, and an adjudicator "
+                  "for works whose records got different decisions. Then run `litwik dedupe plan` again and `litwik dedupe apply`, and tell "
+                  "me which records were merged and anything left for me to decide.",
     "check": "Screen this wiki's pending candidates against the scope rules in config/scope.json, following the screening workflow in CLAUDE.md "
-             "and the litwik workflows README. Record every decision with a one-line reason, import the decisions, and give me the digest: "
+             "and the litwik workflows README (give the workflow the scope file's topic as its `topic`). Record every decision with a "
+             "one-line reason, import the decisions, and give me the digest: "
              "what was included, what was excluded and why, and anything borderline.",
     "ingest": "Ingest the included works that have no source page yet, following the Ingest workflow in CLAUDE.md: fetch the files, read the "
               "full text and figures, check the screening decision and the tags against it, write the source page and integrate it. Start with "
@@ -238,6 +298,8 @@ def pipeline(wiki: Wiki, jobs: Jobs, name: str) -> dict:
         "prefilter": [("not scored yet", status.get("harvested", 0)), ("parked", status.get("parked", 0)), ("pending", status.get("pending", 0))],
         "verdict": [("with a verdict", min((facets["questions"][q]["answered"] for q in screen), default=0)),
                     ("undecided", decision.get("undecided", 0))],
+        "calibrate": [("in the sample", c.get("calib", 0)), ("screened twice", c.get("calib_twice", 0)), ("of those decided", c.get("calib_decided", 0))],
+        "duplicates": [("records merged into another", c.get("duplicates", 0)), ("included works", c.get("included", 0))],
         "check": [("pending for the check", status.get("pending", 0)), ("included", c.get("included", 0)), ("excluded", decision.get("exclude", 0)),
                   ("borderline", decision.get("borderline", 0))],
         "tags": [("tag questions", len(tag_questions)), ("tags", len(facets["tag_map"])),

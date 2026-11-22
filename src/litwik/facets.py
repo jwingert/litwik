@@ -544,11 +544,16 @@ def cmd_eval(conn, qset: dict, set_name: str | None, model: str, folds_n: int = 
     y = np.array([r["decision"] == "include" for r in rows], dtype=float)
     feats = [flatten(answers[r["openalex"]], qs) for r in rows]
     names = sorted(feats[0])
-    parts = [rule_parts(f, rule) for f in feats]
-    part_names = sorted(parts[0])
-    x_jev = np.hstack([logit(np.array([[f[n] for n in names] for f in feats])),
-                       logit(np.array([[p[n] for n in part_names] for p in parts]))])
-    rule_score = np.array([p["rule"] for p in parts])
+    # the rule score combines the answers the scope rule names; a question set that asks none of them (a wiki whose
+    # rule is one holistic question) has no rule score to test
+    rule_used = any(q in names for key in ("auditory", "core", "removable", "other_systems", "active") for q in rule.get(key, []))
+    x_jev = logit(np.array([[f[n] for n in names] for f in feats]))
+    rule_score = None
+    if rule_used:
+        parts = [rule_parts(f, rule) for f in feats]
+        part_names = sorted(parts[0])
+        x_jev = np.hstack([x_jev, logit(np.array([[p[n] for n in part_names] for p in parts]))])
+        rule_score = np.array([p["rule"] for p in parts])
     calib = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT openalex, weight, stratum FROM calib")}
     w = np.array([calib.get(r["openalex"], (0.0, -1))[0] for r in rows])
     stratum = np.array([calib.get(r["openalex"], (0.0, -1))[1] for r in rows])
@@ -578,13 +583,18 @@ def cmd_eval(conn, qset: dict, set_name: str | None, model: str, folds_n: int = 
     for k in range(folds_n):
         ranker[folds == k] = xr[folds == k] @ fit_logreg(xr[folds != k], y[folds != k])
 
-    models = {"ranker (embedding + citation links)": ranker, "rule score (no training)": rule_score}
+    models = {"ranker (embedding + citation links)": ranker}
+    if rule_score is not None:
+        models["rule score (no training)"] = rule_score
     if "holistic_in_scope" in names:
         models["single holistic question"] = np.array([f["holistic_in_scope"] for f in feats])
     models["classifier on Jev answers"] = crossfit(x_jev)
     models["classifier on Jev answers + ranker score"] = crossfit(np.hstack([x_jev, ranker[:, None]]))
 
     pool_n = conn.execute(f"SELECT count(*) FROM candidates WHERE {POOL}").fetchone()[0]
+    whole = pool_n == 0  # every undecided candidate has since been screened: size the figures by the pool the samples came from
+    if whole:
+        pool_n = conn.execute("SELECT coalesce(sum(n), 0) FROM (SELECT max(stratum_size) AS n FROM calib GROUP BY prefix, stratum)").fetchone()[0]
     rng = np.random.default_rng(1)
     idx_by_stratum = {h: np.where(cal & (stratum == h))[0] for h in set(stratum[cal].tolist())}
     boots = [np.concatenate([rng.choice(ix, len(ix)) for ix in idx_by_stratum.values()]) for _ in range(boot)]
@@ -632,7 +642,9 @@ def cmd_eval(conn, qset: dict, set_name: str | None, model: str, folds_n: int = 
              f"{len(rows)} screened candidates ({int(y.sum())} includes) have every answer. Jev spend with this model so far: "
              f"{spent / 1e6:.1f}M input tokens (${report['spent_usd']}). Scores are out-of-fold ({folds_n}-fold). "
              f"Pool figures use the {int(cal.sum())}-paper calibration sample ({int(y[cal].sum())} in scope), "
-             f"weighted to the {pool_n}-paper snowball pool; the 95% CI comes from {boot} stratified bootstrap resamples. "
+             + (f"weighted to the {pool_n} candidates it was drawn from, all of them decided since; "
+                if whole else f"weighted to the {pool_n}-paper snowball pool; ")
+             + f"the 95% CI comes from {boot} stratified bootstrap resamples. "
              "The labels are LLM screening decisions, not human-verified ground truth.", "",
              "| model | AUC (pool) | AUC (all labeled) | pool share for 90% recall | for 95% (95% CI) | for 98% | papers for 95% |",
              "|---|---|---|---|---|---|---|"]
@@ -790,17 +802,25 @@ def cmd_tags(conn, qset: dict, sample: str, model: str, threshold: float) -> Non
             lines += [f"- [[{rec['citekey']}]]: added {', '.join(rec['corrections']['added_by_full_text']) or 'none'}; "
                       f"removed {', '.join(rec['corrections']['removed_by_full_text']) or 'none'}" for rec in fixes]
     lines += ["", "## Cross-tabulations", ""]
-    lines += crosstab(state, species, "State variable by species (papers)")
-    sys_cols = {}
-    for label, q in systems.items():
-        sys_cols[label] = q
-    sys_lines = ["### State variable by sensory system (papers)", "",
-                 "| | " + " | ".join(sys_cols) + " |", "|---" * (len(sys_cols) + 1) + "|"]
-    for st in state:
-        if counts[st]:
-            sys_lines.append(f"| {st} | " + " | ".join(str(sum(1 for rec in records if st in rec["tags"] and q in rec["facets"]))
-                                                       for q in sys_cols.values()) + " |")
-    lines += sys_lines + [""]
+    if state:  # the AC wiki's vocabulary: state variables against species and against sensory system
+        lines += crosstab(state, species, "State variable by species (papers)")
+        sys_cols = {}
+        for label, q in systems.items():
+            sys_cols[label] = q
+        sys_lines = ["### State variable by sensory system (papers)", "",
+                     "| | " + " | ".join(sys_cols) + " |", "|---" * (len(sys_cols) + 1) + "|"]
+        for st in state:
+            if counts[st]:
+                sys_lines.append(f"| {st} | " + " | ".join(str(sum(1 for rec in records if st in rec["tags"] and q in rec["facets"]))
+                                                           for q in sys_cols.values()) + " |")
+        lines += sys_lines + [""]
+    else:  # any other vocabulary: each tag family against species
+        families: dict[str, list[str]] = {}
+        for t in tag_map:
+            families.setdefault(t.split("/")[0], []).append(t)
+        tables = [crosstab(tags, species, f"{fam.capitalize()} by species (papers)")
+                  for fam, tags in families.items() if fam != "species" and any(counts[t] for t in tags)] if any(counts[t] for t in species) else []
+        lines += [line for table in tables for line in table] or ["No two tag families with papers in both to cross-tabulate yet.", ""]
     (DISCOVERY / "facet-tags-summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"tags: {len(rows)} papers; wrote {DISCOVERY / 'facet-tags.jsonl'} and {DISCOVERY / 'facet-tags-summary.md'}")
     print("  " + ", ".join(f"{t} {counts[t]}" for t in tag_map if counts[t]))

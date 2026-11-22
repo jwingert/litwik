@@ -12,6 +12,7 @@ interface QueryRow {
 
 /** The scope file: the rules screeners apply, the prefilter's probes, and each source's searches. */
 export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope; onSaved: () => void }): JSX.Element {
+  const [topic, setTopic] = useState(scope.topic ?? '');
   const [rules, setRules] = useState(scope.rules);
   const [probes, setProbes] = useState<string[]>(scope.probes.length ? scope.probes : ['']);
   const [queries, setQueries] = useState<Record<string, QueryRow[]>>(() =>
@@ -44,6 +45,7 @@ export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope;
     setError(null);
     try {
       await builderApi.saveScope(wiki, {
+        topic,
         rules,
         probes: probes.map((p) => p.trim()).filter(Boolean),
         queries: Object.fromEntries(Object.entries(queries).map(([source, list]) => [source, Object.fromEntries(list.filter((r) => r.query.trim()).map((r) => [r.name, r.query]))])),
@@ -63,6 +65,20 @@ export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope;
   return (
     <div className="build__tab">
       {error ? <ErrorNote error={error} /> : null}
+      <h2>Topic</h2>
+      <p className="muted small">
+        One sentence saying what this knowledge base is about. Screening agents are told it before they read the rules, as in "a research knowledge base on ...".
+      </p>
+      <input
+        className="input"
+        aria-label="Topic"
+        placeholder="how neurons of ... encode ..., and how ... shapes that coding"
+        value={topic}
+        onChange={(e) => {
+          touch();
+          setTopic(e.target.value);
+        }}
+      />
       <h2>Scope rules</h2>
       <p className="muted small">
         What is in and what is out, in plain words. The screening agents apply this text to each candidate's title and abstract, and the first screening question is worded

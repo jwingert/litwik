@@ -172,6 +172,11 @@ def _counts(wiki: Wiki) -> dict:
             for (via,) in conn.execute("SELECT found_via FROM candidates WHERE found_via IS NOT NULL"):
                 for part in {p.split(":", 1)[0] for p in via.split(";") if p}:
                     out["by_source"][part] = out["by_source"].get(part, 0) + 1
+            out["duplicates"] = one("SELECT count(*) FROM candidates WHERE duplicate_of IS NOT NULL") if "duplicate_of" in cols else 0
+            if "calib" in tables:
+                out["calib"] = one("SELECT count(*) FROM calib")
+                out["calib_twice"] = one("SELECT count(*) FROM calib WHERE d1 IS NOT NULL AND d2 IS NOT NULL")
+                out["calib_decided"] = one("SELECT count(*) FROM calib c JOIN candidates k USING (openalex) WHERE k.decision IN ('include', 'exclude')")
         if "cand_emb" in tables:
             out["embedded"] = one("SELECT count(*) FROM cand_emb")
         if "cite_edges" in tables:
@@ -332,11 +337,12 @@ calibration = "config/calibration.json"
     rules = (f"IN SCOPE: primary papers, reviews and methods papers about: {topic}. "
              "OUT OF SCOPE: papers that touch this topic only in passing; editorials, corrections and meeting notices with no findings.")
     _write_json(root / "config" / "scope.json", {
-        "_doc": "Scope for discovery. 'rules' is the text screeners apply; 'probes' are statements the local embedding model scores abstracts "
+        "_doc": "Scope for discovery. 'topic' is the one sentence screening agents are told the knowledge base is about; "
+                "'rules' is the text screeners apply; 'probes' are statements the local embedding model scores abstracts "
                 "against for the prefilter; 'queries' are OpenAlex title/abstract searches; 'source_queries' are searches of the other sources, "
                 "by source. Edit in the app (Build, Scope and sources) or here, then run discovery again.",
         "changelog": {today: "Created with the wiki. The rules are a first draft from the topic sentence: make them specific."},
-        "rules": rules, "probes": [topic], "queries": {}, "source_queries": {}}, 2)
+        "topic": topic, "rules": rules, "probes": [topic], "queries": {}, "source_queries": {}}, 2)
     _write_json(root / "config" / "facets.json", {
         "_doc": "Questions about one candidate (title and abstract), answered with probabilities by the decision model. Answers are stored "
                 "per question and per exact wording, so rewording a question means asking it again. 'sets' name the questions a run asks; "
@@ -415,18 +421,25 @@ def save_settings(wiki: Wiki, changes: dict) -> Wiki:
 def scope(wiki: Wiki) -> dict:
     data, _ = _read_json(wiki.file("scope"))
     per_source = {"openalex": dict(data.get("queries", {}))} | {s: dict(q) for s, q in data.get("source_queries", {}).items()}
-    return {"path": str(wiki.file("scope")), "exists": wiki.file("scope").is_file(), "rules": data.get("rules", ""),
+    return {"path": str(wiki.file("scope")), "exists": wiki.file("scope").is_file(), "topic": data.get("topic", ""), "rules": data.get("rules", ""),
             "probes": list(data.get("probes", [])), "limits": dict(data.get("source_limits", {})),
             "sources": [{"id": s, **info, "queries": per_source.get(s, {})} for s, info in SOURCES.items()],
             "changelog": data.get("changelog", {})}
 
 
 def save_scope(wiki: Wiki, data: dict, note: str = "") -> dict:
-    """Write the scope file: rules, probes and each source's queries. `data` may hold any of 'rules', 'probes',
-    'queries' ({source: {name: query}}) and 'limits' ({source: most hits to take per query})."""
+    """Write the scope file: topic, rules, probes and each source's queries. `data` may hold any of 'topic' (one
+    sentence: what the knowledge base is about), 'rules', 'probes', 'queries' ({source: {name: query}}) and 'limits'
+    ({source: most hits to take per query})."""
     path = wiki.file("scope")
     current, indent = _read_json(path)
     new = dict(current)
+    if "topic" in data:
+        topic = " ".join(str(data["topic"]).split()).rstrip(".")
+        if topic:
+            new["topic"] = topic
+        else:
+            new.pop("topic", None)
     if "rules" in data:
         if not str(data["rules"]).strip():
             raise BuilderError("the scope rules cannot be empty: screeners apply them to every candidate")

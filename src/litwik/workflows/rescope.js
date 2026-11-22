@@ -1,7 +1,7 @@
 export const meta = {
   name: 'rescope-includes',
   description: 'Re-decide earlier includes after the scope rules changed, then double-check every exclusion',
-  whenToUse: 'After a rule change in the wiki's scope file: batch the included candidates the change may affect, run this, then discover.py import the output files (the -adjudicated files override)',
+  whenToUse: 'After a rule change in the wiki\'s scope file: batch the included candidates the change may affect, run this, then discover.py import the output files (the -adjudicated files override)',
   phases: [
     { title: 'Rescope', detail: 'one agent per batch re-decides include or exclude under the current rules' },
     { title: 'Verify', detail: 'a second agent per batch looks for wrongful exclusions, quoting the abstract' },
@@ -45,7 +45,8 @@ const FLAGS = {
   required: ['batch', 'excludes_checked', 'flagged'],
 }
 
-const KB = 'an exhaustive research knowledge base on how behavioral state, movement, task engagement and context shape auditory cortex, and on active or moving behavior in other sensory areas'
+// args.topic: what the knowledge base is about (the wiki's "topic" in its scope file); without it, the AC wiki's.
+const KB = 'an exhaustive research knowledge base on ' + (args.topic || 'how behavioral state, movement, task engagement and context shape auditory cortex, and on active or moving behavior in other sensory areas')
 const change = (b) => b.change || args.change
 const record = (tag) => `{"openalex": "<id>", "decision": "include" | "exclude", "reason": "<one sentence, at most 25 words, naming the variable that keeps it in scope, or stating that its only link is one the change removed>", "themes": [<0-3 of: ${args.themes.join(', ')}>], "species": [<species>], "areas": [<areas>], "paper_kind": "primary" | "review" | "methods" | "commentary" | "other", "screened_by": "${tag}"}`
 const opts = (label, phase, schema) => ({
