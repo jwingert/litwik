@@ -1,14 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, ImagePlus } from 'lucide-react';
-import { type FormEvent, type JSX, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 
 import { api, type WikiInfo } from '../api';
 import { Empty, ErrorNote, Spinner, StatusBadge } from '../components/common';
-import { type CiteOption, DraftEditor, type DraftEditorHandle } from '../components/DraftEditor';
 import { ReviewPanel } from '../components/ReviewPanel';
+import { RichEditor, type RichEditorHandle } from '../components/RichEditor';
 import { type CheckReport, type DocumentFull, documentsApi, type ExportResult } from '../documentsApi';
-import { citationsIn, citationText, renderDraft, wordCount } from '../lib/draft';
+import { citeLabel, citesIn, citeValue, wordCount } from '../lib/draft';
+import type { PageSetup } from '../lib/page';
 import { figureLabel, plural, shortCite } from '../lib/text';
 
 const STYLES = ['', 'nature', 'apa', 'elife', 'neuron', 'cell', 'the-journal-of-neuroscience', 'vancouver'];
@@ -38,8 +39,8 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
     <div className="page">
       <h1>Write</h1>
       <p className="sub">
-        Documents that cite this wiki's corpus. Each is a folder of plain files{list.data ? ` in ${list.data.folder}` : ''}, exported to Word
-        and PDF.
+        Documents that cite this wiki's corpus, written on a page as in Word and exported to Word and PDF. Each is a folder of files
+        {list.data ? ` in ${list.data.folder}` : ''}.
       </p>
       <form className="filters" onSubmit={(e) => void create(e)}>
         <input className="input" style={{ flex: 1, minWidth: 260 }} placeholder="Title of a new document" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title of a new document" />
@@ -76,9 +77,8 @@ type SaveState = 'saved' | 'unsaved' | 'saving' | 'conflict' | 'error';
 type Panel = 'cite' | 'figures' | 'check' | 'review';
 
 function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const editor = useRef<DraftEditorHandle>(null);
+  const editor = useRef<RichEditorHandle>(null);
   const [loaded, setLoaded] = useState<DocumentFull | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [text, setText] = useState('');
@@ -97,7 +97,8 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
 
   const adopt = useCallback((d: DocumentFull): void => {
     setLoaded(d);
-    setText(d.markdown);
+    setText(d.html);
+    live.current.text = d.html;
     live.current.stamp = d.stamp;
     setState('saved');
   }, []);
@@ -107,18 +108,19 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   }, [wiki.name, doc, adopt]);
 
   const save = useCallback(
-    async (changes: { title?: string; style?: string } = {}, force = false): Promise<void> => {
-      setState('saving');
+    async (changes: { title?: string; style?: string; page?: PageSetup } = {}, force = false): Promise<void> => {
+      const settingsOnly = Object.keys(changes).length > 0 && live.current.state === 'saved';
+      if (!settingsOnly) setState('saving');
       try {
         const sent = live.current.text;
-        const result = await documentsApi.save(wiki.name, doc, sent, force ? null : live.current.stamp, changes);
+        const result = await documentsApi.save(wiki.name, doc, settingsOnly ? null : sent, force ? null : live.current.stamp, changes);
         if (result.conflict) {
           setState('conflict');
           return;
         }
         live.current.stamp = result.stamp;
-        setLoaded((d) => (d ? { ...d, title: result.title, style: result.style } : d));
-        setState(live.current.text === sent ? 'saved' : 'unsaved');
+        setLoaded((d) => (d ? { ...d, title: result.title, style: result.style, page: result.page } : d));
+        if (!settingsOnly) setState(live.current.text === sent ? 'saved' : 'unsaved');
       } catch (e) {
         setProblem(e);
         setState('error');
@@ -127,7 +129,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     [wiki.name, doc],
   );
 
-  // save a moment after the last keystroke
+  // save a moment after the last change
   useEffect(() => {
     if (state !== 'unsaved') return;
     const timer = window.setTimeout(() => void save(), 1200);
@@ -151,7 +153,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
 
   // text offered by the chat pane ("Insert into draft")
   useEffect(() => {
-    const onInsert = (event: Event): void => editor.current?.insert((event as CustomEvent<string>).detail);
+    const onInsert = (event: Event): void => editor.current?.insertText((event as CustomEvent<string>).detail);
     window.addEventListener('litwik:insert', onInsert);
     return () => window.removeEventListener('litwik:insert', onInsert);
   }, []);
@@ -166,17 +168,18 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   );
 
   // the draft after a reviewer's change was merged into it on disk
-  const adoptText = useCallback((markdown: string, stamp: string): void => {
-    setText(markdown);
-    live.current.text = markdown;
+  const adoptText = useCallback((html: string, stamp: string): void => {
+    setText(html);
+    live.current.text = html;
     live.current.stamp = stamp;
     setState('saved');
   }, []);
 
-  const onChange = (value: string): void => {
+  const onChange = useCallback((value: string): void => {
     setText(value);
+    live.current.text = value;
     setState((s) => (s === 'conflict' ? s : 'unsaved'));
-  };
+  }, []);
 
   const refresh = async (): Promise<void> => {
     const d = await documentsApi.get(wiki.name, doc);
@@ -185,31 +188,9 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
 
   const corpus = useMemo(() => new Map((papers.data ?? []).map((p) => [p.citekey, p.cite])), [papers.data]);
   const refs = useMemo(() => new Map((loaded?.refs ?? []).map((r) => [r.key, r.label])), [loaded?.refs]);
-  const cites: CiteOption[] = useMemo(
-    () => [
-      ...(loaded?.refs ?? []).map((r) => ({ key: r.key, detail: r.label })),
-      ...[...corpus].filter(([key]) => !refs.has(key)).map(([key, cite]) => ({ key, detail: `${cite} (corpus)` })),
-    ],
-    [loaded?.refs, corpus, refs],
-  );
-  const html = useMemo(
-    () =>
-      renderDraft(text, {
-        label: (key) => refs.get(key) ?? corpus.get(key) ?? null,
-        link: (c) => (corpus.has(c.key) ? `/${wiki.name}/paper/${c.key}${c.pid ? `?p=${c.key}%23${c.pid}` : ''}` : null),
-        file: (path) => documentsApi.fileUrl(wiki.name, doc, path),
-      }),
-    [text, refs, corpus, wiki.name, doc],
-  );
-
-  const follow = (event: MouseEvent<HTMLDivElement>): void => {
-    const anchor = (event.target as HTMLElement).closest('a');
-    const href = anchor?.getAttribute('href') ?? '';
-    if (anchor && href.startsWith('/') && !anchor.target) {
-      event.preventDefault();
-      navigate(href);
-    }
-  };
+  const label = useCallback((cites: string): string => citeLabel(cites, (key) => refs.get(key) ?? corpus.get(key) ?? null), [refs, corpus]);
+  const fileUrl = useCallback((src: string): string => (/^(https?:|data:|\/)/.test(src) ? src : documentsApi.fileUrl(wiki.name, doc, src)), [wiki.name, doc]);
+  const cited = useMemo(() => citesIn(text), [text]);
 
   const runExport = async (format: 'docx' | 'pdf'): Promise<void> => {
     setWorking(format);
@@ -232,6 +213,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
 
   if (loadError) return <div className="page"><ErrorNote error={loadError} /></div>;
   if (!loaded) return <div className="page"><Spinner /></div>;
+  const flush = (): Promise<void> => (live.current.state === 'unsaved' ? save() : Promise.resolve());
 
   return (
     <div className="write">
@@ -249,10 +231,10 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           {state === 'saved' ? 'saved' : state === 'saving' ? 'saving' : state === 'unsaved' ? 'not saved yet' : state === 'conflict' ? 'changed on disk' : 'not saved'}
         </span>
         <span className="muted">
-          {plural(wordCount(text), 'word')} · {plural(citationsIn(text).length, 'citation')}
+          {plural(wordCount(text), 'word')} · {plural(cited.length, 'citation')}
         </span>
         <span style={{ flex: 1 }} />
-        <select className="input" aria-label="Citation style" value={loaded.style} onChange={(e) => void save({ style: e.target.value })} title="Citation style for the export">
+        <select className="input" aria-label="Citation style" value={loaded.style} onChange={(e) => void save({ style: e.target.value })} title="Citation style of the export">
           {STYLES.map((s) => (
             <option key={s} value={s}>
               {s ? s : 'Chicago author-date'}
@@ -284,12 +266,19 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           Saved {exported.path}
           {exported.warnings.length ? ` · ${plural(exported.warnings.length, 'warning')}: ${exported.warnings.slice(0, 2).join(' ')}` : ''}
         </div>
-      ) : !loaded.can_export.docx ? (
-        <div className="write__notice bad">Export needs Pandoc, which was not found on this machine.</div>
       ) : null}
-      <div className="write__body">
-        <DraftEditor ref={editor} value={text} onChange={onChange} cites={cites} />
-        <div className="write__preview prose" onClick={follow} dangerouslySetInnerHTML={{ __html: html }} />
+      <div className="write__body write__body--page">
+        <RichEditor
+          ref={editor}
+          value={text}
+          page={loaded.page}
+          onChange={onChange}
+          onPage={(page) => void save({ page })}
+          citeLabel={label}
+          resolveFile={fileUrl}
+          onWantCitation={() => setPanel('cite')}
+          onWantFigure={() => setPanel('figures')}
+        />
         <aside className="reader__side write__side">
           <div className="sidehead">
             <div className="tabs" role="tablist">
@@ -309,21 +298,20 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           </div>
           <div className="scroll">
             {panel === 'cite' ? (
-              <CitePanel wiki={wiki.name} doc={doc} onInsert={(t) => editor.current?.insert(t)} onChanged={() => void refresh()} />
+              <CitePanel wiki={wiki.name} doc={doc} onCite={(cites) => editor.current?.insertCitation(cites)} onChanged={() => void refresh()} />
             ) : panel === 'figures' ? (
-              <FigurePanel wiki={wiki.name} doc={doc} loaded={loaded} cited={[...new Set(citationsIn(text).map((c) => c.key))].filter((k) => corpus.has(k))} onInsert={(t) => editor.current?.insert(t)} onChanged={() => void refresh()} />
-            ) : panel === 'check' ? (
-              <CheckPanel wiki={wiki.name} doc={doc} beforeCheck={() => (live.current.state === 'unsaved' ? save() : Promise.resolve())} onReveal={(t) => editor.current?.reveal(t) ?? false} onInsert={(t) => editor.current?.insert(t)} onChanged={() => void refresh()} />
-            ) : (
-              <ReviewPanel
+              <FigurePanel
                 wiki={wiki.name}
                 doc={doc}
-                canSend={loaded.can_export.docx}
-                canTrack={loaded.can_export.pdf}
-                beforeAct={() => (live.current.state === 'unsaved' ? save() : Promise.resolve())}
-                onDraft={adoptText}
-                onReveal={(t) => editor.current?.reveal(t) ?? false}
+                loaded={loaded}
+                cited={[...new Set(cited.map((c) => c.key))].filter((k) => corpus.has(k))}
+                onInsert={(src, caption) => editor.current?.insertFigure(src, caption)}
+                onChanged={() => void refresh()}
               />
+            ) : panel === 'check' ? (
+              <CheckPanel wiki={wiki.name} doc={doc} beforeCheck={flush} onReveal={(t) => editor.current?.reveal(t) ?? false} onCite={(cites) => editor.current?.insertCitation(cites)} onChanged={() => void refresh()} />
+            ) : (
+              <ReviewPanel wiki={wiki.name} doc={doc} canSend={loaded.can_export.docx} canTrack={loaded.can_export.pdf} beforeAct={flush} onDraft={adoptText} onReveal={(t) => editor.current?.reveal(t) ?? false} />
             )}
           </div>
         </aside>
@@ -332,7 +320,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   );
 }
 
-function CitePanel({ wiki, doc, onInsert, onChanged }: { wiki: string; doc: string; onInsert: (text: string) => void; onChanged: () => void }): JSX.Element {
+function CitePanel({ wiki, doc, onCite, onChanged }: { wiki: string; doc: string; onCite: (cites: string) => void; onChanged: () => void }): JSX.Element {
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const [doi, setDoi] = useState('');
@@ -344,8 +332,8 @@ function CitePanel({ wiki, doc, onInsert, onChanged }: { wiki: string; doc: stri
     setError(null);
     try {
       const entry = await documentsApi.cite(wiki, doc, source);
-      onInsert(citationText(entry.key, pid));
       onChanged();
+      onCite(citeValue(entry.key, pid));
     } catch (e) {
       setError(e);
     }
@@ -361,7 +349,10 @@ function CitePanel({ wiki, doc, onInsert, onChanged }: { wiki: string; doc: stri
       >
         <input className="input" style={{ width: '100%' }} placeholder="The claim you want to support" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="The claim you want to support" />
       </form>
-      <p className="muted small">Finds passages in the papers read in full text, and works in scope by abstract. Inserting adds the work to this document's reference list.</p>
+      <p className="muted small">
+        Finds passages in the papers read in full text, and works in scope by abstract. The citation goes in at the cursor and the work joins this
+        document's reference list.
+      </p>
       {error ? <ErrorNote error={error} /> : null}
       {passages.isFetching ? <Spinner label="Searching" /> : null}
       {passages.data?.hits.length ? <h4>Passages</h4> : null}
@@ -407,7 +398,7 @@ function CitePanel({ wiki, doc, onInsert, onChanged }: { wiki: string; doc: stri
   );
 }
 
-function FigurePanel({ wiki, doc, loaded, cited, onInsert, onChanged }: { wiki: string; doc: string; loaded: DocumentFull; cited: string[]; onInsert: (text: string) => void; onChanged: () => void }): JSX.Element {
+function FigurePanel({ wiki, doc, loaded, cited, onInsert, onChanged }: { wiki: string; doc: string; loaded: DocumentFull; cited: string[]; onInsert: (src: string, caption: string) => void; onChanged: () => void }): JSX.Element {
   const [error, setError] = useState<unknown>(null);
   const [paper, setPaper] = useState('');
   const chosen = paper || cited[0] || '';
@@ -417,7 +408,7 @@ function FigurePanel({ wiki, doc, loaded, cited, onInsert, onChanged }: { wiki: 
     setError(null);
     try {
       const made = await documentsApi.addFigure(wiki, doc, source);
-      onInsert(`\n\n${made.markdown}\n\n`);
+      onInsert(made.file, made.caption || 'Figure caption');
       onChanged();
     } catch (e) {
       setError(e);
@@ -442,7 +433,7 @@ function FigurePanel({ wiki, doc, loaded, cited, onInsert, onChanged }: { wiki: 
         <div className="ref" key={name}>
           <img className="thumb" src={documentsApi.fileUrl(wiki, doc, `figures/${name}`)} alt="" />
           <div className="meta">{name}</div>
-          <button type="button" className="btn small" onClick={() => onInsert(`\n\n![Figure caption](figures/${name})\n\n`)}>
+          <button type="button" className="btn small" onClick={() => onInsert(`figures/${name}`, 'Figure caption')}>
             Insert
           </button>
         </div>
@@ -480,7 +471,7 @@ function FigurePanel({ wiki, doc, loaded, cited, onInsert, onChanged }: { wiki: 
   );
 }
 
-function CheckPanel({ wiki, doc, beforeCheck, onReveal, onInsert, onChanged }: { wiki: string; doc: string; beforeCheck: () => Promise<void>; onReveal: (text: string) => boolean; onInsert: (text: string) => void; onChanged: () => void }): JSX.Element {
+function CheckPanel({ wiki, doc, beforeCheck, onReveal, onCite, onChanged }: { wiki: string; doc: string; beforeCheck: () => Promise<void>; onReveal: (text: string) => boolean; onCite: (cites: string) => void; onChanged: () => void }): JSX.Element {
   const [report, setReport] = useState<CheckReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -497,6 +488,11 @@ function CheckPanel({ wiki, doc, beforeCheck, onReveal, onInsert, onChanged }: {
     }
   };
   const shown = (report?.sentences ?? []).filter((s) => s.flags.length || s.suggestion);
+  // a sentence as the check saw it has its citations written out; the words before the first one are what the page shows
+  const find = (sentence: string): boolean => {
+    const plain = sentence.split('[@')[0]?.trim() ?? sentence;
+    return onReveal(plain.slice(0, 60)) || onReveal(plain.slice(0, 30)) || onReveal(plain.slice(0, 16));
+  };
   return (
     <div className="panel">
       <p style={{ margin: '12px 16px' }}>
@@ -518,7 +514,7 @@ function CheckPanel({ wiki, doc, beforeCheck, onReveal, onInsert, onChanged }: {
       {report && shown.length === 0 ? <Empty>Nothing to look at.</Empty> : null}
       {shown.map((s, i) => (
         <div className="ref" key={i}>
-          <button type="button" className="linklike" title="Find this sentence in the draft" onClick={() => onReveal(s.sentence.slice(0, 40)) || onReveal(s.sentence.slice(0, 18))}>
+          <button type="button" className="linklike" title="Find this sentence in the draft" onClick={() => find(s.sentence)}>
             {s.sentence}
           </button>
           {s.flags.map((f) => (
@@ -536,8 +532,8 @@ function CheckPanel({ wiki, doc, beforeCheck, onReveal, onInsert, onChanged }: {
                 onClick={() => {
                   const [citekey = ''] = s.suggestion?.pid.split('#') ?? [];
                   void documentsApi.cite(wiki, doc, { citekey }).then((entry) => {
-                    onInsert(` ${citationText(entry.key, s.suggestion?.pid)}`);
                     onChanged();
+                    onCite(citeValue(entry.key, s.suggestion?.pid));
                   });
                 }}
               >

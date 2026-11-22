@@ -1,0 +1,81 @@
+/* Page geometry and the lists the formatting toolbar offers. Lengths are in points (72 to the inch), as Word counts them. */
+
+export interface PageSetup {
+  size: 'letter' | 'a4' | 'legal';
+  orientation: 'portrait' | 'landscape';
+  margins: { top: number; right: number; bottom: number; left: number };
+  /** the document's body font and size: what text has until it is given another */
+  font: string;
+  font_size: number;
+  /** line spacing as a multiple of the font size, and the space after each paragraph in points */
+  line_spacing: number;
+  space_after: number;
+  /** the unit lengths are shown in */
+  unit: 'in' | 'cm';
+}
+
+export const PAPER: Record<PageSetup['size'], { label: string; width: number; height: number }> = {
+  letter: { label: 'Letter (8.5 × 11 in)', width: 612, height: 792 },
+  a4: { label: 'A4 (21 × 29.7 cm)', width: 595.3, height: 841.9 },
+  legal: { label: 'Legal (8.5 × 14 in)', width: 612, height: 1008 },
+};
+
+export const DEFAULT_PAGE: PageSetup = {
+  size: 'letter',
+  orientation: 'portrait',
+  margins: { top: 72, right: 72, bottom: 72, left: 72 },
+  font: 'Times New Roman',
+  font_size: 12,
+  line_spacing: 1.5,
+  space_after: 8,
+  unit: 'in',
+};
+
+export const FONTS = ['Times New Roman', 'Arial', 'Calibri', 'Cambria', 'Georgia', 'Garamond', 'Helvetica', 'Verdana', 'Tahoma', 'Courier New', 'Consolas'];
+export const FONT_SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72];
+export const LINE_SPACINGS = [1, 1.15, 1.5, 2, 2.5, 3];
+export const MARGIN_PRESETS: { label: string; margins: PageSetup['margins'] }[] = [
+  { label: 'Normal (1 in)', margins: { top: 72, right: 72, bottom: 72, left: 72 } },
+  { label: 'Narrow (0.5 in)', margins: { top: 36, right: 36, bottom: 36, left: 36 } },
+  { label: 'Moderate (1 in, 0.75 in sides)', margins: { top: 72, right: 54, bottom: 72, left: 54 } },
+  { label: 'Wide (1 in, 2 in sides)', margins: { top: 72, right: 144, bottom: 72, left: 144 } },
+];
+
+/** The sheet's width and height in points, turned for landscape. */
+export function pageBox(page: PageSetup): { width: number; height: number } {
+  const paper = PAPER[page.size] ?? PAPER.letter;
+  return page.orientation === 'landscape' ? { width: paper.height, height: paper.width } : { width: paper.width, height: paper.height };
+}
+
+/** The height of the text area of one page, in points. */
+export function textHeight(page: PageSetup): number {
+  return pageBox(page).height - page.margins.top - page.margins.bottom;
+}
+
+const PER_UNIT = { in: 72, cm: 72 / 2.54 };
+
+/** Points as a number in the shown unit, rounded for display: 36 → 0.5 (in), 1.27 (cm). */
+export function toUnit(points: number, unit: PageSetup['unit']): number {
+  return Math.round((points / PER_UNIT[unit]) * 100) / 100;
+}
+
+export function fromUnit(value: number, unit: PageSetup['unit']): number {
+  return Math.round(value * PER_UNIT[unit] * 100) / 100;
+}
+
+/** A CSS length as points, or null: '36pt', '0.5in', '1.27cm', '48px'. */
+export function parsePoints(css: string | null | undefined): number | null {
+  const m = /^\s*(-?\d+(?:\.\d+)?)\s*(pt|px|in|cm|mm)?\s*$/.exec(css ?? '');
+  if (!m) return null;
+  const per = { pt: 1, px: 0.75, in: 72, cm: 72 / 2.54, mm: 72 / 25.4 }[m[2] ?? 'pt'] ?? 1;
+  return Math.round(Number(m[1]) * per * 100) / 100;
+}
+
+/** Where the page ends fall in a text column of this height: the offsets, in points, of each page's first line. */
+export function pageStarts(contentHeight: number, page: PageSetup): number[] {
+  const each = textHeight(page);
+  if (each <= 0) return [];
+  const out: number[] = [];
+  for (let y = each; y < contentHeight - 1; y += each) out.push(y);
+  return out;
+}

@@ -259,15 +259,18 @@ class WikiTools:
         return Documents(self.wiki).listing()
 
     def read_document(self, document: str) -> dict:
-        """One document's draft (Markdown) by the name list_documents gives. Citations look like [@citekey] or, with
-        the supporting passage, [@citekey#p12]."""
+        """One document's draft by the name list_documents gives, as text: headings, paragraphs, lists and tables in
+        Markdown, without the fonts and spacing the document carries. Citations look like [@citekey] or, with the
+        supporting passage, [@citekey#p12]."""
+        from . import richdoc
         from .documents import DocumentError, Documents
 
         try:
             d = Documents(self.wiki).get(document)
         except DocumentError as exc:
             return {"error": str(exc)}
-        return {"document": d["id"], "title": d["title"], "markdown": d["markdown"], "cited": [r["key"] for r in d["refs"]]}
+        return {"document": d["id"], "title": d["title"], "markdown": richdoc.to_markdown(richdoc.parse(d["html"])),
+                "cited": [r["key"] for r in d["refs"]]}
 
     async def schemas(self) -> list[dict]:
         if self._schemas is None:

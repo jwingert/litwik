@@ -6,18 +6,18 @@ this reads it directly:
   w:ins / w:del          tracked insertions and deletions, each with its author and date
   w:moveTo / w:moveFrom  tracked moves, read as an insertion and a deletion
   w:commentRangeStart    the text a comment is attached to; the comment itself is in word/comments.xml
-  w:bookmarkStart        the anchors litwik puts at the start of each paragraph it sends: _lwb0, _lwb1, ...
+  w:bookmarkStart        the bookmark litwik puts at the start of each block it sends: _lw_<block id>
 
-Sending: `anchor(markdown)` gives the draft with an empty anchored span at the start of every heading, paragraph
-and list item, plus the list of those units. Pandoc writes each span as a hidden bookmark, so a returned file can
-be matched to the draft paragraph by paragraph however much the text has changed.
+Sending is the document writer's job (docxwrite.py): it puts a hidden bookmark, _lw_<block id>, at the start of
+every block of the draft, so a returned file can be matched to the draft paragraph by paragraph however much the
+text has changed.
 
 Reading: `read(path)` gives every paragraph with the text as sent ("original": deletions kept, insertions left out)
 and as the reviewer left it ("revised"), the tracked changes, and the comments.
 
-Merging: `merge(unit_markdown, sent_text, revised_text)` carries the reviewer's changes from Word's plain text over
-to the Markdown source, word by word. A change that falls on something the plain text does not have in the same
-form, such as a rendered citation, is not guessed at: the merge reports it and leaves the paragraph for the author.
+Merging: `merge_inline(block, sent_text, revised_text)` carries the reviewer's changes from Word's plain text into
+the block of the draft, word by word, keeping its formatting. A change that falls on something the plain text does
+not have in the same form, such as a formatted citation, is not guessed at: it is named and left for the author.
 """
 
 from __future__ import annotations
@@ -30,9 +30,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-ANCHOR = "lwb"
-LIST_ITEM = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+)(.*)$")
-HEADING = re.compile(r"^(#{1,6}\s+)(.*)$")
+BOOKMARK = "_lw_"  # a block's bookmark is _lw_<its id> (docxwrite.py writes them)
 TOKEN = re.compile(r"\s+|\w+|[^\w\s]")
 # Markdown that Word shows in another form, or not at all. Each is one token in the merge, so that a word a reviewer
 # changed is never matched to the inside of a citation key, a link's address, an attribute, code or maths.
@@ -44,45 +42,6 @@ OPAQUE = re.compile(
     r"|`[^`\n]+`"                                # code
     r"|\$(?!\s)[^$\n]+(?<!\s)\$(?!\d)"           # maths
     r"|<!--.*?-->|<(?:/?[A-Za-z][^>\n]*|https?://[^>\s]+)>", re.S)
-
-
-# ------------------------------------------------------------------------------------------ sending
-def anchor(markdown: str) -> tuple[str, list[dict]]:
-    """The draft with an anchor at the start of each heading, paragraph and list item, and those units in order:
-    {"id": "lwb3", "kind": "paragraph", "markdown": the unit's own text}. Code, tables, images, quotes and HTML
-    comments get no anchor."""
-    out, units, fenced = [], [], False
-    for chunk in re.split(r"(\n\s*\n)", markdown):
-        if not chunk.strip():
-            out.append(chunk)
-            continue
-        first = chunk.lstrip("\n").split("\n", 1)[0]
-        marks = len(re.findall(r"^\s*(```|~~~)", chunk, flags=re.M))
-        if fenced or marks:
-            fenced = fenced != (marks % 2 == 1)
-            out.append(chunk)
-            continue
-        if re.match(r"\s*(!\[|\||>|<!--|:::|---\s*$|\[\^)", first):
-            out.append(chunk)
-            continue
-
-        def mark(kind: str, text: str) -> str:
-            units.append({"id": f"{ANCHOR}{len(units)}", "kind": kind, "markdown": text})
-            return f"[]{{#{units[-1]['id']}}}"
-
-        if HEADING.match(first) and "\n" not in chunk.strip("\n"):
-            m = HEADING.match(chunk.strip("\n"))
-            out.append(chunk.replace(m.group(0), f"{m.group(1)}{mark('heading', m.group(2))}{m.group(2)}", 1))
-        elif LIST_ITEM.match(first):
-            lines = []
-            for line in chunk.split("\n"):
-                m = LIST_ITEM.match(line)
-                lines.append(f"{m.group(1)}{mark('list item', m.group(2))}{m.group(2)}" if m and m.group(2).strip() else line)
-            out.append("\n".join(lines))
-        else:
-            body = chunk.strip("\n")
-            out.append(chunk.replace(body, f"{mark('paragraph', body)}{body}", 1))
-    return "".join(out), units
 
 
 # ------------------------------------------------------------------------------------------ reading a .docx
@@ -138,9 +97,9 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
                     para["joined"] = {"author": _attr(mark, "author"), "date": _attr(mark, "date")[:10]}
                 return
             elif tag == f"{W}bookmarkStart":
-                name = _attr(node, "name").lstrip("_")
-                if re.fullmatch(rf"{ANCHOR}\d+", name) and para["anchor"] is None:
-                    para["anchor"] = name
+                name = _attr(node, "name")
+                if para["anchor"] is None and name.startswith(BOOKMARK) and len(name) > len(BOOKMARK):
+                    para["anchor"] = name[len(BOOKMARK):]
             elif tag == f"{W}commentRangeStart":
                 open_comments[_attr(node, "id")] = []
             elif tag == f"{W}commentRangeEnd":
@@ -240,7 +199,7 @@ def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[di
                           "quote": "", "structural": True})
         for c in p["comments"]:
             items.append({"kind": "comment", "unit": unit or last, "author": c["author"], "date": c["date"], "text": c["text"], "quote": c["quote"]})
-    for unit in sorted(known - found, key=lambda u: int(u[len(ANCHOR):])):
+    for unit in (u["id"] for u in units if u["id"] not in found):
         if sent_text.get(unit, "").strip():
             items.append({"kind": "removed", "unit": unit, "sent": sent_text[unit], "tracked": False, "author": "", "date": ""})
     for i, item in enumerate(items):
@@ -262,43 +221,33 @@ def _md_tokens(markdown: str) -> list[str]:
 UNPLACED = "on a citation, on formatting, or on words that are no longer in the draft"
 
 
-def merge(markdown: str, sent: str, revised: str) -> tuple[str | None, str]:
-    """Carry a reviewer's changes to a paragraph over to its Markdown source, all of them or none.
-
-    `sent` and `revised` are the paragraph's plain text in Word before and after the review; `markdown` is the
-    source that produced `sent`. Returns (new markdown, "") or (None, why it cannot be done automatically)."""
-    new, skipped = merge_parts(markdown, sent, revised)
-    if skipped:
-        return None, f"{skipped[0]}: this falls {UNPLACED}, so it has no certain place"
-    return new, ""
-
-
-def merge_parts(markdown: str, sent: str, revised: str) -> tuple[str, list[str]]:
-    """Carry over each of a reviewer's changes that has a certain place in the Markdown, and name the ones that do
-    not: (new markdown, ['"2014" changed to "2015"', ...]). A change is never guessed at."""
-    md, a, b = _md_tokens(markdown), TOKEN.findall(sent), TOKEN.findall(revised)
-    # where each token of the plain text sits in the Markdown: only tokens the two share, in order
-    to_md: dict[int, int] = {}
-    for block in difflib.SequenceMatcher(None, a, md, autojunk=False).get_matching_blocks():
+def plan(have: list[str], a: list[str], b: list[str]) -> tuple[list[tuple[int, int, list[str]]], list[str]]:
+    """Where a reviewer's changes go. `have` is the text as the draft holds it, in tokens (something Word shows
+    differently, such as a citation, is one token that matches nothing); `a` and `b` are the paragraph's plain text
+    in Word before and after the review. Returns the edits, each (start, end, new tokens) on `have`, and the
+    changes that have no certain place there, named. A change is never guessed at."""
+    # where each token of the plain text sits in the draft: only tokens the two share, in order
+    to_have: dict[int, int] = {}
+    for block in difflib.SequenceMatcher(None, a, have, autojunk=False).get_matching_blocks():
         if block.size == 1 and not a[block.a][0].isalnum() and not (block.a == block.b == 0) \
-                and not (block.a + 1 == len(a) and block.b + 1 == len(md)):
+                and not (block.a + 1 == len(a) and block.b + 1 == len(have)):
             continue  # one stray space or full stop, with nothing matching beside it, is not a place to trust
         for k in range(block.size):
-            to_md[block.a + k] = block.b + k
-    edits, skipped = [], []  # edits: (start in md tokens, end in md tokens, replacement tokens)
+            to_have[block.a + k] = block.b + k
+    edits, skipped = [], []
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if op == "equal":
             continue
         place = None
-        if i1 < i2:  # words replaced or removed: every one of them must be in the Markdown, side by side
-            if all(i in to_md for i in range(i1, i2)) and to_md[i2 - 1] + 1 - to_md[i1] == i2 - i1:
-                place = (to_md[i1], to_md[i2 - 1] + 1)
-        elif i1 in to_md:  # words added: before a word that is in the Markdown, or after one, or at the very end
-            place = (to_md[i1], to_md[i1])
-        elif i1 - 1 in to_md:
-            place = (to_md[i1 - 1] + 1, to_md[i1 - 1] + 1)
+        if i1 < i2:  # words replaced or removed: every one of them must be in the draft, side by side
+            if all(i in to_have for i in range(i1, i2)) and to_have[i2 - 1] + 1 - to_have[i1] == i2 - i1:
+                place = (to_have[i1], to_have[i2 - 1] + 1)
+        elif i1 in to_have:  # words added: before a word that is in the draft, or after one, or at the very end
+            place = (to_have[i1], to_have[i1])
+        elif i1 - 1 in to_have:
+            place = (to_have[i1 - 1] + 1, to_have[i1 - 1] + 1)
         elif i1 == len(a):
-            place = (len(md), len(md))
+            place = (len(have), len(have))
         if place:
             edits.append((*place, b[j1:j2]))
             continue
@@ -309,9 +258,37 @@ def merge_parts(markdown: str, sent: str, revised: str) -> tuple[str, list[str]]
             skipped.append(f'"{old[:60]}" removed')
         elif new:
             skipped.append(f'"{new[:60]}" added after "{"".join(a[max(0, i1 - 6):i1]).strip()[-40:]}"')
+    return edits, skipped
+
+
+def merge_parts(text: str, sent: str, revised: str) -> tuple[str, list[str]]:
+    """Carry a reviewer's changes over to text held as Markdown: (new text, the changes with no certain place).
+    Citations ([@key]), link addresses, attributes, code and maths are left as they are."""
+    have = _md_tokens(text)
+    edits, skipped = plan(have, TOKEN.findall(sent), TOKEN.findall(revised))
     for start, end, new in sorted(edits, key=lambda e: e[0], reverse=True):
-        md[start:end] = new
-    return "".join(md), skipped
+        have[start:end] = new
+    return "".join(have), skipped
+
+
+def merge_inline(holder, sent: str, revised: str) -> list[str]:
+    """Carry a reviewer's changes into a block of the draft (a richdoc node whose children are its inline content),
+    keeping its formatting: changed words take the formatting of the words they replace or follow. Citations and
+    pictures are left as they are. Returns the changes that had no certain place; the block is changed in place."""
+    from . import richdoc
+
+    cells: list[tuple] = []  # (token, the formatting around it, the citation or picture it stands for)
+    for leaf, marks in richdoc.flatten(holder):
+        if isinstance(leaf, str):
+            cells += [(token, marks, None) for token in TOKEN.findall(re.sub(r"[ \t\r\n]+", " ", leaf))]
+        else:
+            cells.append((f"\ue000{len(cells)}", marks, leaf))
+    edits, skipped = plan([c[0] for c in cells], TOKEN.findall(sent), TOKEN.findall(revised))
+    for start, end, new in sorted(edits, key=lambda e: e[0], reverse=True):
+        marks = cells[start][1] if start < end else cells[start - 1][1] if start > 0 else cells[start][1] if start < len(cells) else ()
+        cells[start:end] = [(token, marks, None) for token in new]
+    holder.children = richdoc.rebuild([(atom if atom is not None else token, marks) for token, marks, atom in cells])
+    return skipped
 
 
 def inline_diff(sent: str, revised: str) -> list[dict]:

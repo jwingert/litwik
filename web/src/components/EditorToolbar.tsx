@@ -1,0 +1,470 @@
+import type { Editor } from '@tiptap/core';
+import { useEditorState } from '@tiptap/react';
+import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  Baseline,
+  Bold,
+  FileCog,
+  Highlighter,
+  Image as ImageIcon,
+  IndentDecrease,
+  IndentIncrease,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  Pilcrow,
+  Quote,
+  Redo2,
+  RemoveFormatting,
+  SeparatorHorizontal,
+  Strikethrough,
+  Subscript as SubscriptIcon,
+  Superscript as SuperscriptIcon,
+  Table as TableIcon,
+  Underline,
+  Undo2,
+} from 'lucide-react';
+import { type JSX, type ReactNode, useEffect, useRef, useState } from 'react';
+
+import type { ParagraphAttrs } from '../editor/extensions';
+import { FONT_SIZES, FONTS, fromUnit, LINE_SPACINGS, MARGIN_PRESETS, type PageSetup, PAPER, toUnit } from '../lib/page';
+
+const STYLES: { id: string; label: string }[] = [
+  { id: 'normal', label: 'Normal' },
+  { id: 'title', label: 'Title' },
+  { id: 'subtitle', label: 'Subtitle' },
+  { id: 'h1', label: 'Heading 1' },
+  { id: 'h2', label: 'Heading 2' },
+  { id: 'h3', label: 'Heading 3' },
+  { id: 'caption', label: 'Caption' },
+];
+const TEXT_COLOURS = ['#000000', '#444444', '#7f7f7f', '#c00000', '#e36c09', '#bf9000', '#2e7d32', '#1f4e79', '#2e5cb8', '#7030a0'];
+const HIGHLIGHTS = ['#ffff00', '#b6f3a0', '#a0e7ff', '#ffc2e2', '#ffd591', '#d9d9d9'];
+type Open = '' | 'colour' | 'highlight' | 'paragraph' | 'page' | 'link' | 'table';
+
+interface Props {
+  editor: Editor;
+  page: PageSetup;
+  onPage: (page: PageSetup) => void;
+  zoom: number;
+  onZoom: (zoom: number) => void;
+  onWantCitation: () => void;
+  onWantFigure: () => void;
+}
+
+/** The formatting bar: what Word's Home, Insert and Layout tabs hold that a manuscript uses. */
+export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onWantCitation, onWantFigure }: Props): JSX.Element {
+  const [open, setOpen] = useState<Open>('');
+  const bar = useRef<HTMLDivElement>(null);
+  const s = useEditorState({
+    editor,
+    selector: ({ editor: e }) => {
+      const block = e.isActive('heading') ? e.getAttributes('heading') : e.getAttributes('paragraph');
+      const text = e.getAttributes('textStyle');
+      const level = e.isActive('heading') ? Number(e.getAttributes('heading').level) : 0;
+      return {
+        style: level ? `h${level}` : ((block.pstyle as string | null) ?? 'normal'),
+        font: (text.fontFamily as string | null) ?? '',
+        size: (text.fontSize as string | null) ?? '',
+        bold: e.isActive('bold'),
+        italic: e.isActive('italic'),
+        underline: e.isActive('underline'),
+        strike: e.isActive('strike'),
+        sub: e.isActive('subscript'),
+        sup: e.isActive('superscript'),
+        align: (block.textAlign as string | null) ?? 'left',
+        bullets: e.isActive('bulletList'),
+        numbers: e.isActive('orderedList'),
+        lineHeight: (block.lineHeight as number | null) ?? null,
+        paragraph: block as ParagraphAttrs,
+        inTable: e.isActive('table'),
+        link: (e.getAttributes('link').href as string | undefined) ?? '',
+        canUndo: e.can().undo(),
+        canRedo: e.can().redo(),
+      };
+    },
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: MouseEvent): void => {
+      if (bar.current && !bar.current.contains(event.target as Node)) setOpen('');
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+
+  const run = (): ReturnType<Editor['chain']> => editor.chain().focus();
+  const setStyle = (id: string): void => {
+    if (id === 'h1' || id === 'h2' || id === 'h3') run().setHeading({ level: Number(id[1]) as 1 | 2 | 3 }).setParagraphFormat({ pstyle: null }).run();
+    else run().setParagraph().setParagraphFormat({ pstyle: id === 'normal' ? null : id }).run();
+  };
+  const button = (label: string, icon: ReactNode, action: () => void, active = false, disabled = false): JSX.Element => (
+    <button type="button" className="tool" title={label} aria-label={label} aria-pressed={active} disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={action}>
+      {icon}
+    </button>
+  );
+  const toggle = (which: Open): void => setOpen((o) => (o === which ? '' : which));
+  const size = s.size.endsWith('pt') ? s.size.slice(0, -2) : '';
+
+  return (
+    <div className="ribbon" ref={bar} role="toolbar" aria-label="Formatting">
+      <div className="ribbon__row">
+        {button('Undo (Ctrl+Z)', <Undo2 size={15} />, () => run().undo().run(), false, !s.canUndo)}
+        {button('Redo (Ctrl+Y)', <Redo2 size={15} />, () => run().redo().run(), false, !s.canRedo)}
+        <span className="sep" />
+        <select className="input ribbon__style" aria-label="Paragraph style" title="Paragraph style" value={STYLES.some((x) => x.id === s.style) ? s.style : 'normal'} onChange={(e) => setStyle(e.target.value)}>
+          {STYLES.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.label}
+            </option>
+          ))}
+        </select>
+        <select
+          className="input ribbon__font"
+          aria-label="Font"
+          title="Font"
+          value={s.font.replace(/['"]/g, '')}
+          onChange={(e) => (e.target.value ? run().setFontFamily(e.target.value).run() : run().unsetFontFamily().run())}
+        >
+          <option value="">{page.font} (body)</option>
+          {FONTS.filter((f) => f !== page.font).map((f) => (
+            <option key={f} value={f} style={{ fontFamily: f }}>
+              {f}
+            </option>
+          ))}
+          {s.font && !FONTS.includes(s.font.replace(/['"]/g, '')) ? <option value={s.font.replace(/['"]/g, '')}>{s.font.replace(/['"]/g, '')}</option> : null}
+        </select>
+        <select className="input ribbon__size" aria-label="Font size" title="Font size (points)" value={size} onChange={(e) => (e.target.value ? run().setFontSize(`${e.target.value}pt`).run() : run().unsetFontSize().run())}>
+          <option value="">{page.font_size}</option>
+          {FONT_SIZES.filter((n) => n !== page.font_size).map((n) => (
+            <option key={n} value={String(n)}>
+              {n}
+            </option>
+          ))}
+          {size && !FONT_SIZES.includes(Number(size)) ? <option value={size}>{size}</option> : null}
+        </select>
+        <span className="sep" />
+        {button('Bold (Ctrl+B)', <Bold size={15} />, () => run().toggleBold().run(), s.bold)}
+        {button('Italic (Ctrl+I)', <Italic size={15} />, () => run().toggleItalic().run(), s.italic)}
+        {button('Underline (Ctrl+U)', <Underline size={15} />, () => run().toggleUnderline().run(), s.underline)}
+        {button('Strikethrough', <Strikethrough size={15} />, () => run().toggleStrike().run(), s.strike)}
+        {button('Subscript', <SubscriptIcon size={15} />, () => run().unsetSuperscript().toggleSubscript().run(), s.sub)}
+        {button('Superscript', <SuperscriptIcon size={15} />, () => run().unsetSubscript().toggleSuperscript().run(), s.sup)}
+        <span className="pop">
+          {button('Text colour', <Baseline size={15} />, () => toggle('colour'), open === 'colour')}
+          {open === 'colour' ? (
+            <div className="popover swatches">
+              {TEXT_COLOURS.map((c) => (
+                <button type="button" key={c} className="swatch" style={{ background: c }} title={c} aria-label={`Text colour ${c}`} onClick={() => (run().setColor(c).run(), setOpen(''))} />
+              ))}
+              <button type="button" className="btn small" onClick={() => (run().unsetColor().run(), setOpen(''))}>
+                Automatic
+              </button>
+            </div>
+          ) : null}
+        </span>
+        <span className="pop">
+          {button('Highlight', <Highlighter size={15} />, () => toggle('highlight'), open === 'highlight')}
+          {open === 'highlight' ? (
+            <div className="popover swatches">
+              {HIGHLIGHTS.map((c) => (
+                <button type="button" key={c} className="swatch" style={{ background: c }} title={c} aria-label={`Highlight ${c}`} onClick={() => (run().setBackgroundColor(c).run(), setOpen(''))} />
+              ))}
+              <button type="button" className="btn small" onClick={() => (run().unsetBackgroundColor().run(), setOpen(''))}>
+                None
+              </button>
+            </div>
+          ) : null}
+        </span>
+        {button('Clear formatting', <RemoveFormatting size={15} />, () => run().unsetAllMarks().setParagraphFormat({ indentLeft: null, indentRight: null, firstLine: null, spaceBefore: null, spaceAfter: null, lineHeight: null }).unsetTextAlign().run())}
+      </div>
+      <div className="ribbon__row">
+        {button('Align left', <AlignLeft size={15} />, () => run().setTextAlign('left').run(), s.align === 'left')}
+        {button('Centre', <AlignCenter size={15} />, () => run().setTextAlign('center').run(), s.align === 'center')}
+        {button('Align right', <AlignRight size={15} />, () => run().setTextAlign('right').run(), s.align === 'right')}
+        {button('Justify', <AlignJustify size={15} />, () => run().setTextAlign('justify').run(), s.align === 'justify')}
+        <span className="sep" />
+        {button('Bulleted list', <List size={15} />, () => run().toggleBulletList().run(), s.bullets)}
+        {button('Numbered list', <ListOrdered size={15} />, () => run().toggleOrderedList().run(), s.numbers)}
+        {button('Decrease indent', <IndentDecrease size={15} />, () => run().shiftIndent(-36).run())}
+        {button('Increase indent', <IndentIncrease size={15} />, () => run().shiftIndent(36).run())}
+        <select
+          className="input ribbon__spacing"
+          aria-label="Line spacing"
+          title="Line spacing"
+          value={s.lineHeight === null ? '' : String(s.lineHeight)}
+          onChange={(e) => run().setParagraphFormat({ lineHeight: e.target.value ? Number(e.target.value) : null }).run()}
+        >
+          <option value="">{page.line_spacing} lines</option>
+          {LINE_SPACINGS.filter((n) => n !== page.line_spacing).map((n) => (
+            <option key={n} value={String(n)}>
+              {n}
+            </option>
+          ))}
+        </select>
+        <span className="pop">
+          {button('Paragraph: indents and spacing', <Pilcrow size={15} />, () => toggle('paragraph'), open === 'paragraph')}
+          {open === 'paragraph' ? (
+            <ParagraphBox key={JSON.stringify(s.paragraph)} unit={page.unit} now={s.paragraph} body={page} onApply={(attrs) => (run().setParagraphFormat(attrs).run(), setOpen(''))} />
+          ) : null}
+        </span>
+        <span className="sep" />
+        {button('Citation', <Quote size={15} />, onWantCitation)}
+        {button('Figure', <ImageIcon size={15} />, onWantFigure)}
+        <span className="pop">
+          {button('Table', <TableIcon size={15} />, () => toggle('table'), open === 'table' || s.inTable)}
+          {open === 'table' ? (
+            <div className="popover menu">
+              <button type="button" onClick={() => (run().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(), setOpen(''))}>
+                Insert a 3 × 3 table
+              </button>
+              {s.inTable ? (
+                <>
+                  <button type="button" onClick={() => run().addRowAfter().run()}>
+                    Add a row below
+                  </button>
+                  <button type="button" onClick={() => run().addColumnAfter().run()}>
+                    Add a column to the right
+                  </button>
+                  <button type="button" onClick={() => run().deleteRow().run()}>
+                    Delete this row
+                  </button>
+                  <button type="button" onClick={() => run().deleteColumn().run()}>
+                    Delete this column
+                  </button>
+                  <button type="button" onClick={() => run().toggleHeaderRow().run()}>
+                    Header row on or off
+                  </button>
+                  <button type="button" onClick={() => (run().deleteTable().run(), setOpen(''))}>
+                    Delete the table
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+        </span>
+        <span className="pop">
+          {button('Link', <Link2 size={15} />, () => toggle('link'), open === 'link' || s.link !== '')}
+          {open === 'link' ? (
+            <LinkBox
+              now={s.link}
+              onApply={(href) => {
+                if (href) run().extendMarkRange('link').setLink({ href }).run();
+                else run().extendMarkRange('link').unsetLink().run();
+                setOpen('');
+              }}
+            />
+          ) : null}
+        </span>
+        {button('Page break (Ctrl+Enter)', <SeparatorHorizontal size={15} />, () => run().insertPageBreak().run())}
+        <span className="sep" />
+        <span className="pop">
+          {button('Page setup: size, margins, body font', <FileCog size={15} />, () => toggle('page'), open === 'page')}
+          {open === 'page' ? <PageBox key={JSON.stringify(page)} page={page} onApply={(p) => (onPage(p), setOpen(''))} /> : null}
+        </span>
+        <span style={{ flex: 1 }} />
+        <select className="input ribbon__zoom" aria-label="Zoom" title="Zoom" value={String(zoom)} onChange={(e) => onZoom(Number(e.target.value))}>
+          {[0.75, 0.9, 1, 1.1, 1.25, 1.5].map((z) => (
+            <option key={z} value={String(z)}>
+              {Math.round(z * 100)}%
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }): JSX.Element {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function NumberInput({ value, onChange, step = 0.1, min, label }: { value: number; onChange: (n: number) => void; step?: number; min?: number; label: string }): JSX.Element {
+  return <input className="input" type="number" step={step} min={min} aria-label={label} value={Number.isFinite(value) ? value : 0} onChange={(e) => onChange(Number(e.target.value))} />;
+}
+
+/** Indents and spacing of the paragraphs in the selection, with Word's own terms: left, right, first line or hanging. */
+function ParagraphBox({ unit, now, body, onApply }: { unit: PageSetup['unit']; now: ParagraphAttrs; body: PageSetup; onApply: (attrs: ParagraphAttrs) => void }): JSX.Element {
+  const first = Number(now.firstLine ?? 0);
+  const [special, setSpecial] = useState<'none' | 'first' | 'hanging'>(first > 0 ? 'first' : first < 0 ? 'hanging' : 'none');
+  const [by, setBy] = useState(toUnit(Math.abs(first) || 36, unit));
+  const [left, setLeft] = useState(toUnit(Number(now.indentLeft ?? 0) + Math.min(first, 0), unit)); // as Word shows it: a hanging indent is not part of "left"
+  const [right, setRight] = useState(toUnit(Number(now.indentRight ?? 0), unit));
+  const [before, setBefore] = useState(Number(now.spaceBefore ?? 0));
+  const [after, setAfter] = useState(Number(now.spaceAfter ?? body.space_after));
+  const [line, setLine] = useState(Number(now.lineHeight ?? body.line_spacing));
+  const apply = (): void => {
+    const hang = special === 'hanging' ? fromUnit(by, unit) : 0;
+    const l = fromUnit(left, unit) + hang;
+    onApply({
+      indentLeft: l || null,
+      indentRight: fromUnit(right, unit) || null,
+      firstLine: special === 'first' ? fromUnit(by, unit) : special === 'hanging' ? -hang : null,
+      spaceBefore: before || null,
+      spaceAfter: after === body.space_after ? null : after,
+      lineHeight: line === body.line_spacing ? null : line,
+    });
+  };
+  return (
+    <div className="popover form">
+      <h5>Indentation ({unit})</h5>
+      <div className="grid2">
+        <Field label="Left">
+          <NumberInput label="Left indent" value={left} min={0} onChange={setLeft} />
+        </Field>
+        <Field label="Right">
+          <NumberInput label="Right indent" value={right} min={0} onChange={setRight} />
+        </Field>
+        <Field label="Special">
+          <select className="input" aria-label="Special indent" value={special} onChange={(e) => setSpecial(e.target.value as 'none' | 'first' | 'hanging')}>
+            <option value="none">(none)</option>
+            <option value="first">First line</option>
+            <option value="hanging">Hanging</option>
+          </select>
+        </Field>
+        <Field label="By">
+          <NumberInput label="Special indent by" value={special === 'none' ? 0 : by} min={0} onChange={setBy} />
+        </Field>
+      </div>
+      <h5>Spacing</h5>
+      <div className="grid2">
+        <Field label="Before (pt)">
+          <NumberInput label="Space before" value={before} step={1} min={0} onChange={setBefore} />
+        </Field>
+        <Field label="After (pt)">
+          <NumberInput label="Space after" value={after} step={1} min={0} onChange={setAfter} />
+        </Field>
+        <Field label="Line spacing">
+          <select className="input" aria-label="Line spacing of the paragraph" value={String(line)} onChange={(e) => setLine(Number(e.target.value))}>
+            {[...new Set([...LINE_SPACINGS, line])].sort((a, b) => a - b).map((n) => (
+              <option key={n} value={String(n)}>
+                {n === 1 ? 'Single' : n === 2 ? 'Double' : `${n} lines`}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      <div className="form__foot">
+        <button type="button" className="btn primary small" onClick={apply}>
+          Apply to the selection
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Paper, orientation, margins, and the body text every paragraph starts from. */
+function PageBox({ page, onApply }: { page: PageSetup; onApply: (page: PageSetup) => void }): JSX.Element {
+  const [draft, setDraft] = useState(page);
+  const margin = (side: keyof PageSetup['margins']): JSX.Element => (
+    <Field label={side[0]?.toUpperCase() + side.slice(1)}>
+      <NumberInput label={`${side} margin`} min={0} value={toUnit(draft.margins[side], draft.unit)} onChange={(n) => setDraft({ ...draft, margins: { ...draft.margins, [side]: fromUnit(n, draft.unit) } })} />
+    </Field>
+  );
+  return (
+    <div className="popover form form--wide">
+      <h5>Page</h5>
+      <div className="grid2">
+        <Field label="Paper">
+          <select className="input" aria-label="Paper size" value={draft.size} onChange={(e) => setDraft({ ...draft, size: e.target.value as PageSetup['size'] })}>
+            {Object.entries(PAPER).map(([id, p]) => (
+              <option key={id} value={id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Orientation">
+          <select className="input" aria-label="Orientation" value={draft.orientation} onChange={(e) => setDraft({ ...draft, orientation: e.target.value as PageSetup['orientation'] })}>
+            <option value="portrait">Portrait</option>
+            <option value="landscape">Landscape</option>
+          </select>
+        </Field>
+      </div>
+      <h5>
+        Margins ({draft.unit}){' '}
+        <select className="input inline" aria-label="Unit" value={draft.unit} onChange={(e) => setDraft({ ...draft, unit: e.target.value as PageSetup['unit'] })}>
+          <option value="in">inches</option>
+          <option value="cm">centimetres</option>
+        </select>
+      </h5>
+      <div className="grid2">
+        {margin('top')}
+        {margin('bottom')}
+        {margin('left')}
+        {margin('right')}
+      </div>
+      <select className="input" aria-label="Margin presets" value="" onChange={(e) => e.target.value && setDraft({ ...draft, margins: MARGIN_PRESETS[Number(e.target.value)]?.margins ?? draft.margins })}>
+        <option value="">Preset margins…</option>
+        {MARGIN_PRESETS.map((p, i) => (
+          <option key={p.label} value={String(i)}>
+            {p.label}
+          </option>
+        ))}
+      </select>
+      <h5>Body text</h5>
+      <div className="grid2">
+        <Field label="Font">
+          <select className="input" aria-label="Body font" value={draft.font} onChange={(e) => setDraft({ ...draft, font: e.target.value })}>
+            {[...new Set([...FONTS, draft.font])].map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Size (pt)">
+          <NumberInput label="Body font size" step={0.5} min={6} value={draft.font_size} onChange={(n) => setDraft({ ...draft, font_size: n })} />
+        </Field>
+        <Field label="Line spacing">
+          <NumberInput label="Body line spacing" step={0.05} min={0.8} value={draft.line_spacing} onChange={(n) => setDraft({ ...draft, line_spacing: n })} />
+        </Field>
+        <Field label="After paragraph (pt)">
+          <NumberInput label="Space after each paragraph" step={1} min={0} value={draft.space_after} onChange={(n) => setDraft({ ...draft, space_after: n })} />
+        </Field>
+      </div>
+      <div className="form__foot">
+        <button type="button" className="btn primary small" onClick={() => onApply(draft)}>
+          Apply to the document
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function LinkBox({ now, onApply }: { now: string; onApply: (href: string) => void }): JSX.Element {
+  const [href, setHref] = useState(now);
+  return (
+    <form
+      className="popover form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onApply(href.trim());
+      }}
+    >
+      <Field label="Address">
+        <input className="input" autoFocus placeholder="https://" value={href} onChange={(e) => setHref(e.target.value)} aria-label="Link address" />
+      </Field>
+      <div className="form__foot">
+        {now ? (
+          <button type="button" className="btn small" onClick={() => onApply('')}>
+            Remove the link
+          </button>
+        ) : null}
+        <button type="submit" className="btn primary small">
+          Apply
+        </button>
+      </div>
+    </form>
+  );
+}
