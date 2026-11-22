@@ -60,7 +60,7 @@ FENCE = "`" * 3
     FENCE + "python", "# not a heading: a comment inside a code block", FENCE, "",
     "### Inverted-U relation", "A second section under the same heading, about zebrafinchwords.", "",
     "## Contradictions and open questions", "", "> [!question] Open question", "> Does the optimum shift with task difficulty?", "",
-    "<!-- litwik:generated start -->", "| Source | Finding |", "|---|---|", "| generatedtablemarker | must not be searchable |",
+    "<!-- litwik:generated start: findings -->", "| Source | Finding |", "|---|---|", "| generatedtablemarker | must not be searchable |",
     "<!-- litwik:generated end -->", "", "## Long section", "",
     *[" ".join(f"quokkaword{i}" for i in range(n, n + 70)) for n in range(0, 700, 70)], ""]), encoding="utf-8")
 (mini / "wiki" / "hubs" / "hub-arousal.md").write_text("\n".join([
@@ -125,7 +125,10 @@ check(meta["wiki:pupil-linked-arousal#inverted-u-relation"] == ("concept", "Pupi
       and meta["wiki:hub-arousal#scope"][0] == "hub" and {m[0] for m in meta.values()} == {"concept", "hub", "overview", "source"}
       and not rows_of("SELECT 1 FROM wiki_sections WHERE text LIKE '%generatedtablemarker%' OR plain LIKE '%generatedtablemarker%' OR text LIKE '%membrane-potential]] | 2015%'")
       and "wiki:hub-arousal#papers" not in meta and len(rows_of("SELECT 1 FROM wiki_pages")) == 5,
-      "every entry carries its page's type and title and its heading path; what a tool generates between the markers is left out")
+      "every entry carries its page's type and title and its heading path; what a tool generates between the markers, named or not, is left out")
+named = wikiindex.entries("p", "# P" + chr(10) + "kept before" + chr(10) + "<!-- litwik:generated start: papers -->" + chr(10) + "| gone |" + chr(10)
+                          + "<!-- litwik:generated end -->" + chr(10) + "kept after" + chr(10) + "<!--litwik:generated start-->x<!--litwik:generated end-->")[2]
+check(len(named) == 1 and named[0]["plain"] == "kept before kept after", "a marker with a name, and one written without spaces, both end at the next end marker")
 again = index_wiki("--no-embed")
 check("0 of 5 pages indexed (5 unchanged, 0 removed)" in again.stdout, "a second run does nothing: no page has changed")
 ac_db = AC.db_path.stat()

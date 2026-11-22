@@ -175,8 +175,9 @@ litwik wikiindex [PAGE ...] [--all] [--no-embed]      (python -m litwik.wikiinde
 - Every page under `wiki/` is split at its headings; each section is one entry, long ones cut into pieces of a
   passage's size. IDs are `wiki:<page>#<section-slug>` (`#top` for the text before the first sub-heading,
   `#<slug>.2` for a later piece). Each entry carries the page's frontmatter `type` and `title` and its heading
-  path. Text between `<!-- litwik:generated start -->` and `<!-- litwik:generated end -->` is left out, so a
-  table a tool compiles does not drown the prose. `index.md` is not indexed.
+  path. Text between `<!-- litwik:generated start -->` (which may name its block, as in
+  `<!-- litwik:generated start: findings -->`) and `<!-- litwik:generated end -->` is left out, so a table a tool
+  compiles does not drown the prose. `index.md` is not indexed.
 - Only pages that changed are indexed again (a hash of the page without its generated blocks), and pages that
   are gone leave the search. `wikiindex.index(pages=None, force=False)` does the same from code.
 - The entries live in tables of their own (`wiki_pages`, `wiki_sections`, `wiki_fts`, `wiki_vec`): rebuilding
@@ -339,7 +340,7 @@ wiki's `raw/papers`, so it needs that wiki:
 litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 ```
 
-`tests/test_service.py` covers the service (75 checks): two wikis in one process, every JSON route, the local-only
+`tests/test_service.py` covers the service (76 checks): two wikis in one process, every JSON route, the local-only
 rule, MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder with pages of its own for the wiki layer of the search (indexed, searched, changed and indexed again), and needs the GPU models. Its last line reports search timings.
 

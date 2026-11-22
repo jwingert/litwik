@@ -12,7 +12,8 @@ page, and is not indexed.
   ID       wiki:<page>#<section-slug>   later windows of a long section: #<slug>.2, #<slug>.3
            the text before a page's first sub-heading is #top
   carries  the page's frontmatter `type` and `title`, and the section's heading path
-  skips    text between <!-- litwik:generated start --> and <!-- litwik:generated end --> (tables a tool compiles)
+  skips    text between <!-- litwik:generated start --> and <!-- litwik:generated end --> (tables a tool compiles);
+           the start marker may name its block, as in <!-- litwik:generated start: findings -->
 
 Only pages whose content changed since they were last indexed are done again (a hash of the page with generated
 blocks removed), and pages that are gone are dropped; --all does every page again. Page names given as arguments
@@ -33,7 +34,8 @@ import sys
 import time
 
 WINDOW = 300  # words in one entry; a paper's passages are cut at about this size too (parse.py)
-GENERATED = re.compile(r"<!--\s*litwik:generated start\s*-->.*?<!--\s*litwik:generated end\s*-->", re.S)
+# a start marker may name its block: <!-- litwik:generated start: findings -->
+GENERATED = re.compile(r"<!--\s*litwik:generated start(?::\s*[\w-]+)?\s*-->.*?<!--\s*litwik:generated end\s*-->", re.S)
 FRONT = re.compile(r"\A---\n(.*?)\n---\n?", re.S)
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 DDL = """
