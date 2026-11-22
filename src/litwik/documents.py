@@ -137,6 +137,28 @@ def _authors(text: str) -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------------ documents
+def _words(text: str) -> list[str]:
+    """The words of a text, for comparing a selection with a sentence whatever the spacing and punctuation between them."""
+    return re.findall(r"\w+", text.lower())
+
+
+def _within(part: list[str], whole: list[str]) -> bool:
+    n = len(part)
+    return n > 0 and any(whole[i:i + n] == part for i in range(len(whole) - n + 1))
+
+
+def _touches(sentence: str, selected: list[str]) -> bool:
+    """Whether a sentence is part of what was selected: all of it, a selection inside it, or a selection that starts or
+    ends in it by two words or more."""
+    words = _words(sentence)
+    if not words or not selected:
+        return False
+    if _within(words, selected) or _within(selected, words):
+        return True
+    most = min(len(words), len(selected))
+    return any(words[-n:] == selected[:n] or words[:n] == selected[-n:] for n in range(2, most + 1))
+
+
 class Documents:
     def __init__(self, wiki: Wiki):
         self.wiki = wiki
@@ -387,11 +409,17 @@ class Documents:
         return {"file": f"figures/{target.name}", "caption": "", "from": "upload"}
 
     # -- checking the draft against the corpus
-    def check(self, doc: str) -> dict:
+    def check(self, doc: str, blocks: list | None = None, text: str = "") -> dict:
         """Each sentence of the draft against the corpus. A cited sentence is scored against the passage or the paper it
         cites; an uncited one gets the closest passage, as a suggestion. Scores are the reranker's relevance (0-1), and
         the cutoff is the calibrated one. This retrieves and scores; whether a passage supports a sentence is for the
-        author to judge by reading it."""
+        author to judge by reading it.
+
+        `blocks` (ids from the outline) keeps the check to those blocks and the footnotes that stand in them; `text`
+        (what the user selected) keeps it to the sentences the selection touches. With neither, the whole draft."""
+        wanted = {str(b) for b in blocks if b} if isinstance(blocks, list) else set()
+        chosen = _words(str(text or ""))
+        host = False  # whether the block a footnote stands in is one of the wanted ones
         folder = self.folder(doc)
         root = self.tree(folder)
         conn = self.kb.conn()
@@ -401,14 +429,18 @@ class Documents:
         refs = {r.get("id") for r in self._refs(folder)}
         out = []
         for unit in richdoc.units(root):
+            if unit["kind"] != "footnote":
+                host = unit["id"] in wanted
+            if wanted and not (host or unit["id"] in wanted):
+                continue
             if unit["kind"] not in ("paragraph", "list item", "footnote") or unit["node"].attrs.get("data-style") in ("title", "subtitle", "caption"):
                 continue
             block = " ".join(richdoc.inline_text(unit["node"]).split())  # citations read [@key#p7]
             previous = ""
             for raw in _sentences(GROUP.sub(lambda m: f" {m.group(0)}", block)):
                 cited = [(m.group("key"), m.group("pid")) for m in CITATION.finditer(raw)]
-                plain = re.sub(r"\s+([.,;:])", r"\1", " ".join(GROUP.sub("", CITATION.sub("", raw)).split()))
-                if len(plain.split()) < 5:
+                plain = re.sub(r"\s+([.,;:])", r"\1", " ".join(CITATION.sub("", GROUP.sub("", raw)).split()))
+                if len(plain.split()) < 5 or (chosen and not _touches(plain, chosen)):
                     previous = plain
                     continue
                 item: dict = {"sentence": plain, "citations": [], "flags": [], "suggestion": None}
@@ -444,7 +476,7 @@ class Documents:
                             item["suggestion"] = _brief(best[0], 300) | {"relevance": round(float(best[1]), 3)}
                 out.append(item)
                 previous = plain
-        return {"cutoff": cutoff, "sentences": out,
+        return {"cutoff": cutoff, "sentences": out, "scope": "selection" if wanted or chosen else "document",
                 "summary": {"sentences": len(out), "cited": sum(bool(s["citations"]) for s in out),
                             "flagged": sum(bool(s["flags"]) for s in out), "could_cite": sum(s["suggestion"] is not None for s in out)}}
 

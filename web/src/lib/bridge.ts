@@ -9,6 +9,8 @@ import { useSyncExternalStore } from 'react';
 export interface DocumentPlace {
   /** the selected text, or '' */
   selected: string;
+  /** the selected text with its citations written out as [@key#p7], when it holds any: what an agent needs to keep them */
+  source?: string;
   /** the ids of the blocks the selection covers, or of the one the cursor is in: the ids the agent's outline of the document gives */
   blocks: string[];
 }

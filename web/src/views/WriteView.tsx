@@ -10,8 +10,8 @@ import { ReviewPanel } from '../components/ReviewPanel';
 import { RichEditor, type RichEditorHandle } from '../components/RichEditor';
 import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type Support } from '../documentsApi';
 import { connectDocument, setPlace } from '../lib/bridge';
-import { placeContext } from '../lib/chat';
-import { citeLabel, citesIn, citeValue, noteStats, wordCount } from '../lib/draft';
+import { placeContext, REWORD_REQUEST, VERIFY_REQUEST } from '../lib/chat';
+import { citeLabel, citesIn, citeValue, noteStats, sentenceVerdict, wordCount } from '../lib/draft';
 import type { PageSetup } from '../lib/page';
 import { figureLabel, plural, shortCite } from '../lib/text';
 
@@ -77,6 +77,12 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
 }
 
 type SaveState = 'saved' | 'unsaved' | 'saving' | 'conflict' | 'error';
+/** A part of the draft to check: its blocks, the text selected in them ('' for whole blocks), and when it was asked for. */
+interface CheckPart {
+  blocks: string[];
+  text: string;
+  n: number;
+}
 type Panel = 'chat' | 'cite' | 'figures' | 'check' | 'review';
 const PANELS: Panel[] = ['chat', 'cite', 'figures', 'check', 'review'];
 const PANEL_KEPT = 'litwik.write.panel';
@@ -113,6 +119,8 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     }
   }, []);
   const [claim, setClaim] = useState({ text: '', n: 0 });
+  // the part of the draft a check was asked for (Verify on a selection, or on the paragraph the cursor is in)
+  const [part, setPart] = useState<CheckPart | null>(null);
   const [savedAt, setSavedAt] = useState('');
   const [exported, setExported] = useState<ExportResult | null>(null);
   const [working, setWorking] = useState('');
@@ -224,9 +232,11 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     };
     window.addEventListener('litwik:chat', onChat);
     window.addEventListener('litwik:ask', onChat);
+    window.addEventListener('litwik:send', onChat);
     return () => {
       window.removeEventListener('litwik:chat', onChat);
       window.removeEventListener('litwik:ask', onChat);
+      window.removeEventListener('litwik:send', onChat);
     };
   }, [setPanel]);
 
@@ -397,6 +407,11 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           onWantFigure={() => setPanel('figures')}
           onPicture={addPicture}
           onPlace={setPlace}
+          onVerify={(where) => {
+            setPanel('check');
+            setPart({ blocks: where.blocks, text: where.selected, n: Date.now() });
+          }}
+          onReword={() => window.dispatchEvent(new CustomEvent('litwik:send', { detail: REWORD_REQUEST }))}
         />
         <aside className="reader__side write__side">
           <div className="sidehead">
@@ -435,7 +450,15 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
                 onChanged={() => void refresh()}
               />
             ) : panel === 'check' ? (
-              <CheckPanel wiki={wiki.name} doc={doc} beforeCheck={flush} onReveal={(t) => editor.current?.reveal(t) ?? false} onCite={(cites) => editor.current?.cite(cites)} onChanged={() => void refresh()} />
+              <CheckPanel
+                wiki={wiki.name}
+                doc={doc}
+                part={part}
+                beforeCheck={flush}
+                onReveal={(t) => editor.current?.reveal(t) ?? false}
+                onCiteAfter={(sentence, cites) => editor.current?.citeAfter(sentence, cites)}
+                onChanged={() => void refresh()}
+              />
             ) : (
               <ReviewPanel wiki={wiki.name} doc={doc} canSend={loaded.can_export.docx} canTrack={loaded.can_export.pdf} beforeAct={flush} onDraft={adoptText} onReveal={(t) => editor.current?.reveal(t) ?? false} />
             )}
@@ -718,23 +741,50 @@ function FigurePanel({ wiki, doc, loaded, cited, onInsert, onChanged }: { wiki: 
   );
 }
 
-function CheckPanel({ wiki, doc, beforeCheck, onReveal, onCite, onChanged }: { wiki: string; doc: string; beforeCheck: () => Promise<void>; onReveal: (text: string) => boolean; onCite: (cites: string) => void; onChanged: () => void }): JSX.Element {
+function CheckPanel({
+  wiki,
+  doc,
+  part,
+  beforeCheck,
+  onReveal,
+  onCiteAfter,
+  onChanged,
+}: {
+  wiki: string;
+  doc: string;
+  /** a part to check at once (Verify in the document), or null */
+  part: CheckPart | null;
+  beforeCheck: () => Promise<void>;
+  onReveal: (text: string) => boolean;
+  onCiteAfter: (sentence: string, cites: string) => void;
+  onChanged: () => void;
+}): JSX.Element {
   const [report, setReport] = useState<CheckReport | null>(null);
+  const [checked, setChecked] = useState<CheckPart | null>(null); // the part the report is about
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const run = async (): Promise<void> => {
+  const run = async (only: CheckPart | null): Promise<void> => {
     setBusy(true);
     setError(null);
     try {
       await beforeCheck();
-      setReport(await documentsApi.check(wiki, doc));
+      setReport(await documentsApi.check(wiki, doc, only ? { blocks: only.blocks, text: only.text } : undefined));
+      setChecked(only);
     } catch (e) {
       setError(e);
     } finally {
       setBusy(false);
     }
   };
-  const shown = (report?.sentences ?? []).filter((s) => s.flags.length || s.suggestion);
+  // Verify was asked for in the document: check that part now
+  const asked = part?.n ?? 0;
+  useEffect(() => {
+    if (part) void run(part);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked]);
+  const partial = report?.scope === 'selection';
+  // of the whole draft, only what needs a look; of a part that was asked about, every sentence
+  const shown = (report?.sentences ?? []).filter((s) => partial || s.flags.length || s.suggestion);
   // a sentence as the check saw it has its citations written out; the words before the first one are what the page shows
   const find = (sentence: string): boolean => {
     const plain = sentence.split('[@')[0]?.trim() ?? sentence;
@@ -743,9 +793,13 @@ function CheckPanel({ wiki, doc, beforeCheck, onReveal, onCite, onChanged }: { w
   return (
     <div className="panel">
       <p style={{ margin: '12px 16px' }}>
-        <button type="button" className="btn primary" onClick={() => void run()} disabled={busy}>
+        <button type="button" className="btn primary" onClick={() => void run(null)} disabled={busy}>
           {busy ? 'Checking' : 'Check the draft against the corpus'}
         </button>
+      </p>
+      <p className="muted small">
+        For a part of it, select the text in the document and choose Verify (<kbd>Alt</kbd> <kbd>V</kbd>); with nothing selected, Alt V checks the
+        paragraph the cursor is in.
       </p>
       <p className="muted small">
         Scores each sentence against the passage or paper it cites, and finds a passage for uncited sentences the corpus covers. It retrieves
@@ -754,11 +808,24 @@ function CheckPanel({ wiki, doc, beforeCheck, onReveal, onCite, onChanged }: { w
       {error ? <ErrorNote error={error} /> : null}
       {report ? (
         <p className="small" style={{ margin: '0 16px 8px' }}>
+          {partial ? <b>{checked?.text ? 'The selected text only. ' : 'The paragraph the cursor was in only. '}</b> : null}
           {plural(report.summary.sentences, 'sentence')}: {report.summary.cited} cited, <b>{report.summary.flagged} to look at</b>,{' '}
           {report.summary.could_cite} could cite a passage.
         </p>
       ) : null}
-      {report && shown.length === 0 ? <Empty>Nothing to look at.</Empty> : null}
+      {partial && shown.length > 0 ? (
+        <p style={{ margin: '0 16px 8px' }}>
+          <button
+            type="button"
+            className="btn small"
+            title="The check above retrieves and scores. This asks the chat agent to read the passages and say whether each claim is supported."
+            onClick={() => window.dispatchEvent(new CustomEvent('litwik:send', { detail: VERIFY_REQUEST }))}
+          >
+            Have the agent read the passages and judge
+          </button>
+        </p>
+      ) : null}
+      {report && shown.length === 0 ? <Empty>{partial ? 'No sentence of five words or more there to check.' : 'Nothing to look at.'}</Empty> : null}
       {shown.map((s, i) => (
         <div className="ref" key={i}>
           <button type="button" className="linklike" title="Find this sentence in the draft" onClick={() => find(s.sentence)}>
@@ -769,6 +836,7 @@ function CheckPanel({ wiki, doc, beforeCheck, onReveal, onCite, onChanged }: { w
               {f}
             </div>
           ))}
+          {partial && report && !s.flags.length ? <div className={`verdict ${sentenceVerdict(s, report.cutoff).tone}`}>{sentenceVerdict(s, report.cutoff).text}</div> : null}
           {s.suggestion ? (
             <div className="suggest">
               Could cite <b>{s.suggestion.cite}</b> ({s.suggestion.pid.split('#')[1]}, relevance {s.suggestion.relevance.toFixed(2)}):
@@ -780,11 +848,11 @@ function CheckPanel({ wiki, doc, beforeCheck, onReveal, onCite, onChanged }: { w
                   const [citekey = ''] = s.suggestion?.pid.split('#') ?? [];
                   void documentsApi.cite(wiki, doc, { citekey }).then((entry) => {
                     onChanged();
-                    onCite(citeValue(entry.key, s.suggestion?.pid));
+                    onCiteAfter(s.sentence, citeValue(entry.key, s.suggestion?.pid));
                   });
                 }}
               >
-                Insert the citation at the cursor
+                Cite it after this sentence
               </button>{' '}
               <Link className="small" to={`/${wiki}/paper/${s.suggestion.pid.split('#')[0]}?p=${encodeURIComponent(s.suggestion.pid)}`}>
                 Read it

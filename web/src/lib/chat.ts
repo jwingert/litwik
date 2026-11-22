@@ -106,15 +106,16 @@ const SELECTION_CHARS = 2000;
  * Where the user is in the open document, in words for the agent: the selected text and the blocks it is in, by the
  * ids document_outline gives, or the block the cursor is in.
  */
-export function placeContext(doc: string, place: { selected: string; blocks: string[] } | null): string {
+export function placeContext(doc: string, place: { selected: string; source?: string; blocks: string[] } | null): string {
   const head = `the document "${doc}" is open in the editor`;
   if (!place) return head;
   const ids = place.blocks.filter(Boolean);
   const where = ids.length === 0 ? '' : ids.length === 1 ? `block ${ids[0]}` : ids.length <= 8 ? `blocks ${ids.join(', ')}` : `the ${ids.length} blocks from ${ids[0]} to ${ids[ids.length - 1]}`;
   if (!place.selected) return where ? `${head}; the cursor is in ${where} of its outline` : head;
-  const cut = place.selected.length > SELECTION_CHARS;
-  const text = cut ? `${place.selected.slice(0, SELECTION_CHARS)}…` : place.selected;
-  return `${head}; the user has selected this text${where ? `, in ${where} of its outline` : ''}${cut ? ` (the first ${SELECTION_CHARS} characters of ${place.selected.length})` : ''}: "${text}"`;
+  const said = place.source ?? place.selected; // with its citations, in the form the agent writes them
+  const cut = said.length > SELECTION_CHARS;
+  const text = cut ? `${said.slice(0, SELECTION_CHARS)}…` : said;
+  return `${head}; the user has selected this text${where ? `, in ${where} of its outline` : ''}${cut ? ` (the first ${SELECTION_CHARS} characters of ${said.length})` : ''}: "${text}"`;
 }
 
 /** What is selected, as one line for the pane: how much, and how it starts. */
@@ -162,4 +163,48 @@ export function reportsChange(blocks: Block[]): boolean[] {
   });
   close(blocks.length);
   return flags;
+}
+
+/** What the selection bubble sends to the chat with one click. The answer is text, to put in place of the selection. */
+export const REWORD_REQUEST =
+  'Reword the selected text: clearer and tighter, with the same meaning, the same findings and the same citations. Answer with the new text only, with nothing before or after it, and do not change the document yourself.';
+
+/** A reasoned check by the agent, after the quick one the Check panel does by retrieval and scoring. */
+export const VERIFY_REQUEST =
+  'Check each claim in the selected text (with nothing selected, in the paragraph the cursor is in) against the papers: say which are supported and by which passage, quoted with its ID, and which are not. Do not change the document.';
+
+export type BubbleAction = 'cite' | 'verify' | 'reword' | 'ask';
+/** What a key can ask for in the document: one of the bubble's actions, or to put the agent's last answer in. */
+export type KeyAction = BubbleAction | 'accept';
+
+/** The bubble's actions and the key that goes with each, held with Alt while the cursor is in the document. */
+export const BUBBLE_KEYS: { action: BubbleAction; code: string; key: string }[] = [
+  { action: 'cite', code: 'KeyC', key: 'C' },
+  { action: 'verify', code: 'KeyV', key: 'V' },
+  { action: 'reword', code: 'KeyR', key: 'R' },
+  { action: 'ask', code: 'KeyA', key: 'A' },
+];
+
+/**
+ * The action a key press asks for, or null. Alt alone with the letter: with Ctrl as well it is AltGr on many
+ * keyboards, which types a character. The key is read by its place on the keyboard, since Alt changes the letter on a Mac.
+ */
+export function hotkeyAction(event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; code: string }): KeyAction | null {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+  if (event.code === 'Enter' || event.code === 'NumpadEnter') return 'accept';
+  return BUBBLE_KEYS.find((k) => k.code === event.code)?.action ?? null;
+}
+
+/**
+ * Which block holds the answer that can go into the page: the last text of the last turn, unless the agent changed
+ * the document itself in that turn (then its text reports on the change). -1 when there is none.
+ */
+export function lastAnswer(blocks: Block[]): number {
+  const reports = reportsChange(blocks);
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i];
+    if (!block || block.kind === 'user') return -1;
+    if (block.kind === 'text') return reports[i] || !block.text.trim() ? -1 : i;
+  }
+  return -1;
 }

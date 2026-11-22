@@ -530,7 +530,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
             lambda d, r, data: d.cite(doc_id(r), str(data.get("citekey", "")), str(data.get("work", "")), str(data.get("doi", ""))),
             body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}/figures", document_route(document_figure, body=True), methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}/check", document_route(lambda d, r, data: d.check(doc_id(r))), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/check", document_route(
+            lambda d, r, data: d.check(doc_id(r), data.get("blocks"), str(data.get("text", ""))), body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}/export", document_route(document_export, body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}/file", document_route(document_file)),
         Route(f"{base}/documents/{{doc}}/support", document_route(lambda d, r, data: d.support(doc_id(r), str(data.get("claim", ""))), body=True),

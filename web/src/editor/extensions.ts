@@ -15,7 +15,7 @@
 
 import { type Editor, Extension, mergeAttributes, Node } from '@tiptap/core';
 import type { Node as ProseNode } from '@tiptap/pm/model';
-import { NodeSelection, Plugin, PluginKey } from '@tiptap/pm/state';
+import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 import { parsePoints } from '../lib/page';
@@ -244,6 +244,10 @@ export const Citation = Node.create({
               return true;
             });
             return commands.updateAttributes('citation', { cites: merged.join(';') });
+          }
+          // with text selected, the citation goes after it: it never takes the text's place
+          if (state.selection instanceof TextSelection && !state.selection.empty) {
+            return commands.insertContentAt(state.selection.to, { type: 'citation', attrs: { cites } });
           }
           return commands.insertContent({ type: 'citation', attrs: { cites } });
         },

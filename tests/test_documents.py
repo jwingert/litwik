@@ -250,6 +250,22 @@ check(bad and bad["flags"] and "does not clearly match" in bad["flags"][0], "a s
 free = next((s for s in report["sentences"] if s["sentence"].startswith("Locomotion and other movements")), None)
 check(free and free["suggestion"] and free["suggestion"]["pid"], "an uncited sentence the corpus covers gets a passage it could cite")
 check(not any(s["sentence"].startswith(("Motor signals", "Introduction", "Study")) for s in report["sentences"]), "titles, headings and table cells are not checked")
+check(not any("[" in s["sentence"] or "@" in s["sentence"] for s in report["sentences"]) and bad["sentence"].endswith("for decades."),
+      "a checked sentence reads as on the page, with nothing left where its citation stood")
+# the check of a part: what is selected in the editor, or the paragraph the cursor is in
+starts = lambda r: [s["sentence"][:22] for s in r["sentences"]]  # noqa: E731
+status, one, _ = call(f"{D}/check", {"blocks": ["p2"], "text": "Locomotion and other movements reduce sound-evoked responses in mouse auditory cortex."})
+status2, para, _ = call(f"{D}/check", {"blocks": ["p2"]})
+check(status == 200 and report["scope"] == "document" and one["scope"] == "selection" and starts(one) == ["Locomotion and other m"] and one["sentences"][0]["suggestion"]
+      and status2 == 200 and starts(para) == ["The French revolution ", "Locomotion and other m"] and para["summary"]["sentences"] == 2,
+      "the check can be kept to the selected sentence, or to the paragraph the cursor is in")
+# a selection that starts in one sentence and ends in the next, as the editor reads it (no citation, a space before the full stop)
+status, across, _ = call(f"{D}/check", {"blocks": ["p1", "p2"], "text": "politics for decades . Locomotion and other"})
+status2, inside, _ = call(f"{D}/check", {"blocks": ["p2"], "text": "revolution began in 1789"})
+status3, none, _ = call(f"{D}/check", {"blocks": ["h1"], "text": "Introduction"})
+check(status == 200 and starts(across) == ["The French revolution ", "Locomotion and other m"] and starts(inside) == ["The French revolution "]
+      and across["sentences"][0]["flags"] and status3 == 200 and none["sentences"] == [] and none["scope"] == "selection",
+      "a selection touches the sentences it starts and ends in, and one inside a sentence checks that sentence; a heading alone gives nothing to check")
 
 print("\n== 8. Export to Word")
 status, exported, _ = call(f"{D}/export", {"format": "docx"})
@@ -390,6 +406,11 @@ in_note = next((s for s in report["sentences"] if s["sentence"].startswith("Loco
 check(status == 200 and in_note and in_note["citations"] and in_note["citations"][0]["key"] == KEY
       and not any("Locomotion and other movements" in s["sentence"] for s in report["sentences"] if s is not in_note),
       "a sentence in a footnote is checked against what it cites, apart from the sentence its number stands in")
+status, with_note, _ = call(f"{D}/check", {"blocks": ["q1"]})
+status2, other, _ = call(f"{D}/check", {"blocks": ["g0"]})
+check(status == 200 and any(s["sentence"].startswith("Locomotion and other movements") for s in with_note["sentences"])
+      and status2 == 200 and [s["sentence"][:18] for s in other["sentences"]] == ["Filler paragraph 0"],
+      "the check of a paragraph takes in the footnotes that stand in it, and no others")
 ops = [{"op": "footnote", "block": "g3", "after": "Filler paragraph 3", "markdown": f"Added by a tool, with *emphasis* [@{KEY}]."},
        {"op": "replace", "block": "fb", "markdown": "The second note, rewritten."},
        {"op": "cite", "block": "fb", "after": "rewritten", "citation": f"[@{KEY}#{pid}]"},

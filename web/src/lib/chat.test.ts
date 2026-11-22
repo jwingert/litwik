@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { type AgentEvent, drainEvents } from '../agentApi';
-import { answerPermission, applyEvent, type Block, placeContext, reportsChange, selectionNote, toolName, toolSummary, viewContext, WRITING_ACTIONS } from './chat';
+import { answerPermission, applyEvent, type Block, BUBBLE_KEYS, hotkeyAction, lastAnswer, placeContext, REWORD_REQUEST, VERIFY_REQUEST, reportsChange, selectionNote, toolName, toolSummary, viewContext, WRITING_ACTIONS } from './chat';
 import { linkPassageIds } from './markdown';
 
 const fold = (events: AgentEvent[], start: Block[] = []): Block[] => events.reduce(applyEvent, start);
@@ -94,6 +94,9 @@ describe('the chat in the writer', () => {
     expect(placeContext('review', { selected: 'Locomotion suppresses responses.', blocks: ['b1', 'b2'] })).toBe(
       'the document "review" is open in the editor; the user has selected this text, in blocks b1, b2 of its outline: "Locomotion suppresses responses."',
     );
+    expect(placeContext('review', { selected: 'Adaptation is strongest medially .', source: 'Adaptation is strongest medially [@antunes-2010#p4; @malmierca-2015].', blocks: ['b3'] })).toBe(
+      'the document "review" is open in the editor; the user has selected this text, in block b3 of its outline: "Adaptation is strongest medially [@antunes-2010#p4; @malmierca-2015]."',
+    );
     const many = placeContext('review', { selected: 'x', blocks: Array.from({ length: 12 }, (_, i) => `b${i}`) });
     expect(many).toContain('in the 12 blocks from b0 to b11 of its outline');
     const long = placeContext('review', { selected: 'word '.repeat(900), blocks: ['b1'] });
@@ -148,5 +151,61 @@ describe('the chat in the writer', () => {
     expect(view).toContain('Its folder is C:/docs/review.');
     expect(view).toContain('change it with edit_document');
     expect(view).toContain('give the new text in your answer');
+  });
+});
+
+describe('the selection bubble', () => {
+  const press = (code: string, held: Partial<{ altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }> = { altKey: true }) => ({
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    ...held,
+    code,
+  });
+
+  it('reads Alt with a letter as one of its actions, by the key and not the character', () => {
+    expect(hotkeyAction(press('KeyC'))).toBe('cite');
+    expect(hotkeyAction(press('KeyV'))).toBe('verify');
+    expect(hotkeyAction(press('KeyR'))).toBe('reword');
+    expect(hotkeyAction(press('KeyA'))).toBe('ask');
+    expect(hotkeyAction(press('KeyB'))).toBeNull();
+    expect(new Set(BUBBLE_KEYS.map((k) => k.code)).size).toBe(BUBBLE_KEYS.length);
+  });
+
+  it('leaves other key combinations alone: typing, Ctrl shortcuts, and AltGr, which is Ctrl with Alt', () => {
+    expect(hotkeyAction(press('KeyV', {}))).toBeNull();
+    expect(hotkeyAction(press('KeyV', { ctrlKey: true }))).toBeNull();
+    expect(hotkeyAction(press('KeyC', { altKey: true, ctrlKey: true }))).toBeNull();
+    expect(hotkeyAction(press('KeyR', { altKey: true, shiftKey: true }))).toBeNull();
+    expect(hotkeyAction(press('KeyA', { altKey: true, metaKey: true }))).toBeNull();
+  });
+
+  it('reads Alt with Enter as taking the last answer, and knows which answer that is', () => {
+    expect(hotkeyAction(press('Enter'))).toBe('accept');
+    expect(hotkeyAction(press('NumpadEnter'))).toBe('accept');
+    expect(hotkeyAction(press('Enter', {}))).toBeNull();
+    const asked: Block[] = [{ kind: 'user', text: 'reword it' }];
+    expect(lastAnswer(asked)).toBe(-1);
+    const answered = fold([{ type: 'text', delta: 'A tighter sentence.' }, { type: 'done', duration_ms: 700 }], asked);
+    expect(lastAnswer(answered)).toBe(1);
+    const changed = fold(
+      [
+        { type: 'tool', id: 't1', name: 'edit_document', input: { document: 'review' } },
+        { type: 'tool_result', id: 't1', ok: true, summary: '{"applied": ["rewrote the paragraph"]}' },
+        { type: 'text', delta: 'Done.' },
+      ],
+      [...answered, { kind: 'user', text: 'now do it yourself' }],
+    );
+    expect(lastAnswer(changed)).toBe(-1);
+    expect(lastAnswer([...answered, { kind: 'user', text: 'and again' }])).toBe(-1);
+    expect(lastAnswer([])).toBe(-1);
+  });
+
+  it('asks for a rewording as text only, and for a check that changes nothing', () => {
+    expect(REWORD_REQUEST).toContain('selected text');
+    expect(REWORD_REQUEST).toContain('new text only');
+    expect(REWORD_REQUEST).toContain('do not change the document');
+    expect(VERIFY_REQUEST).toContain('Do not change the document');
   });
 });

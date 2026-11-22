@@ -6,6 +6,8 @@
 
 import MarkdownIt from 'markdown-it';
 
+import type { CheckedSentence } from '../documentsApi';
+
 const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
 
 const KEY = String.raw`[A-Za-z0-9](?:[A-Za-z0-9_:.-]*[A-Za-z0-9])?`;
@@ -102,4 +104,19 @@ export function chatToHtml(text: string): string {
     const cites = [...inner.matchAll(ONE)].map((m) => (m[2] ? `${m[1]}#${m[2]}` : (m[1] ?? '')));
     return cites.length ? `<span data-cite="${cites.join(';')}"></span>` : whole;
   });
+}
+
+/**
+ * What the check found for one sentence, in a line: for the check of a selection, where every sentence gets an
+ * answer and not only the ones to look at. A sentence with flags is described by its flags, so it gets no line here.
+ */
+export function sentenceVerdict(sentence: CheckedSentence, cutoff: number): { tone: 'ok' | 'warn' | ''; text: string } {
+  if (sentence.flags.length) return { tone: '', text: '' };
+  const scores = sentence.citations.map((c) => c.relevance).filter((r): r is number => typeof r === 'number');
+  if (scores.length) {
+    return { tone: 'ok', text: `Matches what it cites (relevance ${Math.min(...scores).toFixed(2)}; a clear match starts at ${cutoff.toFixed(2)}).` };
+  }
+  if (sentence.citations.length) return { tone: '', text: 'It cites a work that is not read in full text here, so it cannot be checked.' };
+  if (sentence.suggestion) return { tone: 'warn', text: 'Not cited. The corpus has a passage on the same thing:' };
+  return { tone: 'warn', text: 'Not cited, and nothing in the corpus clearly covers it.' };
 }

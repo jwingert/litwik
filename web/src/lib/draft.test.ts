@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { chatToHtml, citeLabel, citesIn, citeValue, noteStats, parseCites, splitNotes, wordCount } from './draft';
+import { chatToHtml, citeLabel, citesIn, citeValue, noteStats, parseCites, sentenceVerdict, splitNotes, wordCount } from './draft';
 
 describe('citations as the document stores them', () => {
   it('reads the works and passages of one citation', () => {
@@ -56,5 +56,27 @@ describe('footnotes in a document', () => {
   });
   it('still finds the citations inside a note', () => {
     expect(citesIn(html)).toEqual([{ key: 'k', pid: 'p1' }]);
+  });
+});
+
+describe('what the check says about one sentence', () => {
+  const base = { sentence: 'Locomotion suppresses tone-evoked responses.', citations: [], flags: [], suggestion: null };
+  const cited = (relevance?: number) => ({ key: 'k', in_corpus: relevance !== undefined, in_bibliography: true, ...(relevance === undefined ? {} : { pid: 'k#p1', relevance }) });
+
+  it('says a cited sentence matches, by its weakest citation', () => {
+    const verdict = sentenceVerdict({ ...base, citations: [cited(0.91), cited(0.74)] }, 0.5);
+    expect(verdict.tone).toBe('ok');
+    expect(verdict.text).toBe('Matches what it cites (relevance 0.74; a clear match starts at 0.50).');
+  });
+
+  it('leaves a flagged sentence to its flags', () => {
+    expect(sentenceVerdict({ ...base, citations: [cited(0.2)], flags: ['k: this sentence does not clearly match the cited passage'] }, 0.5)).toEqual({ tone: '', text: '' });
+  });
+
+  it('tells apart a work that cannot be checked, a passage that could be cited, and nothing at all', () => {
+    expect(sentenceVerdict({ ...base, citations: [cited()] }, 0.5).text).toContain('not read in full text');
+    const suggestion = { pid: 'k#p3', relevance: 0.8 } as never;
+    expect(sentenceVerdict({ ...base, suggestion }, 0.5)).toEqual({ tone: 'warn', text: 'Not cited. The corpus has a passage on the same thing:' });
+    expect(sentenceVerdict(base, 0.5)).toEqual({ tone: 'warn', text: 'Not cited, and nothing in the corpus clearly covers it.' });
   });
 });

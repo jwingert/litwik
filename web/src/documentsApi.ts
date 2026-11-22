@@ -81,6 +81,8 @@ export interface CheckedSentence {
 }
 
 export interface CheckReport {
+  /** the whole draft, or the part that was asked about (the selected sentences, or the paragraph the cursor is in) */
+  scope?: 'document' | 'selection';
   cutoff: number;
   sentences: CheckedSentence[];
   summary: { sentences: number; cited: number; flagged: number; could_cite: number };
@@ -202,7 +204,8 @@ export const documentsApi = {
     send<RefEntry>(`${one(wiki, doc)}/cite`, 'POST', source),
   addFigure: (wiki: string, doc: string, source: { figure?: string; name?: string; data?: string }) =>
     send<{ file: string; caption: string }>(`${one(wiki, doc)}/figures`, 'POST', source),
-  check: (wiki: string, doc: string) => send<CheckReport>(`${one(wiki, doc)}/check`, 'POST', {}),
+  /** Check the draft's sentences against the corpus: all of them, or those of `part` (blocks by id, and the selected text). */
+  check: (wiki: string, doc: string, part?: { blocks: string[]; text: string }) => send<CheckReport>(`${one(wiki, doc)}/check`, 'POST', part ?? {}),
   export: (wiki: string, doc: string, format: 'docx' | 'pdf') => send<ExportResult>(`${one(wiki, doc)}/export`, 'POST', { format }),
   fileUrl: (wiki: string, doc: string, path: string) => `${one(wiki, doc)}/file?path=${encodeURIComponent(path)}`,
 

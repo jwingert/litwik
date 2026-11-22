@@ -224,8 +224,13 @@ What it has so far:
   in a row at the foot of the sheet, written in place; a click on a number goes to its note, a click on the note's
   number goes back, and Enter leaves the note. A panel finds passages for a claim and puts the
   citation in, a check scores each sentence against the corpus, and the document exports to Word and PDF as it
-  looks. Select text and choose "Find a citation" to see what could be cited for that claim and how well each
-  passage fits; pick one or several and the citation goes in at the end of the claim. Pictures come from cited
+  looks. Selected text gets a small bubble beside it with four actions, each also on a key held with Alt:
+  **Find citations** (Alt+C) shows what could be cited for that claim and how well each passage fits, and a pick
+  goes in at the end of the claim; **Verify** (Alt+V) scores the selected sentences against what they cite and
+  finds a passage for one that cites nothing (with nothing selected, the paragraph the cursor is in), and can
+  hand the same sentences to the agent for a reasoned answer; **Reword** (Alt+R) sends the selection to the chat
+  agent, whose answer takes its place with a click or Alt+Enter; **Ask** (Alt+A) moves to the chat. The first two
+  need no agent: they are retrieval and scoring by the search models. Pictures come from cited
   papers, from a file, or pasted or dropped in; a picture is resized by its corner, moved by dragging, placed left,
   centre or right, and text can wrap around it, with the same result in Word. Tables are inserted by size, their
   columns dragged to width, their cells merged. The draft saves itself a second after you stop typing, and earlier
@@ -353,7 +358,7 @@ litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 rule, MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder with pages of its own for the wiki layer of the search (indexed, searched, changed and indexed again), and needs the GPU models. Its last line reports search timings.
 
-`tests/test_documents.py` covers the writer (97 checks): the document format, documents in a temp folder, page
+`tests/test_documents.py` covers the writer (101 checks): the document format, documents in a temp folder, page
 setup, an earlier Markdown draft, citations and figures from the AC corpus, the sentence check, what could be cited
 for a claim, edits block by block, versions, header, footer, page numbers and footnotes, and export: the
 .docx is read back for its formatting, citations are formatted with the real Pandoc, and the real Word opens the

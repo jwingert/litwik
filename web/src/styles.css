@@ -3208,3 +3208,44 @@ mark {
     display: inline-flex;
   }
 }
+
+/* The selection bubble's actions show their key, and the check of a selection says something about every sentence */
+.bubble__action kbd,
+.panel kbd {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font: 10.5px/1.5 var(--font-ui);
+  white-space: nowrap;
+}
+
+.bubble__action kbd {
+  margin-left: 2px;
+}
+
+.verdict {
+  margin-top: 5px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.verdict.ok {
+  color: var(--ok);
+}
+
+.verdict.warn {
+  color: var(--warn);
+}
+
+.agent .btn kbd {
+  margin-left: 4px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font: 10.5px/1.5 var(--font-ui);
+  white-space: nowrap;
+}

@@ -7,12 +7,13 @@ import { TextStyleKit } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
 import StarterKit from '@tiptap/starter-kit';
-import { Bold, Bot, Italic, TextSearch, Underline } from 'lucide-react';
+import { Bold, Bot, Italic, PenLine, ShieldCheck, TextSearch, Underline } from 'lucide-react';
 import { type CSSProperties, forwardRef, type JSX, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
 import { BlockId, Citation, Figure, findText, KeptSelection, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
 import { Footnote, type FootnoteView } from '../editor/footnote';
 import type { DocumentPlace } from '../lib/bridge';
+import { hotkeyAction, type KeyAction } from '../lib/chat';
 import { chatToHtml } from '../lib/draft';
 import { type Band, bandEdge, bandLine, bands, pageBox, type PageSetup, pageStarts } from '../lib/page';
 import { EditorToolbar } from './EditorToolbar';
@@ -26,6 +27,8 @@ export interface RichEditorHandle {
    * is being written in, it goes into that footnote.
    */
   cite: (cites: string) => void;
+  /** put a citation at the end of this sentence of the text, before its full stop; at the cursor when the sentence is not found */
+  citeAfter: (sentence: string, cites: string) => void;
   insertFigure: (src: string, caption: string) => void;
   /** select this text and bring it into view, or go to the footnote that holds it; false when it is not in the document */
   reveal: (text: string) => boolean;
@@ -51,6 +54,10 @@ interface Props {
   onPicture: (file: File) => Promise<string | null>;
   /** the selection or the cursor moved: where the user now is */
   onPlace?: (place: DocumentPlace) => void;
+  /** the user asked for a check of what is selected, or of the paragraph the cursor is in */
+  onVerify: (place: DocumentPlace) => void;
+  /** the user asked the agent to reword what is selected */
+  onReword: () => void;
 }
 
 /** the blocks an agent's outline of the document lists by id (a table's cells and a list's items are paragraphs) */
@@ -60,7 +67,7 @@ const SENTENCE_END = /[.!?]$/;
 
 /** The document as a page: what you see is what is saved, and what Word will show. */
 export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEditor(
-  { value, page, onChange, onPage, citeLabel, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace },
+  { value, page, onChange, onPage, citeLabel, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace, onVerify, onReword },
   ref,
 ): JSX.Element {
   const written = useRef(value); // the HTML this editor last reported or was given
@@ -76,6 +83,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   const [guides, setGuides] = useState<number[]>([]);
   const sheet = useRef<HTMLDivElement>(null);
   const notes = useRef<HTMLDivElement>(null); // the notes area: each footnote puts its row here (editor/footnote.ts)
+  const keys = useRef<(event: KeyboardEvent) => boolean>(() => false); // the bubble's actions by key (set below)
 
   const editor = useEditor({
     extensions: [
@@ -101,6 +109,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       // an image pasted or dropped from outside becomes a picture of the document
       handlePaste: (_view, event) => takeImages(event.clipboardData?.files),
       handleDrop: (_view, event, _slice, moved) => !moved && takeImages((event as DragEvent).dataTransfer?.files),
+      handleKeyDown: (_view, event) => keys.current(event),
     },
     onUpdate: ({ editor: e }) => {
       written.current = e.getHTML();
@@ -168,6 +177,21 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     const { from, to } = editor.state.selection;
     return from === to ? '' : editor.state.doc.textBetween(from, to, ' ').trim();
   };
+  /** the selected text with each citation written as [@key#p7; @other], which is how an agent reads and writes them */
+  const quoted = (): string => {
+    if (!editor || note()) return selected();
+    const { from, to } = editor.state.selection;
+    if (from === to) return '';
+    const cite = (leaf: { type: { name: string }; attrs: Record<string, unknown> }): string =>
+      leaf.type.name === 'citation'
+        ? `[${String(leaf.attrs.cites ?? '')
+            .split(';')
+            .filter(Boolean)
+            .map((c) => `@${c}`)
+            .join('; ')}]`
+        : '';
+    return editor.state.doc.textBetween(from, to, ' ', cite).trim();
+  };
   const place = (): DocumentPlace => {
     if (!editor) return { selected: '', blocks: [] };
     const inNote = note();
@@ -179,7 +203,9 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       if (node.attrs.id) blocks.push(String(node.attrs.id));
       return false;
     });
-    return { selected: selected(), blocks };
+    const plain = selected();
+    const source = quoted();
+    return source === plain ? { selected: plain, blocks } : { selected: plain, source, blocks };
   };
   const placed = useRef(onPlace);
   placed.current = onPlace;
@@ -209,6 +235,28 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     if (!text) return;
     claim.current = note() ? null : { from, to }; // in a footnote, the citation goes where the selection there ends
     onFindCitation(text);
+  };
+
+  /** One of the bubble's actions, from its button or its key. False when there is nothing for it to act on. */
+  const act = (what: KeyAction): boolean => {
+    if (what === 'cite') {
+      if (selected()) findCitation();
+      else onFindCitation('');
+    } else if (what === 'verify') onVerify(place());
+    else if (what === 'reword') {
+      if (!selected()) return false; // nothing to reword: the key is left alone
+      editor?.commands.blur(); // the cursor goes to the chat: what is typed next must not land on the selection
+      onReword();
+    } else if (what === 'accept') window.dispatchEvent(new CustomEvent('litwik:accept'));
+    else {
+      editor?.commands.blur();
+      window.dispatchEvent(new CustomEvent('litwik:chat'));
+    }
+    return true;
+  };
+  keys.current = (event) => {
+    const what = hotkeyAction(event);
+    return what ? act(what) : false;
   };
 
   useImperativeHandle(
@@ -241,6 +289,24 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
           .insertContentAt(safe, [...(before && before !== ' ' ? [{ type: 'text', text: ' ' }] : []), { type: 'citation', attrs: { cites } }])
           .run();
         claim.current = null;
+      },
+      citeAfter: (sentence, cites) => {
+        if (!editor) return;
+        const plain = sentence.trim();
+        const end = [48, 28, 14].map((n) => findText(editor.state.doc, plain.slice(-n))).find(Boolean);
+        if (!end) {
+          editor.chain().focus().insertCitation(cites).run();
+          return;
+        }
+        const last = editor.state.doc.textBetween(end.to - 1, end.to, ' ');
+        const at = SENTENCE_END.test(last) ? end.to - 1 : end.to;
+        const before = editor.state.doc.textBetween(Math.max(0, at - 1), at, ' ');
+        editor
+          .chain()
+          .focus()
+          .insertContentAt(at, [...(before && before !== ' ' ? [{ type: 'text', text: ' ' }] : []), { type: 'citation', attrs: { cites } }])
+          .scrollIntoView()
+          .run();
       },
       insertFigure: (src, caption) => {
         editor?.chain().focus().insertFigure(src, caption).run();
@@ -359,17 +425,41 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
               <Underline size={14} />
             </button>
             <span className="sep" />
-            <button type="button" className="bubble__action" title="Search the corpus for passages that could be cited for the selected text, and see how well each fits" onMouseDown={(e) => e.preventDefault()} onClick={findCitation}>
-              <TextSearch size={14} /> Find a citation
+            <button
+              type="button"
+              className="bubble__action"
+              title="Find citations (Alt+C): search the corpus for passages that could be cited for the selected text, and see how well each fits"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => act('cite')}
+            >
+              <TextSearch size={14} /> Find citations <kbd>Alt C</kbd>
             </button>
             <button
               type="button"
               className="bubble__action"
-              title="Ask the chat agent about the selected text, or for a change to it: the chat is told what is selected"
+              title="Verify (Alt+V): score each selected sentence against what it cites, and find a passage for a sentence that cites nothing"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => window.dispatchEvent(new CustomEvent('litwik:chat'))}
+              onClick={() => act('verify')}
             >
-              <Bot size={14} /> Ask the agent
+              <ShieldCheck size={14} /> Verify <kbd>Alt V</kbd>
+            </button>
+            <button
+              type="button"
+              className="bubble__action"
+              title="Reword (Alt+R): the chat agent rewrites the selected text, and its answer takes the selection's place with one click"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => act('reword')}
+            >
+              <PenLine size={14} /> Reword <kbd>Alt R</kbd>
+            </button>
+            <button
+              type="button"
+              className="bubble__action"
+              title="Ask (Alt+A): go to the chat to ask about the selected text, or for another change to it; the chat is told what is selected"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => act('ask')}
+            >
+              <Bot size={14} /> Ask <kbd>Alt A</kbd>
             </button>
           </div>
         </BubbleMenu>

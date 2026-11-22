@@ -5,7 +5,7 @@ import { useLocation, useParams } from 'react-router-dom';
 import { type AgentInfo, agentApi } from '../agentApi';
 import { api } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
-import { answerPermission, applyEvent, type Block, knowledgeOf, viewContext } from '../lib/chat';
+import { answerPermission, applyEvent, type Block, knowledgeOf, lastAnswer, viewContext } from '../lib/chat';
 
 const REMEMBER = 'litwik.agent';
 
@@ -37,11 +37,16 @@ export interface Chat {
   view: string;
   /** a document is open in the writer */
   writing: boolean;
-  send: () => Promise<void>;
+  /** send what is in the box, or `given` (a request made with one click elsewhere; it waits in the box when the agent cannot take it now) */
+  send: (given?: string) => Promise<void>;
   stop: () => void;
   /** end this conversation and start with an empty pane */
   reset: () => void;
   decide: (requestId: string, allow: boolean) => void;
+  /** put the agent's last answer into the open document, at the cursor or in place of the selection; false when there is none to put in */
+  accept: () => boolean;
+  /** the block of the answer Alt+Enter already put in, so that a second press does not put it in twice; -1 for none */
+  taken: number;
   /** counts the times something elsewhere in the app asked for the chat; the pane takes the cursor when it rises */
   attention: number;
   attended: MutableRefObject<number>;
@@ -82,8 +87,12 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const [draft, setDraft] = useState('');
   const [withView, setWithView] = useState(true);
   const [attention, setAttention] = useState(0);
+  const [taken, setTaken] = useState(-1);
   const attended = useRef(0);
   const turn = useRef(0); // which conversation is current: an answer still streaming into one that was reset is dropped
+  const sender = useRef<(given?: string) => Promise<void>>(async () => undefined); // the latest `send`, for the listener below
+  const accepter = useRef<() => boolean>(() => false); // and the latest `accept`
+  const waiting = useRef<string | null>(null); // a one-click request made before the list of agents had arrived
 
   const agent: AgentInfo | undefined = agents.data?.find((a) => a.id === choice.agent) ?? agents.data?.[0];
   const view = viewContext(location.pathname, location.search, documentsDir);
@@ -103,11 +112,21 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
       setAttention((n) => n + 1);
     };
     const onChat = (): void => setAttention((n) => n + 1);
+    // a request made with one click (the selection bubble's Reword) is sent at once
+    const onSend = (event: Event): void => {
+      setAttention((n) => n + 1);
+      void sender.current(String((event as CustomEvent<string>).detail ?? ''));
+    };
     window.addEventListener('litwik:ask', onAsk);
     window.addEventListener('litwik:chat', onChat);
+    const onAccept = (): void => void accepter.current(); // Alt+Enter in the document
+    window.addEventListener('litwik:send', onSend);
+    window.addEventListener('litwik:accept', onAccept);
     return () => {
+      window.removeEventListener('litwik:accept', onAccept);
       window.removeEventListener('litwik:ask', onAsk);
       window.removeEventListener('litwik:chat', onChat);
+      window.removeEventListener('litwik:send', onSend);
     };
   }, []);
   // a chat belongs to one wiki: leaving the wiki ends it
@@ -119,6 +138,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     setSession(null);
     setBlocks([]);
     setBusy(false);
+    setTaken(-1);
   };
 
   const choose = (next: Partial<Choice>): void => {
@@ -127,12 +147,20 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     setChoice({ ...choice, ...next });
   };
 
-  const send = async (): Promise<void> => {
-    const text = draft.trim();
-    if (!text || busy || !agent?.available) return;
+  const send = async (given?: string): Promise<void> => {
+    const text = (given ?? draft).trim();
+    if (!text) return;
+    if (given !== undefined && !agents.data && !agents.isError) {
+      waiting.current = text; // the agents are still being listed (the service asks each one): it goes out when they are known
+      return;
+    }
+    if (busy || !agent?.available) {
+      if (given !== undefined) setDraft(text); // it waits in the box: the pane says why the agent cannot take it
+      return;
+    }
     const mine = turn.current;
     const current = (): boolean => turn.current === mine;
-    setDraft('');
+    if (given === undefined) setDraft('');
     setBusy(true);
     const knowledge = choice.knowledge;
     const mode = agent.edits ? choice.mode : 'read';
@@ -171,6 +199,24 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     }
   };
 
+  sender.current = send;
+  useEffect(() => {
+    if (!agents.data || waiting.current === null) return;
+    const text = waiting.current;
+    waiting.current = null;
+    void sender.current(text);
+  }, [agents.data]);
+
+  const accept = (): boolean => {
+    const at = busy || !writing ? -1 : lastAnswer(blocks);
+    const block = blocks[at];
+    if (block?.kind !== 'text' || at === taken) return false;
+    window.dispatchEvent(new CustomEvent('litwik:insert', { detail: block.text }));
+    setTaken(at);
+    return true;
+  };
+  accepter.current = accept;
+
   const decide = (requestId: string, allow: boolean): void => {
     if (!session) return;
     setBlocks((b) => answerPermission(b, requestId, allow ? 'allow' : 'deny'));
@@ -196,6 +242,8 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     stop: () => void (session && agentApi.stop(session).catch(() => undefined)),
     reset,
     decide,
+    accept,
+    taken,
     attention,
     attended,
   };

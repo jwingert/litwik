@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 
 import { api } from '../api';
 import { bridge, usePlace } from '../lib/bridge';
-import { type Block, KNOWLEDGE, reportsChange, selectionNote, toolName, toolSummary, WRITING_ACTIONS } from '../lib/chat';
+import { type Block, KNOWLEDGE, lastAnswer, reportsChange, selectionNote, toolName, toolSummary, WRITING_ACTIONS } from '../lib/chat';
 import { linkPassageIds, renderPage } from '../lib/markdown';
 import { useChat } from './ChatProvider';
 import { Spinner } from './common';
@@ -33,8 +33,22 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
     box.current?.focus();
   }, [chat.attention, chat.attended]);
 
+  // and at once when the pane is already showing, so that nothing typed right after the key is lost
+  useEffect(() => {
+    const take = (): void => box.current?.focus();
+    window.addEventListener('litwik:chat', take);
+    window.addEventListener('litwik:send', take);
+    return () => {
+      window.removeEventListener('litwik:chat', take);
+      window.removeEventListener('litwik:send', take);
+    };
+  }, []);
+
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && event.altKey) {
+      event.preventDefault(); // Alt+Enter: the last answer goes into the page
+      chat.accept();
+    } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       void chat.send();
     }
@@ -43,6 +57,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
   const known = useMemo(() => new Set((pages.data ?? []).map((p) => p.slug)), [pages.data]);
   const models = agent?.models ?? [];
   const reports = useMemo(() => reportsChange(blocks), [blocks]);
+  const keyed = useMemo(() => lastAnswer(blocks), [blocks]); // the answer Alt+Enter puts into the page
   const told = chat.writing && chat.withView; // the agent is told which document is open and what is selected in it
   const selected = told ? (place?.selected ?? '') : '';
   const actions = told ? WRITING_ACTIONS.filter((a) => a.selection === (selected !== '')) : [];
@@ -112,7 +127,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
           </p>
         ) : null}
         {blocks.map((block, i) => (
-          <BlockView key={i} block={block} wiki={wiki} known={known} onDecide={chat.decide} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} />
+          <BlockView key={i} block={block} wiki={wiki} known={known} onDecide={chat.decide} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} keyed={i === keyed && i !== chat.taken} />
         ))}
         {busy ? <Spinner label="Working" /> : null}
       </div>
@@ -205,6 +220,7 @@ function BlockView({
   onDecide,
   writing,
   replaces,
+  keyed,
 }: {
   block: Block;
   wiki: string;
@@ -213,6 +229,8 @@ function BlockView({
   writing: boolean;
   /** text is selected in the open document, so text put into it takes the selection's place */
   replaces: boolean;
+  /** this is the answer Alt+Enter puts into the page */
+  keyed: boolean;
 }): JSX.Element | null {
   const navigate = useNavigate();
   const follow = (event: MouseEvent<HTMLDivElement>): void => {
@@ -248,6 +266,7 @@ function BlockView({
             onClick={() => window.dispatchEvent(new CustomEvent('litwik:insert', { detail: block.text }))}
           >
             {replaces ? 'Replace the selection' : 'Insert at the cursor'}
+            {keyed ? <kbd>Alt Enter</kbd> : null}
           </button>
         ) : null}
       </div>
