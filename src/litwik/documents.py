@@ -899,8 +899,10 @@ class Documents:
         script as environment variables ($env:LW_OLD, ...), so a path or a name with spaces, quotes or brackets is
         never read as PowerShell."""
         shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+        # Quit([ref]0) leaves without saving. A plain Quit() after a step failed with a changed document open leaves a
+        # hidden Word running, holding the file; Quit(0) is refused by Windows PowerShell 5 (seen 2026-11-21).
         script = ("$ErrorActionPreference = 'Stop'; $word = New-Object -ComObject Word.Application; $word.Visible = $false; "
-                  f"$word.DisplayAlerts = 0; try {{ {script} }} finally {{ $word.Quit() }}")
+                  f"$word.DisplayAlerts = 0; try {{ {script} }} finally {{ $word.Quit([ref]0) }}")
         try:
             done = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, timeout=timeout,
                                   env=os.environ | {f"LW_{k.upper()}": str(v) for k, v in values.items()},

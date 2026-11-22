@@ -281,7 +281,17 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
             const head = bandLine(bands(page, i + 1, pages).header);
             return (
               <div className="pageguide" key={y} style={{ top: `${page.margins.top + y}pt` }} title="Where this page ends, approximately: Word decides the exact line, and so the page numbers">
-                {foot || head ? <em>{[foot ? `footer: ${foot}` : '', head ? `header: ${head}` : ''].filter(Boolean).join('  ·  ')}</em> : null}
+                {/* in the margin, so that no text is covered: the footer of the page that ends above the line, the header of the next below it */}
+                {foot ? (
+                  <em className="pageguide__foot" style={{ maxWidth: `calc(${page.margins.left}pt - 8px)` }} title={`Footer of page ${i + 1}: ${foot}`}>
+                    {foot}
+                  </em>
+                ) : null}
+                {head ? (
+                  <em className="pageguide__head" style={{ maxWidth: `calc(${page.margins.left}pt - 8px)` }} title={`Header of page ${i + 2}: ${head}`}>
+                    {head}
+                  </em>
+                ) : null}
                 <span>page {i + 2}</span>
               </div>
             );

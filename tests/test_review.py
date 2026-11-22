@@ -78,6 +78,18 @@ check([(i["kind"], i.get("structural", False)) for i in got] == [("comment", Tru
       "a joined paragraph is reported; an unanchored paragraph that was sent is not an addition, a new one is")
 check([(d["op"], d["text"]) for d in review.inline_diff("a b c", "a x c")] == [("same", "a "), ("del", "b"), ("ins", "x"), ("same", " c")],
       "a word-level diff for display")
+M = review.NOTE_MARK  # how a footnote's number reads in a paragraph's text from Word
+NOTED = ('<p data-id="p1">Movement <strong>suppresses</strong> responses<span data-footnote="true" data-id="f1">In <em>mouse</em> cortex.</span> during locomotion.</p>')
+NOTED_SENT = f"Movement suppresses responses{M} during locomotion."
+out, left = merged(f"Movement strongly suppresses responses{M} during running.", NOTED, NOTED_SENT)
+check(out == NOTED.replace("Movement ", "Movement strongly ").replace("locomotion", "running") and not left,
+      "an edit around a footnote's number leaves the footnote where it stands, with its text")
+out, left = merged("Movement suppresses responses during locomotion.", NOTED, NOTED_SENT)
+check(out == '<p data-id="p1">Movement <strong>suppresses</strong> responses during locomotion.</p>' and not left,
+      "a footnote whose number the reviewer deleted is taken out")
+out, left = merged(f"Movement suppresses responses{M} during locomotion.{M}", NOTED, NOTED_SENT)
+check(out == NOTED and len(left) == 1 and left[0].startswith("a footnote added after") and M not in left[0],
+      "a footnote the reviewer added is named for the author, and its mark is never put in the draft as text")
 
 # ---------------------------------------------------------------- the service
 with socket.socket() as s:
@@ -375,6 +387,162 @@ try {
             check(r["outcome"] == "accepted" and "Word added this short paragraph." in draft(), "and is merged into the draft")
         status, state = upload(T / "from-a.docx", "late.docx")
         check(status == 200 and state["n"] == 1 and len(state["returned"]) == 3, "a late copy of the first round still finds the first round")
+print("\n== 8. Footnotes in the round trip")
+NOTES_DRAFT = ('<p data-style="title" data-id="t0">Notes</p>\n'
+               f'<p data-id="a1">Movement suppresses responses<span data-footnote="true" data-id="fa">Measured in <em>mouse</em> auditory cortex <span data-cite="{KEY}#p7"></span>.</span> '
+               'during locomotion.</p>\n'
+               '<p data-id="a2">A second paragraph with its own note.<span data-footnote="true" data-id="fb">This note will lose its number.</span> And more.</p>\n'
+               '<p data-id="a3">A third paragraph.</p>\n')
+status, ndoc = call("/api/wikis/ac/documents", {"title": "Notes in a round"})
+N = f"/api/wikis/ac/documents/{ndoc['id']}"
+nfolder = Path(ndoc["path"])
+call(f"{N}/cite", {"citekey": KEY})
+call(N, {"html": NOTES_DRAFT, "stamp": ndoc["stamp"]}, "PUT")
+
+
+def ndraft() -> str:
+    return (nfolder / "draft.html").read_text(encoding="utf-8")
+
+
+def ndecide(item: str, decision: str, returned: int = 0, n: int = 1):
+    return call(f"{N}/reviews/{n}/decide", {"returned": returned, "item": item, "decision": decision})[1]
+
+
+status, nsent = call(f"{N}/reviews", {"note": "with footnotes"})
+nsent_docx = Path(nsent.get("path", ""))
+with zipfile.ZipFile(nsent_docx) as z:
+    body_xml, notes_xml = z.read("word/document.xml").decode("utf-8"), z.read("word/footnotes.xml").decode("utf-8")
+check(status == 200 and nsent["units"] == 6 and set(re.findall(r'w:name="_lw_(\w+)"', body_xml)) == {"t0", "a1", "a2", "a3"}
+      and re.findall(r'w:name="_lw_(\w+)"', notes_xml) == ["fa", "fb"], "a round sends each footnote with a hidden bookmark of its own, in the footnotes part")
+as_sent = review.read(nsent_docx)
+by_anchor = {p["anchor"]: p for p in as_sent if p["anchor"]}
+check([(p["anchor"], p["note"]) for p in as_sent if p["anchor"]] == [("t0", False), ("a1", False), ("a2", False), ("a3", False), ("fa", True), ("fb", True)]
+      and by_anchor["a1"]["original"] == f"Movement suppresses responses{M} during locomotion."
+      and by_anchor["fa"]["original"] == "Measured in mouse auditory cortex (Schneider et al. 2014)." and not any(p["changes"] for p in as_sent),
+      "the file reads back as its paragraphs, then its footnotes; a footnote's number is a mark in its paragraph, not a change")
+REF = '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="{}"/></w:r>'
+fb_para = re.search(r'<w:footnote w:id="2">(<w:p>.*?</w:p>)</w:footnote>', notes_xml).group(1)
+new_note = (f'<w:footnote w:id="3"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr><w:ins w:id="941" {A}><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>'
+            f'<w:footnoteRef/></w:r></w:ins>{ins(" A note the reviewer added.", A, 942)}</w:p></w:footnote>')
+with zipfile.ZipFile(nsent_docx) as z:
+    entries = {n: z.read(n) for n in z.namelist()}
+changed_body = body_xml
+for old, new in ((REF.format(2), f'<w:del w:id="930" {A}>{REF.format(2)}</w:del>'),
+                 (f"{RUN}A third paragraph.</w:t></w:r>", f'{RUN}A third paragraph.</w:t></w:r><w:ins w:id="931" {A}>{REF.format(3)}</w:ins>')):
+    assert changed_body.count(old) == 1, (old[:80], changed_body.count(old))
+    changed_body = changed_body.replace(old, new)
+changed_notes = notes_xml
+for old, new in ((f"{RUN}Measured in </w:t></w:r>", f'{RUN}Measured in </w:t></w:r>{ins("awake ", A, 932)}'),
+                 (fb_para, fb_para.replace("<w:bookmarkEnd", '<w:commentRangeStart w:id="77"/><w:bookmarkEnd', 1)
+                  .replace("</w:p>", '<w:commentRangeEnd w:id="77"/><w:r><w:commentReference w:id="77"/></w:r></w:p>')),
+                 ("</w:footnotes>", new_note + "</w:footnotes>")):
+    assert changed_notes.count(old) == 1, (old[:80], changed_notes.count(old))
+    changed_notes = changed_notes.replace(old, new)
+entries["word/document.xml"], entries["word/footnotes.xml"] = changed_body.encode("utf-8"), changed_notes.encode("utf-8")
+entries["word/comments.xml"] = ('<?xml version="1.0" encoding="UTF-8"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                                '<w:comment w:id="77" w:author="Reviewer A" w:date="2026-11-20T10:05:00Z"><w:p><w:r><w:t>Why a footnote?</w:t></w:r></w:p>'
+                                "</w:comment></w:comments>").encode("utf-8")
+with zipfile.ZipFile(T / "notes-from-a.docx", "w", zipfile.ZIP_DEFLATED) as z:
+    for name, data in entries.items():
+        z.writestr(name, data)
+status, state = upload(T / "notes-from-a.docx", "notes from A.docx", 1, N)
+n_items = state["returned"][0]["items"] if status == 200 else []
+n_kinds = [(i["kind"], i.get("unit") or i.get("after"), bool(i.get("note"))) for i in n_items]
+check(status == 200 and n_kinds == [("edit", "a2", False), ("edit", "a3", False), ("edit", "fa", True), ("comment", "fb", True), ("added", "fb", True)],
+      f"changes and a comment inside footnotes are read, and so are a footnote taken out and one put in: {n_kinds}")
+if len(n_items) == 5:
+    gone_ref, new_ref, in_note, on_note, new_one = n_items
+    check(in_note["revised"] == "Measured in awake mouse auditory cortex (Schneider et al. 2014)." and in_note["author"] == "Reviewer A"
+          and on_note["text"] == "Why a footnote?" and on_note["quote"] == "This note will lose its number." and new_one["text"] == "A note the reviewer added.",
+          "an edit in a footnote has its text before and after; a comment has the footnote's words; a new footnote has its own")
+    r = ndecide(in_note["id"], "accept")
+    check(r["outcome"] == "accepted" and f'<span data-footnote="true" data-id="fa">Measured in awake <em>mouse</em> auditory cortex <span data-cite="{KEY}#p7"></span>.</span>' in ndraft(),
+          "accepting an edit in a footnote changes the footnote, with its formatting and citation intact")
+    before = ndraft()
+    r = ndecide(new_ref["id"], "accept")
+    check(r["outcome"] == "by hand" and "a footnote added after" in r["why"] and ndraft() == before and M not in ndraft(),
+          f"a footnote number the reviewer put in is left for the author, and no mark reaches the draft: {r['why'][:70]}")
+    r = ndecide(new_one["id"], "accept")
+    check(r["outcome"] == "by hand" and "new footnote" in r["why"] and ndraft() == before, "and so are the new footnote's words")
+    r = ndecide(gone_ref["id"], "accept")
+    check(r["outcome"] == "accepted" and '<p data-id="a2">A second paragraph with its own note. And more.</p>' in ndraft() and 'data-id="fb"' not in ndraft(),
+          "accepting the deletion of a footnote's number takes the footnote out of the draft")
+if has_word:
+    call(N, {"html": NOTES_DRAFT, "stamp": call(N)[1]["stamp"]}, "PUT")
+    status, nsent2 = call(f"{N}/reviews", {"note": "for Word"})
+    script = T / "notes.ps1"
+    script.write_text(r"""
+param([string]$Sent, [string]$Returned)
+$ErrorActionPreference = 'Stop'
+Copy-Item $Sent $Returned -Force
+$word = New-Object -ComObject Word.Application
+$word.Visible = $false
+$word.DisplayAlerts = 0
+try {
+    $doc = $word.Documents.Open($Returned)
+    "notes=$($doc.Footnotes.Count)"
+    $doc.TrackRevisions = $true
+    $r = $doc.Footnotes.Item(1).Range
+    $null = $r.Find.Execute('mouse', $true, $true, $false, $false, $false, $true, 0, $false, 'awake mouse', 1)
+    $r = $doc.Content
+    $null = $r.Find.Execute('during locomotion', $true, $false, $false, $false, $false, $true, 0, $false, 'during running', 1)
+    $doc.Save()
+    $doc.Close($false)
+} finally { $word.Quit() }
+""", encoding="utf-8")
+    back = T / "notes-from-word.docx"
+    done = subprocess.run([WORD, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Sent", nsent2["path"], "-Returned", str(back)],
+                          capture_output=True, text=True, timeout=240)
+    check(done.returncode == 0 and "notes=2" in done.stdout and back.is_file(), "Word opens the round's file, finds its two footnotes, and tracks a change in one and one in the text"
+          + ("" if done.returncode == 0 else f": {done.stderr[:300]}"))
+    status, state = upload(back, "notes from Word.docx", where=N) if back.is_file() else (0, {})
+    w_items = state["returned"][0]["items"] if status == 200 else []
+    w_kinds = sorted((i["kind"], i.get("unit") or "", bool(i.get("note"))) for i in w_items)
+    check(status == 200 and state["n"] == 2 and w_kinds == [("edit", "a1", False), ("edit", "fa", True)],
+          f"in the copy Word saved, the two changes are read and the footnotes' numbers are not taken for changes: {w_kinds}")
+    for item in w_items:
+        ndecide(item["id"], "accept", 0, 2)
+    check('Movement suppresses responses<span data-footnote="true" data-id="fa">Measured in awake <em>mouse</em> auditory cortex ' in ndraft()
+          and "</span> during running.</p>" in ndraft() and ndraft().count("data-footnote") == 2, "both are merged, the footnotes staying where they stand")
+    status, nsent3 = call(f"{N}/reviews", {"note": "revision", "tracked": True})
+    tracked = Path(nsent3.get("path", "x"))
+    check(status == 200 and tracked.name == "tracked.docx" and tracked.is_file(), "a revision with footnotes is sent as tracked changes"
+          + ("" if status == 200 else f": {nsent3.get('error', '')[:300]}"))
+    if tracked.is_file():
+        clean = review.read(tracked, accept={documents.REVISION_AUTHOR})
+        fresh = review.read(tracked.with_name("sent.docx"))
+        flat = lambda text: " ".join(text.split())  # noqa: E731
+        check([(p["note"], flat(p["revised"])) for p in clean] == [(p["note"], flat(p["original"])) for p in fresh] and not any(p["changes"] for p in clean)
+              and sum(p["note"] for p in clean) == 2 and sum(p["revised"].count(M) for p in clean) == 2,
+              "Word's comparison keeps the footnotes: with its marks taken as made, the file reads as the new draft, notes and all")
+        marked = " ".join(c["text"] for p in review.read(tracked) for c in p["changes"] if c["kind"] == "ins")
+        check("awake" in marked and "running" in marked, "what changed since the last round is marked, in the text and in the footnote")
+        # Word's comparison keeps the bookmarks of the text and can drop a footnote's: such a footnote is matched by its wording
+        status, state = upload(tracked, "notes unchanged.docx", where=N)
+        left_items = state["returned"][0]["items"] if status == 200 and state["n"] == 3 else ["?"]
+        check([p["anchor"] for p in clean if p["anchor"] and not p["note"]] == ["t0", "a1", "a2", "a3"] and left_items == [],
+              f"an unchanged copy of it holds nothing to decide, whichever bookmarks Word kept in the footnotes ({[p['anchor'] for p in clean if p['note']]})")
+        with zipfile.ZipFile(tracked) as z:
+            entries = {n: z.read(n) for n in z.namelist()}
+        notes_now = entries["word/footnotes.xml"].decode("utf-8")
+        found = re.search(r"This note will lose its number\.</w:t></w:r>", notes_now)
+        check(found is not None, "the second footnote's words are in the compared file as one run")
+        if found:
+            entries["word/footnotes.xml"] = (notes_now[:found.end()] + ins(" Or will it?", A, 995) + notes_now[found.end():]).encode("utf-8")
+            with zipfile.ZipFile(T / "notes-tracked-back.docx", "w", zipfile.ZIP_DEFLATED) as z:
+                for name, data in entries.items():
+                    z.writestr(name, data)
+            status, state = upload(T / "notes-tracked-back.docx", "notes tracked back.docx", where=N)
+            t_items = state["returned"][1]["items"] if status == 200 else []
+            check([(i["kind"], i.get("unit"), bool(i.get("note")), i.get("author")) for i in t_items] == [("edit", "fb", True, "Reviewer A")],
+                  f"a reviewer's change in a footnote, on top of the revision marks, is read as that footnote's: {[(i['kind'], i.get('unit')) for i in t_items]}")
+            if len(t_items) == 1:
+                r = ndecide(t_items[0]["id"], "accept", 1, 3)
+                check(r["outcome"] == "accepted" and '<span data-footnote="true" data-id="fb">This note will lose its number. Or will it?</span>' in ndraft(),
+                      "and is merged into the footnote")
+else:
+    print("  skipped: Microsoft Word was not found, so a copy with footnotes was not reviewed in Word")
+
 status, other = call("/api/wikis/ac/documents", {"title": "No rounds yet"})
 O = f"/api/wikis/ac/documents/{other['id']}"
 check(call(f"{O}/reviews", {"tracked": True})[0] == 400 and upload(T / "from-a.docx", "x.docx", where=O)[0] == 404,

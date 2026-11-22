@@ -226,22 +226,17 @@ export class FootnoteView implements NodeView {
   back(): void {
     const pos = this.getPos();
     if (typeof pos !== 'number') return;
-    this.editor
-      .chain()
-      .focus()
-      .setTextSelection(pos + this.node.nodeSize)
-      .scrollIntoView()
-      .run();
+    const outer = this.editor.view;
+    outer.dispatch(outer.state.tr.setSelection(TextSelection.create(outer.state.doc, pos + this.node.nodeSize)).scrollIntoView());
+    outer.focus(); // at once, not on the next frame: what is typed next belongs in the text
   }
 
   remove(): void {
     const pos = this.getPos();
     if (typeof pos !== 'number') return;
-    this.editor
-      .chain()
-      .focus()
-      .deleteRange({ from: pos, to: pos + this.node.nodeSize })
-      .run();
+    const outer = this.editor.view;
+    outer.dispatch(outer.state.tr.delete(pos, pos + this.node.nodeSize).scrollIntoView());
+    outer.focus();
   }
 
   /** the text selected in the note, or '' */
@@ -373,7 +368,19 @@ export const Footnote = Node.create({
     };
   },
   addKeyboardShortcuts() {
-    return { 'Mod-Alt-f': () => this.editor.commands.insertFootnote() };
+    // Backspace or Delete next to a note's number selects the note first, as Word does: a second press deletes it.
+    // One press would otherwise take the note's whole text with the number.
+    const select =
+      (side: 'before' | 'after') =>
+      (): boolean => {
+        const { state, view } = this.editor;
+        const { empty, $from } = state.selection;
+        const beside = side === 'before' ? $from.nodeBefore : $from.nodeAfter;
+        if (!empty || beside?.type.name !== 'footnote') return false;
+        view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, side === 'before' ? $from.pos - beside.nodeSize : $from.pos)));
+        return true;
+      };
+    return { 'Mod-Alt-f': () => this.editor.commands.insertFootnote(), Backspace: select('before'), Delete: select('after') };
   },
   addProseMirrorPlugins() {
     const storage = this.storage as FootnoteStorage;

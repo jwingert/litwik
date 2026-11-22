@@ -263,6 +263,26 @@ check(len(versions) == 1 and versions[0]["why"] == "before an agent's change" an
       "the draft as it stood is kept in the document's history, and the cited paper joins the reference list")
 restored = call(f"{DOC}/history/restore", {"name": versions[0]["name"]})[1]
 check(restored["html"] == before and len(call(f"{DOC}/history")[1]) == 2, "going back to that version restores it, and keeps the one it replaced")
+tools = agents.WikiTools(AC)
+first = json.loads(tools.call("document_outline", {"document": "agent-draft"})[1])["blocks"][0]["id"]
+add_note = {"document": "agent-draft", "operations": [{"op": "footnote", "block": first, "after": "", "markdown": "A note from the agent, *with* emphasis."}]}
+check('Add a footnote to the paragraph "Agent draft": "A note from the agent, *with* emphasis."' in tools.describe_edit(add_note),
+      "a footnote the agent wants to add is put to the user in words")
+ok_read, refused = tools.call("edit_document", add_note)
+ok_edit, answer = tools.call("edit_document", add_note, may_edit=True)
+blocks = json.loads(tools.call("document_outline", {"document": "agent-draft"})[1])["blocks"]
+check(not ok_read and "read-only" in refused and ok_edit and json.loads(answer)["applied"] == ["added the footnote"]
+      and [b["kind"] for b in blocks] == ["paragraph", "footnote 1", "paragraph"] and blocks[0]["text"] == "Agent draft^[A note from the agent, *with* emphasis.]"
+      and blocks[1]["text"] == "A note from the agent, *with* emphasis.",
+      "the agent's tool adds a footnote; the outline then shows it in its block and as an entry of its own")
+note_id = blocks[1]["id"]
+ok_edit, answer = tools.call("edit_document", {"document": "agent-draft", "operations": [{"op": "replace", "block": note_id, "markdown": "Rewritten."},
+                                                                                         {"op": "delete", "block": note_id}]}, may_edit=True)
+check(ok_edit and json.loads(answer)["applied"] == ["rewrote the footnote", "deleted the footnote"] and draft_file.read_text(encoding="utf-8") == before,
+      "it can rewrite the footnote by its id and take it out again, which leaves the draft as it was")
+described = {t["function"]["name"]: t["function"]["description"] for t in SEEN[-1]["body"]["tools"]}
+check('"op": "footnote"' in described["edit_document"] and "^[the note's text]" in described["document_outline"] and "^[the note's text]" in described["read_document"],
+      "the tools' own descriptions tell a model how footnotes are read and written")
 
 print("\n== 4. The Claude Code agent, with a stand-in for the SDK client")
 import claude_agent_sdk  # noqa: E402

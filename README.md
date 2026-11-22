@@ -94,8 +94,8 @@ provider, and the pane says which.
 
 `/api/wikis/<wiki>/documents` serves the writer (`documents.py`). A document is a folder under the wiki's documents
 folder (`[writer] dir` in wiki.toml; by default `<Documents>/litwik/<wiki>`): `draft.html`, `document.json` (title,
-citation style, page setup), `refs.json` (the bibliography in CSL-JSON, each entry looked up by DOI), `figures/`,
-`context/`, `exports/` and `reviews/`.
+citation style, page setup with header, footer and page numbers), `refs.json` (the bibliography in CSL-JSON, each
+entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
 
 - **The draft is formatted, not marked up.** `draft.html` is what the app's editor writes (`richdoc.py` describes
   it): paragraphs with their alignment, indents, spacing and line height, runs with their font, size and colour,
@@ -103,11 +103,21 @@ citation style, page setup), `refs.json` (the bibliography in CSL-JSON, each ent
   an element naming one or more works and, for each, the passage it rests on (`key#p12`); the passage is used to
   check the sentence and to link to it, and never appears in an export. A document made earlier with a Markdown
   `draft.md` is converted the first time it is opened.
+- **Footnotes.** A footnote is an element that holds the note's own text (with bold, italic, links and citations),
+  kept where its number stands in the text, with an id of its own. Notes are numbered in the order they come.
+  A word count is of the text; footnotes are counted apart. To an agent a footnote reads `^[the note's text]` in
+  its block and is also listed as a block of its own, so `edit` can add one (`footnote`), rewrite it, cite inside
+  it or delete it by its id.
+- **Header, footer and page numbers** are settings of the document, not text in it: a line at the left, the centre
+  and the right of the header and of the footer; the page number in either, as `1`, `Page 1` or `1 of N`, counted
+  from a number you choose; and a first page that carries none of them.
 - **Export is litwik's own.** `docxwrite.py` writes the .docx directly (a .docx is a zip of XML defined by a
   published standard): direct formatting, the named styles (Title, Subtitle, Heading 1-3, Caption), lists, tables,
-  embedded pictures, paper size and margins. What the editor shows is what Word shows; page breaks fall where Word
-  puts them. Citations and the reference list are formatted by Pandoc's citation processor in any CSL style
-  (without Pandoc they are plain author-year). The PDF is the one Word makes from that file.
+  embedded pictures, paper size and margins, footnotes (`word/footnotes.xml`), and a header and footer whose page
+  numbers are fields Word fills in. What the editor shows is what Word shows; page breaks, page numbers and the
+  page each footnote stands on fall where Word puts them. Citations and the reference list are formatted by
+  Pandoc's citation processor in any CSL style (without Pandoc they are plain author-year). The PDF is the one
+  Word makes from that file.
 - **Check** scores each sentence against the passage or paper it cites and finds a passage for uncited sentences
   the corpus covers. **Support** does the same for one claim: the passages that could be cited for it, best first,
   each with the reranker's relevance and whether that is a strong, plausible or weak fit against the calibrated
@@ -123,7 +133,11 @@ the .docx XML directly):
   shows what changed since the previous round as tracked changes.
 - **Receive.** A copy that comes back is filed under the round it was made from and read into items: an edited
   paragraph (tracked or not), an added paragraph, a removed one, a comment with the text it is on. Table cells and
-  list items are blocks of their own; the reference list has no bookmark and is matched by its text.
+  list items are blocks of their own; the reference list has no bookmark and is matched by its text. Footnotes are
+  read from `word/footnotes.xml` as blocks of their own, each with its bookmark; a footnote whose bookmark Word's
+  Compare dropped is matched by its wording. A footnote's number is not a change. A number the reviewer deleted is
+  an edit that takes the footnote out when accepted; a footnote the reviewer added is shown and left for you to
+  put in.
 - **Decide.** Accepting an edit carries it, word by word, from Word's plain text into the block of the draft,
   keeping its formatting and leaving citations as they are. A change with no certain place (inside a formatted
   citation, say) is never guessed at: what can be placed is applied and the rest is named for you, or the block is
@@ -158,7 +172,12 @@ What it has so far:
 - **Wiki pages**: the wiki's own pages, with links, callouts and embedded figures.
 - **Write**: documents that cite the corpus, written on a page as in Word. A toolbar sets paragraph styles, fonts,
   sizes, colours, alignment, indents, spacing and lists; dialogs set a paragraph's indents and spacing and the
-  page's paper, margins and body text; there is no markup to type. A panel finds passages for a claim and puts the
+  page's paper, margins, body text, header, footer and page numbers; there is no markup to type. The sheet shows
+  the header at its top and the footer at its foot, and in the margin at each page end the footer of the page that
+  ends and the header of the next; pages end where litwik estimates, so a number on screen can be one off, and
+  Word counts them in the export. A footnote (toolbar, or Ctrl+Alt+F) puts its number at the cursor and its text
+  in a row at the foot of the sheet, written in place; a click on a number goes to its note, a click on the note's
+  number goes back, and Enter leaves the note. A panel finds passages for a claim and puts the
   citation in, a check scores each sentence against the corpus, and the document exports to Word and PDF as it
   looks. Select text and choose "Find a citation" to see what could be cited for that claim and how well each
   passage fits; pick one or several and the citation goes in at the end of the claim. Pictures come from cited
@@ -252,15 +271,16 @@ litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 rule, MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder, and needs the GPU models. Its last line reports search timings.
 
-`tests/test_documents.py` covers the writer (64 checks): the document format, documents in a temp folder, page
+`tests/test_documents.py` covers the writer (97 checks): the document format, documents in a temp folder, page
 setup, an earlier Markdown draft, citations and figures from the AC corpus, the sentence check, what could be cited
-for a claim, edits block by block, versions, and export: the
+for a claim, edits block by block, versions, header, footer, page numbers and footnotes, and export: the
 .docx is read back for its formatting, citations are formatted with the real Pandoc, and the real Word opens the
-file for the PDF. The lookup by DOI is replaced by a stand-in.
+file, counts its footnotes, reads its header and footer, and makes the PDF. The lookup by DOI is replaced by a
+stand-in.
 
-`tests/test_review.py` covers the Word round trip (52 checks): the merge into a formatted block, reviewed copies
+`tests/test_review.py` covers the Word round trip (73 checks): the merge into a formatted block, reviewed copies
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
-on, and a revision sent as tracked changes through Word's Compare.
+on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
 `tests/test_builder.py` covers the builder (82 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
@@ -273,7 +293,7 @@ stood-in network. It makes no request to any outside service.
 litwik's Python:  python tests/test_builder.py
 ```
 
-`tests/test_agents.py` covers the chat agents (43 checks) with a fake model endpoint and a stand-in for the Claude
+`tests/test_agents.py` covers the chat agents (47 checks) with a fake model endpoint and a stand-in for the Claude
 client, so it spends nothing and needs no sign-in. `LITWIK_TEST_CLAUDE=1` adds one real, read-only message through
 your signed-in Claude Code.
 

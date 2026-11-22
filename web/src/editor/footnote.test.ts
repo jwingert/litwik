@@ -94,6 +94,19 @@ describe('footnotes in the editor', () => {
     expect(editor.getHTML()).not.toContain('data-id="n1"');
   });
 
+  it('selects a note on the first Backspace after its number, and deletes it on the second', () => {
+    const { editor, area } = make(DRAFT);
+    const first = views(editor)[0];
+    editor.commands.setTextSelection(noteStart(editor, 'n1') + (first?.node.nodeSize ?? 0));
+    const press = (key: string): boolean => editor.view.someProp('handleKeyDown', (handle) => handle(editor.view, new KeyboardEvent('keydown', { key }))) ?? false;
+    expect(press('Backspace')).toBe(true);
+    expect((editor.state.selection as { node?: { type: { name: string } } }).node?.type.name).toBe('footnote');
+    expect(area.children).toHaveLength(2);
+    expect(press('Backspace')).toBe(true);
+    expect(area.children).toHaveLength(1);
+    expect(editor.getHTML()).toContain('<p data-id="a1">First claim. More text.</p>');
+  });
+
   it('does not put a footnote inside a footnote', () => {
     const { editor } = make(DRAFT);
     // the cursor goes into the first note: its number is then what is selected in the text
