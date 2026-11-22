@@ -183,6 +183,61 @@ check(status == 200 and len(checked) == 2 and not checked[0]["flags"] and checke
 check(checked == json.loads(json.dumps(Kb(AC).check_draft(draft, 2))), "check-draft equals the direct call")
 check(call("/api/wikis/ac/citations", {"k": 3})[0] == 400, "a citation request without a statement is refused (400)")
 
+print("\n== 5b. Works in scope beyond the corpus, and related works")
+c = sqlite3.connect(f"file:{AC.db_path.as_posix()}?mode=ro", uri=True)
+kept = c.execute("SELECT count(*) FROM candidates WHERE decision = 'include' AND duplicate_of IS NULL").fetchone()[0]
+ingested = c.execute("SELECT count(*) FROM candidates WHERE decision = 'include' AND duplicate_of IS NULL AND citekey IS NOT NULL").fetchone()[0]
+c.close()
+status, wl, _ = call("/api/wikis/ac/works?limit=5")
+cited = [w["cited_by"] or 0 for w in wl["items"]]
+check(status == 200 and wl["total"] == kept and len(wl["items"]) == 5 and cited == sorted(cited, reverse=True),
+      f"works lists every included work ({kept}), most cited first")
+status, sem, _ = call("/api/wikis/ac/works?q=noradrenaline%20and%20cortical%20state&limit=5&tag=species/mouse")
+scores = [w["score"] for w in sem["items"]]
+check(status == 200 and sem["ranked_by"] == "similarity" and scores == sorted(scores, reverse=True) and 0 < sem["total"] < kept
+      and all("species/mouse" in w["tags"] for w in sem["items"]), "a described query ranks works by closeness, within the tag filter")
+status, ing, _ = call("/api/wikis/ac/works?ingested=1&limit=200")
+check(ing["total"] == ingested and all(w["citekey"] for w in ing["items"]), f"the full-text filter gives the {ingested} ingested works")
+status, tg, _ = call("/api/wikis/ac/works/tags")
+check(tg["counts"]["included"] == kept and any(x["tag"] == "state/arousal" and x["count"] > 0 for x in tg["tags"]), "tag counts for the filters")
+status, paper, _ = call(f"/api/wikis/ac/papers/{key}")
+check(status == 200 and paper["work"] and "pdf" in paper, "a paper names its record among the works")
+status, sim, _ = call(f"/api/wikis/ac/papers/{key}/similar?k=7")
+scores = [w["score"] for w in sim]
+check(status == 200 and len(sim) == 7 and paper["work"] not in [w["id"] for w in sim] and scores == sorted(scores, reverse=True)
+      and all(w["status"] == "included" for w in sim), "similar works: seven included works, closest first, without the paper itself")
+status, wk, _ = call(f"/api/wikis/ac/works/{urllib.request.quote(paper['work'])}")
+check(status == 200 and wk["citekey"] == key and "doi" in wk["links"] and wk["links"].get("pmc", "/PMC").split("/")[-2].startswith("PMC")
+      and wk["screening"]["decision"] == "include", "an ingested work in full: its citekey, links and how it was screened")
+status, other, _ = call(f"/api/wikis/ac/works/{urllib.request.quote(sem['items'][0]['id'])}")
+check(status == 200 and other["abstract"] and other["tags"] and other["has_embedding"], "a work known by its abstract: abstract and tags")
+status, cit, _ = call(f"/api/wikis/ac/works/{urllib.request.quote(paper['work'])}/citations")
+check(status == 200 and cit["cited_by"] and {"cites", "cited_by", "unresolved"} <= set(cit), "citation links between works")
+status, refs, _ = call(f"/api/wikis/ac/papers/{key}/references")
+check(status == 200 and len(refs) == paper["n_references"] and any(r["target"] or r["work"] for r in refs),
+      f"the reference list ({len(refs)}), with entries matched to the corpus or the screened works")
+check(call("/api/wikis/ac/works/W0000000000")[0] == 404, "an unknown work is 404")
+with_pdf = next((p["citekey"] for p in papers if (AC.root / "raw" / "papers" / f"{p['citekey']}.pdf").is_file()), None)
+without_pdf = next((p["citekey"] for p in papers if not (AC.root / "raw" / "papers" / f"{p['citekey']}.pdf").is_file()
+                    and not (AC.root / "raw" / "papers" / f"{p['citekey']}-preprint.pdf").is_file()), None)
+if with_pdf:
+    status, pdf, got = call(f"/api/wikis/ac/papers/{with_pdf}/pdf", raw=True)
+    check(status == 200 and pdf[:5] == b"%PDF-" and got["content-type"] == "application/pdf", "a paper's PDF is served from raw/papers")
+if without_pdf:
+    check(call(f"/api/wikis/ac/papers/{without_pdf}/pdf")[0] == 404, "a paper without a PDF on disk is 404")
+check(call("/api/wikis/ac/papers/..%2F..%2Fwiki.toml/pdf")[0] == 404, "the PDF route takes citekeys only")
+name = Path(fig_path).name
+status, by_name, _ = call(f"/api/wikis/ac/asset?name={name}", raw=True)
+check(status == 200 and by_name == Path(fig_path).read_bytes(), "a figure image by file name, as wiki pages embed it")
+check(call("/api/wikis/ac/asset?name=..%5Cwiki.toml")[0] == 404 and call("/api/wikis/ac/asset?name=nope.jpg")[0] == 404,
+      "the asset route serves figure images only")
+status, mw, _ = call("/api/wikis/mini/works")
+check(status == 200 and mw["total"] == 0 and call(f"/api/wikis/mini/papers/{key}/similar")[1] == [],
+      "a wiki with no screened works answers with empty lists")
+status, front, got = call("/", raw=True)
+check(status == 200 and got["content-type"].startswith("text/"), "the root address answers with the app, or a note that it is not built")
+check(call("/api/no-such-route")[0] == 404, "an unknown API route is 404, not the app")
+
 print("\n== 6. Local requests only")
 check(call("/api/health", headers={"Host": "evil.example"})[0] == 403, "a request addressed to another host name is refused")
 check(call("/api/wikis", headers={"Origin": "https://evil.example"})[0] == 403, "a browser request from another site is refused")

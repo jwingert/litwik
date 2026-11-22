@@ -1,0 +1,230 @@
+"""A wiki's included works: every paper screened into scope, whether or not it has been ingested.
+
+The knowledge base indexes the full text of ingested papers only. The candidates table also holds the title,
+abstract, embedding, tags and citation links of every included work, and this module serves them: the library's
+wider list, "related works" for an open paper, and the citation links between works. Everything here reads; the
+database is never written.
+
+A work is named by its key in the candidates table (`openalex`: an OpenAlex ID such as W2937274403, or PMID:..., or
+PPR:... for some preprints). An ingested work also has a citekey.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+
+import numpy as np
+
+from .common import connect
+from .config import Wiki
+from .search import embed_query
+
+KEPT = "decision = 'include' AND duplicate_of IS NULL"  # one record per included work (dedupe.py)
+BRIEF = ("openalex", "title", "first_author", "year", "venue", "type", "cited_by", "doi", "pmid", "citekey", "oa_status")
+SORTS = {"cited": lambda w: -(w["cited_by"] or 0), "year": lambda w: -(w["year"] or 0), "title": lambda w: (w["title"] or "").lower()}
+
+
+def edge_key(row) -> str | None:
+    """How cite_edges names a work: MED:<pmid>, or the record's own PPR: key for a preprint without a PMID."""
+    if row["pmid"]:
+        return f"MED:{row['pmid']}"
+    return row["openalex"] if row["openalex"].startswith("PPR:") else None
+
+
+class Works:
+    def __init__(self, wiki: Wiki):
+        self.wiki = wiki
+        self._lock = threading.Lock()
+        self._stamp: tuple | None = None
+        self.kept: dict[str, dict] = {}       # included works by key, with their tags
+        self.known: dict[str, dict] = {}      # every candidate by key: the short fields a citation list shows
+        self.by_edge: dict[str, str] = {}     # cite_edges key -> candidate key
+        self.by_doi: dict[str, str] = {}
+        self.by_citekey: dict[str, str] = {}
+        self.cites: dict[str, list[str]] = {}
+        self.cited_by: dict[str, list[str]] = {}
+        self.ids: list[str] = []              # rows of the embedding matrix
+        self.row: dict[str, int] = {}
+        self.matrix = np.zeros((0, 0), dtype="float32")
+
+    # ------------------------------------------------------------------ loading
+    def _tags_file(self):
+        return self.wiki.root / "discovery" / "facet-tags.jsonl"
+
+    def _current(self) -> "Works":
+        """Reload when the database or the tags file has changed since the last look."""
+        stamp = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in (self.wiki.db_path, self._tags_file()))
+        with self._lock:
+            if stamp != self._stamp:
+                self._load()
+                self._stamp = stamp
+        return self
+
+    def _load(self) -> None:
+        self.kept, self.known, self.by_edge, self.by_doi, self.by_citekey = {}, {}, {}, {}, {}
+        self.cites, self.cited_by, self.ids, self.row = {}, {}, [], {}
+        self.matrix = np.zeros((0, 0), dtype="float32")
+        if not self.wiki.db_path.exists():
+            return
+        conn = connect(self.wiki.db_path)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "candidates" not in tables:
+            return
+        for r in conn.execute("SELECT openalex, doi, pmid, title, year, first_author, venue, type, cited_by, citekey, oa_status, "
+                              "decision, duplicate_of FROM candidates"):
+            work = dict(r)
+            self.known[r["openalex"]] = work
+            key = edge_key(r)
+            if key:
+                self.by_edge.setdefault(key, r["openalex"])
+            if r["decision"] == "include" and r["duplicate_of"] is None:
+                self.kept[r["openalex"]] = work | {"tags": [], "basis": ""}
+                if r["doi"]:
+                    self.by_doi[r["doi"].lower()] = r["openalex"]
+                if r["citekey"]:
+                    self.by_citekey[r["citekey"]] = r["openalex"]
+        for r in conn.execute("SELECT openalex, doi FROM candidates WHERE doi != ''"):  # a kept record wins a shared DOI
+            self.by_doi.setdefault(r["doi"].lower(), r["openalex"])
+        if self._tags_file().exists():
+            with self._tags_file().open(encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        rec = json.loads(line)
+                        if rec.get("openalex") in self.kept:
+                            self.kept[rec["openalex"]] |= {"tags": sorted(rec.get("tags") or {}), "basis": rec.get("basis", "")}
+        if "cite_edges" in tables:
+            for citing, cited in conn.execute("SELECT citing, cited FROM cite_edges"):
+                self.cites.setdefault(citing, []).append(cited)
+                self.cited_by.setdefault(cited, []).append(citing)
+        if "cand_emb" in tables:
+            vecs = []
+            for key, blob in conn.execute(f"SELECT e.openalex, e.vec FROM cand_emb e JOIN candidates c ON c.openalex = e.openalex "
+                                          f"WHERE e.model = ? AND c.{KEPT.replace(' AND ', ' AND c.')}", (self.wiki.embed_model,)):
+                self.ids.append(key)
+                vecs.append(np.frombuffer(blob, dtype="float32"))
+            if vecs:
+                m = np.vstack(vecs)
+                self.matrix = m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-9)
+                self.row = {key: i for i, key in enumerate(self.ids)}
+
+    # ------------------------------------------------------------------ shaping
+    @staticmethod
+    def _brief(work: dict, score: float | None = None) -> dict:
+        out = {k: work.get(k) for k in BRIEF}
+        out["id"] = out.pop("openalex")
+        out["tags"] = work.get("tags", [])
+        out["status"] = ("included" if work.get("decision") == "include" and work.get("duplicate_of") is None
+                         else "duplicate" if work.get("duplicate_of") else work.get("decision") or "not screened")
+        if score is not None:
+            out["score"] = round(float(score), 4)
+        return out
+
+    # ------------------------------------------------------------------ lookups
+    def counts(self) -> dict:
+        s = self._current()
+        return {"included": len(s.kept), "ingested": len(s.by_citekey), "with_embedding": len(s.ids),
+                "candidates": len(s.known)}
+
+    def tag_counts(self) -> list[dict]:
+        s, counts = self._current(), {}
+        for w in s.kept.values():
+            for t in w["tags"]:
+                counts[t] = counts.get(t, 0) + 1
+        return [{"tag": t, "count": n} for t, n in sorted(counts.items(), key=lambda x: (x[0].split("/")[0], -x[1]))]
+
+    def listing(self, q: str = "", contains: str = "", tags: list[str] | None = None, year_from: int = 0,
+                year_to: int = 9999, ingested: bool | None = None, kind: str = "", sort: str = "",
+                limit: int = 50, offset: int = 0) -> dict:
+        """Included works, filtered. With `q` they are ranked by how close their title and abstract are to it
+        (embedding similarity); otherwise sorted by `sort`: cited (default), year or title."""
+        s = self._current()
+        needle, want = contains.strip().lower(), set(tags or [])
+
+        def keep(w: dict) -> bool:
+            return ((not want or want <= set(w["tags"])) and year_from <= (w["year"] or 0) <= year_to
+                    and (ingested is None or bool(w["citekey"]) == ingested) and (not kind or w["type"] == kind)
+                    and (not needle or needle in f"{w['title']} {w['first_author']} {w['venue']}".lower()))
+
+        if q.strip() and len(s.ids):
+            scores = s.matrix @ embed_query(q.strip(), self.wiki.embed_model).astype("float32")
+            ranked = [(s.ids[i], scores[i]) for i in np.argsort(-scores)]
+            hits = [(k, sc) for k, sc in ranked if keep(s.kept[k])]
+            return {"total": len(hits), "ranked_by": "similarity",
+                    "items": [self._brief(s.kept[k], sc) for k, sc in hits[offset:offset + limit]]}
+        hits = sorted((w for w in s.kept.values() if keep(w)), key=SORTS.get(sort, SORTS["cited"]))
+        return {"total": len(hits), "ranked_by": sort if sort in SORTS else "cited",
+                "items": [self._brief(w) for w in hits[offset:offset + limit]]}
+
+    def get(self, key: str) -> dict | None:
+        """One work in full: abstract, how it was screened, tags and links. Any candidate can be read this way."""
+        s = self._current()
+        if key not in s.known:
+            return None
+        conn = connect(self.wiki.db_path)
+        r = conn.execute("SELECT * FROM candidates WHERE openalex = ?", (key,)).fetchone()
+        work = s.kept.get(key) or s.known[key]
+        links = {}
+        if r["doi"]:
+            links["doi"] = f"https://doi.org/{r['doi']}"
+        if r["pmid"]:
+            links["pubmed"] = f"https://pubmed.ncbi.nlm.nih.gov/{r['pmid']}/"
+        if r["pmcid"]:  # stored with or without the PMC prefix
+            links["pmc"] = f"https://pmc.ncbi.nlm.nih.gov/articles/PMC{r['pmcid'].upper().removeprefix('PMC')}/"
+        if key.startswith("W"):
+            links["openalex"] = f"https://openalex.org/{key}"
+        if r["oa_pdf"]:
+            links["open_access_pdf"] = r["oa_pdf"]
+        return self._brief(work) | {
+            "abstract": r["abstract"] or "", "pmcid": r["pmcid"], "links": links, "basis": work.get("basis", ""),
+            "screening": {"decision": r["decision"], "reason": r["reason"], "by": r["screened_by"], "themes": r["themes"],
+                          "duplicate_of": r["duplicate_of"], "relation": r["dup_relation"]},
+            "has_embedding": key in s.row,
+            "n_cites": len(s.cites.get(edge_key(r) or "", [])), "n_cited_by": len(s.cited_by.get(edge_key(r) or "", []))}
+
+    def similar(self, key: str, k: int = 20) -> list[dict] | None:
+        """The included works closest to this one by title-and-abstract embedding."""
+        s = self._current()
+        if key not in s.known:
+            return None
+        if key in s.row:
+            vec = s.matrix[s.row[key]]
+        else:
+            try:
+                blob = connect(self.wiki.db_path).execute("SELECT vec FROM cand_emb WHERE openalex = ? AND model = ?",
+                                                          (key, self.wiki.embed_model)).fetchone()
+            except sqlite3.OperationalError:
+                blob = None
+            if blob is None or not len(s.ids):
+                return []
+            vec = np.frombuffer(blob[0], dtype="float32")
+            vec = vec / max(float(np.linalg.norm(vec)), 1e-9)
+        if not len(s.ids):
+            return []
+        scores = s.matrix @ vec
+        order = [i for i in np.argsort(-scores) if s.ids[i] != key][:k]
+        return [self._brief(s.kept[s.ids[i]], scores[i]) for i in order]
+
+    def citations(self, key: str) -> dict | None:
+        """Works this one cites and works citing it, as far as the citation links collected in discovery reach."""
+        s = self._current()
+        if key not in s.known:
+            return None
+        ek = edge_key(s.known[key])
+
+        def resolve(keys: list[str]) -> list[dict]:
+            found = [s.kept.get(c) or s.known[c] for c in {s.by_edge[x] for x in keys if x in s.by_edge}]
+            return [self._brief(w) for w in sorted(found, key=lambda w: (w.get("decision") != "include", -(w["year"] or 0)))]
+
+        cites, cited_by = s.cites.get(ek or "", []), s.cited_by.get(ek or "", [])
+        return {"cites": resolve(cites), "cited_by": resolve(cited_by),
+                "unresolved": {"cites": sum(x not in s.by_edge for x in cites), "cited_by": sum(x not in s.by_edge for x in cited_by)}}
+
+    def for_citekey(self, citekey: str) -> str | None:
+        return self._current().by_citekey.get(citekey)
+
+    def for_doi(self, doi: str) -> dict | None:
+        s = self._current()
+        key = s.by_doi.get((doi or "").lower())
+        return self._brief(s.kept.get(key) or s.known[key]) if key else None

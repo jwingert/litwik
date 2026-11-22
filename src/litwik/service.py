@@ -1,10 +1,12 @@
 """The local service: one process that keeps the models loaded and serves every wiki on this machine.
 
 Usage:
-  litwik service [--port 8765] [--only NAME ...] [--online]
+  litwik service [--port 8765] [--only NAME ...] [--open] [--online]
 
 It serves, on this computer only (127.0.0.1):
-  /api/...          JSON for the app: wikis, search, papers, passages, figures, wiki pages, citation checks
+  /api/...          JSON for the app: wikis, search, papers, passages, figures, wiki pages, citation checks,
+                    and the included works beyond the ingested corpus (list, similar works, citation links)
+  /                 the app itself, when it has been built (web/dist)
   /mcp/<wiki>/      the wiki's MCP server over HTTP, the same nine tools `litwik server` gives over stdio
 
 The wikis are the ones registered in ~/.litwik/wikis.toml, plus the one the command was started in. Models are
@@ -23,6 +25,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -91,7 +94,7 @@ class LocalOnly:
 def create_app(wikis: dict[str, config.Wiki]):
     """The ASGI app. Imports the query code here, after the process's first wiki is settled (common.py reads it)."""
     from starlette.applications import Starlette
-    from starlette.responses import FileResponse, JSONResponse, Response
+    from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
     from starlette.routing import Mount, Route
 
     os.environ.setdefault("LITWIK_WIKI", str(next(iter(wikis.values())).config_path))
@@ -99,8 +102,10 @@ def create_app(wikis: dict[str, config.Wiki]):
     from .kb import Kb, _brief
     from .search import embedder, reranker
     from .server import make_server
+    from .works import Works
 
     kbs = {name: Kb(wiki) for name, wiki in wikis.items()}
+    works = {name: Works(wiki) for name, wiki in wikis.items()}
     servers = {name: make_server(wiki) for name, wiki in wikis.items()}
 
     def warm() -> None:
@@ -113,6 +118,9 @@ def create_app(wikis: dict[str, config.Wiki]):
                     MODELS[name] = "loaded"
                 except Exception as exc:  # noqa: BLE001 - report it; the service still answers what it can
                     MODELS[name] = f"failed: {type(exc).__name__}: {exc}"[:300]
+        for w in works.values():  # read the included works into memory, so the first related-works request is quick
+            with contextlib.suppress(Exception):
+                w.counts()
 
     def fail(status: int, message: str):
         return JSONResponse({"error": message}, status_code=status)
@@ -132,7 +140,8 @@ def create_app(wikis: dict[str, config.Wiki]):
             conn = kbs[name].conn()
             row = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages")}
         return {"name": name, "title": wiki.title, "folder": str(wiki.root), "database": wiki.db_path.exists(),
-                "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/", **row}
+                "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/", **row,
+                "works": works[name].counts()}
 
     def health(request):
         return JSONResponse({"status": "ok", "version": __version__, "models": dict(MODELS), "wikis": list(wikis)})
@@ -180,9 +189,47 @@ def create_app(wikis: dict[str, config.Wiki]):
                                            year_from=number(request, "year_from", 0, 0, 9999),
                                            year_to=number(request, "year_to", 9999, 0, 9999)))
 
+    CITEKEY = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+    def pdf_file(wiki: config.Wiki, citekey: str) -> Path | None:
+        """The paper's PDF in raw/papers: the version of record when it is there, else the preprint."""
+        if not CITEKEY.match(citekey):
+            return None
+        for name in (f"{citekey}.pdf", f"{citekey}-preprint.pdf"):
+            path = wiki.root / "raw" / "papers" / name
+            if path.is_file():
+                return path
+        return None
+
     @with_kb
     def paper(request, kb):
-        return found(kb.get_paper(request.path_params["citekey"]))
+        citekey = request.path_params["citekey"]
+        result = kb.get_paper(citekey)
+        if "error" not in result:
+            pdf = pdf_file(kb.wiki, citekey)
+            result |= {"work": works[request.path_params["wiki"]].for_citekey(citekey), "pdf": pdf.name if pdf else None}
+        return found(result)
+
+    @with_kb
+    def paper_pdf(request, kb):
+        path = pdf_file(kb.wiki, request.path_params["citekey"])
+        if path is None:
+            return fail(404, "no PDF on disk for that paper")
+        return FileResponse(path, media_type="application/pdf")
+
+    @with_kb
+    def paper_similar(request, kb):
+        w = works[request.path_params["wiki"]]
+        key = w.for_citekey(request.path_params["citekey"])
+        return JSONResponse(w.similar(key, number(request, "k", 20, 1, 100)) if key else [])
+
+    @with_kb
+    def paper_references(request, kb):
+        """The paper's reference list, each entry marked when it is in the corpus or among the screened works."""
+        w = works[request.path_params["wiki"]]
+        rows = kb.conn().execute("SELECT ref_id, doi, pmid, title, year, source, text, target FROM refs WHERE citekey = ? "
+                                 "ORDER BY rowid", (request.path_params["citekey"],)).fetchall()
+        return JSONResponse([dict(r) | {"work": w.for_doi(r["doi"]) if r["doi"] else None} for r in rows])
 
     @with_kb
     def paper_related(request, kb):
@@ -195,8 +242,11 @@ def create_app(wikis: dict[str, config.Wiki]):
                                  "ORDER BY ord", (request.path_params["citekey"],)).fetchall()
         if not rows:
             return fail(404, f"no paper {request.path_params['citekey']}")
+        figs: dict[str, list[str]] = {}  # the figures each paragraph mentions
+        for pid, fig in kb.conn().execute("SELECT pid, fig FROM passage_figs WHERE citekey = ?", (request.path_params["citekey"],)):
+            figs.setdefault(pid, []).append(fig)
         return JSONResponse([{k: r[k] for k in ("pid", "kind", "section", "label", "text", "ord")}
-                             | {"has_image": bool(r["image"])} for r in rows])
+                             | {"has_image": bool(r["image"]), "figures": figs.get(r["pid"].split(".")[0], [])} for r in rows])
 
     @with_kb
     def passage(request, kb):
@@ -288,6 +338,69 @@ def create_app(wikis: dict[str, config.Wiki]):
         return JSONResponse({"slug": slug, "path": path.relative_to(wiki.root).as_posix(),
                              "frontmatter": frontmatter(path), "markdown": path.read_text(encoding="utf-8")})
 
+    def flag(request, name: str) -> bool | None:
+        value = request.query_params.get(name, "").lower()
+        return None if not value else value in ("1", "true", "yes")
+
+    def with_works(handler):
+        def endpoint(request):
+            w = works.get(request.path_params["wiki"])
+            if w is None:
+                return fail(404, f"no wiki '{request.path_params['wiki']}' (serving: {', '.join(wikis)})")
+            return handler(request, w)
+        endpoint.__name__ = handler.__name__
+        return endpoint
+
+    @with_works
+    def work_list(request, w):
+        q = request.query_params
+        return JSONResponse(w.listing(
+            q=q.get("q", ""), contains=q.get("contains", ""), tags=q.getlist("tag"), kind=q.get("kind", ""),
+            year_from=number(request, "year_from", 0, 0, 9999), year_to=number(request, "year_to", 9999, 0, 9999),
+            ingested=flag(request, "ingested"), sort=q.get("sort", ""),
+            limit=number(request, "limit", 50, 1, 200), offset=number(request, "offset", 0, 0, 10_000_000)))
+
+    @with_works
+    def work_tags(request, w):
+        return JSONResponse({"counts": w.counts(), "tags": w.tag_counts()})
+
+    def work_route(method):
+        @with_works
+        def endpoint(request, w):
+            result = method(w, request.path_params["work"], request)
+            return fail(404, f"no work {request.path_params['work']}") if result is None else JSONResponse(result)
+        return endpoint
+
+    work_one = work_route(lambda w, key, request: w.get(key))
+    work_similar = work_route(lambda w, key, request: w.similar(key, number(request, "k", 20, 1, 100)))
+    work_citations = work_route(lambda w, key, request: w.citations(key))
+
+    def asset(request):
+        """A figure image by its file name, as wiki pages embed them: ![[<citekey>-fig2.jpg]]."""
+        wiki = wikis.get(request.path_params["wiki"])
+        name = request.query_params.get("name", "")
+        if wiki is None or not name or any(c in name for c in "/\\:") or name.startswith("."):
+            return fail(404, "no such image")
+        assets = wiki.root / "raw" / "assets"
+        for folder in (assets.iterdir() if assets.is_dir() else []):  # images sit in raw/assets/<citekey>/<citekey>-...
+            if folder.is_dir() and name.startswith(folder.name + "-") and (folder / name).is_file():
+                return FileResponse(folder / name)
+        return fail(404, "no such image")
+
+    app_dir = Path(__file__).resolve().parents[2] / "web" / "dist"  # the built app, beside src/ in the repo
+
+    def app_file(request):
+        """The built app. Any path that is not a file in it gets index.html, so the app's own addresses reload."""
+        rel = request.path_params.get("path", "")
+        if (app_dir / "index.html").is_file():
+            target = (app_dir / rel).resolve()
+            if rel and target.is_file() and app_dir.resolve() in target.parents:
+                return FileResponse(target)
+            return FileResponse(app_dir / "index.html", headers={"Cache-Control": "no-cache"})
+        return PlainTextResponse("The litwik service is running, but the app has not been built.\n"
+                                 "Build it with `npm install` and `npm run build` in the repo's web/ folder.\n"
+                                 "The JSON routes are under /api/ (try /api/wikis).\n")
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
         threading.Thread(target=warm, daemon=True).start()
@@ -313,9 +426,20 @@ def create_app(wikis: dict[str, config.Wiki]):
         Route(f"{base}/check-draft", posted("text", "check_draft", 3), methods=["POST"]),
         Route(f"{base}/pages", pages),
         Route(f"{base}/pages/{{slug}}", page),
+        Route(f"{base}/papers/{{citekey}}/pdf", paper_pdf),
+        Route(f"{base}/papers/{{citekey}}/similar", paper_similar),
+        Route(f"{base}/papers/{{citekey}}/references", paper_references),
+        Route(f"{base}/works", work_list),
+        Route(f"{base}/works/tags", work_tags),
+        Route(f"{base}/works/{{work}}", work_one),
+        Route(f"{base}/works/{{work}}/similar", work_similar),
+        Route(f"{base}/works/{{work}}/citations", work_citations),
+        Route(f"{base}/asset", asset),
     ]
     routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/"))
                for name, server in servers.items()]
+    routes += [Route("/api/{rest:path}", lambda request: fail(404, "no such route")),
+               Route("/{path:path}", app_file)]
     return LocalOnly(Starlette(routes=routes, lifespan=lifespan))
 
 
@@ -323,6 +447,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Serve this machine's wikis to the app (JSON) and to agents (MCP).")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--only", action="append", metavar="NAME", help="serve only this wiki (repeatable)")
+    parser.add_argument("--open", action="store_true", help="open the app in the default browser once the service is up")
     parser.add_argument("--online", action="store_true", help="allow downloading a model that is not in the cache")
     args = parser.parse_args()
     if not args.online:
@@ -334,6 +459,10 @@ def main() -> int:
     print(f"litwik service {__version__} on http://127.0.0.1:{args.port}  (wikis: {', '.join(wikis)})", flush=True)
     for name in wikis:
         print(f"  MCP for {name}: http://127.0.0.1:{args.port}/mcp/{name}/", flush=True)
+    if args.open:
+        import webbrowser
+
+        threading.Timer(1.5, webbrowser.open, args=(f"http://127.0.0.1:{args.port}/",)).start()
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
     return 0
 

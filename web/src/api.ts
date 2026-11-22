@@ -1,0 +1,254 @@
+/* Typed access to the litwik service (service.py). Every route is read-only. */
+
+export interface WorkCounts {
+  included: number;
+  ingested: number;
+  with_embedding: number;
+  candidates: number;
+}
+
+export interface WikiInfo {
+  name: string;
+  title: string;
+  folder: string;
+  database: boolean;
+  papers?: number;
+  passages?: number;
+  embed_model: string;
+  rerank_model: string;
+  mcp: string;
+  works: WorkCounts;
+}
+
+export interface Health {
+  status: string;
+  version: string;
+  models: Record<string, string>;
+  wikis: string[];
+}
+
+export interface Hit {
+  pid: string;
+  cite: string;
+  journal: string;
+  doi: string;
+  kind: string;
+  section: string;
+  text: string;
+  score: number;
+  relevance?: number;
+  label?: string;
+  figures_mentioned?: string[];
+}
+
+export interface SearchResult {
+  query: string;
+  reranked: boolean;
+  ms: number;
+  hits: Hit[];
+}
+
+export interface PaperRow {
+  citekey: string;
+  cite: string;
+  title: string;
+  journal: string;
+  year: number;
+  species: string;
+  areas: string;
+  state_variables: string;
+  evidence_basis: string;
+  figures_status: string;
+}
+
+export interface FigureRef {
+  id: string;
+  label: string;
+  legend_start: string;
+  has_image: boolean;
+}
+
+export interface Paper extends PaperRow {
+  authors: string;
+  doi: string;
+  pmid: string;
+  pmcid: string;
+  methods: string;
+  abstract: string[];
+  figures: FigureRef[];
+  n_references: number;
+  cites_in_corpus: string[];
+  cited_by_in_corpus: string[];
+  work: string | null;
+  pdf: string | null;
+}
+
+export interface Passage {
+  pid: string;
+  kind: string;
+  section: string;
+  label: string;
+  text: string;
+  ord: number;
+  has_image: boolean;
+  figures: string[];
+}
+
+export interface Work {
+  id: string;
+  title: string;
+  first_author: string | null;
+  year: number | null;
+  venue: string | null;
+  type: string | null;
+  cited_by: number | null;
+  doi: string | null;
+  pmid: string | null;
+  citekey: string | null;
+  oa_status: string | null;
+  tags: string[];
+  status: string;
+  score?: number;
+}
+
+export interface WorkDetail extends Work {
+  abstract: string;
+  pmcid: string | null;
+  links: Record<string, string>;
+  basis: string;
+  screening: { decision: string | null; reason: string | null; by: string | null; themes: string | null };
+  has_embedding: boolean;
+  n_cites: number;
+  n_cited_by: number;
+}
+
+export interface WorkList {
+  total: number;
+  ranked_by: string;
+  items: Work[];
+}
+
+export interface Citations {
+  cites: Work[];
+  cited_by: Work[];
+  unresolved: { cites: number; cited_by: number };
+}
+
+export interface Reference {
+  ref_id: string;
+  doi: string;
+  pmid: string;
+  title: string;
+  year: string;
+  source: string;
+  text: string;
+  target: string | null;
+  work: Work | null;
+}
+
+export interface TagCount {
+  tag: string;
+  count: number;
+}
+
+export interface PageInfo {
+  slug: string;
+  path: string;
+  type: string;
+  title: string;
+  updated: string;
+  tags: string;
+}
+
+export interface Page {
+  slug: string;
+  path: string;
+  frontmatter: Record<string, string>;
+  markdown: string;
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { signal: signal ?? null });
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    try {
+      const body = (await response.json()) as { error?: string };
+      if (body.error) message = body.error;
+    } catch {
+      /* not JSON: keep the status line */
+    }
+    throw new ApiError(response.status, message);
+  }
+  return (await response.json()) as T;
+}
+
+/** `?a=1&b=2` from the entries that have a value; arrays repeat the key. */
+export function query(params: Record<string, string | number | boolean | string[] | undefined | null>): string {
+  const out = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue;
+    if (Array.isArray(value)) value.forEach((v) => out.append(key, v));
+    else out.set(key, String(value));
+  }
+  const text = out.toString();
+  return text ? `?${text}` : '';
+}
+
+const wikiBase = (wiki: string): string => `/api/wikis/${encodeURIComponent(wiki)}`;
+const seg = encodeURIComponent;
+
+export interface WorkFilters {
+  q?: string;
+  contains?: string;
+  tags?: string[];
+  kind?: string;
+  ingested?: boolean;
+  year_from?: number;
+  year_to?: number;
+  sort?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export const api = {
+  health: (signal?: AbortSignal) => get<Health>('/api/health', signal),
+  wikis: (signal?: AbortSignal) => get<WikiInfo[]>('/api/wikis', signal),
+  search: (wiki: string, q: string, options: { k?: number; rerank?: boolean; paper?: string[]; kind?: string[] }, signal?: AbortSignal) =>
+    get<SearchResult>(
+      `${wikiBase(wiki)}/search${query({ q, k: options.k ?? 10, rerank: options.rerank === false ? 0 : 1, paper: options.paper, kind: options.kind })}`,
+      signal,
+    ),
+  papers: (wiki: string, signal?: AbortSignal) => get<PaperRow[]>(`${wikiBase(wiki)}/papers`, signal),
+  paper: (wiki: string, citekey: string, signal?: AbortSignal) => get<Paper>(`${wikiBase(wiki)}/papers/${seg(citekey)}`, signal),
+  passages: (wiki: string, citekey: string, signal?: AbortSignal) =>
+    get<Passage[]>(`${wikiBase(wiki)}/papers/${seg(citekey)}/passages`, signal),
+  paperSimilar: (wiki: string, citekey: string, k = 20, signal?: AbortSignal) =>
+    get<Work[]>(`${wikiBase(wiki)}/papers/${seg(citekey)}/similar${query({ k })}`, signal),
+  references: (wiki: string, citekey: string, signal?: AbortSignal) =>
+    get<Reference[]>(`${wikiBase(wiki)}/papers/${seg(citekey)}/references`, signal),
+  works: (wiki: string, f: WorkFilters, signal?: AbortSignal) =>
+    get<WorkList>(
+      `${wikiBase(wiki)}/works${query({ q: f.q, contains: f.contains, tag: f.tags, kind: f.kind, ingested: f.ingested === undefined ? undefined : f.ingested ? 1 : 0, year_from: f.year_from, year_to: f.year_to, sort: f.sort, limit: f.limit ?? 50, offset: f.offset ?? 0 })}`,
+      signal,
+    ),
+  workTags: (wiki: string, signal?: AbortSignal) => get<{ counts: WorkCounts; tags: TagCount[] }>(`${wikiBase(wiki)}/works/tags`, signal),
+  work: (wiki: string, id: string, signal?: AbortSignal) => get<WorkDetail>(`${wikiBase(wiki)}/works/${seg(id)}`, signal),
+  workSimilar: (wiki: string, id: string, k = 20, signal?: AbortSignal) =>
+    get<Work[]>(`${wikiBase(wiki)}/works/${seg(id)}/similar${query({ k })}`, signal),
+  workCitations: (wiki: string, id: string, signal?: AbortSignal) => get<Citations>(`${wikiBase(wiki)}/works/${seg(id)}/citations`, signal),
+  pages: (wiki: string, signal?: AbortSignal) => get<PageInfo[]>(`${wikiBase(wiki)}/pages`, signal),
+  page: (wiki: string, slug: string, signal?: AbortSignal) => get<Page>(`${wikiBase(wiki)}/pages/${seg(slug)}`, signal),
+  // addresses the browser loads itself
+  figureImage: (wiki: string, figureId: string, max?: number) => `${wikiBase(wiki)}/figure/image${query({ id: figureId, max })}`,
+  assetImage: (wiki: string, name: string) => `${wikiBase(wiki)}/asset${query({ name })}`,
+  pdf: (wiki: string, citekey: string) => `${wikiBase(wiki)}/papers/${seg(citekey)}/pdf`,
+};

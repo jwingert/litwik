@@ -51,7 +51,7 @@ Every other tool follows the same pattern: the module's name is the command.
 ## The local service
 
 ```
-litwik service [--port 8765] [--only NAME ...] [--online]
+litwik service [--port 8765] [--only NAME ...] [--open] [--online]
 ```
 
 One process keeps the embedding and reranking models loaded and serves every wiki registered on this machine,
@@ -64,9 +64,39 @@ on this computer only (127.0.0.1):
 - `/mcp/<wiki>/`: that wiki's MCP server over HTTP, the same nine tools `litwik server` gives over stdio. An
   agent that connects here shares the loaded models instead of starting its own copy.
 
+- `/`: the app (below), when it has been built.
+
+Beyond the ingested corpus, `/api/wikis/<wiki>/works` serves every work screened into scope from the candidates
+table (`works.py`): a filtered or similarity-ranked list, one work in full, `similar`, and `citations`. A paper
+also has `similar`, `references` and `pdf` routes.
+
 The nine lookups are the methods of `kb.Kb(wiki)`; both the MCP server and the JSON routes call them. Requests
 not addressed to a local name, and browser requests from another site, are refused. Batch tools (`build`,
 `discover`, `dedupe`, `facets`) stay separate commands.
+
+## The app
+
+`web/` is the app: React, Vite and TypeScript. The service serves the built app at its root address, so
+`litwik service --open` starts everything and opens it in the browser.
+
+```
+cd web
+npm install
+npm run build        # type-checks, then writes web/dist
+npm test             # unit tests (Vitest)
+npm run dev          # development: the app on port 5173, with /api passed to the service on 8765
+```
+
+What it has so far:
+
+- **Overview**: what the wiki holds, and its tags.
+- **Library**: every work in scope, filtered by tag, year and kind, or ranked by closeness to a description.
+- **Search**: verbatim passages and figure legends; first-stage hits show at once and the reranked order follows.
+- **Reader**: a paper's parsed text with passage IDs, its figures, its PDF and its wiki page, beside the related
+  works: similar by content, cited by, cites, and the reference list.
+- **Wiki pages**: the wiki's own pages, with links, callouts and embedded figures.
+
+The app only reads. Node.js is needed to build it, not to run it.
 
 ## Install
 
@@ -86,7 +116,7 @@ wiki's `raw/papers`, so it needs that wiki:
 litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 ```
 
-`tests/test_service.py` covers the service (39 checks): two wikis in one process, every JSON route, the local-only
+`tests/test_service.py` covers the service (58 checks): two wikis in one process, every JSON route, the local-only
 rule, MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder, and needs the GPU models. Its last line reports search timings.
 
