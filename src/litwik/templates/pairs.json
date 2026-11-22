@@ -1,0 +1,24 @@
+{
+ "_doc": "Decision-model question for `litwik dedupe`: is a candidate pair of records one scientific work? The decision model answers with a probability. Pairs come from embedding similarity, title matches and OpenAlex merges. 'thresholds' route a pair: at or above merge_at, a pair with a preprint is merged; between drop_below and merge_at it goes to two blind checkers; below drop_below it is left apart. The cuts are starting values: calibrate them on labeled pairs of this wiki before relying on them.",
+ "version": "pairs-v1",
+ "candidates": {
+  "embed_cut": 0.85,
+  "embed_cut_same_first_author": 0.75,
+  "preprint_neighbours": 5,
+  "abstract_chars": 2500
+ },
+ "thresholds": {
+  "merge_at": 0.95,
+  "drop_below": 0.5
+ },
+ "questions": {
+  "same_work": {
+   "type": "noul",
+   "instructions": "Records A and B were flagged as possible duplicates in a literature database. Are they the same scientific work, that is, one study reported in more than one record? The same work includes: a preprint and its published journal article (the title, abstract, author list and emphasis can change between them); two versions of a preprint, or one preprint posted on two servers; the same article indexed twice; a correction or erratum notice for the article; a conference or meeting abstract reporting the same study; an institutional repository copy; and a translation.",
+   "criteria": {
+    "true": "A and B report the same study: the same research question and the same experiments or data, by largely the same authors, even if the title, wording, figures or some analyses differ between the two versions.",
+    "false": "A and B are different works: different studies by the same group (earlier, companion or follow-up studies), Part I and Part II of a series, a review, commentary or highlight about the study, or studies that only share a topic, a method or a generic title."
+   }
+  }
+ }
+}

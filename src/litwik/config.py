@@ -30,6 +30,15 @@ a `wiki.toml`, normally at the top of that folder:
     [writer]                          # documents you write in the app
     dir = "D:/Manuscripts"            # default: <your Documents folder>/litwik/<name>
 
+    [seats.decision]                  # the model that answers the screening and tagging questions (facets)
+    provider = "typesafe"             # typesafe, or openai-compatible
+    model = "jev-1.14.0"
+    # agent = "openrouter"            # openai-compatible: the agent in ~/.litwik/agents.toml that gives endpoint and key
+    [seats.reading]                   # the agent that reads full text and maintains the wiki's pages
+    agent = "claude"
+    [seats.chat]                      # the agent the app's Ask pane opens with
+    agent = "claude"
+
 Every table is optional; the values above are the defaults, except that `dir` defaults to ~/.litwik/kb/<name>
 and `db` to <name>.sqlite.
 
@@ -52,6 +61,8 @@ from pathlib import Path
 CONFIG_NAME = "wiki.toml"
 DEFAULT_EMBED = "Qwen/Qwen3-Embedding-0.6B"
 DEFAULT_RERANK = "BAAI/bge-reranker-v2-m3"
+DEFAULT_SEATS = {"decision": {"provider": "typesafe", "model": "jev-1.14.0"}, "reading": {"agent": "claude"},
+                 "chat": {"agent": "claude"}}
 DEFAULT_FILES = {"scope": "config/scope.json", "facets": "config/facets.json", "gold": "config/gold.jsonl",
                  "pairs": "config/pairs.json", "calibration": "config/calibration.json"}
 
@@ -74,6 +85,11 @@ class Wiki:
     documents_dir: Path  # where documents written in the app are kept (documents.py)
     files: dict[str, Path] = field(default_factory=dict)
     keys: dict[str, Path] = field(default_factory=dict)
+    seats: dict[str, dict] = field(default_factory=dict)  # which model or agent does each job: [seats.<job>]
+
+    def seat(self, job: str) -> dict:
+        """The model or agent in a seat (decision, reading, chat), with the defaults for what wiki.toml leaves out."""
+        return DEFAULT_SEATS.get(job, {}) | {k: v for k, v in self.seats.get(job, {}).items() if v not in ("", None)}
 
     def file(self, kind: str) -> Path:
         """Where this wiki keeps one kind of topic content (scope, facets, gold, pairs, calibration)."""
@@ -168,7 +184,8 @@ def load(config_path: Path) -> Wiki:
     return Wiki(name=name, title=cfg.get("title") or name, root=root, config_path=config_path, kb_dir=kb_dir,
                 db_path=db_path, hf_home=hf_home, embed_model=env("LITWIK_EMBED") or models.get("embed") or DEFAULT_EMBED,
                 rerank_model=env("LITWIK_RERANK") or models.get("rerank") or DEFAULT_RERANK, documents_dir=documents_dir,
-                files=files, keys=keys)
+                files=files, keys=keys,
+                seats={job: dict(v) for job, v in cfg.get("seats", {}).items() if isinstance(v, dict)})
 
 
 def active() -> Wiki:
