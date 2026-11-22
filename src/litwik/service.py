@@ -85,6 +85,11 @@ class LocalOnly:
             origin = headers.get("origin")
             if _host_name(headers.get("host", "")) not in LOCAL_NAMES or (
                     origin and origin != "null" and _host_name(origin) not in LOCAL_NAMES):
+                # take in what was sent before answering: closing with the body unread resets the connection on Windows
+                while scope["type"] == "http":
+                    message = await receive()
+                    if message["type"] != "http.request" or not message.get("more_body"):
+                        break
                 body = json.dumps({"error": "this service answers local requests only"}).encode()
                 await send({"type": "http.response.start", "status": 403,
                             "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
