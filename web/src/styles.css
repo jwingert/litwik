@@ -3052,3 +3052,9 @@ mark {
 .keyrow__form > .select {
   flex: 0 1 240px;
 }
+
+/* Search: a hit from the wiki's own pages */
+.hit--wiki {
+  border-left: 2px solid var(--accent);
+  padding-left: 10px;
+}

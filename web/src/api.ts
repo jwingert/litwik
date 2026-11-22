@@ -29,6 +29,8 @@ export interface Health {
 }
 
 export interface Hit {
+  /** a passage of a paper; absent in answers from before the wiki's pages were searchable */
+  layer?: 'paper';
   pid: string;
   cite: string;
   journal: string;
@@ -42,11 +44,26 @@ export interface Hit {
   figures_mentioned?: string[];
 }
 
+/** One section of one of the wiki's own pages: the wiki's synthesis, not a source. */
+export interface WikiHit {
+  layer: 'wiki';
+  /** wiki:<page>#<section> */
+  pid: string;
+  /** the page's frontmatter type: concept, debate, source, hub, ... */
+  type: string;
+  page: string;
+  title: string;
+  section: string;
+  text: string;
+  score: number;
+  relevance?: number;
+}
+
 export interface SearchResult {
   query: string;
   reranked: boolean;
   ms: number;
-  hits: Hit[];
+  hits: (Hit | WikiHit)[];
 }
 
 export interface PaperRow {
@@ -223,9 +240,14 @@ export interface WorkFilters {
 export const api = {
   health: (signal?: AbortSignal) => get<Health>('/api/health', signal),
   wikis: (signal?: AbortSignal) => get<WikiInfo[]>('/api/wikis', signal),
-  search: (wiki: string, q: string, options: { k?: number; rerank?: boolean; paper?: string[]; kind?: string[] }, signal?: AbortSignal) =>
+  search: (
+    wiki: string,
+    q: string,
+    options: { k?: number; rerank?: boolean; paper?: string[]; kind?: string[]; layer?: 'paper' | 'wiki' | 'both' },
+    signal?: AbortSignal,
+  ) =>
     get<SearchResult>(
-      `${wikiBase(wiki)}/search${query({ q, k: options.k ?? 10, rerank: options.rerank === false ? 0 : 1, paper: options.paper, kind: options.kind })}`,
+      `${wikiBase(wiki)}/search${query({ q, k: options.k ?? 10, rerank: options.rerank === false ? 0 : 1, paper: options.paper, kind: options.kind, layer: options.layer })}`,
       signal,
     ),
   papers: (wiki: string, signal?: AbortSignal) => get<PaperRow[]>(`${wikiBase(wiki)}/papers`, signal),

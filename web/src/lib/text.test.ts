@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Passage } from '../api';
-import { authorLine, figureLabel, highlight, listField, plural, sections, shortCite, splitTag } from './text';
+import { authorLine, figureLabel, highlight, listField, plural, sections, shortCite, splitTag , wikiText } from './text';
 
 const passage = (pid: string, section: string, kind = 'body'): Passage => ({
   pid,
@@ -86,5 +86,18 @@ describe('text helpers', () => {
   it('counts with the right noun', () => {
     expect(plural(1, 'work')).toBe('1 work');
     expect(plural(7931, 'work')).toBe('7,931 works');
+  });
+});
+
+describe('wikiText', () => {
+  it('keeps what a link shows and drops the markup', () => {
+    expect(wikiText('Cooling **A1** lowers gain ([[wang-2022-corticofugal|Wang 2022]], Fig. 2H) and see [[corticothalamic-feedback]].')).toBe(
+      'Cooling A1 lowers gain (Wang 2022, Fig. 2H) and see corticothalamic-feedback.',
+    );
+  });
+  it('flattens tables, callouts and embeds', () => {
+    expect(wikiText('> [!warning] Contradiction\n> A and B differ.\n\n| Source | Finding |\n|---|---|\n| [[a\\|A 2010]] | strong |\n![[fig1.jpg]]')).toBe(
+      'Contradiction A and B differ. Source Finding A 2010 strong',
+    );
   });
 });

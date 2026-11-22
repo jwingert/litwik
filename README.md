@@ -60,7 +60,7 @@ on this computer only (127.0.0.1):
 - `/api/...`: JSON for an app. `/api/wikis` lists the wikis; under `/api/wikis/<wiki>/` are `stats`, `search`,
   `papers`, `papers/<citekey>` (with `/related` and `/passages`), `passage`, `figure`, `figure/image`, `pages`,
   `pages/<slug>`, and the POST routes `citations` and `check-draft`. `search?rerank=0` returns the first-stage
-  hits without the reranker.
+  hits without the reranker; `search?layer=wiki` or `layer=both` searches the wiki's own pages too (below).
 - `/mcp/<wiki>/`: that wiki's MCP server over HTTP, the same nine tools `litwik server` gives over stdio. An
   agent that connects here shares the loaded models instead of starting its own copy.
 
@@ -148,6 +148,34 @@ Tracked revisions need Microsoft Word.
 The nine lookups are the methods of `kb.Kb(wiki)`; both the MCP server and the JSON routes call them. Requests
 not addressed to a local name, and browser requests from another site, are refused. Batch tools (`build`,
 `discover`, `dedupe`, `facets`) stay separate commands.
+
+### Two layers in the search: papers and the wiki's own pages
+
+A wiki outgrows its index: at a few thousand papers no agent can read `index.md` to find the page on a topic.
+So the wiki's pages are searchable too, in a layer of their own beside the papers' passages.
+
+```
+litwik wikiindex [PAGE ...] [--all] [--no-embed]      (python -m litwik.wikiindex where it is not registered)
+```
+
+- Every page under `wiki/` is split at its headings; each section is one entry, long ones cut into pieces of a
+  passage's size. IDs are `wiki:<page>#<section-slug>` (`#top` for the text before the first sub-heading,
+  `#<slug>.2` for a later piece). Each entry carries the page's frontmatter `type` and `title` and its heading
+  path. Text between `<!-- litwik:generated start -->` and `<!-- litwik:generated end -->` is left out, so a
+  table a tool compiles does not drown the prose. `index.md` is not indexed.
+- Only pages that changed are indexed again (a hash of the page without its generated blocks), and pages that
+  are gone leave the search. `wikiindex.index(pages=None, force=False)` does the same from code.
+- The entries live in tables of their own (`wiki_pages`, `wiki_sections`, `wiki_fts`, `wiki_vec`): rebuilding
+  papers never touches them, and `list_papers`, `get_paper`, `related_papers` never see them. `corpus_stats`
+  counts them apart (`wiki_pages`, `wiki_sections`).
+- `search_literature` takes `layer`: "both" (its default), "paper" or "wiki", and `page_types` to ask for some
+  kinds of page. Each layer is retrieved on its own (full text and embeddings), and the candidates are reranked
+  together. Every hit says its `layer`; a wiki hit gives its page, type, title and section. `get_passage` takes
+  a wiki ID and returns the section with its neighbours on the page.
+- The paper layer is ground truth and the only layer anything is cited from: `find_citations`, `check_draft`,
+  the writer's citation finder and the retrieval score on the gold set search papers only. A wiki hit is the
+  wiki's synthesis: the way to the page, whose own citations are what to follow.
+- A knowledge base with no wiki pages indexed answers exactly as before.
 
 ## The app
 
@@ -297,9 +325,9 @@ wiki's `raw/papers`, so it needs that wiki:
 litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 ```
 
-`tests/test_service.py` covers the service (60 checks): two wikis in one process, every JSON route, the local-only
+`tests/test_service.py` covers the service (75 checks): two wikis in one process, every JSON route, the local-only
 rule, MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
-a temp folder, and needs the GPU models. Its last line reports search timings.
+a temp folder with pages of its own for the wiki layer of the search (indexed, searched, changed and indexed again), and needs the GPU models. Its last line reports search timings.
 
 `tests/test_documents.py` covers the writer (97 checks): the document format, documents in a temp folder, page
 setup, an earlier Markdown draft, citations and figures from the AC corpus, the sentence check, what could be cited

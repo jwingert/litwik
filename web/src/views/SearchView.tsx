@@ -2,9 +2,9 @@ import { useQuery } from '@tanstack/react-query';
 import type { JSX } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
 
-import { api, type Hit, type WikiInfo } from '../api';
+import { api, type Hit, type WikiHit, type WikiInfo } from '../api';
 import { Empty, ErrorNote, Spinner, WorkRow } from '../components/common';
-import { figureLabel, highlight } from '../lib/text';
+import { figureLabel, highlight, wikiText } from '../lib/text';
 
 /** Full-text search. First-stage hits show at once; the reranked order replaces them when it arrives. */
 export function SearchView(): JSX.Element {
@@ -13,12 +13,12 @@ export function SearchView(): JSX.Element {
   const q = (params.get('q') ?? '').trim();
   const fast = useQuery({
     queryKey: ['search', wiki.name, q, 'fast'],
-    queryFn: ({ signal }) => api.search(wiki.name, q, { k: 12, rerank: false }, signal),
+    queryFn: ({ signal }) => api.search(wiki.name, q, { k: 12, rerank: false, layer: 'both' }, signal),
     enabled: q !== '',
   });
   const full = useQuery({
     queryKey: ['search', wiki.name, q, 'reranked'],
-    queryFn: ({ signal }) => api.search(wiki.name, q, { k: 12, rerank: true }, signal),
+    queryFn: ({ signal }) => api.search(wiki.name, q, { k: 12, rerank: true, layer: 'both' }, signal),
     enabled: q !== '',
   });
   const works = useQuery({
@@ -34,7 +34,7 @@ export function SearchView(): JSX.Element {
         <h1>Search</h1>
         <Empty>
           Type a question or a claim in the bar above. Results are verbatim passages and figure legends from the papers read in
-          full text.
+          full text, and sections of the wiki's own pages, marked as such.
         </Empty>
       </div>
     );
@@ -57,7 +57,7 @@ export function SearchView(): JSX.Element {
       {shown && shown.hits.length > 0 ? (
         <div className="card rows">
           {shown.hits.map((h) => (
-            <HitCard key={h.pid} wiki={wiki.name} hit={h} q={q} />
+            h.layer === 'wiki' ? <WikiHitCard key={h.pid} wiki={wiki.name} hit={h} q={q} /> : <HitCard key={h.pid} wiki={wiki.name} hit={h} q={q} />
           ))}
         </div>
       ) : null}
@@ -76,6 +76,25 @@ export function SearchView(): JSX.Element {
           ))}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** A section of a wiki page among the hits: the wiki's own words, linked to the page. */
+function WikiHitCard({ wiki, hit, q }: { wiki: string; hit: WikiHit; q: string }): JSX.Element {
+  return (
+    <div className="hit hit--wiki">
+      <div className="where">
+        <Link to={`/${wiki}/wiki/${hit.page}`}>{hit.title}</Link>
+        <span className="badge accent" title="A page of this wiki: its synthesis, not a source to cite">
+          wiki page · {hit.type}
+        </span>
+        {hit.section ? <span className="muted">{hit.section}</span> : null}
+        {hit.relevance !== undefined ? <span className="muted">· relevance {hit.relevance.toFixed(2)}</span> : null}
+      </div>
+      <p className="clamp">
+        {highlight(wikiText(hit.text), q).map((part, i) => (part.hit ? <mark key={i}>{part.text}</mark> : <span key={i}>{part.text}</span>))}
+      </p>
     </div>
   );
 }

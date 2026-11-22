@@ -2,10 +2,16 @@
 
 Usage:
   litwik search "locomotion suppresses tone responses in L2/3" [-k 8] [--paper CITEKEY]
-      [--kind figure] [--no-rerank]
+      [--kind figure] [--no-rerank] [--layer paper|wiki|both]
 
 Every hit is a verbatim passage with its stable ID, paper, section, cited references
 and figure links. Nothing is paraphrased here.
+
+The knowledge base has two layers. The paper layer holds the papers' own text: ground truth, and the only layer
+anything is cited from. The wiki layer holds the wiki's pages by section (wikiindex.py): the wiki's synthesis,
+there so that an agent finds the page on a topic by searching for it. `search(..., layer=)` takes "paper" (the
+default, and what every citation tool uses), "wiki" or "both"; with "both" each layer is retrieved on its own
+and the candidates are reranked together. Every hit says which layer it is from.
 """
 
 from __future__ import annotations
@@ -101,10 +107,11 @@ def bm25(conn, query: str, n: int, paper=None, kind=None) -> list[int]:
     return [r[0] for r in rows]
 
 
-def dense(conn, query: str, n: int, paper=None, kind=None, model: str = EMBED_MODEL) -> list[int]:
-    if conn.execute("SELECT value FROM meta WHERE key = 'embed_model'").fetchone()[0] == "none":
+def dense(conn, query: str, n: int, paper=None, kind=None, model: str = EMBED_MODEL, vec: bytes | None = None) -> list[int]:
+    built = conn.execute("SELECT value FROM meta WHERE key = 'embed_model'").fetchone()
+    if built is None or built[0] == "none":
         return []
-    vec = embed_query(query, model).astype("float32").tobytes()
+    vec = vec or embed_query(query, model).astype("float32").tobytes()
     where, args = filters(paper, kind)
     pool = n * 4 if (paper or kind) else n  # vec0 KNN runs before the filter, so over-fetch
     rows = conn.execute(
@@ -126,6 +133,7 @@ def hydrate(conn, ids: list[int]) -> list[dict]:
             "ON r.citekey = x.citekey AND r.ref_id = x.ref_id WHERE x.pid = ?", (anchor,)).fetchall()
         figs = [f[0] for f in conn.execute("SELECT fig FROM passage_figs WHERE pid = ?", (anchor,))]
         out.append({
+            "layer": "paper",
             "pid": r["pid"], "citekey": r["citekey"], "cite": r["cite"], "journal": r["journal"],
             "year": r["year"], "doi": r["doi"], "kind": r["kind"], "section": r["section"],
             "label": r["label"], "text": r["text"], "image": r["image"] or None,
@@ -136,21 +144,94 @@ def hydrate(conn, ids: list[int]) -> list[dict]:
     return out
 
 
-def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[str] | None = None,
-           rerank: bool = True, pool: int = 50, conn=None, wiki=None) -> list[dict]:
-    """`wiki` (a config.Wiki) names the wiki to search; without it, the wiki this process started on."""
-    embed_model = wiki.embed_model if wiki else EMBED_MODEL
-    rerank_model = wiki.rerank_model if wiki else RERANK_MODEL
-    conn = conn or (connect(wiki.db_path) if wiki else connect())
-    lists = [bm25(conn, query, pool, paper, kind), dense(conn, query, pool, paper, kind, embed_model)]
+def has_wiki_layer(conn) -> bool:
+    """Whether this knowledge base has wiki pages indexed (wikiindex.py)."""
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wiki_sections'").fetchone() is not None
+
+
+def _types(page_type: list[str] | None) -> tuple[str, list]:
+    return (f" AND s.type IN ({','.join('?' * len(page_type))})", list(page_type)) if page_type else ("", [])
+
+
+def wiki_bm25(conn, query: str, n: int, page_type=None) -> list[int]:
+    q = fts_query(query)
+    if not q:
+        return []
+    where, args = _types(page_type)
+    rows = conn.execute(
+        f"SELECT s.id FROM wiki_fts f JOIN wiki_sections s ON s.id = f.rowid "
+        f"WHERE wiki_fts MATCH ?{where} ORDER BY bm25(wiki_fts, 1.0, 0.4, 0.8) LIMIT ?", [q, *args, n]).fetchall()
+    return [r[0] for r in rows]
+
+
+def wiki_dense(conn, query: str, n: int, page_type=None, model: str = EMBED_MODEL, vec: bytes | None = None) -> list[int]:
+    built = conn.execute("SELECT value FROM meta WHERE key = 'wiki_embed_model'").fetchone()
+    if built is None or built[0] != model:  # indexed full-text only, or with another model's vectors
+        return []
+    vec = vec or embed_query(query, model).astype("float32").tobytes()
+    where, args = _types(page_type)
+    rows = conn.execute(
+        f"SELECT s.id FROM (SELECT rowid, distance FROM wiki_vec WHERE embedding MATCH ? AND k = ?) v "
+        f"JOIN wiki_sections s ON s.id = v.rowid WHERE 1=1{where} ORDER BY v.distance LIMIT ?",
+        [vec, n * 4 if page_type else n, *args, n]).fetchall()
+    return [r[0] for r in rows]
+
+
+def wiki_hydrate(conn, ids: list[int]) -> list[dict]:
+    """Wiki entries as hits. They carry the keys a paper's hit has, empty where a wiki page has no such thing, so
+    code that lists hits needs no second shape; `layer` tells them apart."""
+    out = []
+    for rid in ids:
+        r = conn.execute("SELECT * FROM wiki_sections WHERE id = ?", (rid,)).fetchone()
+        out.append({"layer": "wiki", "pid": r["pid"], "page": r["page"], "type": r["type"], "title": r["title"],
+                    "citekey": None, "cite": r["title"], "journal": None, "year": None, "doi": None, "kind": "wiki",
+                    "section": r["section"], "label": "", "text": r["text"], "image": None, "figures_mentioned": [], "cites": []})
+    return out
+
+
+def _fused(lists: list[list[int]], keep: int) -> tuple[list[int], dict[int, float]]:
     scores: dict[int, float] = {}
     for ranked in lists:
         for rank, rid in enumerate(ranked):
             scores[rid] = scores.get(rid, 0.0) + 1.0 / (RRF_K + rank + 1)
-    fused = sorted(scores, key=scores.get, reverse=True)[: max(pool, k)]
-    hits = hydrate(conn, fused)
-    for h, rid in zip(hits, fused):
-        h["score"] = scores[rid]
+    return sorted(scores, key=scores.get, reverse=True)[:keep], scores
+
+
+def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[str] | None = None,
+           rerank: bool = True, pool: int = 50, conn=None, wiki=None, layer: str = "paper",
+           page_type: list[str] | None = None) -> list[dict]:
+    """`wiki` (a config.Wiki) names the wiki to search; without it, the wiki this process started on.
+
+    `layer` is "paper" (the papers' passages), "wiki" (the wiki's pages, by section) or "both". A search limited
+    to some papers or passage kinds is a search of the paper layer, whatever `layer` says, unless it says "wiki".
+    `page_type` limits wiki hits to those page types (concept, debate, hub, ...). With "both", the wiki layer
+    contributes half as many candidates as the papers, and all of them are reranked together."""
+    if layer not in ("paper", "wiki", "both"):
+        raise ValueError("layer is 'paper', 'wiki' or 'both'")
+    embed_model = wiki.embed_model if wiki else EMBED_MODEL
+    rerank_model = wiki.rerank_model if wiki else RERANK_MODEL
+    conn = conn or (connect(wiki.db_path) if wiki else connect())
+    want_paper = layer != "wiki"
+    want_wiki = layer != "paper" and has_wiki_layer(conn) and (layer == "wiki" or not (paper or kind))
+    vec = None
+    if (want_paper and (conn.execute("SELECT value FROM meta WHERE key = 'embed_model'").fetchone() or ["none"])[0] != "none") or (
+            want_wiki and (conn.execute("SELECT value FROM meta WHERE key = 'wiki_embed_model'").fetchone() or ["none"])[0] == embed_model):
+        vec = embed_query(query, embed_model).astype("float32").tobytes()  # once, for both layers
+    hits: list[dict] = []
+    if want_paper:
+        fused, scores = _fused([bm25(conn, query, pool, paper, kind), dense(conn, query, pool, paper, kind, embed_model, vec)], max(pool, k))
+        found = hydrate(conn, fused)
+        for h, rid in zip(found, fused):
+            h["score"] = scores[rid]
+        hits += found
+    if want_wiki:
+        n = pool if layer == "wiki" else max(pool // 2, k)
+        fused, scores = _fused([wiki_bm25(conn, query, n, page_type), wiki_dense(conn, query, n, page_type, embed_model, vec)], max(n, k))
+        found = wiki_hydrate(conn, fused)
+        for h, rid in zip(found, fused):
+            h["score"] = scores[rid]
+        hits += found
+    hits.sort(key=lambda h: h["score"], reverse=True)  # the two layers' first-stage scores are made the same way
     if rerank and hits:
         # The cross-encoder's order is fused with the first-stage order (equal-weight RRF):
         # on the gold set this keeps the reranker's top-5 gain without losing first-place precision.
@@ -171,10 +252,11 @@ def main() -> int:
     parser.add_argument("--paper", action="append")
     parser.add_argument("--kind", action="append")
     parser.add_argument("--no-rerank", action="store_true")
+    parser.add_argument("--layer", choices=["paper", "wiki", "both"], default="paper", help="papers' passages (default), the wiki's pages, or both")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    for h in search(args.query, args.k, args.paper, args.kind, rerank=not args.no_rerank):
-        print(f"[{h['score']:.3f}] {h['pid']}  ({h['cite']}, {h['section'][:50]})")
+    for h in search(args.query, args.k, args.paper, args.kind, rerank=not args.no_rerank, layer=args.layer):
+        print(f"[{h['score']:.3f}] {h['pid']}  ({'wiki ' + h['type'] + ' page: ' if h['layer'] == 'wiki' else ''}{h['cite']}, {h['section'][:50]})")
         print(f"    {h['text'][:300]}")
         if h["image"]:
             print(f"    image: {h['image']}")

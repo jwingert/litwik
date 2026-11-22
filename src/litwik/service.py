@@ -212,9 +212,13 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         if not query:
             return fail(400, "give the query as ?q=...")
         rerank = request.query_params.get("rerank", "1").lower() not in ("0", "false", "no")
+        layer = request.query_params.get("layer", "paper")  # the papers' passages, the wiki's pages ("wiki"), or "both"
+        if layer not in ("paper", "wiki", "both"):
+            return fail(400, "layer is paper, wiki or both")
         started = time.perf_counter()
         hits = kb.search(query, k=number(request, "k", 8, 1, 50), paper=request.query_params.getlist("paper") or None,
-                         kind=request.query_params.getlist("kind") or None, rerank=rerank)
+                         kind=request.query_params.getlist("kind") or None, rerank=rerank, layer=layer,
+                         page_type=request.query_params.getlist("page_type") or None)
         out = [_brief(h) | ({"relevance": round(h["relevance"], 4)} if "relevance" in h else {}) for h in hits]
         return JSONResponse({"query": query, "reranked": rerank, "ms": round((time.perf_counter() - started) * 1000),
                              "hits": out})

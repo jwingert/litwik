@@ -18,7 +18,7 @@ from PIL import Image as PILImage  # at import, not in a tool thread: see search
 
 from .common import connect
 from .config import Wiki
-from .search import hydrate, rerank_scores, search
+from .search import has_wiki_layer, hydrate, rerank_scores, search, wiki_hydrate
 
 # A claim that passed both checks. Anything that serves claim rows filters on this (or reads the verified_claims
 # view, which has the same condition): flagged claims never reach the wiki or an answer.
@@ -29,7 +29,10 @@ CITATION = re.compile(r"\b([A-Z][A-Za-z'\-]+)(?: et al\.?| (?:and|&) [A-Z][A-Za-
 
 def _brief(hit: dict, chars: int | None = None) -> dict:
     text = hit["text"] if chars is None else hit["text"][:chars]
-    out = {"pid": hit["pid"], "cite": hit["cite"], "journal": hit["journal"], "doi": hit["doi"],
+    if hit.get("layer") == "wiki":  # a section of one of the wiki's own pages: synthesis, not a source to cite
+        return {"pid": hit["pid"], "layer": "wiki", "type": hit["type"], "page": hit["page"], "title": hit["title"],
+                "section": hit["section"], "text": text, "score": round(hit.get("score", 0), 4)}
+    out = {"pid": hit["pid"], "layer": "paper", "cite": hit["cite"], "journal": hit["journal"], "doi": hit["doi"],
            "kind": hit["kind"], "section": hit["section"], "text": text, "score": round(hit.get("score", 0), 4)}
     if hit.get("label"):
         out["label"] = hit["label"]
@@ -77,19 +80,38 @@ class Kb:
         return [getattr(self, name) for name in self.TOOLS]
 
     def search_literature(self, query: str, k: int = 8, papers: list[str] | None = None,
-                          kinds: list[str] | None = None) -> list[dict]:
-        """Hybrid search (BM25 + embeddings) over full text, figure legends, tables and supplements.
+                          kinds: list[str] | None = None, layer: str = "both",
+                          page_types: list[str] | None = None) -> list[dict]:
+        """Hybrid search (BM25 + embeddings) over the papers' full text, figure legends, tables and
+        supplements, and over the wiki's own pages.
 
-        Returns verbatim passages ranked by relevance, each with its passage ID, short citation,
-        section, the references it cites, figures it mentions, and an image path for figure legends.
-        `papers` limits to citekeys; `kinds` to any of abstract, body, figure, table, supplement.
-        Quote passages exactly; cite as (cite, pid). Absence here means absent from this corpus only.
+        Each hit says its `layer`. A "paper" hit is a verbatim passage with its passage ID, short citation,
+        section, the references it cites, figures it mentions, and an image path for figure legends: quote it
+        exactly and cite it as (cite, pid). A "wiki" hit is one section of a wiki page (ID wiki:<page>#<section>,
+        with the page's `type` and `title`): the wiki's synthesis, the way to find the page on a topic. Read
+        the page, and cite the papers it cites, never the page.
+        `layer` is "both" (default), "paper" or "wiki". `papers` limits to citekeys and `kinds` to any of
+        abstract, body, figure, table, supplement (either makes it a search of the papers only); `page_types`
+        limits wiki hits to page types such as concept, debate, hub, source.
+        Absence here means absent from this corpus only.
         """
-        return [_brief(h) for h in self.search(query, k=k, paper=papers, kind=kinds, rerank=True)]
+        if layer not in ("both", "paper", "wiki"):
+            return [{"error": "layer is 'both', 'paper' or 'wiki'"}]
+        return [_brief(h) for h in self.search(query, k=k, paper=papers, kind=kinds, rerank=True, layer=layer, page_type=page_types)]
 
     def get_passage(self, pid: str, context: int = 1) -> list[dict]:
-        """A passage by ID plus `context` neighboring passages on each side, in document order."""
+        """A passage by ID plus `context` neighboring passages on each side, in document order. A wiki
+        section's ID (wiki:<page>#<section>) gives that section with its neighbours on the same page."""
         conn = self.conn()
+        if pid.startswith("wiki:"):
+            if not has_wiki_layer(conn):
+                return [{"error": f"no passage {pid}: this knowledge base has no wiki pages indexed (litwik wikiindex)"}]
+            row = conn.execute("SELECT id, page, ord FROM wiki_sections WHERE pid = ?", (pid,)).fetchone()
+            if row is None:
+                return [{"error": f"no passage {pid}"}]
+            ids = [r[0] for r in conn.execute("SELECT id FROM wiki_sections WHERE page = ? AND ord BETWEEN ? AND ? ORDER BY ord",
+                                              (row["page"], row["ord"] - context, row["ord"] + context))]
+            return [_brief(h) | {"target": h["pid"] == pid} for h in wiki_hydrate(conn, ids)]
         row = conn.execute("SELECT id, citekey, ord FROM passages WHERE pid = ?", (pid,)).fetchone()
         if row is None:
             return [{"error": f"no passage {pid}"}]
@@ -240,6 +262,10 @@ class Kb:
         # and the view exists only in a knowledge base where claim extraction has been set up
         stats["claims"] = conn.execute(f"SELECT count(*) FROM claims WHERE {VERIFIED_CLAIM}").fetchone()[0]
         stats["claims_flagged"] = conn.execute("SELECT count(*) FROM claims").fetchone()[0] - stats["claims"]
+        # the wiki's own pages in the search (wikiindex.py): counted apart, never among the papers' passages
+        wiki_layer = has_wiki_layer(conn)
+        stats["wiki_pages"] = conn.execute("SELECT count(*) FROM wiki_pages").fetchone()[0] if wiki_layer else 0
+        stats["wiki_sections"] = conn.execute("SELECT count(*) FROM wiki_sections").fetchone()[0] if wiki_layer else 0
         stats["figures_with_images"] = conn.execute("SELECT count(*) FROM passages WHERE kind = 'figure' AND image != ''").fetchone()[0]
         stats["corpus_citation_edges"] = conn.execute("SELECT count(*) FROM refs WHERE target IS NOT NULL").fetchone()[0]
         stats |= {r[0]: r[1] for r in conn.execute("SELECT key, value FROM meta")}

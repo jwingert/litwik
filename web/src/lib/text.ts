@@ -96,3 +96,20 @@ export function highlight(text: string, queryText: string): { text: string; hit:
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 }
+
+/** A wiki page's Markdown as plain words for a search result: links keep their visible text, markup goes. */
+export function wikiText(markdown: string): string {
+  return markdown
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/!\[\[[^\]]*\]\]/g, ' ')
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s*>\s*\[!\w+\]\s*/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/gm, ' ')
+    .replace(/\\?\|/g, ' ')
+    .replace(/(\*\*|__|\*|`|~~)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}

@@ -47,8 +47,33 @@ for sub in ("raw/papers", "raw/assets", "wiki/sources", "kb"):
 for key in MINI_KEYS:
     shutil.copy(AC.root / "raw" / "papers" / f"{key}.xml", mini / "raw" / "papers")
     shutil.copy(AC.root / "wiki" / "sources" / f"{key}.md", mini / "wiki" / "sources")
-(mini / "wiki.toml").write_text(f'name = "mini"\ntitle = "Mini wiki"\n[kb]\ndir = "{(mini / "kb").as_posix()}"\n',
-                                encoding="utf-8")
+# pages of the small wiki's own, for the wiki layer of the search (the two source pages copied above count too)
+for sub in ("wiki/concepts", "wiki/hubs"):
+    (mini / sub).mkdir(parents=True)
+FENCE = "`" * 3
+(mini / "wiki" / "concepts" / "pupil-linked-arousal.md").write_text("\n".join([
+    "---", "type: concept", "title: Pupil-linked arousal and sound detection", "created: 2026-11-22", "updated: 2026-11-22",
+    "tags: [state/arousal]", "sources: [mcginley-2015-membrane-potential]", "---", "",
+    "# Pupil-linked arousal and sound detection", "",
+    "**Summary:** Detection of a tone in noise is best at intermediate pupil size ([[mcginley-2015-membrane-potential|McGinley 2015]]).", "",
+    "## Evidence", "", "### Inverted-U relation", "Performance peaks at intermediate arousal, where the membrane potential is quiet.", "",
+    FENCE + "python", "# not a heading: a comment inside a code block", FENCE, "",
+    "### Inverted-U relation", "A second section under the same heading, about zebrafinchwords.", "",
+    "## Contradictions and open questions", "", "> [!question] Open question", "> Does the optimum shift with task difficulty?", "",
+    "<!-- litwik:generated start -->", "| Source | Finding |", "|---|---|", "| generatedtablemarker | must not be searchable |",
+    "<!-- litwik:generated end -->", "", "## Long section", "",
+    *[" ".join(f"quokkaword{i}" for i in range(n, n + 70)) for n in range(0, 700, 70)], ""]), encoding="utf-8")
+(mini / "wiki" / "hubs" / "hub-arousal.md").write_text("\n".join([
+    "---", "type: hub", "title: Arousal hub", "created: 2026-11-22", "updated: 2026-11-22", "tags: []", "sources: []", "---", "",
+    "# Arousal hub", "", "## Scope", "Papers on pupil-linked arousal: the narwhalterm hub.", "",
+    "## Papers", "<!-- litwik:generated start -->", "| Paper | Year |", "|---|---|", "| [[mcginley-2015-membrane-potential]] | 2015 |",
+    "<!-- litwik:generated end -->", ""]), encoding="utf-8")
+(mini / "wiki" / "overview.md").write_text("\n".join([
+    "---", "type: overview", "title: Mini wiki overview", "created: 2026-11-22", "updated: 2026-11-22", "tags: []", "sources: []", "---", "",
+    "# Mini wiki overview", "", "Motor signals reach auditory cortex before a movement begins, and arousal sets how well a faint sound is detected.", ""]),
+    encoding="utf-8")
+(mini / "wiki.toml").write_text(f'name = "mini"\ntitle = "Mini wiki"\n[kb]\ndir = "{(mini / "kb").as_posix()}"\n'
+                                f'hf_home = "{AC.hf_home.as_posix()}"\n', encoding="utf-8")
 print("== 1. Build the small wiki as its own command")
 env = {k: v for k, v in os.environ.items() if not k.startswith("LITWIK_")} | {"PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
 built = subprocess.run([sys.executable, "-m", "litwik", "--wiki", str(mini), "build", "--no-embed"],
@@ -65,6 +90,44 @@ c.executemany("INSERT INTO claims (citekey, claim, verified_span, verified_suppo
                (MINI_KEYS[1], "a claim nobody has checked", None, None)])
 c.commit()
 c.close()
+print("\n== 1b. The small wiki's own pages go into the search, by section")
+from litwik import wikiindex  # noqa: E402  (plain functions: importing it binds to no wiki)
+
+
+def index_wiki(*flags: str):
+    return subprocess.run([sys.executable, "-m", "litwik.wikiindex", *flags], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(T),
+                          env=env | {"LITWIK_WIKI": str(mini), "HF_HUB_OFFLINE": "1"})
+
+
+def rows_of(sql: str, *args) -> list:
+    c = sqlite3.connect(f"file:{MINI.db_path.as_posix()}?mode=ro", uri=True)
+    try:
+        return c.execute(sql, args).fetchall()
+    finally:
+        c.close()
+
+
+check(wikiindex.plain("Cooling **A1** lowers gain ([[wang-2022|Wang 2022]], Fig. 2H); see [[corticothalamic-feedback]] ![[fig1.jpg]]")
+      == "Cooling A1 lowers gain (Wang 2022, Fig. 2H); see corticothalamic-feedback"
+      and wikiindex.slug("Evidence for: *state* & task!") == "evidence-for-state-task" and len(wikiindex.windows(" ".join(["w"] * 320))) == 1
+      and [len(w.split()) for w in wikiindex.windows("\n".join(" ".join(["w"] * 70) for _ in range(10)))] == [280, 280, 140],
+      "a page's Markdown is read as words; a long section is cut between lines into pieces of a passage's size")
+done = index_wiki("--no-embed")
+pids = [r[0] for r in rows_of("SELECT pid FROM wiki_sections WHERE page = 'pupil-linked-arousal' ORDER BY ord")]
+check(done.returncode == 0 and "5 of 5 pages indexed" in done.stdout and "full-text only" in done.stdout
+      and pids == ["wiki:pupil-linked-arousal#top", "wiki:pupil-linked-arousal#inverted-u-relation", "wiki:pupil-linked-arousal#inverted-u-relation-2",
+                   "wiki:pupil-linked-arousal#contradictions-and-open-questions", "wiki:pupil-linked-arousal#long-section",
+                   "wiki:pupil-linked-arousal#long-section.2", "wiki:pupil-linked-arousal#long-section.3"],
+      "each heading's own text is an entry with a stable ID; a repeated heading, a heading with no text of its own, a code block's "
+      "comment and a long section are handled" + ("" if done.returncode == 0 else f": {done.stderr[-300:]}"))
+meta = {r[0]: (r[1], r[2], r[3]) for r in rows_of("SELECT pid, type, title, section FROM wiki_sections")}
+check(meta["wiki:pupil-linked-arousal#inverted-u-relation"] == ("concept", "Pupil-linked arousal and sound detection", "Evidence > Inverted-U relation")
+      and meta["wiki:hub-arousal#scope"][0] == "hub" and {m[0] for m in meta.values()} == {"concept", "hub", "overview", "source"}
+      and not rows_of("SELECT 1 FROM wiki_sections WHERE text LIKE '%generatedtablemarker%' OR plain LIKE '%generatedtablemarker%' OR text LIKE '%membrane-potential]] | 2015%'")
+      and "wiki:hub-arousal#papers" not in meta and len(rows_of("SELECT 1 FROM wiki_pages")) == 5,
+      "every entry carries its page's type and title and its heading path; what a tool generates between the markers is left out")
+again = index_wiki("--no-embed")
+check("0 of 5 pages indexed (5 unchanged, 0 removed)" in again.stdout, "a second run does nothing: no page has changed")
 ac_db = AC.db_path.stat()
 
 # ---------------------------------------------------------------- start the service
@@ -130,6 +193,37 @@ check(s_mini["claims"] == 1 and s_mini["claims_flagged"] == 2,
 PASSED = "verified_span = 1 AND verified_support = 1"
 check(s_ac["claims"] == count(AC, "claims", PASSED) and s_ac["claims"] + s_ac["claims_flagged"] == count(AC, "claims"),
       f"the same on the AC knowledge base ({s_ac['claims']} verified, {s_ac['claims_flagged']} flagged)")
+print("\n== 3b. Search over the papers and the wiki's own pages")
+SEARCH = "/api/wikis/mini/search"
+status, only_wiki, _ = call(f"{SEARCH}?q=zebrafinchwords&layer=wiki&rerank=0")
+top = only_wiki["hits"][0] if only_wiki["hits"] else {}
+check(status == 200 and top.get("pid") == "wiki:pupil-linked-arousal#inverted-u-relation-2" and top.get("layer") == "wiki" and top.get("type") == "concept"
+      and top.get("page") == "pupil-linked-arousal" and top.get("title") == "Pupil-linked arousal and sound detection" and "cite" not in top,
+      "a search of the wiki layer finds a page's section, with its ID, page, type and title")
+status, both, _ = call(f"{SEARCH}?q=pupil%20arousal%20tone%20detection&layer=both&rerank=0&k=20")
+status, plain_default, _ = call(f"{SEARCH}?q=pupil%20arousal%20tone%20detection&rerank=0&k=20")
+both_papers = [h["pid"] for h in both["hits"] if h["layer"] == "paper"]
+check({h["layer"] for h in both["hits"]} == {"paper", "wiki"} and {h["layer"] for h in plain_default["hits"]} == {"paper"}
+      and both_papers == [h["pid"] for h in plain_default["hits"]][:len(both_papers)],
+      "with layer=both the two layers come back together, each hit labelled; without it the search is of the papers, in the order it had before")
+status, reranked, _ = call(f"{SEARCH}?q=pupil%20arousal%20tone%20detection&layer=both&k=20")
+check(status == 200 and {h["layer"] for h in reranked["hits"]} == {"paper", "wiki"} and all("relevance" in h for h in reranked["hits"])
+      and [h["score"] for h in reranked["hits"]] == sorted((h["score"] for h in reranked["hits"]), reverse=True),
+      "reranked, the two layers are scored against the query together")
+hub = call(f"{SEARCH}?q=narwhalterm%20arousal&layer=wiki&page_type=hub&rerank=0")[1]["hits"]
+check(call(f"{SEARCH}?q=generatedtablemarker&layer=wiki&rerank=0")[1]["hits"] == [] and hub and {h["type"] for h in hub} == {"hub"}
+      and call(f"{SEARCH}?q=arousal&layer=everything")[0] == 400
+      and {h["layer"] for h in call(f"{SEARCH}?q=pupil%20arousal&layer=both&rerank=0&paper={MINI_KEYS[0]}")[1]["hits"]} == {"paper"},
+      "generated text is not found; page types can be asked for; a search limited to a paper stays with the papers; an unknown layer is refused")
+status, ac_both, _ = call("/api/wikis/ac/search?q=locomotion%20suppresses%20tone%20responses&layer=both&rerank=0&k=5")
+check(status == 200 and len(ac_both["hits"]) == 5 and all(h["layer"] in ("paper", "wiki") for h in ac_both["hits"]),
+      "a knowledge base with or without wiki pages indexed answers a search of both layers")
+status, s_mini2, _ = call("/api/wikis/mini/stats")
+status, mini_papers, _ = call("/api/wikis/mini/papers")
+check(s_mini2["wiki_pages"] == 5 and s_mini2["wiki_sections"] == count(MINI, "wiki_sections") > 8 and s_mini2["passages"] == count(MINI, "passages")
+      and s_mini2["papers"] == 2 and len(mini_papers) == 2 and "wiki_pages" in s_ac,
+      "stats count the wiki's pages and sections apart; the papers' counts and the list of papers do not include them")
+
 Q = "pupil-linked%20arousal%20and%20tone%20detection"
 status, r_ac, _ = call(f"/api/wikis/ac/search?q={Q}&k=8")
 status, r_mini, _ = call(f"/api/wikis/mini/search?q={Q}&k=8")
@@ -268,7 +362,7 @@ async def mcp_probe(name: str) -> dict:
             init = await session.initialize()
             tools = [t.name for t in (await session.list_tools()).tools]
             stats = json.loads((await session.call_tool("corpus_stats", {})).content[0].text)
-            hits = await session.call_tool("search_literature", {"query": "tone-evoked responses during locomotion", "k": 3})
+            hits = await session.call_tool("search_literature", {"query": "tone-evoked responses during locomotion", "k": 3, "layer": "paper"})
             return {"server": init.server_info.name, "tools": tools, "papers": stats["papers"],
                     "hit_papers": {json.loads(c.text)["pid"].split("#")[0] for c in hits.content}}
 
@@ -281,6 +375,57 @@ for name, wiki in (("ac", AC), ("mini", MINI)):
             check(got["hit_papers"] <= set(MINI_KEYS), "its search answers from mini only")
     except Exception as exc:  # noqa: BLE001
         check(False, f"/mcp/{name}/ failed: {type(exc).__name__}: {exc}")
+
+print("\n== 7b. Wiki pages through MCP, and indexing again after pages change")
+
+
+async def mcp_wiki() -> dict:
+    async with streamable_http_client(f"{BASE}/mcp/mini/") as streams:
+        async with ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+            tools = {t.name: t for t in (await session.list_tools()).tools}
+            passage = [json.loads(c.text) for c in (await session.call_tool("get_passage", {"pid": "wiki:pupil-linked-arousal#inverted-u-relation-2"})).content]
+            missing = [json.loads(c.text) for c in (await session.call_tool("get_passage", {"pid": "wiki:pupil-linked-arousal#nothing"})).content]
+            wiki_only = [json.loads(c.text) for c in (await session.call_tool("search_literature", {"query": "zebrafinchwords", "layer": "wiki", "k": 3})).content]
+            cites = [json.loads(c.text) for c in (await session.call_tool("find_citations", {"statement": "pupil arousal and tone detection zebrafinchwords", "k": 5})).content]
+            schema = getattr(tools["search_literature"], "input_schema", None) or getattr(tools["search_literature"], "inputSchema", {})
+            return {"layer_arg": "layer" in schema.get("properties", {}), "passage": passage, "missing": missing,
+                    "wiki_only": wiki_only, "cites": cites}
+
+try:
+    got = asyncio.run(mcp_wiki())
+    target = next((p for p in got["passage"] if p.get("target")), {})
+    check(got["layer_arg"] and target.get("pid") == "wiki:pupil-linked-arousal#inverted-u-relation-2" and target.get("layer") == "wiki" and len(got["passage"]) == 3
+          and {p["pid"].split("#")[0] for p in got["passage"]} == {"wiki:pupil-linked-arousal"} and "error" in got["missing"][0]
+          and got["wiki_only"] and all(h["layer"] == "wiki" for h in got["wiki_only"]),
+          "agents can ask for a layer, and get a wiki section by its ID with its neighbours on the page")
+    check(got["cites"] and all(h["layer"] == "paper" and h["pid"].split("#")[0] in MINI_KEYS for h in got["cites"]),
+          "find_citations offers passages of papers only, never a wiki page")
+except Exception as exc:  # noqa: BLE001
+    def leaves(e):
+        return [x for sub in getattr(e, "exceptions", []) for x in leaves(sub)] or [e]
+
+    check(False, "wiki pages through MCP failed: " + "; ".join(f"{type(e).__name__}: {e}" for e in leaves(exc))[:600])
+
+concept = mini / "wiki" / "concepts" / "pupil-linked-arousal.md"
+concept.write_text(concept.read_text(encoding="utf-8") + "\n## Added later\nA new section about xylophonemarker.\n", encoding="utf-8")
+(mini / "wiki" / "hubs" / "hub-arousal.md").unlink()
+before_passages = count(MINI, "passages")
+changed = index_wiki("--no-embed")
+check("1 of 4 pages indexed (3 unchanged, 1 removed)" in changed.stdout
+      and call("/api/wikis/mini/search?q=xylophonemarker&layer=wiki&rerank=0")[1]["hits"][0]["pid"] == "wiki:pupil-linked-arousal#added-later"
+      and call("/api/wikis/mini/search?q=narwhalterm&layer=wiki&rerank=0")[1]["hits"] == [] and count(MINI, "wiki_pages") == 4,
+      "after an edit and a deletion, only the changed page is indexed again and the deleted page leaves the search")
+rebuilt = subprocess.run([sys.executable, "-m", "litwik", "--wiki", str(mini), "build", "--no-embed", MINI_KEYS[0]], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, cwd=str(T))
+check(rebuilt.returncode == 0 and count(MINI, "passages") == before_passages and count(MINI, "wiki_pages") == 4
+      and call("/api/wikis/mini/search?q=xylophonemarker&layer=wiki&rerank=0")[1]["hits"], "rebuilding a paper leaves the wiki layer as it was")
+embedded = index_wiki()
+status, meaning, _ = call("/api/wikis/mini/search?q=how%20alert%20the%20animal%20is%20and%20hearing%20a%20quiet%20sound&layer=wiki&k=5")
+model_row = rows_of("SELECT value FROM meta WHERE key = 'wiki_embed_model'")
+check(embedded.returncode == 0 and "4 of 4 pages indexed" in embedded.stdout and "full-text only" not in embedded.stdout and model_row[0][0] == MINI.embed_model
+      and count(MINI, "wiki_vec_rowids") == count(MINI, "wiki_sections") and meaning["hits"] and all(h["layer"] == "wiki" for h in meaning["hits"])
+      and any(h["page"] in ("pupil-linked-arousal", "overview") for h in meaning["hits"][:3]),
+      "with embeddings every entry is indexed again and a search by meaning finds the page" + ("" if embedded.returncode == 0 else f": {embedded.stderr[-300:]}"))
 
 print("\n== 8. The AC knowledge base was only read")
 after = AC.db_path.stat()
