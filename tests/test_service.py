@@ -218,6 +218,26 @@ print("\n== 8. The AC knowledge base was only read")
 after = AC.db_path.stat()
 check((after.st_size, after.st_mtime_ns) == (ac_db.st_size, ac_db.st_mtime_ns), "the AC database file is unchanged")
 
+print("\n== 9. The stdio server answers a search sent right after it starts")
+from mcp import StdioServerParameters, stdio_client  # noqa: E402
+
+stdio = StdioServerParameters(command=sys.executable, args=["-m", "litwik", "--wiki", str(AC.config_path), "server"],
+                              env=env | {"HF_HUB_OFFLINE": "1"}, cwd=str(T))
+
+
+async def fresh_start() -> bool:
+    async with stdio_client(stdio) as streams:
+        async with ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+            await session.call_tool("corpus_stats", {})  # opens the database while the models are still loading
+            hits = await session.call_tool("search_literature", {"query": "locomotion suppresses tone responses", "k": 3})
+            return len(hits.content) == 3 and hits.content[0].text.lstrip().startswith("{")
+
+# Before 2026-11-21 this failed in most starts: the database import and the model import both pulled in numpy from
+# two threads at once (see the note on the imports in search.py).
+starts = [asyncio.run(fresh_start()) for _ in range(3)]
+check(all(starts), f"3 fresh starts, each searched at once: {sum(starts)} of 3 succeeded")
+
 QUERIES = ["locomotion suppresses tone responses in layer 2/3", "pupil diameter and membrane potential", "motor cortex input to auditory cortex",
            "task engagement changes tuning", "self-generated sounds are suppressed", "noradrenergic modulation of cortical state",
            "whisking and barrel cortex activity", "facial movements explain neural variance", "inverted-U arousal and performance",

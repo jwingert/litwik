@@ -15,6 +15,13 @@ import re
 import sys
 import threading
 
+# Imported here, by the thread that starts the process, before any worker thread exists. Opening the database
+# imports sqlite_vec, which imports numpy; loading a model imports torch, which imports numpy too. When a tool
+# thread and the warm-up thread ran those two imports at the same moment, numpy was left half-initialised and
+# every later search in that process failed (RecursionError in numpy.__getattr__).
+import numpy  # noqa: F401
+import sqlite_vec  # noqa: F401
+
 from .common import EMBED_MODEL, EMBED_MODELS, RERANK_MODEL, connect
 
 RRF_K = 60
@@ -23,8 +30,8 @@ STOP = set("a an and are as at be by for from has have in is it its of on or tha
 
 
 # One process can serve several wikis (service.py). Models are loaded once per model name and shared by the
-# wikis that use them. Loading and GPU work each run one call at a time: the model library's lazy imports fail
-# (RecursionError) when two threads trigger them at once, as a warm-up thread and a first query do.
+# wikis that use them. Loading and GPU work each run one call at a time, so two threads never import the model
+# libraries at once (see the note on the imports above).
 _GPU = threading.Lock()
 _LOADING = threading.Lock()
 _MODELS: dict[tuple[str, str], object] = {}

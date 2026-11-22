@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from mcp.server.mcpserver import Image
+from PIL import Image as PILImage  # at import, not in a tool thread: see search.py
 
 from .common import connect
 from .config import Wiki
@@ -126,7 +127,6 @@ class Kb:
         head = f"{row['cite']}, {row['label'] or row['pid']} ({row['pid']})\nImage file: {row['image'] or 'none'}\n\n{row['text']}"
         if not row["image"] or not Path(row["image"]).exists():
             return [head]
-        from PIL import Image as PILImage
         im = PILImage.open(row["image"]).convert("RGB")
         im.thumbnail((1600, 1600))
         buf = io.BytesIO()
