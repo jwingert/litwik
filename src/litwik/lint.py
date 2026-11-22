@@ -2,8 +2,9 @@
 
 Usage:  litwik lint            (run from the vault root, or anywhere)
 Problems (exit code 1): broken wikilinks and figure embeds, orphan pages,
-missing/invalid frontmatter, pages missing from index.md, raw files that
-don't exist, `figures: images` with no images in raw/assets/<citekey>/.
+missing/invalid frontmatter, pages missing from index.md (source pages: in no
+hub, once the wiki has hub pages), raw files that don't exist, `figures:
+images` with no images in raw/assets/<citekey>/.
 Notes (informational): (uncited) markers, abstract-only sources, inbox
 files waiting to be processed, sources without a local PDF, sources without
 figure images.
@@ -41,7 +42,7 @@ IMAGE_EXT = (".jpg", ".jpeg", ".gif", ".png", ".tif", ".tiff", ".svg")
 # Inside markdown tables the alias pipe is escaped: [[target\|alias]].
 WIKILINK = re.compile(r"\[\[([^\]|#\\]+)\\?(?:#[^\]|]*)?(?:\\?\|[^\]]*)?\]\]")
 CODE_SPAN = re.compile(r"```.*?```|`[^`\n]*`", re.S)
-TYPES = {"source", "concept", "circuit", "method", "debate", "synthesis", "overview", "meta"}
+TYPES = {"source", "concept", "circuit", "method", "debate", "synthesis", "hub", "overview", "meta"}
 REQUIRED = ["type", "title", "created", "updated"]
 SOURCE_REQUIRED = ["citekey", "authors", "year", "doi", "evidence_basis", "figures", "human_reviewed"]
 FIGURES = {"images", "pdf-only", "none"}
@@ -146,10 +147,12 @@ def main() -> int:
         if len(paths) > 1:
             problems["duplicate filename"].append(f"{name}: {[str(x.relative_to(ROOT)) for x in paths]}")
 
+    page_types: dict[str, str] = {}
     for name, path in sorted(pages.items()):
         rel = path.relative_to(ROOT).as_posix()
         text = path.read_text(encoding="utf-8")
         fm = frontmatter(text)
+        page_types[name] = (fm or {}).get("type", "")
         if fm is None:
             problems["missing frontmatter"].append(rel)
         else:
@@ -212,12 +215,17 @@ def main() -> int:
     indexed = links_in(index_text)
     for name in indexed:
         inbound[name].add("index")
+    # Since 2026-11-22 index.md is a root index of hubs and topic pages; source pages are listed in the hubs.
+    hubs = {n for n, t in page_types.items() if t == "hub"}
     for name, path in sorted(pages.items()):
         rel = path.relative_to(ROOT).as_posix()
-        if name not in indexed and name != "reading-queue":
+        if hubs and page_types.get(name) == "source":
+            if not inbound[name] & hubs:
+                problems["source page in no hub"].append(rel)
+        elif name not in indexed and name != "reading-queue":
             problems["not in index.md"].append(rel)
-        # Orphan = nothing but index.md links here.
-        if name not in ROOTS and not (inbound[name] - {"index"}):
+        # Orphan = nothing but index.md links here. Hubs are entry points, like the overview.
+        if name not in ROOTS and page_types.get(name) != "hub" and not (inbound[name] - {"index"}):
             problems["orphan (no inbound links from wiki pages)"].append(rel)
     for name in sorted(indexed - vault_names):
         problems["broken link"].append(f"index.md -> [[{name}]]")

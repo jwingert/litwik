@@ -1,0 +1,108 @@
+export const meta = {
+  name: 'integrate-topics',
+  description: 'Integrate new papers into topic pages: per page, decide which new general findings belong, rewrite the prose from the evidence, then a blind review and a fix',
+  whenToUse: 'CLAUDE.md Ingest step 8, after litwik topics route; then litwik topics import, publish and index',
+  phases: [
+    { title: 'Rewrite', detail: 'one agent per topic page: membership and prose' },
+    { title: 'Review', detail: 'blind check of the rewritten page against the findings and their quotes' },
+    { title: 'Fix', detail: 'fix what the reviewer flagged' },
+  ],
+}
+
+// args (litwik topics route writes them to <kb dir>/topics/args.json):
+//   { pages: [{ page, input, wikiPage, outPage, outMembers, review, members, candidates }], claimsInput, topicsRoot,
+//     sources, index, date, effort? }
+const EFFORT = { rewrite: 'medium', review: 'medium', fix: 'medium', ...(args.effort || {}) }
+const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one page and this step only.`
+
+const REWRITTEN = {
+  type: 'object',
+  properties: {
+    page: { type: 'string' }, members: { type: 'integer' }, added: { type: 'integer' }, rejected: { type: 'integer' },
+    contradictions_added: { type: 'integer' }, page_written: { type: 'boolean' },
+    proposals: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, tags: { type: 'string' }, why: { type: 'string' } }, required: ['title', 'tags', 'why'] } },
+  },
+  required: ['page', 'members', 'added', 'rejected', 'contradictions_added', 'page_written', 'proposals'],
+}
+const REVIEWED = {
+  type: 'object',
+  properties: { page: { type: 'string' }, problems: { type: 'integer' }, dropped_claims: { type: 'integer' } },
+  required: ['page', 'problems', 'dropped_claims'],
+}
+const FIXED = {
+  type: 'object',
+  properties: { page: { type: 'string' }, fixed: { type: 'integer' }, not_fixed: { type: 'integer' } },
+  required: ['page', 'fixed', 'not_fixed'],
+}
+
+function rewritePrompt(p) {
+  return `You are integrating newly ingested papers into one topic page of a research wiki on how behavioural state, movement, task engagement and context shape sensory processing. ${ONE_STEP}
+
+The page: ${p.wikiPage} (read it whole; do not edit it). Its input: ${p.input}, a JSON object with the page's current members (the verified general findings already assigned to it), the new candidates routed to it by their tags (${p.candidates}), and the links between these findings across papers (replicates, extends, qualifies, conflicts, with a confidence and a note). Every finding gives its paper (citekey), its scope (species, area, layer, cell type, state variable, direction), what the paper did about the other state variables, and its evidence: claims with the exact sentences they quote. The wiki's rules are in its CLAUDE.md (sections 2, 3 and 5): follow them.
+
+1. Membership. For each candidate, decide whether it bears on this page's subject as the page defines it (its Summary, Definition / scope, and topic_tags). A finding that only shares a tag does not belong. Write ${p.outMembers} with the Write tool: one JSON object per line for every member, the current ones you keep and the new ones you add:
+{"citekey": "...", "gid": "G3", "note": "<at most 20 words: which sub-claim of the page it bears on>"}
+   Keep every current member unless it plainly does not bear on the page; never drop one silently: name it in your returned count of rejected.
+2. Rewrite the page and write it to ${p.outPage} with the Write tool:
+   - Frontmatter: the page's own, with "updated: ${args.date}" and every cited paper's citekey in "sources". Keep "topic_tags" as they are.
+   - Write the prose from the members: Summary; Definition / scope; Evidence, organised by sub-claim, each sub-claim stated with the papers that support, extend, qualify or contradict it, every empirical sentence citing its source pages as [[citekey|Author Year]] with the figure panel where the finding gives one, and the species, area, cell type and state-variable measure carried. A sentence or two per sub-claim: the evidence table, which "litwik topics compile" generates between the markers, carries the details.
+   - Keep the existing text that is still right. Never silently drop or reverse an older claim: if a new finding contradicts it, keep it and add a "> [!warning] Contradiction" callout naming both papers and the condition that differs, under Contradictions and open questions. For a debate page, update the evidence-for and evidence-against tables and change the verdict only with a sentence saying why.
+   - State-variable discipline: when a finding attributes an effect to one state variable, say which others were measured or controlled (its "other_states").
+   - Your own synthesis is marked "*Wiki note:*". Nothing from outside the findings, their quotes and the page.
+   - Keep the generated region exactly as it is (the lines from "<!-- litwik:generated start: findings -->" to "<!-- litwik:generated end -->"); if the page has none, add an "## Evidence table" heading with those two marker lines, empty between them, after the Evidence section.
+3. If findings here need a topic page the wiki does not have, return it as a proposal (title, the tags it would cover, why). Do not create it.
+Do not open other files under ${args.topicsRoot}, and write only the two files named above.
+Return the page name, the number of members, how many you added and rejected, how many Contradiction callouts you added, whether the page was written, and any proposals.`
+}
+
+function reviewPrompt(p) {
+  return `You are checking a rewritten topic page of a research wiki, blind: you see what another agent wrote, not how. Be strict: a sentence that says more than its sources show is a problem. ${ONE_STEP}
+
+Read the page as it was (${p.wikiPage}), the rewritten page (${p.outPage}), the findings it draws on (${p.input}: members, candidates and the links between them; every finding has its scope, other_states and evidence claims with the sentences they quote), and the membership file (${p.outMembers}).
+Check every sentence of the rewritten page that states an empirical result or cites a paper:
+- the cited paper's findings (in the input) support it as written: direction, scope (species, area, layer, cell type), the state variable and how it was measured, and the figure panel if one is given;
+- quantifiers and hedges are the papers' own; the sentence claims no more generality than the findings;
+- a claim of the old page that the new page dropped or reversed without a Contradiction callout or a stated reason;
+- statements not marked "*Wiki note:*" that no finding supports;
+- the generated region between "<!-- litwik:generated start: findings -->" and "<!-- litwik:generated end -->" is not to be checked.
+Write ${p.review} with the Write tool as one JSON object:
+{"problems": [{"section": "", "quote": "<at most 20 words copied from the rewritten page>", "problem": "unsupported" | "overstated" | "wrong-citation" | "wrong-figure" | "missing-context" | "dropped-claim" | "unmarked-synthesis", "note": "<at most 25 words>"}]}
+Do not edit the files you are checking, and do not run commands.
+Return the page name, the number of problems, and how many are dropped claims.`
+}
+
+function fixPrompt(p) {
+  return `You are fixing a rewritten topic page after a blind review. ${ONE_STEP}
+Read the review (${p.review}), the rewritten page (${p.outPage}), the page as it was (${p.wikiPage}) and the findings (${p.input}).
+For each problem: correct the sentence so the cited findings support it exactly as written, restore a dropped claim (or add the Contradiction callout or the reason it is superseded), mark your own synthesis as "*Wiki note:*", or remove the sentence when nothing supports it. Change nothing else, and keep the generated region exactly as it is.
+Rewrite ${p.outPage} with the Write tool. Do not edit other files.
+Return the page name and how many problems you fixed and left unfixed.`
+}
+
+async function once(prompt, o, usable) {
+  const first = await agent(prompt, o)
+  if (first && usable(first)) return first
+  log(`${o.label}: ${first ? 'empty result' : 'no result'}; retrying once in a fresh agent`)
+  const second = await agent(prompt, { ...o, label: `${o.label}:retry` })
+  return second && usable(second) ? second : null
+}
+
+log(`${args.pages.length} topic pages; effort ${JSON.stringify(EFFORT)}`)
+const results = await pipeline(
+  args.pages,
+  (p) => once(rewritePrompt(p), { label: `rewrite:${p.page}`, phase: 'Rewrite', schema: REWRITTEN, effort: EFFORT.rewrite },
+    (r) => r.page_written),
+  (written, p) => (written
+    ? once(reviewPrompt(p), { label: `review:${p.page}`, phase: 'Review', schema: REVIEWED, effort: EFFORT.review }, () => true)
+        .then((reviewed) => ({ page: p.page, written, reviewed }))
+    : { page: p.page, written: null }),
+  async (r, p) => {
+    if (!r.written || !r.reviewed || !r.reviewed.problems) return r
+    const fixed = await once(fixPrompt(p), { label: `fix:${p.page}`, phase: 'Fix', schema: FIXED, effort: EFFORT.fix }, () => true)
+    return { ...r, fixed }
+  },
+)
+const proposals = results.filter(Boolean).flatMap((r) => (r.written && r.written.proposals) || [])
+const incomplete = args.pages.filter((p, i) => !results[i] || !results[i].written || !results[i].reviewed).map((p) => p.page)
+if (incomplete.length) log(`Incomplete: ${incomplete.join(', ')}`)
+return { results: results.filter(Boolean), proposals, incomplete }

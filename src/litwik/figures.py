@@ -41,7 +41,10 @@ LABEL_RULES = [
     (re.compile(r"supplement(?:ary|al)\s*fig(?:ure)?\.?\s*S?(\d+)", re.I), "figS{0}"),
     (re.compile(r"fig(?:ure)?\.?\s*S(\d+)", re.I), "figS{0}"),
     (re.compile(r"fig(?:ure)?\.?\s*(\d+)", re.I), "fig{0}"),
-    (re.compile(r"table\s*S?(\d+)", re.I), "table{0}"),
+    # Extended Data and supplementary tables get their own IDs, so they never collide with main Table N.
+    (re.compile(r"extended\s*data\s*table\s*(\d+)", re.I), "edtable{0}"),
+    (re.compile(r"(?:supplement(?:ary|al)\s*table\s*S?|table\s*S)(\d+)", re.I), "tableS{0}"),
+    (re.compile(r"table\s*(\d+)", re.I), "table{0}"),
 ]
 
 

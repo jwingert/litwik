@@ -1,6 +1,8 @@
-# Screening workflows (Claude Code path)
+# Claude Code workflows
 
-Claude Code `Workflow` scripts used for round-1 screening on 2026-11-18. Run them with the Workflow tool and `scriptPath` pointing at this folder. They hold the screening prompts, so keep them under version control with the rest of the code.
+Claude Code `Workflow` scripts for screening (first used for round-1 screening on 2026-11-18), duplicate checks and claim extraction. Run them with the Workflow tool, passing the file's contents inline as `script` (the tool accepts only script paths it issued). They hold the prompts, so keep them under version control with the rest of the code.
+
+The screening workflows (`screen.js`, `dual-screen.js`, `adjudicate.js`, `screen-adjudicate.js`, `rescope.js`, `tag-audit.js`, `dedupe-verify.js`) take an optional `args.topic` and `args.scopeNote` for wikis on other subjects. Without either, as for the AC wiki, their prompts are word for word the AC wiki's.
 
 - `screen.js`: first pass. One agent per batch of about 100 candidates decides include, exclude or borderline, with a one-sentence reason. The model comes from `args.model`; round 1 used Sonnet.
 - `adjudicate.js`: second pass on candidates the first pass didn't settle, using the default model. That covers borderlines and, since 2026-11-18, disagreements between two screeners. Every candidate ends as include or exclude. `args.tag` sets `screened_by`; it defaults to `screen-2`.
@@ -72,6 +74,62 @@ Claude Code `Workflow` scripts used for round-1 screening on 2026-11-18. Run the
   3. **Adjudicate** settles the flagged papers in `<batch>-adjudicated.jsonl`.
 
   `discover.py import` reads both files, with the `-adjudicated` file winning. A batch marked `decided: true` skips the first stage. First used on 2026-11-19, when human expectation- or attention-only studies went out of scope. That run used the default model at effort `high`, and its batches came from a theme and species filter on the includes.
+- `extract-claims.js`: claim extraction at ingest (a wiki's CLAUDE.md, Ingest step 6 and section 9). Each paper's claims (findings, methods, interpretations) are stated so they stand alone, each with the exact span it rests on, its passage ID, the passages that establish its study-wide context (`context_pids`) and its figure panel.
+  - **Extract:** one agent per paper writes `<kb dir>/claims/out/<citekey>.claims.jsonl`. It runs `litwik claims check` on its own file and fixes every claim whose span is not verbatim in its passage, whose figure or context passage does not exist, whose id repeats, or whose fields are invalid.
+  - **Verify:** then a second, blind agent judges each claim: supported, partly or unsupported. It writes `<citekey>.verdicts.jsonl`, each line naming the claim it judged by its first words (`claim_start`).
+  - **Where a claim's content may come from** (the same text in both prompts): the result itself (effect, direction, every number, conditions, population measured) must be in the span; study-wide context (species, preparation, recording method, area studied, task, what state labels mean) may come from other passages of the paper, listed in `context_pids`.
+  - **What counts as verified:** the span check passes, and the paper's one verdict for that claim id names the claim, says `supported` and lists no problems. A repeated id, a verdict naming another claim, or a verdicts file older than its claims file (for lines without `claim_start`) leaves the claim unverified.
+  - **What `import` refuses** (exit 1, stored claims untouched, `--force` overrides): a claims or verdicts file with bad lines or no claims; a paper `prepare` never recorded; a paper whose knowledge-base version differs from the one the extractors read. It skips a paper whose files and overrides are unchanged since its last import, so row ids and provenance survive a default `import`.
+  - **Overrides:** a human's or an audit's decision on one claim's support goes in `<kb dir>/claims/overrides.jsonl`, one line per claim: `{"citekey", "cid", "claim_start", "verdict", "problems", "note", "by"}`. `import` applies it while `claim_start` still names that claim, re-imports a paper whose overrides changed, and never lets an override change the span check.
+  - **Sequence:**
+    1. `litwik build <citekey> ...`
+    2. `litwik claims prepare <citekey> ...` writes each paper's text to `<kb dir>/claims/input/` and the workflow's arguments to `<kb dir>/claims/args.json`. It moves earlier output to `archive/`.
+    3. This workflow, with those arguments, passed inline as `script` (the Workflow tool accepts only script paths it issued).
+    4. `litwik claims import --model <extractor model> --verifier <reader model>` checks every span again and stores both results.
+    5. `litwik claims report` lists the flagged claims; `litwik claims show <citekey>` prints a paper's verified claims for writing its page.
+  - Only claims that pass both checks are in the `verified_claims` view and in `show`. The rest stay in the table with the reason, so a rerun can repair them. `litwik build` re-runs the span check whenever it re-indexes a paper, and drops a paper's claims when its version changes.
+  - The wiki's controlled values (kinds, directions, state variables, span length) and the domain guidance both agents read are in its claims file (`[files] claims`, default `config/claims.json`).
+  - Superseded for ingest on 2026-11-22 by `lean-ingest.js` (next). Kept for re-extracting a paper in the flat format.
+- `lean-ingest.js`: the lean ingest, adopted 2026-11-22 after a pilot on five papers (a wiki's CLAUDE.md, Ingest steps 6 and 7). Per paper, four agents in sequence, each in a fresh context:
+  - **Write:** one agent reads the paper and its key figure images, then writes three files in `<kb dir>/claims/out/`:
+    - `<citekey>.findings.jsonl`: the general findings, at the level of a Results heading or an abstract sentence. Each gives its scope, where it holds and fails, what the paper did about the other state variables (`other_states`), and its evidence ids.
+    - `<citekey>.claims.jsonl`: the evidence items, each with `gid` and `role` (main, supporting or control), plus methods and interpretations, all with verbatim spans.
+    - `<citekey>.page.md`: the source page.
+    It runs `litwik claims check`, which also checks the general findings' structure, until all pass.
+  - **Review:** a blind agent judges each claim against its span (the extract-claims rules), each general finding against its evidence (overreach, missing qualifiers, other states), and the page. It writes `<citekey>.verdicts.jsonl`, `<citekey>.gverdicts.jsonl` and `<citekey>.page-review.json`, the last listing page problems and the results and controls it found missing.
+  - **Repair:** when anything was flagged, an agent fixes the flagged claims, general findings and page sentences. It adds missing results that qualify a finding, above all where an effect fails, and lists what it changed in `<citekey>.repair.json`.
+  - **Recheck:** a blind agent judges what the repair changed. It writes `<citekey>.recheck-verdicts.jsonl`, `<citekey>.recheck-gverdicts.jsonl` and `<citekey>.recheck-page.json`. `import` lets these replace the reviewer's verdicts for the ids they judge.
+  - **Retries:** an agent that returns nothing or an empty result (a safety-classifier stop, or a fallback model that answered something else) is retried once in a fresh agent. Work that stays unjudged stays flagged.
+  - **Arguments:** those of `litwik claims prepare`, plus optional `effort` and `model` per stage (`write`, `review`, `repair`, `recheck`). Calibration options: `extraReview` (`{effort, model, suffix}`: a second blind reviewer whose files take the suffix) and, per paper, `reference` (`{ref, defaultClaims, match}`: a comparison with reference groupings).
+  - **Sequence:**
+    1. `litwik claims prepare <citekey> ...`
+    2. This workflow, passed inline as `script`.
+    3. `litwik claims import <citekey> ... --model <writer model> --verifier <reviewer model>`. It stores the claims (with `gid` and `role`) and the general findings (`general_findings`). A general finding is verified (`verified_findings`) when its structure checks, one of its evidence items is verified, and the reviewer or the recheck judged it supported.
+    4. `litwik claims report` lists what stays flagged; `litwik claims show <citekey>` lists each general finding with its evidence.
+    5. `litwik claims publish <citekey> ...` installs each page as `wiki/sources/<citekey>.md`. It refuses a page not imported since it was written, a page naming another citekey, and a source page a human has reviewed (`--force` replaces it). The old page is archived.
+  - **Pilot, 2026-11-22** (five papers, writer and reviewer at effort high, before the repair step existed):
+    - Cost: about $3.70 per paper (API list prices) for writing and review, against $15.40 for the extract-claims pipeline without pages.
+    - Recall: every general finding of the reference groupings was found.
+    - Claims: 94% accepted by the reviewer on the four papers written by Opus 5.5, 72% on the one written mostly by the fallback model.
+    - Pages: 2 to 8 problems each before repair, mostly missing qualifiers.
+
+- `link-findings.js`: links between general findings across papers (a wiki's CLAUDE.md, Ingest step 8), added 2026-11-22.
+  - **Input:** `litwik findings candidates <citekey> ...` pairs each verified general finding with up to `--k` (default 6) verified general findings of other papers. Candidates must share a state variable when both name one. They are ranked by how similar the statements are (the knowledge base's embedding model), with small bonuses for a shared area family and a shared state variable. A pair already linked in either direction is skipped, so each pair is judged once, from the newer paper's side.
+  - **Judging:** one agent per paper, at effort medium, judges each pair from the statements, scopes, other states and quoted evidence: replicates, extends, qualifies, conflicts or unrelated. It gives a confidence and a note, and may read the cited passages. It writes `<kb dir>/findings/out/<citekey>.links.jsonl`.
+  - **Storing:** `litwik findings import` stores the links (`finding_links`) and refuses lines naming unverified findings or invalid relations. `litwik findings show <citekey>` lists a paper's links.
+- `integrate-topics.js`: integration of new papers into topic pages, added 2026-11-22. Each topic page names the tags whose papers it covers (`topic_tags`).
+  - **Routing:** `litwik topics route <citekey> ...` sends each paper's verified general findings to the pages its tags name, keeping those whose state variable, area family or text fits a page tag. It writes one input per affected page: its members so far, the new candidates with their evidence quotes, and the links among them.
+  - **Agents, per page, at effort medium:**
+    1. Rewrite: decides which candidates belong (`<page>.members.jsonl`) and rewrites the prose from the members (`<page>.md`), keeping older claims or marking them with a Contradiction callout. It proposes new topic pages instead of creating them.
+    2. Review: a blind check of each empirical sentence against the findings and their quotes, and of claims dropped from the old page.
+    3. Fix: corrects whatever the review flagged.
+  - **Afterwards:**
+    - `litwik topics import` stores membership (`topic_members`).
+    - `litwik topics publish <page> ...` installs the rewritten pages (archiving the old ones) and compiles their evidence tables.
+    - `litwik topics index` regenerates the hubs' topic lists and paper tables and the root `index.md`, keeping the summaries already written there.
+    - `litwik topics compile` regenerates the evidence tables alone; run it after any change to the findings.
+  - Generated text sits only between `<!-- litwik:generated start: <name> -->` and `<!-- litwik:generated end -->`; nothing else on a page is touched.
+  - Tests: `tests/test_topics.py` (temp data; findings and topics, 23 checks).
 
 **Calibration sequence** (snowball rounds):
 1. `snowball.py rank`

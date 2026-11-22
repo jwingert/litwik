@@ -45,11 +45,13 @@ CREATE TABLE IF NOT EXISTS passage_refs (pid TEXT, citekey TEXT, ref_id TEXT);
 CREATE TABLE IF NOT EXISTS passage_figs (pid TEXT, citekey TEXT, fig TEXT);
 CREATE INDEX IF NOT EXISTS passage_refs_pid ON passage_refs(pid);
 CREATE INDEX IF NOT EXISTS passage_figs_pid ON passage_figs(pid);
--- Filled by later stages (claim extraction, relations, discovery); created now so the schema is stable.
+-- Claims are filled by claims.py (extraction and both checks); relations by a later stage.
 CREATE TABLE IF NOT EXISTS claims (
   id INTEGER PRIMARY KEY, citekey TEXT, claim TEXT, span TEXT, pid TEXT, figure TEXT,
   species TEXT, area TEXT, layer TEXT, cell_type TEXT, state_variable TEXT, direction TEXT,
-  verified_span INTEGER, verified_support INTEGER, model TEXT, created TEXT);
+  verified_span INTEGER, verified_support INTEGER, model TEXT, created TEXT,
+  kind TEXT, cid TEXT, context_pids TEXT, span_note TEXT, support_verdict TEXT, support_problems TEXT,
+  support_note TEXT, verifier TEXT, version TEXT);
 CREATE TABLE IF NOT EXISTS claim_relations (
   claim_a INTEGER, claim_b INTEGER, relation TEXT, score REAL, evidence TEXT, source TEXT, created TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -66,11 +68,14 @@ def migrate_papers(conn) -> None:
 
 
 def drop_claims(conn, citekey: str) -> int:
-    """Delete a paper's claims and the relations that involve them; returns the number of claims."""
+    """Delete a paper's claims, its general findings and the relations that involve them; returns the number of
+    claims."""
     ids = [r[0] for r in conn.execute("SELECT id FROM claims WHERE citekey = ?", (citekey,))]
     for cid in ids:
         conn.execute("DELETE FROM claim_relations WHERE claim_a = ? OR claim_b = ?", (cid, cid))
     conn.execute("DELETE FROM claims WHERE citekey = ?", (citekey,))
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'general_findings'").fetchone():
+        conn.execute("DELETE FROM general_findings WHERE citekey = ?", (citekey,))
     return len(ids)
 
 
@@ -119,6 +124,9 @@ def build(citekeys: list[str], embed: bool, full: bool = False) -> None:
     conn = connect()
     conn.executescript(SCHEMA)
     migrate_papers(conn)
+    from . import claims as claim_checks  # here, not at import: claims.py imports this module
+    claim_cfg = claim_checks.settings()  # a broken claims file stops the build here, before any paper is touched
+    claim_checks.migrate(conn)
     if full:
         citekeys = sorted({*citekeys, *(r[0] for r in conn.execute("SELECT citekey FROM papers"))})
     previous = conn.execute("SELECT value FROM meta WHERE key = 'embed_model'").fetchone()
@@ -165,6 +173,10 @@ def build(citekeys: list[str], embed: bool, full: bool = False) -> None:
             conn.executemany(
                 "INSERT OR REPLACE INTO refs (citekey, ref_id, doi, pmid, title, year, source, text) VALUES (?,?,?,?,?,?,?,?)",
                 [(key, r.ref_id, r.doi, r.pmid, r.title, r.year, r.source, r.text) for r in paper.references])
+        # Same version, re-indexed: its claims' spans must still be in their passages (a parser change can move text).
+        n_claims, failing = claim_checks.recheck(conn, key, claim_cfg)
+        if failing:
+            print(f"  {key}: {failing} of {n_claims} claims no longer pass the span check (litwik claims report {key})")
         if embed:
             if model is None:
                 from sentence_transformers import SentenceTransformer
