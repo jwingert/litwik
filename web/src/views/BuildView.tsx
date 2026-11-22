@@ -8,11 +8,13 @@ import { type BuilderState, builderApi, type Seat, type Settings, type WikiRow }
 import { PipelineTab } from '../components/builder/PipelineTab';
 import { QuestionsTab } from '../components/builder/QuestionsTab';
 import { ScopeTab } from '../components/builder/ScopeTab';
+import { SetupTab } from '../components/builder/SetupTab';
 import { Empty, ErrorNote, Spinner } from '../components/common';
 import { settingsChanges, slug, WIKI_NAME } from '../lib/build';
 
 const TABS = [
   { id: 'wikis', label: 'Wikis' },
+  { id: 'setup', label: 'Setup' },
   { id: 'scope', label: 'Scope and sources' },
   { id: 'questions', label: 'Tags and questions' },
   { id: 'models', label: 'Models' },
@@ -49,6 +51,7 @@ export function BuildView(): JSX.Element {
       {state.data && tab === 'scope' ? <ScopeTab key={state.dataUpdatedAt} wiki={wiki.name} scope={state.data.scope} onSaved={reload} /> : null}
       {state.data && tab === 'questions' ? <QuestionsTab key={state.dataUpdatedAt} wiki={wiki.name} facets={state.data.facets} onSaved={reload} /> : null}
       {state.data && tab === 'models' ? <ModelsTab key={state.dataUpdatedAt} wiki={wiki.name} state={state.data} onSaved={reload} /> : null}
+      {tab === 'setup' ? <SetupTab wiki={wiki.name} /> : null}
       {tab === 'pipeline' ? <PipelineTab wiki={wiki.name} /> : null}
     </div>
   );
@@ -332,7 +335,10 @@ function ModelsTab({ wiki, state, onSaved }: { wiki: string; state: BuilderState
       </div>
 
       <h2>Keys</h2>
-      <p className="muted small">A key is read from its file when a request is sent. The app never shows or takes one: save it yourself, on one line, in the file named here.</p>
+      <p className="muted small">
+        A key is read from its file when a request is sent. To add or replace one, paste it in under <Link to="?tab=setup">Setup</Link>; the app writes the file and never
+        shows the key again.
+      </p>
       <div className="card">
         <table className="grid">
           <thead>

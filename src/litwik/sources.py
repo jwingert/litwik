@@ -15,6 +15,9 @@ Each function takes the query in that source's own syntax and the most hits to t
 (the caller's: it identifies the tool honestly, waits between requests and retries). Requests carry no contact
 details and no key. Each source's terms ask for restraint: at most three requests a second for NCBI, one every
 three seconds for arXiv; `PAUSE` holds the wait the caller should leave after each request.
+
+`preview` asks any source, OpenAlex included, what a search would find (the number of hits and the first few)
+without taking anything: the Build screen's "Try" button.
 """
 
 from __future__ import annotations
@@ -117,6 +120,71 @@ def arxiv(query: str, limit: int, fetch: Fetch) -> list[dict]:
         if len(entries) < 200:
             break
     return out[:limit]
+
+
+OPENALEX = "https://api.openalex.org"
+OPENALEX_TYPES = "article|review|preprint"  # the kinds of work a discovery search takes
+OPENSEARCH = "{http://a9.com/-/spec/opensearch/1.1/}"
+
+
+def _text(value) -> str:
+    return " ".join(re.sub(r"<[^>]+>", "", str(value or "")).split())
+
+
+def _hit(title, year, venue, ident) -> dict:
+    return {"title": _text(title) or "(no title)", "year": str(year or "")[:4], "venue": _text(venue), "id": str(ident or "")}
+
+
+def preview(source: str, query: str, fetch: Fetch, n: int = 5, key: str = "") -> dict:
+    """What a search would find, without taking it: {"total": hits the source reports (None when it does not say),
+    "items": its first n, most relevant first, each {title, year, venue, id}, "read_as": how the source read the
+    query, where it says}. One request, or two for PubMed (the hits, then their titles). Only OpenAlex is given a
+    key, and only when one is passed."""
+    if source == "openalex":
+        params = {"filter": f"title_and_abstract.search:{query},type:{OPENALEX_TYPES}", "select": "id,doi,display_name,publication_year,primary_location",
+                  "per-page": n} | ({"api_key": key} if key else {})
+        page = json.loads(fetch(f"{OPENALEX}/works?{urllib.parse.urlencode(params, safe=':|,*')}"))
+        return {"total": int((page.get("meta") or {}).get("count") or 0), "read_as": "",
+                "items": [_hit(w.get("display_name"), w.get("publication_year"), ((w.get("primary_location") or {}).get("source") or {}).get("display_name"),
+                               _doi(w.get("doi")) or w.get("id")) for w in page.get("results", [])]}
+    if source == "pubmed":
+        base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+        found = json.loads(fetch(_url(f"{base}/esearch.fcgi", {"db": "pubmed", "term": query, "retmode": "json", "sort": "relevance", "retmax": n,
+                                                              "tool": "litwik"}))).get("esearchresult", {})
+        if found.get("ERROR"):
+            raise ValueError(f"PubMed could not read the query: {_text(found['ERROR'])[:200]}")
+        ids = found.get("idlist", [])
+        items = []
+        if ids:
+            summary = json.loads(fetch(_url(f"{base}/esummary.fcgi", {"db": "pubmed", "id": ",".join(ids), "retmode": "json", "tool": "litwik"}))).get("result", {})
+            items = [_hit(summary.get(i, {}).get("title"), summary.get(i, {}).get("pubdate"), summary.get(i, {}).get("source"), f"PMID {i}") for i in ids]
+        missing = (found.get("errorlist") or {}).get("phrasesnotfound") or []
+        return {"total": int(found.get("count") or 0), "items": items,
+                "read_as": _text(found.get("querytranslation")) + (f" (not found: {', '.join(map(str, missing))})" if missing else "")}
+    if source in ("europepmc", "biorxiv"):
+        asked = f"({query}) AND SRC:PPR AND {PREPRINT_SERVERS}" if source == "biorxiv" else query
+        page = json.loads(fetch(_url("https://www.ebi.ac.uk/europepmc/webservices/rest/search", {
+            "query": asked, "format": "json", "resultType": "lite", "pageSize": n})))
+        return {"total": int(page.get("hitCount") or 0), "read_as": "",
+                "items": [_hit(r.get("title"), r.get("pubYear"), r.get("journalTitle") or r.get("bookOrReportDetails", {}).get("publisher"),
+                               _doi(r.get("doi")) or (f"PMID {r['pmid']}" if r.get("pmid") else r.get("id"))) for r in page.get("resultList", {}).get("result", [])]}
+    if source == "crossref":
+        page = json.loads(fetch(_url("https://api.crossref.org/works", {
+            "query.bibliographic": query, "filter": "type:journal-article,type:posted-content", "select": "DOI,title,issued,container-title",
+            "sort": "score", "order": "desc", "rows": n}))).get("message", {})
+        return {"total": int(page.get("total-results") or 0), "read_as": "",
+                "items": [_hit((i.get("title") or [""])[0], (((i.get("issued") or {}).get("date-parts") or [[""]])[0] or [""])[0],
+                               (i.get("container-title") or [""])[0], _doi(i.get("DOI"))) for i in page.get("items", [])]}
+    if source == "arxiv":
+        feed = ET.fromstring(fetch(_url("https://export.arxiv.org/api/query", {"search_query": query, "start": 0, "max_results": n, "sortBy": "relevance"})))
+        total = feed.findtext(f"{OPENSEARCH}totalResults")
+        entries = feed.findall(f"{ATOM}entry")
+        if len(entries) == 1 and "error" in (entries[0].findtext(f"{ATOM}id") or "").lower():
+            raise ValueError(f"arXiv could not read the query: {_text(entries[0].findtext(f'{ATOM}summary'))[:200]}")
+        return {"total": int(total) if (total or "").strip().isdigit() else None, "read_as": "",
+                "items": [_hit(e.findtext(f"{ATOM}title"), e.findtext(f"{ATOM}published"), "arXiv",
+                               (e.findtext(f"{ATOM}id") or "").rsplit("/abs/", 1)[-1]) for e in entries]}
+    raise ValueError(f"there is no source '{source}'")
 
 
 SEARCH: dict[str, Callable[[str, int, Fetch], list[dict]]] = {

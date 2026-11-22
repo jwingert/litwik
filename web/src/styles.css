@@ -2978,3 +2978,77 @@ mark {
   font-style: normal;
   text-decoration: none;
 }
+
+/* Build: what a trial search found, the setup checklist and the key fields */
+.tryresult {
+  margin: 2px 0 10px 0;
+  padding: 8px 12px;
+  border-left: 2px solid var(--border);
+  background: var(--surface-3);
+  border-radius: var(--radius-sm);
+}
+
+.tryresult--bad {
+  border-left-color: var(--bad);
+  color: var(--bad);
+}
+
+.tryresult ol {
+  margin: 6px 0 4px 0;
+  padding-left: 20px;
+}
+
+.tryresult li {
+  margin: 2px 0;
+}
+
+.grid.setup td {
+  vertical-align: top;
+}
+
+.setup__state {
+  width: 96px;
+  white-space: nowrap;
+}
+
+.setup__detail {
+  overflow-wrap: anywhere;
+}
+
+.setup__fix {
+  margin-top: 4px;
+  color: var(--warn);
+}
+
+.keyrow {
+  margin: 10px 0;
+  padding: 12px 14px;
+}
+
+.keyrow__head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.keyrow__head h3 {
+  margin: 0;
+}
+
+.keyrow__form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.keyrow__form > .input:first-child {
+  flex: 1 1 260px;
+  font-family: var(--font-mono);
+}
+
+.keyrow__form > .select {
+  flex: 0 1 240px;
+}

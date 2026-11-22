@@ -39,6 +39,61 @@ export interface KeyState {
   env: string;
 }
 
+/** What one search would find in one source, without taking it. */
+export interface TrySearch {
+  source: string;
+  label: string;
+  /** the search as it was sent, with its spaces tidied */
+  query: string;
+  /** hits the source reports; null when it does not say */
+  total: number | null;
+  items: { title: string; year: string; venue: string; id: string }[];
+  /** how the source read the query, where it says */
+  read_as: string;
+  /** the most hits a run would take from this search */
+  limit: number;
+  would_take: number | null;
+  note: string;
+}
+
+/** A key litwik can use: where it is kept and whether one is there. Never the key. */
+export interface KeySlot extends KeyState {
+  id: string;
+  /** the file every wiki shares for this service */
+  shared: string;
+  /** this wiki has a key file of its own, which it reads first */
+  own_file: boolean;
+  can_be_shared: boolean;
+  /** what Check does, in a sentence */
+  check: string;
+}
+
+export interface KeyCheck {
+  id: string;
+  /** true: accepted; false: refused or none on file; null: the service's answer says nothing about the key */
+  ok: boolean | null;
+  detail: string;
+}
+
+export interface SetupItem {
+  id: string;
+  group: string;
+  label: string;
+  state: 'ok' | 'missing' | 'optional' | 'unknown';
+  detail: string;
+  used_for: string;
+  /** what to do about it; empty when nothing is needed */
+  fix: string;
+}
+
+export interface Setup {
+  items: SetupItem[];
+  counts: Record<string, number>;
+  keys: KeySlot[];
+  python: string;
+  home: string;
+}
+
 export interface Seat {
   provider?: string;
   model?: string;
@@ -190,6 +245,11 @@ export const builderApi = {
     wiki: string,
     facets: { questions: Record<string, Question>; sets: Record<string, string[]>; tag_map: Record<string, string[]>; thresholds: Record<string, number>; note: string; version: string },
   ) => send<Facets>(`${of(wiki)}/builder/facets`, 'PUT', facets),
+  trySearch: (wiki: string, source: string, query: string) => send<TrySearch>(`${of(wiki)}/builder/try-search`, 'POST', { source, query }),
+  setup: (wiki: string) => send<Setup>(`${of(wiki)}/builder/setup`),
+  saveKey: (wiki: string, slot: string, key: string, where: 'shared' | 'wiki') =>
+    send<{ id: string; saved_to: string; in_use: boolean; note: string }>(`${of(wiki)}/builder/keys/${encodeURIComponent(slot)}`, 'PUT', { key, where }),
+  checkKey: (wiki: string, slot: string) => send<KeyCheck>(`${of(wiki)}/builder/keys/${encodeURIComponent(slot)}/check`, 'POST', {}),
   pipeline: (wiki: string) => send<Pipeline>(`${of(wiki)}/pipeline`),
   start: (wiki: string, step: string, options: Record<string, string | number>) => send<Job>(`${of(wiki)}/jobs`, 'POST', { step, options }),
   job: (id: string) => send<Job>(`/api/jobs/${id}`),

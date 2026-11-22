@@ -199,7 +199,8 @@ def describe() -> list[dict]:
             entry["models"] = entry["models"] or listed
             if spec.get("needs_key") and not has_key:
                 where = config.home() / spec.get("key_file", f"keys/{name}_key.txt")
-                note = f"Needs an API key: save it on one line in {where}" + (f", or set {spec['key_env']}" if spec.get("key_env") else "") + "."
+                note = (f"Needs an API key: paste it in under Build, Setup (it is kept in {where})"
+                        + (f", or set {spec['key_env']}" if spec.get("key_env") else "") + ".")
             elif local and not listed:
                 note = f"Nothing is answering at {spec.get('base_url')}. Start the model server first."
             else:

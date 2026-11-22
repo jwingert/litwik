@@ -83,7 +83,7 @@ export function PipelineTab({ wiki }: { wiki: string }): JSX.Element {
       <p className="muted small">
         Each step is one of litwik's tools run on this wiki, exactly as from a terminal; the command is shown under it. One step runs at a time. Decision model:{' '}
         <b>{seat.provider === 'openai-compatible' ? `${seat.model || '(no model named)'} at ${seat.agent || '(no endpoint chosen)'}` : `TypeSafe ${seat.model ?? ''}`}</b>.
-        {missing.length ? ` No key yet for: ${missing.map((k) => k.label).join(', ')} (see Models).` : ''}
+        {missing.length ? ` No key yet for: ${missing.map((k) => k.label).join(', ')} (paste one in under Setup).` : ''}
       </p>
       {Object.keys(data.by_source).length ? (
         <p className="small">

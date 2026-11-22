@@ -24,6 +24,10 @@ import shutil
 import sqlite3
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import config, tomlfile
@@ -60,6 +64,11 @@ SOURCES = {
     "biorxiv": {"label": "bioRxiv and medRxiv", "syntax": 'Europe PMC query, limited to these two servers: "auditory cortex" AND locomotion',
                 "note": "Searched through Europe PMC's preprint index, because bioRxiv's own API has no keyword search."},
 }
+
+
+UA = {"User-Agent": "litwik-builder/0.1 (personal research wiki; Python urllib)"}
+KEY_MAX = 400  # longer than any key these services issue
+_last_try: dict[str, float] = {}  # per source, when the last trial search was sent
 
 
 class BuilderError(Exception):
@@ -416,6 +425,279 @@ def save_settings(wiki: Wiki, changes: dict) -> Wiki:
         except tomlfile.TomlEditError as exc:
             raise BuilderError(str(exc))
     return config.load(wiki.config_path)
+
+
+# ------------------------------------------------------------------------------------------ outside services
+def http(url: str, *, headers: dict | None = None, data: bytes | None = None, timeout: float = 20.0) -> tuple[int, bytes]:
+    """One request to an outside service, named honestly: (status, body). A refusal (4xx, 5xx) is returned, not
+    raised, because the caller reads it. BuilderError only when the service cannot be reached. The address is never
+    put in a message, since it can carry a key."""
+    host = urllib.parse.urlsplit(url).netloc
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=UA | (headers or {})), timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()[:2000]
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise BuilderError(f"{host} could not be reached ({type(reason).__name__ if not str(reason) else str(reason)[:120]})", 502) from None
+
+
+def _fetch_trial(url: str) -> bytes:
+    """`fetch` for a trial search: one polite retry when the source is busy, and its own words when it refuses."""
+    host = urllib.parse.urlsplit(url).netloc
+    for attempt in range(2):
+        status, body = HTTP[0](url)
+        if status == 200:
+            return body
+        if status in (429, 500, 502, 503, 504) and attempt == 0:
+            time.sleep(2.5)
+            continue
+        said = " ".join(re.sub(r"<[^>]+>", " ", body.decode("utf-8", "replace")).split())[:240]
+        if status in (401, 403):  # in our words: what a service says when it refuses is written for its own users
+            why = " The OpenAlex key on file is not accepted: check it under Setup." if "openalex" in host and "api_key=" in url else ""
+            raise BuilderError(f"{host} refused the request (HTTP {status}).{why}", 502)
+        if status == 429:
+            raise BuilderError(f"{host} is asking for fewer requests just now (HTTP 429). Try again in a minute.", 502)
+        if status >= 500:
+            raise BuilderError(f"{host} is not answering properly just now (HTTP {status}). Try again in a minute.", 502)
+        raise BuilderError(f"{host} could not read this search (HTTP {status}). {said}", 400)
+    raise BuilderError(f"{host} did not answer", 502)
+
+
+def read_key(path: Path) -> str:
+    """The key in a key file, or "" (Notepad may have added a second .txt)."""
+    for candidate in (path, path.with_name(path.name + ".txt")):
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8-sig").strip()
+    return ""
+
+
+def try_search(wiki: Wiki, source: str, query: str, n: int = 5) -> dict:
+    """What one search would find in one source, without taking anything or saving the search."""
+    from . import sources  # here, not at import: sources is plain network code the rest of the builder does not need
+
+    query = " ".join(str(query).split())
+    if source not in SOURCES:
+        raise BuilderError(f"there is no source '{source}'")
+    if not query:
+        raise BuilderError("type the search first")
+    if len(query) > 2000:
+        raise BuilderError("this search is too long to try (over 2,000 characters)")
+    wait = sources.PAUSE.get(source, 0.2) - (time.time() - _last_try.get(source, 0.0))
+    if wait > 0:  # each source's terms ask for a gap between requests
+        time.sleep(wait)
+    key = read_key(wiki.key_file("openalex")) or os.environ.get(KEYS["openalex"][2], "") if source == "openalex" else ""
+    try:
+        found = sources.preview(source, query, FETCH_TRIAL[0], n, key)
+    except ValueError as exc:
+        raise BuilderError(str(exc)) from None
+    except (json.JSONDecodeError, ET.ParseError, KeyError, TypeError):
+        raise BuilderError(f"{SOURCES[source]['label']} answered in a form that could not be read. Try again in a minute.", 502) from None
+    finally:
+        _last_try[source] = time.time()
+    data, _ = _read_json(wiki.file("scope"))
+    limit = int(dict(data.get("source_limits", {})).get(source, 20000 if source == "openalex" else sources.DEFAULT_LIMIT[source]))
+    total = found["total"]
+    note = ""
+    if source == "openalex" and not key and (total or 0) > 200:
+        limit = min(limit, 200)
+        note = "Without an OpenAlex key a search stops at its first 200 hits. Add a key under Setup to take them all."
+    elif source == "crossref":
+        note = "Crossref matches free text loosely, so the count is large; only the most relevant hits up to the limit are taken."
+    return {"source": source, "label": SOURCES[source]["label"], "query": query, "total": total, "items": found["items"],
+            "read_as": found.get("read_as", ""), "limit": limit, "would_take": None if total is None else min(total, limit), "note": note}
+
+
+FETCH_TRIAL = [_fetch_trial]  # a list so a test can stand in for the network
+
+
+def key_slots(wiki: Wiki) -> list[dict]:
+    """Every key litwik can use for this wiki: the two services' and each chat agent's. Says where each is kept and
+    whether one is there. Never a key."""
+    from . import agents
+
+    out = []
+    for service in KEYS:
+        state = _key_state(wiki, service)
+        default = wiki.kb_dir / f"{service}_key.txt"  # where a wiki's own key sits when wiki.toml names no other place
+        own = service in wiki.keys or default.is_file() or default.with_name(default.name + ".txt").is_file()
+        out.append(state | {"id": service, "own_file": own, "can_be_shared": True, "check": CHECKS[service]})
+    for name, spec in agents.agents().items():
+        if spec.get("kind") == "claude-code" or not (spec.get("needs_key") or spec.get("key_file")):
+            continue
+        file = config.home() / spec.get("key_file", f"keys/{name}_key.txt")
+        env = spec.get("key_env") or ""
+        out.append({"id": f"agent:{name}", "service": name, "label": spec.get("label", name), "used_for": f"the chat agent '{spec.get('label', name)}'",
+                    "file": str(file), "shared": str(file), "present": bool(read_key(file)), "in_environment": bool(env and os.environ.get(env)), "env": env,
+                    "own_file": False, "can_be_shared": False, "check": "It asks the endpoint for its list of models. Nothing is billed."})
+    return out
+
+
+CHECKS = {"openalex": "It asks OpenAlex for one record in the way only a key allows. Nothing is billed.",
+          "typesafe": "It sends the service an empty request, which it turns down unread when the key is good. Nothing is billed."}
+
+
+def _key_file(wiki: Wiki, slot_id: str, where: str) -> Path:
+    slot = next((k for k in key_slots(wiki) if k["id"] == slot_id), None)
+    if slot is None:
+        raise BuilderError(f"there is no key '{slot_id}'", 404)
+    if where == "shared" and slot["can_be_shared"]:
+        return Path(slot["shared"])
+    if where not in ("shared", "wiki"):
+        raise BuilderError("a key is kept for every wiki ('shared') or for this wiki only ('wiki')")
+    return Path(slot["file"]) if slot["own_file"] or not slot["can_be_shared"] else wiki.kb_dir / f"{slot['service']}_key.txt"
+
+
+def save_key(wiki: Wiki, slot_id: str, key: str, where: str = "shared") -> dict:
+    """Write a pasted key to its file (one line). The key is never returned, logged or shown again."""
+    key = str(key).strip()
+    if not key:
+        raise BuilderError("paste the key first")
+    if len(key) > KEY_MAX or any(ch.isspace() or not ch.isprintable() for ch in key):
+        raise BuilderError("that does not look like a key: it has spaces, line breaks or is too long. Paste only the key itself.")
+    path = _key_file(wiki, slot_id, where)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(key + "\n", encoding="utf-8", newline="\n")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    used = Path(next(k for k in key_slots(wiki) if k["id"] == slot_id)["file"])
+    return {"id": slot_id, "saved_to": str(path), "in_use": used == path,
+            "note": "" if used == path else f"Saved, but this wiki reads its own key file instead: {used}"}
+
+
+def check_key(wiki: Wiki, slot_id: str) -> dict:
+    """Ask the service whether it accepts the key on file: {"ok": True, False or None (could not tell), "detail"}."""
+    from . import agents
+
+    slot = next((k for k in key_slots(wiki) if k["id"] == slot_id), None)
+    if slot is None:
+        raise BuilderError(f"there is no key '{slot_id}'", 404)
+    key = read_key(Path(slot["file"])) or (os.environ.get(slot["env"], "") if slot["env"] else "")
+    if not key:
+        return {"id": slot_id, "ok": False, "detail": "No key is kept yet."}
+    if slot_id == "openalex":
+        status, body = HTTP[0](f"{CHECK_URLS['openalex']}?{urllib.parse.urlencode({'filter': 'title_and_abstract.search:thalamus', 'select': 'id', 'per-page': 1, 'cursor': '*', 'api_key': key}, safe=':*')}")
+        if status == 200:
+            return {"id": slot_id, "ok": True, "detail": "OpenAlex accepts this key."}
+        if status in (401, 403):
+            return {"id": slot_id, "ok": False, "detail": f"OpenAlex refused this key (HTTP {status}). If it is new, click the activation link OpenAlex emailed you."}
+        return {"id": slot_id, "ok": None, "detail": f"OpenAlex answered HTTP {status}, which says nothing about the key. Try again in a minute."}
+    if slot_id == "typesafe":
+        status, body = HTTP[0](CHECK_URLS["typesafe"], headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, data=b"{}")
+        if status in (401, 403):
+            return {"id": slot_id, "ok": False, "detail": f"The service refused this key (HTTP {status})."}
+        if status in (200, 400, 422):
+            return {"id": slot_id, "ok": True, "detail": "The service accepts this key." + ("" if status == 200 else " It turned down the empty test request, as it should.")}
+        return {"id": slot_id, "ok": None, "detail": f"The service answered HTTP {status}, which says nothing about the key. Try again in a minute."}
+    spec = agents.agents().get(slot["service"], {})
+    base = str(spec.get("base_url", "")).rstrip("/")
+    path = "/key" if "openrouter.ai" in base else "/models"  # OpenRouter lists models to anyone; /key answers only to a key
+    status, body = HTTP[0](base + path, headers={"Authorization": f"Bearer {key}"}, timeout=10)
+    if status == 200:
+        return {"id": slot_id, "ok": True, "detail": "The endpoint accepts this key." if path == "/key" else "The endpoint answered with this key."}
+    if status in (401, 403):
+        return {"id": slot_id, "ok": False, "detail": f"The endpoint refused this key (HTTP {status})."}
+    return {"id": slot_id, "ok": None, "detail": f"The endpoint answered HTTP {status}, which says nothing about the key."}
+
+
+CHECK_URLS = {"openalex": "https://api.openalex.org/works", "typesafe": "https://api.typesafe.ai/v1/systemone"}
+HTTP = [http]  # a list so a test can stand in for the network
+
+
+# ------------------------------------------------------------------------------------------ setup checklist
+def _models_cached(wiki: Wiki, model: str) -> bool:
+    return any((base / ("models--" + model.replace("/", "--"))).is_dir() for base in (wiki.hf_home / "hub", wiki.hf_home))
+
+
+def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
+    """What this computer has of what litwik uses, piece by piece: {"items": [{id, group, label, state, detail,
+    used_for, fix}]}. state is "ok", "missing" (something will not work), "optional" (missing, and only one feature
+    needs it) or "unknown". Nothing here downloads, installs or sends anything."""
+    import importlib.util
+    import shutil
+
+    from . import agents, documents
+
+    items: list[dict] = []
+
+    def add(group: str, ident: str, label: str, state: str, detail: str, used_for: str, fix: str = "") -> None:
+        items.append({"id": ident, "group": group, "label": label, "state": state, "detail": detail, "used_for": used_for,
+                      "fix": "" if state == "ok" else fix})
+
+    # search
+    try:
+        import torch
+
+        gpu = torch.cuda.is_available()
+        add("Search", "gpu", "Graphics card for the search models", "ok" if gpu else "optional",
+            torch.cuda.get_device_name(0) if gpu else "PyTorch does not see a CUDA graphics card; the models run on the processor, slowly.",
+            "embedding and reranking passages", "Install a CUDA build of PyTorch (pytorch.org, Get Started) in litwik's Python.")
+    except Exception as exc:  # noqa: BLE001  (a broken install must show as a line, not take the page down)
+        add("Search", "gpu", "PyTorch", "missing", f"PyTorch could not be loaded ({type(exc).__name__}).", "the search models",
+            "Install PyTorch in litwik's Python (pytorch.org, Get Started).")
+    for kind, model in (("embed", wiki.embed_model), ("rerank", wiki.rerank_model)):
+        here = _models_cached(wiki, model)
+        state = (loaded or {}).get(model, "")
+        add("Search", f"model-{kind}", f"{'Embedding' if kind == 'embed' else 'Reranking'} model", "ok" if here or state == "loaded" else "missing",
+            f"{model}: {'loaded' if state == 'loaded' else 'downloaded' if here else 'not downloaded yet'} ({wiki.hf_home})",
+            "search, the prefilter, similar works and the citation check",
+            "The app does not download models on its own. Close it and start it once with `litwik service --online --open`: it then fetches the "
+            "model from Hugging Face (1 to 2 GB) and keeps it. A wiki can also use another wiki's model folder (hf_home in its wiki.toml).")
+    add("Search", "kb", "This wiki's knowledge base", "ok" if wiki.db_path.is_file() else "optional",
+        str(wiki.db_path) if wiki.db_path.is_file() else "Not built yet.", "search and the reader",
+        "It is made by the first discovery step or by Build, Pipeline, Rebuild the knowledge base.")
+    # keys
+    for slot in key_slots(wiki):
+        have = slot["present"] or slot["in_environment"]
+        seat_needs_it = slot["id"] == "typesafe" and (wiki.seat("decision").get("provider") or "typesafe") == "typesafe"
+        fix = {"openalex": "Paste it in below. Without it a discovery search stops at its first 200 hits. A key is free at openalex.org.",
+               "typesafe": "Paste it in below. Without it the decision-model steps cannot run. A model behind an OpenAI-compatible endpoint can take "
+                           "this seat instead (Models)."}.get(slot["id"], "Paste it in below. It is only needed to chat through this agent.")
+        add("Keys", f"key-{slot['id']}", f"Key: {slot['label']}", "ok" if have else ("missing" if seat_needs_it else "optional"),
+            (f"Kept in {slot['file']}" if slot["present"] else f"Set in the environment ({slot['env']})") if have else "No key yet.",
+            slot["used_for"], fix)
+    # agents
+    for agent in agents.describe():
+        add("Chat agents", f"agent-{agent['id']}", agent["label"], "ok" if agent["available"] else "optional",
+            f"Ready. It sends to {agent['sends_to']}." if agent["available"] else "Not ready.",
+            "the Ask pane and the stages an agent does (screening, ingest)", agent["note"])
+    # writing
+    pandoc = documents.pandoc()
+    add("Writing", "pandoc", "Pandoc", "ok" if pandoc else "optional", pandoc or "Not found.", "formatting citations and the reference list in an export",
+        "Install Pandoc (pandoc.org/installing.html). Without it an export keeps author-year citations and has no formatted reference list.")
+    word = os.name == "nt" and bool(shutil.which("winword") or _word_installed())
+    add("Writing", "word", "Microsoft Word", "ok" if word else "optional", "Found." if word else "Not found on this computer.",
+        "PDF export, and sending a revision as tracked changes", "Word files are written and read without it; only PDF export and tracked-change revisions need Word itself.")
+    # reading papers
+    for tool, what in (("pdfimages", "taking figure images out of a PDF that has no PubMed Central copy"), ("pdftotext", "reading supplements that are PDFs")):
+        found = shutil.which(tool)
+        add("Reading papers", tool, f"Poppler ({tool})", "ok" if found else "optional", found or "Not found.", what,
+            "Install Poppler and put its bin folder on PATH. Papers with a PubMed Central copy do not need it.")
+    # the app
+    dist = Path(__file__).resolve().parents[2] / "web" / "dist" / "index.html"
+    packaged = Path(__file__).resolve().parent / "web" / "index.html"
+    built = next((d for d in (dist, packaged) if d.is_file()), None)
+    add("The app", "web", "The app's pages", "ok" if built else "missing",
+        f"Built {time.strftime('%Y-%m-%d %H:%M', time.localtime(built.stat().st_mtime))}." if built else "Not built.", "everything you see here",
+        "In litwik's web folder run `npm ci` and `npm run build` (needs Node.js).")
+    add("The app", "mcp", "MCP library", "ok" if importlib.util.find_spec("mcp") else "optional",
+        "Installed." if importlib.util.find_spec("mcp") else "Not installed.", "agents reading the knowledge base", "pip install mcp in litwik's Python.")
+    counts_ = {state: sum(1 for i in items if i["state"] == state) for state in ("ok", "missing", "optional", "unknown")}
+    return {"items": items, "counts": counts_, "keys": key_slots(wiki), "python": sys.version.split()[0], "home": str(config.home())}
+
+
+def _word_installed() -> bool:
+    """Whether Word is registered on this Windows computer (its automation class is in the registry)."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "Word.Application"):
+            return True
+    except (ImportError, OSError):
+        return False
 
 
 # ------------------------------------------------------------------------------------------ scope and sources

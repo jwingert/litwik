@@ -46,7 +46,7 @@ API = "https://api.openalex.org"
 UA = {"User-Agent": "litwik-discover/0.1 (personal research wiki; Python urllib)"}
 FIELDS = ("id,doi,display_name,publication_year,type,cited_by_count,primary_location,ids,open_access,"
           "abstract_inverted_index,referenced_works,authorships")
-TYPES = "article|review|preprint"
+TYPES = sources.OPENALEX_TYPES
 BATCH_DIR = KB_DIR / "batches"
 KEY_FILE = WIKI.key_file("openalex")  # the user's own OpenAlex key ($1/day free tier); never printed
 META_DDL = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);"  # the same table build.py makes

@@ -210,6 +210,17 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   from the topic. A folder that is already a wiki can be added to the list; forgetting a wiki only takes it off
   the list. A wiki made or added while the service runs is served at once; agents get its knowledge-base tools
   (MCP) after a restart. A wiki with no knowledge base yet answers empty, not with an error.
+- **Setup.** What litwik uses on this computer and whether it is there, piece by piece: the graphics card and the
+  two search models, this wiki's knowledge base, the keys, each chat agent, Pandoc and Word for the writer, Poppler
+  for PDFs. Each line says what the piece is used for and what to do when it is missing; nothing on the screen
+  installs or downloads anything. The app does not download a search model on its own: start it once with
+  `litwik service --online` for that.
+  Keys are pasted in here. A key goes from the field to its file on this computer (the shared
+  `~/.litwik/keys/<service>_key.txt`, or the wiki's own file) and is never sent back, shown or logged; every
+  screen only says that one is on file. "Check" asks the service whether it accepts the key on file without
+  billing anything: OpenAlex by a request only a key allows, the decision model's service by an empty request it
+  turns down unread, a chat endpoint by its list of models. Only OpenAlex and the decision model need a key for
+  the pipeline; the other literature sources need none.
 - **Scope and sources.** The topic (one sentence saying what the knowledge base is about, which the screening
   agents are told first), the scope rules (the text screeners apply), the prefilter's probes, and the searches of
   each source: OpenAlex, PubMed, Europe PMC, Crossref, arXiv, and bioRxiv and medRxiv (searched through Europe
@@ -217,6 +228,9 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   which works match (DOIs and PMIDs); `litwik discover query [--source NAME]` then asks OpenAlex for each record,
   so a candidate looks the same whatever found it and is found once. Requests to the sources name the tool and
   carry no key and no contact details. A save keeps the file it replaces in `config/history/`.
+  "Try", beside each search, asks the source what the search would find before anything is saved or taken: the
+  number of hits, how many of them a run would take under the limit, the first five titles, and (for PubMed) how
+  the source read the query. It works on the text as typed, saved or not.
   OpenAlex gives a search's first page only (up to 200 records, most relevant first) to a request without a key;
   the step then says how many records it left behind. With a key, a search is read in full. The key goes in the
   file the wiki's `[keys]` names or, for every wiki on this machine, in `~/.litwik/keys/openalex_key.txt`.
@@ -230,7 +244,7 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   decision seat takes TypeSafe Jev (the default) or any model behind an OpenAI-compatible endpoint named in
   `~/.litwik/agents.toml`; `litwik facets` reads it, asks that model for a JSON object of probabilities, checks
   the reply, and stores the answers under that model's name, so answers from another model are never mixed in.
-  Keys are shown as present or missing with the file each goes in; the app never takes or shows a key. A wiki
+  Keys are shown as present or missing with the file each goes in, and are added or replaced under Setup. A wiki
   with no key file of its own uses the shared one, `~/.litwik/keys/<service>_key.txt`. A new wiki points at a
   model cache already on the machine, so the embedding and reranking models are not downloaded again.
 - **Pipeline.** The stages from finding candidates to checks, with the numbers that say how far each has come.
@@ -298,12 +312,12 @@ stand-in.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
-`tests/test_builder.py` covers the builder (88 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
+`tests/test_builder.py` covers the builder (101 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
 the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
 steps run as processes (a report, a practice run of the screening question), the decision seat against an
 OpenAI-compatible stand-in on this computer, and the other literature sources and `discover query` against a
-stood-in network. With Node.js installed it also runs every workflow script with stand-in agents, to check that
+stood-in network, a trial search on each source, keys pasted in and checked, and the setup checklist. With Node.js installed it also runs every workflow script with stand-in agents, to check that
 each parses and that the screening prompts name the wiki's topic. It makes no request to any outside service.
 
 ```

@@ -668,6 +668,19 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     def builder_facets(request, data, name, wiki):
         return builder_mod.save_facets(wiki, data, str(data.get("note", "")), str(data.get("version", "")))
 
+    def builder_try(request, data, name, wiki):
+        return builder_mod.try_search(wiki, str(data.get("source", "")), str(data.get("query", "")))
+
+    def builder_setup(request, data, name, wiki):
+        return builder_mod.setup(wiki, dict(MODELS))
+
+    def builder_key(request, data, name, wiki):
+        # the key arrives in the body and goes straight to its file: it is not logged, echoed or kept in memory
+        return builder_mod.save_key(wiki, request.path_params["slot"], str(data.get("key", "")), str(data.get("where", "shared")))
+
+    def builder_key_check(request, data, name, wiki):
+        return builder_mod.check_key(wiki, request.path_params["slot"])
+
     def job_route(work):
         def endpoint(request):
             try:
@@ -685,6 +698,10 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         Route(f"{base}/builder/settings", builder_route(builder_settings, body=True), methods=["PUT"]),
         Route(f"{base}/builder/scope", builder_route(builder_scope, body=True), methods=["PUT"]),
         Route(f"{base}/builder/facets", builder_route(builder_facets, body=True), methods=["PUT"]),
+        Route(f"{base}/builder/try-search", builder_route(builder_try, body=True), methods=["POST"]),
+        Route(f"{base}/builder/setup", builder_route(builder_setup)),
+        Route(f"{base}/builder/keys/{{slot}}", builder_route(builder_key, body=True), methods=["PUT"]),
+        Route(f"{base}/builder/keys/{{slot}}/check", builder_route(builder_key_check), methods=["POST"]),
         Route(f"{base}/pipeline", builder_route(lambda request, data, name, wiki: jobs_mod.pipeline(wiki, jobs, name))),
         Route(f"{base}/jobs", builder_route(
             lambda request, data, name, wiki: jobs.start(name, wiki, str(data.get("step", "")), data.get("options") if isinstance(data.get("options"), dict) else {}),

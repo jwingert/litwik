@@ -503,6 +503,136 @@ discover.cmd_query(seed_db, None)
 check(PAGES == [] and len(ASKED) == 1 and ASKED[0].startswith("title_and_abstract.search:"), "with no other source in the scope, the step is the OpenAlex search it always was")
 seed_db.close()
 
+print("\n== Trying a search, pasting a key in, and the setup checklist")
+os.environ.pop("OPENALEX_API_KEY", None)
+os.environ.pop("TYPESAFE_API_KEY", None)
+SEEN: list[str] = []
+
+
+def canned_preview(url: str) -> bytes:
+    SEEN.append(url)
+    parts = urllib.parse.urlsplit(url)
+    q = dict(urllib.parse.parse_qsl(parts.query))
+    if "openalex" in parts.netloc:
+        return json.dumps({"meta": {"count": 1234}, "results": [
+            {"id": "https://openalex.org/W1", "doi": "https://doi.org/10.1/OA1", "display_name": "Sleep <i>replay</i> in rats", "publication_year": 2019,
+             "primary_location": {"source": {"display_name": "Neuron"}}},
+            {"id": "https://openalex.org/W2", "doi": None, "display_name": None, "publication_year": None, "primary_location": None}]}).encode()
+    if "esearch" in parts.path:
+        if "bad[" in q["term"]:
+            return json.dumps({"esearchresult": {"ERROR": "Invalid field tag"}}).encode()
+        return json.dumps({"esearchresult": {"count": "42", "idlist": ["11", "12"], "querytranslation": '"sleep"[Title/Abstract]'}}).encode()
+    if "esummary" in parts.path:
+        return json.dumps({"result": {"uids": ["11", "12"], "11": {"title": "Sleep spindles.", "pubdate": "2020 Jan 3", "source": "J Neurosci"},
+                                      "12": {"title": "Replay", "pubdate": "2018", "source": "Nature"}}}).encode()
+    if "europepmc" in parts.path:
+        return json.dumps({"hitCount": 7, "resultList": {"result": [
+            {"title": "A preprint on sleep", "pubYear": "2024", "doi": "10.1101/X1", "bookOrReportDetails": {"publisher": "bioRxiv"}}]}}).encode()
+    if "crossref" in parts.netloc:
+        return json.dumps({"message": {"total-results": 90000, "items": [
+            {"DOI": "10.1/CR9", "title": ["Sleep and memory"], "issued": {"date-parts": [[2015, 3]]}, "container-title": ["Sleep"]}]}}).encode()
+    if "arxiv" in parts.netloc:
+        return ('<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">'
+                "<opensearch:totalResults>3</opensearch:totalResults><entry><id>http://arxiv.org/abs/2101.00001v2</id><title>Sleep\n  models</title>"
+                "<published>2021-01-01T00:00:00Z</published></entry></feed>").encode()
+    raise AssertionError(f"a request left the stand-in: {url}")
+
+
+builder.FETCH_TRIAL[0] = canned_preview
+TRY = f"{W}/builder/try-search"
+status, tried = call(TRY, {"source": "pubmed", "query": "  sleep[tiab]   AND replay "})
+check(status == 200 and tried["total"] == 42 and tried["would_take"] == min(42, tried["limit"]) and tried["query"] == "sleep[tiab] AND replay"
+      and [(i["title"], i["year"], i["venue"], i["id"]) for i in tried["items"]] == [("Sleep spindles.", "2020", "J Neurosci", "PMID 11"), ("Replay", "2018", "Nature", "PMID 12")]
+      and tried["read_as"] == '"sleep"[Title/Abstract]' and len(SEEN) == 2 and all("api_key" not in u and "email" not in u for u in SEEN),
+      "trying a PubMed search gives its hit count, its first titles and how PubMed read it; two requests, no key, nothing saved")
+status, tried = call(TRY, {"source": "openalex", "query": '"sleep" AND replay'})
+check(status == 200 and tried["total"] == 1234 and tried["would_take"] == 200 and "first 200" in tried["note"]
+      and tried["items"][0] == {"title": "Sleep replay in rats", "year": "2019", "venue": "Neuron", "id": "10.1/oa1"} and tried["items"][1]["title"] == "(no title)"
+      and "api_key" not in SEEN[-1] and "title_and_abstract.search" in SEEN[-1],
+      "trying an OpenAlex search with no key on file says that a run would stop at the first 200 hits")
+found = {s: call(TRY, {"source": s, "query": "sleep AND memory"})[1] for s in ("europepmc", "biorxiv", "crossref", "arxiv")}
+check(found["europepmc"]["total"] == 7 and found["europepmc"]["items"][0]["venue"] == "bioRxiv" and "SRC%3APPR" in SEEN[-3]
+      and found["crossref"]["total"] == 90000 and found["crossref"]["would_take"] == found["crossref"]["limit"] < 90000 and "loosely" in found["crossref"]["note"]
+      and found["crossref"]["items"][0] == {"title": "Sleep and memory", "year": "2015", "venue": "Sleep", "id": "10.1/cr9"}
+      and found["arxiv"]["total"] == 3 and found["arxiv"]["items"][0] == {"title": "Sleep models", "year": "2021", "venue": "arXiv", "id": "2101.00001v2"},
+      "Europe PMC, the bioRxiv route, Crossref and arXiv each give a count and first hits; a limit below the count is said")
+bad = call(TRY, {"source": "pubmed", "query": "bad[xx]"})
+check(bad[0] == 400 and "PubMed could not read" in bad[1]["error"] and call(TRY, {"source": "scholar", "query": "x"})[0] == 400 and call(TRY, {"source": "pubmed", "query": "   "})[0] == 400,
+      "a search the source cannot read, an unknown source or an empty search is refused with the reason")
+builder.FETCH_TRIAL[0] = builder._fetch_trial
+builder.HTTP[0] = lambda url, **kw: (400, b"<html><b>Bad</b> query   syntax</html>")
+refused = call(TRY, {"source": "europepmc", "query": "((("})
+builder.HTTP[0] = lambda url, **kw: (401, b'{"error": "no"}')
+denied = call(TRY, {"source": "openalex", "query": "sleep"})
+check(refused[0] == 400 and "could not read this search (HTTP 400). Bad query syntax" in refused[1]["error"] and denied[0] == 502
+      and denied[1]["error"].endswith("refused the request (HTTP 401).") and "api_key" not in json.dumps([refused, denied]),
+      "a source's refusal is passed on in plain words, without the address that was asked or the service's own reply to a refused key")
+builder.FETCH_TRIAL[0] = canned_preview
+
+KEY = "sk-test-0123456789abcdef"
+KEYS_AT = f"{W}/builder/keys"
+status, setup0 = call(f"{W}/builder/setup")
+slots = {k["id"]: k for k in setup0["keys"]}
+check(status == 200 and list(slots)[:2] == ["openalex", "typesafe"] and not slots["openalex"]["present"] and slots["openalex"]["can_be_shared"] and not slots["openalex"]["own_file"]
+      and slots["openalex"]["shared"] == str(T / "home" / "keys" / "openalex_key.txt") and all(k["check"] for k in slots.values()),
+      "setup lists every key litwik can use, where each is kept and what checking it does")
+status, saved = call(f"{KEYS_AT}/openalex", {"key": f"  {KEY}\n", "where": "shared"}, "PUT")
+shared = T / "home" / "keys" / "openalex_key.txt"
+check(status == 200 and shared.read_text(encoding="utf-8") == KEY + "\n" and saved["in_use"] and saved["saved_to"] == str(shared) and KEY not in json.dumps(saved),
+      "a pasted key is written to the shared key file on one line; the answer does not repeat it")
+status, tried = call(TRY, {"source": "openalex", "query": "sleep"})
+after = len(SEEN)
+call(TRY, {"source": "pubmed", "query": "sleep"})
+check(tried["would_take"] == 1234 and tried["note"] == "" and f"api_key={KEY}" in SEEN[after - 1] and all(KEY not in u for u in SEEN[after:]),
+      "with the key on file an OpenAlex search is read in full; the key goes to OpenAlex and to no other source")
+kb_dir = Path(call(f"{W}/builder")[1]["settings"]["kb_dir"])
+status, saved = call(f"{KEYS_AT}/typesafe", {"key": KEY + "2", "where": "wiki"}, "PUT")
+agent_slot = next((k for k in slots if k.startswith("agent:")), "")
+agent_before = call(f"{KEYS_AT}/{urllib.parse.quote(agent_slot, safe='')}/check", {}, "POST")[1] if agent_slot else {}
+status_a, saved_a = call(f"{KEYS_AT}/{urllib.parse.quote(agent_slot, safe='')}", {"key": KEY + "3"}, "PUT") if agent_slot else (200, {"saved_to": ""})
+check(status == 200 and (kb_dir / "typesafe_key.txt").read_text(encoding="utf-8") == KEY + "2\n" and saved["in_use"] and not (T / "home" / "keys" / "typesafe_key.txt").exists()
+      and bool(agent_slot) and agent_before == {"id": agent_slot, "ok": False, "detail": "No key is kept yet."} and status_a == 200
+      and Path(saved_a["saved_to"]).read_text(encoding="utf-8") == KEY + "3\n" and Path(saved_a["saved_to"]).parent == T / "home" / "keys",
+      "a key for this wiki only goes in its knowledge-base folder; a chat agent's key goes in the one file that agent reads")
+check(call(f"{KEYS_AT}/openalex", {"key": "two words"}, "PUT")[0] == 400 and call(f"{KEYS_AT}/openalex", {"key": ""}, "PUT")[0] == 400
+      and call(f"{KEYS_AT}/openalex", {"key": "x" * 500}, "PUT")[0] == 400 and call(f"{KEYS_AT}/nothing", {"key": KEY}, "PUT")[0] == 404
+      and call(f"{KEYS_AT}/openalex", {"key": KEY, "where": "elsewhere"}, "PUT")[0] == 400 and shared.read_text(encoding="utf-8") == KEY + "\n",
+      "an empty key, one with spaces, one far too long, an unknown service or an unknown place is refused, and the file is left as it was")
+ASKED: list[tuple] = []
+
+
+def fake_http(url, *, headers=None, data=None, timeout=20.0):
+    ASKED.append((url, headers or {}, data))
+    if "openalex" in url:
+        return (200 if f"api_key={KEY}" in url else 401), b"{}"
+    if "typesafe" in url:
+        return (422 if (headers or {}).get("Authorization") == f"Bearer {KEY}2" else 401), b"{}"
+    return 200, b'{"data": []}'
+
+
+builder.HTTP[0] = fake_http
+ok_oa = call(f"{KEYS_AT}/openalex/check", {}, "POST")[1]
+ok_ts = call(f"{KEYS_AT}/typesafe/check", {}, "POST")[1]
+call(f"{KEYS_AT}/typesafe", {"key": "wrong-key", "where": "wiki"}, "PUT")
+no_ts = call(f"{KEYS_AT}/typesafe/check", {}, "POST")[1]
+ok_agent = call(f"{KEYS_AT}/{urllib.parse.quote(agent_slot, safe='')}/check", {}, "POST")[1]
+check(ok_oa["ok"] is True and "cursor=*" in ASKED[0][0] and ok_ts["ok"] is True and ASKED[1][2] == b"{}" and "turned down the empty test request" in ok_ts["detail"]
+      and no_ts["ok"] is False and "refused" in no_ts["detail"] and ok_agent["ok"] is True and ASKED[-1][1].get("Authorization") == f"Bearer {KEY}3"
+      and KEY not in json.dumps([ok_oa, ok_ts, no_ts, ok_agent]),
+      "Check asks each service whether it takes the key on file: accepted, refused, and an empty request to the decision model that bills nothing")
+builder.HTTP[0] = builder.http
+status, setup = call(f"{W}/builder/setup")
+by_id = {i["id"]: i for i in setup["items"]}
+check(status == 200 and {"gpu", "model-embed", "model-rerank", "kb", "key-openalex", "key-typesafe", "pandoc", "word", "pdfimages", "pdftotext", "web", "mcp"} <= set(by_id)
+      and all(i["state"] in ("ok", "missing", "optional", "unknown") and i["label"] and i["used_for"] and i["group"] and (i["state"] != "ok" or i["fix"] == "") for i in setup["items"])
+      and by_id["key-openalex"]["state"] == "ok" and str(shared) in by_id["key-openalex"]["detail"] and sum(setup["counts"].values()) == len(setup["items"])
+      and any(i["id"].startswith("agent-") for i in setup["items"]),
+      "the setup checklist says, piece by piece, what is there, what it is used for and what to do about what is not")
+everything = json.dumps([setup, call(f"{W}/builder")[1], call(f"{W}/pipeline")[1], call("/api/builder/wikis")[1]])
+check(KEY not in everything and "wrong-key" not in everything and {k["id"]: k["present"] for k in setup["keys"]}["openalex"] is True
+      and all(k["present"] for k in call(f"{W}/builder")[1]["settings"]["keys"]), "no screen's data carries a key; each only says that one is on file")
+builder.FETCH_TRIAL[0] = builder._fetch_trial
+
 print("\n== 11. Nothing outside the temp folder was touched")
 check((REAL_REGISTRY.read_bytes() if REAL_REGISTRY.is_file() else None) == REAL_BEFORE, "this machine's own list of wikis is as it was")
 check(sorted(config.registry()) == ["seed", "sleep"] and all(T in p.parents for p in config.registry().values()), "the wikis made here are listed only in the temp folder")

@@ -1,7 +1,8 @@
 import { type JSX, useState } from 'react';
 
-import { builderApi, type Scope } from '../../builderApi';
+import { builderApi, type Scope, type TrySearch } from '../../builderApi';
 import { QUERY_NAME, slug } from '../../lib/build';
+import { trySummary } from '../../lib/setup';
 import { plural } from '../../lib/text';
 import { ErrorNote } from '../common';
 
@@ -23,6 +24,19 @@ export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope;
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  // what trying a search found, by source and row; shown only while the row still holds the search that was tried
+  const [tries, setTries] = useState<Record<string, { busy?: boolean; found?: TrySearch; error?: string; query: string }>>({});
+  const tidy = (query: string): string => query.trim().split(/\s+/).join(' ');
+  const tryIt = async (source: string, index: number, query: string): Promise<void> => {
+    const at = `${source}:${index}`;
+    setTries((t) => ({ ...t, [at]: { busy: true, query: tidy(query) } }));
+    try {
+      const found = await builderApi.trySearch(wiki, source, query);
+      setTries((t) => ({ ...t, [at]: { found, query: tidy(query) } }));
+    } catch (e) {
+      setTries((t) => ({ ...t, [at]: { error: e instanceof Error ? e.message : String(e), query: tidy(query) } }));
+    }
+  };
 
   const touch = (): void => setSaved(false);
   const setRow = (source: string, index: number, change: Partial<QueryRow>): void => {
@@ -169,8 +183,12 @@ export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope;
             <p className="muted small">
               {source.note} <span className="syntax">{source.syntax}</span>
             </p>
-            {list.map((row, i) => (
-              <div className="listform__row" key={i}>
+            {list.map((row, i) => {
+              const tried = tries[`${source.id}:${i}`];
+              const current = tried && tried.query === tidy(row.query) ? tried : undefined;
+              return (
+              <div key={i}>
+              <div className="listform__row">
                 <input className="input name" aria-label={`${source.label} search ${i + 1}: name`} value={row.name} placeholder="short-name" onChange={(e) => setRow(source.id, i, { name: e.target.value })} />
                 <input
                   className="input"
@@ -182,16 +200,50 @@ export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope;
                 <button
                   type="button"
                   className="btn small"
+                  aria-label={`Try ${source.label} search ${i + 1}`}
+                  title="Ask the source how many works this search finds, and show the first few. Nothing is taken or saved."
+                  disabled={!row.query.trim() || current?.busy}
+                  onClick={() => void tryIt(source.id, i, row.query)}
+                >
+                  {current?.busy ? 'Asking…' : 'Try'}
+                </button>
+                <button
+                  type="button"
+                  className="btn small"
                   aria-label={`Remove ${source.label} search ${i + 1}`}
                   onClick={() => {
                     touch();
+                    setTries({});
                     setQueries({ ...queries, [source.id]: list.filter((_, k) => k !== i) });
                   }}
                 >
                   Remove
                 </button>
               </div>
-            ))}
+              {current?.error ? <div className="tryresult tryresult--bad small">{current.error}</div> : null}
+              {current?.found ? (
+                <div className="tryresult small" aria-label={`What ${source.label} search ${i + 1} finds`}>
+                  <b>{trySummary(current.found)}</b>
+                  {current.found.read_as ? <div className="muted">{current.found.label} read it as: {current.found.read_as}</div> : null}
+                  {current.found.items.length ? (
+                    <ol>
+                      {current.found.items.map((hit, k) => (
+                        <li key={k}>
+                          {hit.title}
+                          <span className="muted">
+                            {' '}
+                            ({[hit.year, hit.venue].filter(Boolean).join(', ') || 'no year or journal given'})
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  ) : null}
+                  {current.found.note ? <div className="muted">{current.found.note}</div> : null}
+                </div>
+              ) : null}
+              </div>
+              );
+            })}
             <div className="listform__row">
               <button type="button" className="btn small" onClick={() => setQueries({ ...queries, [source.id]: [...list, { name: '', query: '' }] })}>
                 Add a search
