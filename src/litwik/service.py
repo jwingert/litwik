@@ -104,12 +104,14 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     from .kb import Kb, _brief
     from .search import embedder, reranker
     from . import agents as agent_mod
+    from .documents import DocumentError, Documents
     from .server import make_server
     from .works import Works
 
     kbs = {name: Kb(wiki) for name, wiki in wikis.items()}
     works = {name: Works(wiki) for name, wiki in wikis.items()}
     chats = agent_mod.Sessions(wikis, f"http://127.0.0.1:{port}")
+    docs = {name: Documents(wiki) for name, wiki in wikis.items()}
     servers = {name: make_server(wiki) for name, wiki in wikis.items()}
 
     def warm() -> None:
@@ -145,7 +147,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
             row = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages")}
         return {"name": name, "title": wiki.title, "folder": str(wiki.root), "database": wiki.db_path.exists(),
                 "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/", **row,
-                "works": works[name].counts()}
+                "works": works[name].counts(), "documents_dir": str(wiki.documents_dir)}
 
     def health(request):
         return JSONResponse({"status": "ok", "version": __version__, "models": dict(MODELS), "wikis": list(wikis)})
@@ -405,6 +407,64 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
                                  "Build it with `npm install` and `npm run build` in the repo's web/ folder.\n"
                                  "The JSON routes are under /api/ (try /api/wikis).\n")
 
+    base = "/api/wikis/{wiki}"
+
+    # ------------------------------------------------------------------ documents (the writer)
+    def document_route(work, *, body: bool = False):
+        """A route on one wiki's documents. `work(documents, request, data)` runs in a worker thread, since saving,
+        looking a DOI up, checking and exporting all take time; a DocumentError becomes its status and message."""
+        async def endpoint(request):
+            from starlette.concurrency import run_in_threadpool
+
+            d = docs.get(request.path_params["wiki"])
+            if d is None:
+                return fail(404, f"no wiki '{request.path_params['wiki']}' (serving: {', '.join(wikis)})")
+            data = await body_of(request) if body else {}
+            try:
+                result = await run_in_threadpool(work, d, request, data)
+            except DocumentError as exc:
+                return fail(exc.status, str(exc))
+            return result if isinstance(result, Response) else JSONResponse(result)
+        return endpoint
+
+    def doc_id(request) -> str:
+        return request.path_params["doc"]
+
+    def document_file(d, request, data):
+        path = d.file(doc_id(request), request.query_params.get("path", ""))
+        return FileResponse(path, filename=path.name) if request.query_params.get("download") else FileResponse(path)
+
+    def document_figure(d, request, data):
+        import base64
+        import binascii
+
+        try:
+            raw = base64.b64decode(data.get("data", ""), validate=True) if data.get("data") else b""
+        except (binascii.Error, ValueError):
+            raise DocumentError("the uploaded figure is not valid base64")
+        return d.add_figure(doc_id(request), figure_id=str(data.get("figure", "")), name=str(data.get("name", "")), data=raw)
+
+    def document_export(d, request, data):
+        result = d.export(doc_id(request), str(data.get("format", "docx")))
+        return {"name": result["name"], "warnings": result["warnings"], "path": result["file"],
+                "url": f"/api/wikis/{request.path_params['wiki']}/documents/{doc_id(request)}/file?path=exports/{result['name']}&download=1"}
+
+    document_routes = [
+        Route(f"{base}/documents", document_route(lambda d, r, data: {"folder": str(d.root), "documents": d.listing()})),
+        Route(f"{base}/documents", document_route(lambda d, r, data: d.create(str(data.get("title", ""))), body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}", document_route(lambda d, r, data: d.get(doc_id(r)))),
+        Route(f"{base}/documents/{{doc}}", document_route(
+            lambda d, r, data: d.save(doc_id(r), str(data.get("markdown", "")), data.get("stamp"), data.get("title"), data.get("style")),
+            body=True), methods=["PUT"]),
+        Route(f"{base}/documents/{{doc}}/cite", document_route(
+            lambda d, r, data: d.cite(doc_id(r), str(data.get("citekey", "")), str(data.get("work", "")), str(data.get("doi", ""))),
+            body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/figures", document_route(document_figure, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/check", document_route(lambda d, r, data: d.check(doc_id(r))), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/export", document_route(document_export, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/file", document_route(document_file)),
+    ]
+
     # ------------------------------------------------------------------ chat agents
     async def agent_list(request):
         from starlette.concurrency import run_in_threadpool
@@ -472,7 +532,6 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
             finally:
                 await chats.close_all()
 
-    base = "/api/wikis/{wiki}"
     routes = [
         Route("/api/health", health),
         Route("/api/wikis", list_wikis),
@@ -498,6 +557,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         Route(f"{base}/works/{{work}}/similar", work_similar),
         Route(f"{base}/works/{{work}}/citations", work_citations),
         Route(f"{base}/asset", asset),
+        *document_routes,
         Route("/api/agents", agent_list),
         Route(f"{base}/agent/sessions", agent_open, methods=["POST"]),
         Route("/api/agent/sessions/{session}/turn", agent_turn, methods=["POST"]),

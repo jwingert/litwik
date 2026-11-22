@@ -11,8 +11,9 @@ import { PaperView } from './views/PaperView';
 import { SearchView } from './views/SearchView';
 import { WikiView } from './views/WikiView';
 import { WorkView } from './views/WorkView';
+import { WriteView } from './views/WriteView';
 
-/** Addresses: /<wiki> then library, search, paper/<citekey>, work/<id>, wiki/<page>. */
+/** Addresses: /<wiki> then library, search, paper/<citekey>, work/<id>, wiki/<page>, write/<document>. */
 export function App(): JSX.Element {
   return (
     <Routes>
@@ -25,6 +26,8 @@ export function App(): JSX.Element {
         <Route path="work/:id" element={<WorkView />} />
         <Route path="wiki" element={<WikiView />} />
         <Route path="wiki/:slug" element={<WikiView />} />
+        <Route path="write" element={<WriteView />} />
+        <Route path="write/:doc" element={<WriteView />} />
       </Route>
     </Routes>
   );

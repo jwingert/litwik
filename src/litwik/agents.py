@@ -77,7 +77,9 @@ turns those IDs into links.
 - search_literature and get_passage read the papers ingested in full text. search_works covers every work in scope \
 by title and abstract only.
 - Keep findings and your own interpretation apart. Be concise and technical.
-- You can read the wiki and the corpus. You cannot edit files."""
+- list_documents and read_document read the drafts the user is writing in the app. When asked for text to put in a \
+draft, write it with citations in the form [@citekey#p12], using a passage you have actually read.
+- You can read the wiki, the corpus and the drafts. You cannot edit files."""
 
 
 # ---------------------------------------------------------------------------------------------- the agents on offer
@@ -212,7 +214,8 @@ class WikiTools:
         self.wiki, self.kb, self.works = wiki, Kb(wiki), Works(wiki)
         self.calls: dict[str, Callable[..., Any]] = {t.__name__: t for t in self.kb.tools() if t.__name__ != "get_figure"}
         self.calls |= {f.__name__: f for f in (self.get_figure_legend, self.list_wiki_pages, self.read_wiki_page,
-                                               self.search_works, self.get_work, self.similar_works)}
+                                               self.search_works, self.get_work, self.similar_works,
+                                               self.list_documents, self.read_document)}
         self._schemas: list[dict] | None = None
 
     def get_figure_legend(self, figure_id: str) -> dict:
@@ -248,6 +251,23 @@ class WikiTools:
     def similar_works(self, work_id: str, k: int = 10) -> list[dict]:
         """The works in scope closest to this one by title and abstract."""
         return self.works.similar(work_id, max(1, min(k, 30))) or []
+
+    def list_documents(self) -> list[dict]:
+        """The documents the user is writing in the app: name, title, length and when each was last changed."""
+        from .documents import Documents
+
+        return Documents(self.wiki).listing()
+
+    def read_document(self, document: str) -> dict:
+        """One document's draft (Markdown) by the name list_documents gives. Citations look like [@citekey] or, with
+        the supporting passage, [@citekey#p12]."""
+        from .documents import DocumentError, Documents
+
+        try:
+            d = Documents(self.wiki).get(document)
+        except DocumentError as exc:
+            return {"error": str(exc)}
+        return {"document": d["id"], "title": d["title"], "markdown": d["markdown"], "cited": [r["key"] for r in d["refs"]]}
 
     async def schemas(self) -> list[dict]:
         if self._schemas is None:
@@ -409,6 +429,9 @@ class ClaudeRuntime:
             # the wiki's own tools come from this service, so the chat shares the loaded models
             mcp_servers={name: {"type": "http", "url": f"{self.session.service_url}/mcp/{self.session.wiki_name}/"}},
             strict_mcp_config=True, setting_sources=["project"], include_partial_messages=True,
+            # documents written in the app live outside the wiki folder: let Claude Code read (and, when the chat
+            # may edit, change) them too
+            add_dirs=[str(wiki.documents_dir)] if wiki.documents_dir.is_dir() else [],
             allowed_tools=[*READ_TOOLS, f"mcp__{name}"], permission_mode="default", can_use_tool=self._ask)
         self.client = ClaudeSDKClient(options)
         await self.client.connect()

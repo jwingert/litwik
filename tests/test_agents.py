@@ -184,8 +184,8 @@ check(text == f"Locomotion suppresses tone-evoked responses ({pid})." and "#" in
 check(SEEN[0]["auth"] == f"Bearer {SECRET}" and SEEN[0]["body"]["model"] == "fake-1" and SEEN[0]["body"]["stream"] is True,
       "the endpoint received the key and the model")
 names = [t["function"]["name"] for t in SEEN[0]["body"]["tools"]]
-check(len(names) == 14 and {"search_literature", "check_draft", "read_wiki_page", "search_works"} <= set(names) and "get_figure" not in names,
-      "it was offered the 14 read-only tools")
+check(len(names) == 16 and {"search_literature", "check_draft", "read_wiki_page", "search_works", "read_document"} <= set(names)
+      and "get_figure" not in names, "it was offered the 16 read-only tools")
 check(SEEN[0]["body"]["messages"][0]["role"] == "system" and AC.title in SEEN[0]["body"]["messages"][0]["content"], "with a system prompt naming the wiki")
 check(events[-1].get("usage") == {"prompt_tokens": 11, "completion_tokens": 7}, "usage is reported at the end")
 again = turn(chat["id"], "thanks")

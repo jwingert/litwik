@@ -65,7 +65,7 @@ export function toolSummary(input: Record<string, unknown>): string {
 }
 
 /** What the user is looking at, as one sentence for the agent, from the app's address. */
-export function viewContext(pathname: string, search: string): string {
+export function viewContext(pathname: string, search: string, documentsDir = ''): string {
   const parts = pathname.split('/').filter(Boolean).map(decodeURIComponent);
   const [, view, name] = parts;
   if (view === 'paper' && name) {
@@ -74,6 +74,11 @@ export function viewContext(pathname: string, search: string): string {
   }
   if (view === 'work' && name) return `The user has the work ${name} open (known by title and abstract only; use get_work).`;
   if (view === 'wiki' && name) return `The user has the wiki page ${name} open.`;
+  if (view === 'write' && name) {
+    const where = documentsDir ? ` Its draft is the file ${documentsDir.replace(/[\\/]+$/, '')}/${name}/draft.md` : '';
+    return `The user is writing the document "${name}" in the app.${where}${where ? ';' : ''} the read_document tool, where you have it, reads it. `
+      + 'Citations in a draft look like [@citekey] or, with the supporting passage, [@citekey#p12].';
+  }
   if (view === 'search') {
     const q = new URLSearchParams(search).get('q');
     return q ? `The user is looking at search results for "${q}".` : '';

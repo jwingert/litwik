@@ -60,10 +60,10 @@ export function Shell(): JSX.Element {
           <NavLink to={`/${wiki}/wiki`}>
             <BookOpen size={16} /> Wiki pages
           </NavLink>
-          <div className="group">Coming next</div>
-          <a className="soon">
+          <NavLink to={`/${wiki}/write`}>
             <PenLine size={16} /> Write
-          </a>
+          </NavLink>
+          <div className="group">Coming next</div>
           <a className="soon">
             <Settings2 size={16} /> Build a wiki
           </a>
@@ -112,7 +112,7 @@ export function Shell(): JSX.Element {
           )}
         </main>
       </div>
-      {agentOpen && current ? <AgentPane key={current.name} wiki={current.name} onClose={() => toggleAgent(false)} /> : null}
+      {agentOpen && current ? <AgentPane key={current.name} wiki={current.name} documentsDir={current.documents_dir} onClose={() => toggleAgent(false)} /> : null}
     </div>
   );
 }

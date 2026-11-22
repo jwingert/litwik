@@ -27,6 +27,9 @@ a `wiki.toml`, normally at the top of that folder:
     openalex = "openalex_key.txt"
     typesafe = "typesafe_key.txt"
 
+    [writer]                          # documents you write in the app
+    dir = "D:/Manuscripts"            # default: <your Documents folder>/litwik/<name>
+
 Every table is optional; the values above are the defaults, except that `dir` defaults to ~/.litwik/kb/<name>
 and `db` to <name>.sqlite.
 
@@ -34,7 +37,8 @@ The active wiki is chosen by, in order:
   1. LITWIK_WIKI (set by `litwik --wiki ...`): a wiki.toml, a wiki folder, or a name listed under [wikis] in
      ~/.litwik/wikis.toml
   2. the nearest wiki.toml at or above the current folder
-LITWIK_KB_DIR, LITWIK_DB, LITWIK_EMBED and LITWIK_RERANK override the file, for tests and experiments.
+LITWIK_KB_DIR, LITWIK_DB, LITWIK_EMBED, LITWIK_RERANK and LITWIK_DOCUMENTS override the file, for tests and
+experiments.
 LITWIK_HOME moves ~/.litwik.
 """
 
@@ -67,6 +71,7 @@ class Wiki:
     hf_home: Path
     embed_model: str
     rerank_model: str
+    documents_dir: Path  # where documents written in the app are kept (documents.py)
     files: dict[str, Path] = field(default_factory=dict)
     keys: dict[str, Path] = field(default_factory=dict)
 
@@ -79,6 +84,20 @@ class Wiki:
     def key_file(self, service: str) -> Path:
         """The file holding this machine's key for an outside service. The key is never part of a config."""
         return self.keys.get(service, self.kb_dir / f"{service}_key.txt")
+
+
+def documents_folder() -> Path:
+    """The user's Documents folder: the one Windows names, which may sit under OneDrive."""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:  # 5: My Documents
+                return Path(buf.value)
+        except (OSError, AttributeError):
+            pass
+    return Path.home() / "Documents"
 
 
 def home() -> Path:
@@ -143,9 +162,13 @@ def load(config_path: Path) -> Wiki:
     hf_home = _expand(kb["hf_home"]) if kb.get("hf_home") else kb_dir / "hf"
     files = {kind: _expand(value, root) for kind, value in (DEFAULT_FILES | cfg.get("files", {})).items()}
     keys = {service: _expand(value, kb_dir) for service, value in cfg.get("keys", {}).items()}
+    writer = cfg.get("writer", {})
+    documents_dir = Path(env("LITWIK_DOCUMENTS") or (_expand(writer["dir"], root) if writer.get("dir")
+                                                      else documents_folder() / "litwik" / name))
     return Wiki(name=name, title=cfg.get("title") or name, root=root, config_path=config_path, kb_dir=kb_dir,
                 db_path=db_path, hf_home=hf_home, embed_model=env("LITWIK_EMBED") or models.get("embed") or DEFAULT_EMBED,
-                rerank_model=env("LITWIK_RERANK") or models.get("rerank") or DEFAULT_RERANK, files=files, keys=keys)
+                rerank_model=env("LITWIK_RERANK") or models.get("rerank") or DEFAULT_RERANK, documents_dir=documents_dir,
+                files=files, keys=keys)
 
 
 def active() -> Wiki:

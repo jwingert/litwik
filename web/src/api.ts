@@ -18,6 +18,7 @@ export interface WikiInfo {
   rerank_model: string;
   mcp: string;
   works: WorkCounts;
+  documents_dir: string;
 }
 
 export interface Health {

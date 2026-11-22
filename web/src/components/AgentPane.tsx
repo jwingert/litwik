@@ -26,7 +26,7 @@ function remembered(): Partial<Choice> {
 }
 
 /** The chat pane: one conversation with the chosen agent about the open wiki. It stays open across views. */
-export function AgentPane({ wiki, onClose }: { wiki: string; onClose: () => void }): JSX.Element {
+export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; documentsDir: string; onClose: () => void }): JSX.Element {
   const location = useLocation();
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => agentApi.list(), staleTime: 20_000 });
   const pages = useQuery({ queryKey: ['pages', wiki], queryFn: ({ signal }) => api.pages(wiki, signal), staleTime: 60_000 });
@@ -39,7 +39,8 @@ export function AgentPane({ wiki, onClose }: { wiki: string; onClose: () => void
   const scroller = useRef<HTMLDivElement>(null);
 
   const agent: AgentInfo | undefined = agents.data?.find((a) => a.id === choice.agent) ?? agents.data?.[0];
-  const view = viewContext(location.pathname, location.search);
+  const view = viewContext(location.pathname, location.search, documentsDir);
+  const writing = /\/write\/[^/]+$/.test(location.pathname);
 
   useEffect(() => {
     try {
@@ -178,7 +179,7 @@ export function AgentPane({ wiki, onClose }: { wiki: string; onClose: () => void
           </p>
         ) : null}
         {blocks.map((block, i) => (
-          <BlockView key={i} block={block} wiki={wiki} known={known} onDecide={decide} />
+          <BlockView key={i} block={block} wiki={wiki} known={known} onDecide={decide} writing={writing && !busy} />
         ))}
         {busy ? <Spinner label="Working" /> : null}
       </div>
@@ -219,11 +220,13 @@ function BlockView({
   wiki,
   known,
   onDecide,
+  writing,
 }: {
   block: Block;
   wiki: string;
   known: Set<string>;
   onDecide: (requestId: string, allow: boolean) => void;
+  writing: boolean;
 }): JSX.Element | null {
   const navigate = useNavigate();
   const follow = (event: MouseEvent<HTMLDivElement>): void => {
@@ -241,7 +244,22 @@ function BlockView({
       linkPassageIds(block.text, (citekey, pid) => `/${wiki}/paper/${citekey}?p=${pid}`),
       { link: (slug) => (known.has(slug) ? `/${wiki}/wiki/${slug}` : null), image: (name) => api.assetImage(wiki, name) },
     );
-    return <div className="msg msg--agent" onClick={follow} dangerouslySetInnerHTML={{ __html: html }} />;
+    return (
+      <div>
+        <div className="msg msg--agent" onClick={follow} dangerouslySetInnerHTML={{ __html: html }} />
+        {writing ? (
+          <button
+            type="button"
+            className="btn small"
+            style={{ marginTop: 6 }}
+            title="Put this text into the draft at the cursor"
+            onClick={() => window.dispatchEvent(new CustomEvent('litwik:insert', { detail: block.text }))}
+          >
+            Insert into draft
+          </button>
+        ) : null}
+      </div>
+    );
   }
   if (block.kind === 'tool')
     return (
