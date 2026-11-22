@@ -1,5 +1,8 @@
 """Tests for the writer (documents.py, richdoc.py, docxwrite.py) through the service's routes.
 
+Covers the document format, page setup with header, footer and page numbers, footnotes, citations, figures, the
+sentence check, edits block by block, versions, and export.
+
 Run:  litwik's Python, with LITWIK_WIKI naming the AC wiki:  python tests/test_documents.py
 
 Documents are written in a temp folder. The AC knowledge base is only read: citations, figures and the sentence
@@ -16,6 +19,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -67,6 +71,37 @@ check([leaf if isinstance(leaf, str) else "cite" for leaf, _ in flat] == ["Movem
 again = richdoc.Node("p", {}, richdoc.rebuild(flat))
 check(richdoc.serialize(again, inner=False) == richdoc.serialize(holder, inner=False), "and built up again unchanged")
 check(richdoc.length_pt("1in") == 72 and round(richdoc.length_pt("2.54cm"), 1) == 72 and richdoc.length_pt("48px") == 36, "lengths in points")
+NOTED = (f'<p data-id="n0">A claim.<span data-footnote="true" data-id="fn1">A <em>note</em> citing <span data-cite="{KEY}#p7"></span>.</span> More text'
+         '<span data-footnote="true">Second note.</span>.</p>\n<ul><li><p data-id="n3">An item<span data-footnote="true" data-id="fn3">Third.</span></p></li></ul>\n')
+noted = richdoc.parse(NOTED)
+check(richdoc.serialize(noted) == NOTED and len(richdoc.notes(noted)) == 3, "a footnote is kept where its number stands, with its own text, and written back unchanged")
+check(richdoc.ensure_ids(noted) and richdoc.notes(noted)[0].attrs["data-id"] == "fn1" and re.fullmatch(r"b[0-9a-f]{8}", richdoc.notes(noted)[1].attrs["data-id"]),
+      "a footnote without an id gets one")
+check([(u["kind"], " ".join(richdoc.inline_text(u["node"]).split())) for u in richdoc.units(noted)]
+      == [("paragraph", "A claim. More text."), ("footnote", f"A note citing [@{KEY}#p7]."), ("footnote", "Second note."), ("list item", "An item"), ("footnote", "Third.")],
+      "each footnote is a unit of its own, after the block its number stands in, and is not part of that block's text")
+check(richdoc.to_markdown(noted).startswith(f"A claim.^[A *note* citing [@{KEY}#p7].] More text^[Second note.].") and "- An item^[Third.]" in richdoc.to_markdown(noted),
+      "the text an agent reads has each footnote in place, as ^[...]")
+check(richdoc.plain_text(noted) == "A claim. More text.\nAn item" and "Second note." in richdoc.plain_text(noted, footnotes=True)
+      and richdoc.citation_groups(noted) == [[(KEY, "p7")]], "a word count leaves footnotes out; a citation inside one counts as a citation")
+leaves = richdoc.flatten(noted.find("p")[0])
+check([leaf if isinstance(leaf, str) else "note" for leaf, _ in leaves] == ["A claim.", "note", " More text", "note", "."]
+      and richdoc.serialize(richdoc.Node("p", {"data-id": "n0"}, richdoc.rebuild(leaves)), inner=False) == richdoc.serialize(noted.find("p")[0], inner=False),
+      "in a block's inline content a footnote is one leaf, carried whole")
+target = richdoc.parse("<p>First words, then more. And a last sentence.</p>").find("p")[0]
+richdoc.insert_inline(target, "First words", richdoc.Node("span", {"data-footnote": "true"}, ["On the words."]))
+richdoc.insert_inline(target, "", richdoc.Node("span", {"data-footnote": "true"}, ["At the end."]))
+check(richdoc.serialize(target, inner=False) == '<p>First words,<span data-footnote="true">On the words.</span> then more. And a last sentence.'
+      '<span data-footnote="true">At the end.</span></p>', "a footnote's number is put against the words named, after their comma, or after the closing full stop")
+from litwik.documents import pandoc as find_pandoc  # noqa: E402
+
+if find_pandoc():
+    made = richdoc.parse(richdoc.from_markdown(f"A claim.^[A *note* with [@{KEY}].] More[^a].\n\n[^a]: Second note.\n", find_pandoc()))
+    check([" ".join(richdoc.inline_text(n).split()) for n in richdoc.notes(made)] == [f"A note with [@{KEY}].", "Second note."] and len(made.children) == 1
+          and richdoc.inline_text(made.children[0]) == "A claim. More." and all(n.attrs.get("data-id") for n in richdoc.notes(made)),
+          "Markdown's footnotes (^[...] and [^a]) come in as footnotes where their numbers stand")
+else:
+    print("  skipped: Pandoc was not found, so footnotes from Markdown were not tried")
 
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
@@ -307,6 +342,148 @@ check(status == 200 and len(versions) >= 2 and versions[0]["why"].startswith("be
 status, back, _ = call(f"{D}/history/restore", {"name": versions[0]["name"]})
 check(status == 200 and 'data-id="p3"' in back["html"] and call(f"{D}/history/restore", {"name": "../../x.html"})[0] == 404,
       "an earlier version can be brought back; a name that is not a kept version is refused")
+
+print("\n== 11. Header, footer and page numbers")
+furniture = {"size": "letter", "orientation": "portrait", "margins": {"top": 72, "right": 72, "bottom": 72, "left": 72}, "font": "Times New Roman", "font_size": 12,
+             "line_spacing": 1.5, "space_after": 8, "unit": "in",
+             "header": {"left": "  Running   title ", "center": "", "right": "x" * 300, "junk": "dropped"}, "footer": {"left": "Lab & <Co>", "center": "", "right": ""},
+             "page_number": {"place": "footer", "align": "right", "format": "of", "start": "3"}, "first_page_different": True}
+status, set_page, _ = call(D, {"html": None, "stamp": None, "page": furniture}, "PUT")
+got = set_page["page"]
+check(status == 200 and got["header"] == {"left": "Running title", "center": "", "right": "x" * 200} and got["footer"]["left"] == "Lab & <Co>"
+      and got["page_number"] == {"place": "footer", "align": "right", "format": "of", "start": 3} and got["first_page_different"] is True,
+      "header and footer text, the page number's place and format and the first page's number are saved, tidied")
+status, odd, _ = call(D, {"html": None, "page": furniture | {"page_number": {"place": "margin", "align": "top", "format": "roman", "start": -4}, "header": "text",
+                                                               "first_page_different": "yes"}}, "PUT")
+check(status == 200 and odd["page"]["page_number"] == {"place": "none", "align": "center", "format": "n", "start": 0} and odd["page"]["header"] == documents.PAGE["header"]
+      and odd["page"]["first_page_different"] is False, "settings that are not ones the page has fall back to none")
+meta_file = folder / "document.json"
+older = json.loads(meta_file.read_text(encoding="utf-8"))
+for name in ("header", "footer", "page_number", "first_page_different"):
+    older["page"].pop(name)
+meta_file.write_text(json.dumps(older), encoding="utf-8")
+status, opened, _ = call(D)
+check(status == 200 and opened["page"]["page_number"] == documents.PAGE["page_number"] and opened["page"]["header"] == documents.PAGE["header"],
+      "a document saved before these settings existed opens with none of them set")
+status, set_page, _ = call(D, {"html": None, "page": furniture | {"header": {"left": "Running title", "center": "", "right": "Draft"}}}, "PUT")
+
+print("\n== 12. Footnotes")
+status, current, _ = call(D)
+NOTES_BODY = (f'<p data-style="title" data-id="t1">Motor signals in auditory cortex</p>\n'
+              f'<p data-id="q1">{sentence}<span data-footnote="true" data-id="fa">Locomotion and other movements reduce sound-evoked responses in mouse auditory cortex '
+              f'<span data-cite="{KEY}#{pid}"></span>, see <a href="https://example.org/note">this page</a>.</span> And the text goes on.</p>\n'
+              + "".join(f'<p data-id="g{i}">Filler paragraph {i} that takes up a line or two so that the document runs over several pages when Word lays it out.</p>\n' for i in range(50))
+              + '<p data-id="q2">A last paragraph<span data-footnote="true" data-id="fb">A <strong>second</strong> note.</span>.</p>\n')
+status, saved, _ = call(D, {"html": NOTES_BODY, "stamp": current["stamp"]}, "PUT")
+status, listing, _ = call(DOCS)
+row = next(d for d in listing["documents"] if d["id"] == doc["id"])
+body_words = len(re.findall(r"\w+", richdoc.plain_text(richdoc.parse(NOTES_BODY))))
+check(status == 200 and row["words"] == body_words and row["citations"] == 1, "the list counts the words of the text, footnotes left out, and a citation inside a footnote")
+status, outline, _ = call(f"{D}/outline")
+blocks = outline["blocks"]
+at = next(i for i, b in enumerate(blocks) if b["id"] == "q1")
+check(status == 200 and blocks[at + 1]["id"] == "fa" and blocks[at + 1]["kind"] == "footnote 1" and blocks[at + 1]["text"].startswith("Locomotion and other movements")
+      and "^[Locomotion and other movements" in blocks[at]["text"] and blocks[-1]["kind"] == "footnote 2" and blocks[-1]["text"] == "A **second** note.",
+      "the outline shows each footnote in its block, as ^[...], and as an entry of its own with its number and id")
+status, report, _ = call(f"{D}/check", {})
+in_note = next((s for s in report["sentences"] if s["sentence"].startswith("Locomotion and other movements")), None)
+check(status == 200 and in_note and in_note["citations"] and in_note["citations"][0]["key"] == KEY
+      and not any("Locomotion and other movements" in s["sentence"] for s in report["sentences"] if s is not in_note),
+      "a sentence in a footnote is checked against what it cites, apart from the sentence its number stands in")
+ops = [{"op": "footnote", "block": "g3", "after": "Filler paragraph 3", "markdown": f"Added by a tool, with *emphasis* [@{KEY}]."},
+       {"op": "replace", "block": "fb", "markdown": "The second note, rewritten."},
+       {"op": "cite", "block": "fb", "after": "rewritten", "citation": f"[@{KEY}#{pid}]"},
+       {"op": "insert", "after": "g5", "markdown": "A new paragraph with a note of its own.^[Written in place.]"}]
+described = documents.Documents(AC).describe_edit(doc["id"], ops)
+check('Add a footnote to the paragraph "Filler paragraph 3' in described and 'Rewrite the footnote "A **second** note."' in described
+      and 'to the footnote "A **second** note."' in described, "what an edit would do to a footnote is said in words")
+status, edited, _ = call(f"{D}/edit", {"operations": ops})
+now = (folder / "draft.html").read_text(encoding="utf-8")
+check(status == 200 and edited["applied"] == ["added the footnote", "rewrote the footnote", "added the citation", "inserted 1 block"],
+      "an agent's operations add a footnote, rewrite one and cite inside one" + ("" if status == 200 else f": {edited}"))
+check(re.search(rf'Filler paragraph 3<span data-footnote="true" data-id="\w+">Added by a tool, with <em>emphasis</em> <span data-cite="{KEY}"></span>\.</span> that takes', now)
+      and f'<span data-footnote="true" data-id="fb">The second note, rewritten <span data-cite="{KEY}#{pid}"></span>.</span>' in now
+      and re.search(r'note of its own\.<span data-footnote="true" data-id="\w+">Written in place\.</span></p>', now),
+      "the new note stands after the words named; a rewritten note keeps its id and place; ^[...] in Markdown makes a note")
+before = now
+status, bad, _ = call(f"{D}/edit", {"operations": [{"op": "footnote", "block": "fa", "markdown": "A note in a note."}]})
+status2, bad2, _ = call(f"{D}/edit", {"operations": [{"op": "replace", "block": "fa", "markdown": "Two\n\nparagraphs."}]})
+status3, bad3, _ = call(f"{D}/edit", {"operations": [{"op": "replace", "block": "fa", "markdown": "With ^[its own note]."}]})
+check(status == 400 and "cannot hold another footnote" in bad["error"] and status2 == 400 and "one paragraph" in bad2["error"] and status3 == 400
+      and (folder / "draft.html").read_text(encoding="utf-8") == before, "a footnote inside a footnote, or one of two paragraphs, is refused and nothing is changed")
+status, edited, _ = call(f"{D}/edit", {"operations": [{"op": "delete", "block": "fa"}]})
+now = (folder / "draft.html").read_text(encoding="utf-8")
+check(status == 200 and edited["applied"] == ["deleted the footnote"] and 'data-id="fa"' not in now and re.search(r'<p data-id="q1">[^<]* And the text goes on\.</p>', now),
+      "deleting a footnote takes its number and its text out and leaves the paragraph")
+status, back, _ = call(f"{D}/history/restore", {"name": call(f"{D}/history")[1][0]["name"]})
+check(status == 200 and 'data-id="fa"' in back["html"], "and the version before brings it back")
+
+print("\n== 13. Header, footer, page numbers and footnotes in Word")
+status, exported, _ = call(f"{D}/export", {"format": "docx"})
+path = Path(exported.get("path", ""))
+ok = status == 200 and path.is_file()
+check(ok, "export writes the .docx" + ("" if ok else f": {exported}"))
+if ok:
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        part = {n: z.read(n).decode("utf-8") for n in names if n.endswith((".xml", ".rels"))}
+    xml, notes_xml = part["word/document.xml"], part.get("word/footnotes.xml", "")
+    wml = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    check({"word/footnotes.xml", "word/header1.xml", "word/footer1.xml", "word/header2.xml", "word/footer2.xml", "word/_rels/footnotes.xml.rels"} <= names
+          and all(f'PartName="/word/{n}" ContentType="{wml}.{kind}+xml"' in part["[Content_Types].xml"]
+                  for n, kind in (("footnotes.xml", "footnotes"), ("header1.xml", "header"), ("footer1.xml", "footer"), ("header2.xml", "header"), ("footer2.xml", "footer")))
+          and all(f'/{kind}" Target="{n}"' in part["word/_rels/document.xml.rels"] for n, kind in (("footnotes.xml", "footnotes"), ("header1.xml", "header"), ("footer2.xml", "footer"))),
+          "the file has its footnotes, header and footer parts, each declared and linked from the document")
+    count = len(richdoc.notes(richdoc.parse(back["html"])))
+    refs_in_text = re.findall(r'<w:footnoteReference w:id="(\d+)"/>', xml)
+    check(count == 4 and refs_in_text == [str(i) for i in range(1, count + 1)]
+          and re.findall(r'<w:footnote w:id="(\d+)">', notes_xml) == refs_in_text and 'w:type="separator" w:id="-1"' in notes_xml
+          and notes_xml.count("<w:footnoteRef/>") == count and '<w:pStyle w:val="FootnoteText"/>' in notes_xml
+          and 'w:styleId="FootnoteText"' in part["word/styles.xml"] and 'w:styleId="FootnoteReference"' in part["word/styles.xml"]
+          and "<w:footnotePr>" in part["word/settings.xml"], "each footnote has its number in the text and its paragraph in the footnotes part, in order")
+    plain_notes = re.sub(r"<[^>]+>", "", notes_xml)
+    check("(Schneider et al. 2014)" in plain_notes and KEY not in plain_notes and "data-cite" not in notes_xml and "<w:i/>" in notes_xml
+          and "Locomotion and other movements" not in re.sub(r"<[^>]+>", "", xml), "a footnote's citation is formatted, its italic is italic, and its words are not in the text")
+    check("<w:hyperlink r:id=" in notes_xml and 'Target="https://example.org/note" TargetMode="External"' in part["word/_rels/footnotes.xml.rels"]
+          and "example.org/note" not in part["word/_rels/document.xml.rels"], "a link in a footnote is a link of the footnotes part")
+    head, foot = part["word/header1.xml"], part["word/footer1.xml"]
+    check(re.sub(r"<[^>]+>", "|", head).replace("|", " ").split() == ["Running", "title", "Draft"] and head.count("<w:tab/>") == 2 and '<w:tab w:val="right" w:pos="9360"/>' in head
+          and '<w:pStyle w:val="Header"/>' in head, "the header has its text at the left and at the right of the text width")
+    check("Lab &amp; &lt;Co&gt;" in foot and foot.count("<w:tab/>") == 2 and re.findall(r"<w:instrText[^>]*> (\w+) </w:instrText>", foot) == ["PAGE", "NUMPAGES"]
+          and "> of <" in foot, "the footer has its text and, at the right, the page number as fields Word fills in: 1 of N")
+    sect = re.search(r"<w:sectPr>.*</w:sectPr>", xml).group(0)
+    check(re.match(r'<w:sectPr><w:headerReference w:type="default" r:id="rId5"/><w:footerReference w:type="default" r:id="rId6"/>'
+                   r'<w:headerReference w:type="first" r:id="rId7"/><w:footerReference w:type="first" r:id="rId8"/><w:pgSz ', sect)
+          and sect.endswith('<w:pgNumType w:start="3"/><w:titlePg/></w:sectPr>') and "<w:t" not in part["word/header2.xml"] and "<w:t" not in part["word/footer2.xml"],
+          "the section names them, starts numbering at 3, and gives the first page an empty header and footer")
+    check("_lw_" not in notes_xml, "a plain export carries no bookmarks in the footnotes either")
+    if os.name == "nt" and any(Path(p, "Microsoft Office").is_dir() for p in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")) if p):
+        script = ("$ErrorActionPreference = 'Stop'; $w = New-Object -ComObject Word.Application; $w.Visible = $false; $w.DisplayAlerts = 0; try { "
+                  "$d = $w.Documents.Open($env:LW_DOCX, $false, $true); $s = $d.Sections.Item(1); "
+                  "\"notes=$($d.Footnotes.Count)\"; \"pages=$($d.ComputeStatistics(2))\"; \"first=$($s.PageSetup.DifferentFirstPageHeaderFooter)\"; "
+                  "\"start=$($s.Footers.Item(1).PageNumbers.StartingNumber)\"; \"header=$($s.Headers.Item(1).Range.Text.Trim())\"; "
+                  "\"footer=$($s.Footers.Item(1).Range.Text.Trim())\"; \"firsthead=[$($s.Headers.Item(2).Range.Text.Trim())]\"; "
+                  "\"note1=$($d.Footnotes.Item(1).Range.Text)\"; $d.Close($false) } finally { $w.Quit() }")
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, timeout=240,
+                              env=os.environ | {"LW_DOCX": str(path)})
+        facts = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+        pages = int(facts.get("pages", "0") or 0)
+        check(done.returncode == 0 and facts.get("notes") == str(count) and pages >= 3 and facts.get("note1", "").strip().startswith("Locomotion and other movements"),
+              f"Word opens the file without complaint and finds its {count} footnotes ({pages} pages)" + ("" if done.returncode == 0 else f": {done.stderr[-300:]}"))
+        check(facts.get("first") == "-1" and facts.get("start") == "3" and facts.get("firsthead") == "[]" and facts.get("header", "").split("\t") == ["Running title", "", "Draft"]
+              and re.fullmatch(rf"Lab & <Co>\t\t\d+ of {pages}", facts.get("footer", "")),
+              f"Word shows the header and the footer with the page number, none on the first page, numbering from 3 ({facts.get('footer')!r})")
+        status, pdf, _ = call(f"{D}/export", {"format": "pdf"})
+        check(status == 200 and Path(pdf["path"]).is_file() and Path(pdf["path"]).read_bytes()[:4] == b"%PDF", "and makes the PDF from it")
+    else:
+        print("  skipped: Microsoft Word was not found, so the file was not opened in Word")
+status, none, _ = call(D, {"html": '<p data-id="z1">No notes, no header.</p>\n', "stamp": call(D)[1]["stamp"], "page": documents.PAGE}, "PUT")
+status, exported, _ = call(f"{D}/export", {"format": "docx"})
+with zipfile.ZipFile(exported["path"]) as z:
+    bare = set(z.namelist())
+    bare_xml = z.read("word/document.xml").decode("utf-8")
+check(not any("footnotes" in n or "header" in n or "footer" in n for n in bare) and "Reference" not in bare_xml and "titlePg" not in bare_xml and "pgNumType" not in bare_xml,
+      "a document with no footnotes, header or footer has none of these parts")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

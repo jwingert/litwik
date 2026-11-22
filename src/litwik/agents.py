@@ -270,7 +270,7 @@ class WikiTools:
     def read_document(self, document: str) -> dict:
         """One document's draft by the name list_documents gives, as text: headings, paragraphs, lists and tables in
         Markdown, without the fonts and spacing the document carries. Citations look like [@citekey] or, with the
-        supporting passage, [@citekey#p12]."""
+        supporting passage, [@citekey#p12]. A footnote is written where its number stands, as ^[the note's text]."""
         from . import richdoc
         from .documents import DocumentError, Documents
 
@@ -283,8 +283,10 @@ class WikiTools:
 
     def document_outline(self, document: str) -> dict:
         """A document block by block, each with the id that edit_document's operations name: {id, kind, text}. Text is
-        Markdown with citations as [@citekey#p12]. Also lists the image files the document holds. Read this before
-        changing a document, and again after a change that replaced one block by several."""
+        Markdown with citations as [@citekey#p12]. A footnote appears twice: where its number stands in its block,
+        as ^[the note's text], and right after that block as an entry of its own (kind "footnote 3") whose id names
+        the note. Also lists the image files the document holds. Read this before changing a document, and again
+        after a change that replaced one block by several."""
         from .documents import DocumentError, Documents
 
         try:
@@ -297,11 +299,15 @@ class WikiTools:
         {"op": "insert", "after": block id or "start" or "end", "markdown": "..."} adds paragraphs, headings, lists or a
         pipe table; {"op": "replace", "block": id, "markdown": "..."} rewrites one block, which keeps its formatting;
         {"op": "delete", "block": id}; {"op": "cite", "block": id, "after": "words of that block", "citation":
-        "[@citekey#p12; @other]"} adds a citation after those words; {"op": "figure", "after": id or "start" or "end",
-        "figure": "citekey#fig2" (a figure of the corpus) or "file": "figures/name.png", "caption": "...", "width": 60,
-        "wrap": "none", "left" or "right"} inserts a picture with its caption. Markdown is plain: **bold**, *italic*,
-        # headings, - lists, and citations as [@citekey#p12] from passages you have read. Block ids come from
-        document_outline. The draft as it stood is kept in the document's history."""
+        "[@citekey#p12; @other]"} adds a citation after those words; {"op": "footnote", "block": id, "after": "words of
+        that block", "markdown": "the note's text"} adds a footnote whose number stands after those words; {"op":
+        "figure", "after": id or "start" or "end", "figure": "citekey#fig2" (a figure of the corpus) or "file":
+        "figures/name.png", "caption": "...", "width": 60, "wrap": "none", "left" or "right"} inserts a picture with its
+        caption. A footnote has its own id in the outline: "replace" with that id rewrites the note, "delete" removes
+        it, "cite" adds a citation inside it. Markdown is plain: **bold**, *italic*, # headings, - lists, citations as
+        [@citekey#p12] from passages you have read, and a footnote in place as ^[the note's text]; a block you
+        rewrite without its ^[...] loses that note. Block ids come from document_outline. The draft as it stood is
+        kept in the document's history."""
         from .documents import DocumentError, Documents
 
         try:

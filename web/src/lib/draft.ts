@@ -46,9 +46,50 @@ export function citesIn(html: string): Cite[] {
   return [...html.matchAll(/data-cite="([^"]*)"/g)].flatMap((m) => parseCites(m[1] ?? ''));
 }
 
-export function wordCount(html: string): number {
+function words(html: string): number {
   const text = html.replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ');
   return (text.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) ?? []).length;
+}
+
+/**
+ * A document's HTML with its footnotes taken out, and the footnotes. A footnote is a <span data-footnote> that can
+ * hold other spans (a citation, coloured text), so its end is found by counting spans, not by a pattern.
+ */
+export function splitNotes(html: string): { body: string; notes: string[] } {
+  const notes: string[] = [];
+  const tags = /<span\b[^>]*>|<\/span>/g;
+  let body = '';
+  let from = 0; // where the text not yet copied to `body` starts
+  let depth = 0; // spans open inside the footnote being read
+  let start = -1; // where that footnote's own text starts
+  for (let m = tags.exec(html); m; m = tags.exec(html)) {
+    const opens = m[0] !== '</span>';
+    if (start < 0) {
+      if (opens && /\sdata-footnote\b/.test(m[0])) {
+        body += html.slice(from, m.index);
+        start = m.index + m[0].length;
+        depth = 0;
+      }
+    } else if (opens) depth += 1;
+    else if (depth > 0) depth -= 1;
+    else {
+      notes.push(html.slice(start, m.index));
+      from = m.index + m[0].length;
+      start = -1;
+    }
+  }
+  return { body: body + (start < 0 ? html.slice(from) : ''), notes };
+}
+
+/** The words of the text. Footnotes are not counted here: `noteStats` counts them apart. */
+export function wordCount(html: string): number {
+  return words(splitNotes(html).body);
+}
+
+/** How many footnotes a document has, and how many words they hold. */
+export function noteStats(html: string): { count: number; words: number } {
+  const { notes } = splitNotes(html);
+  return { count: notes.length, words: notes.reduce((sum, note) => sum + words(note), 0) };
 }
 
 /**

@@ -7,6 +7,8 @@ this reads it directly:
   w:moveTo / w:moveFrom  tracked moves, read as an insertion and a deletion
   w:commentRangeStart    the text a comment is attached to; the comment itself is in word/comments.xml
   w:bookmarkStart        the bookmark litwik puts at the start of each block it sends: _lw_<block id>
+  w:footnoteReference    a footnote's number in the text; the notes themselves are in word/footnotes.xml and are
+                         read like paragraphs of the body, each matched to its footnote of the draft by its bookmark
 
 Sending is the document writer's job (docxwrite.py): it puts a hidden bookmark, _lw_<block id>, at the start of
 every block of the draft, so a returned file can be matched to the draft paragraph by paragraph however much the
@@ -31,6 +33,7 @@ from pathlib import Path
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 BOOKMARK = "_lw_"  # a block's bookmark is _lw_<its id> (docxwrite.py writes them)
+NOTE_MARK = "\u203b"  # stands for a footnote's number in a paragraph's text (the reference mark, a sign prose does not use)
 TOKEN = re.compile(r"\s+|\w+|[^\w\s]")
 # Markdown that Word shows in another form, or not at all. Each is one token in the merge, so that a word a reviewer
 # changed is never matched to the inside of a citation key, a link's address, an attribute, code or maths.
@@ -65,20 +68,28 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
     {"anchor": "lwb3" or None, "original": text as sent, "revised": text as the reviewer left it,
      "changes": [{"kind": "ins" | "del", "text", "author", "date", "at": position in "original"}],
      "comments": [{"id", "author", "date", "text", "quote": the text commented on}],
-     "inserted": the whole paragraph is new, "deleted": the whole paragraph was removed}
+     "inserted": the whole paragraph is new, "deleted": the whole paragraph was removed,
+     "note": the paragraph is a footnote's text}
 
-    Changes by an author in `accept` are taken as made: their insertions are plain text, their deletions are gone.
+    The paragraphs of the body come first, then those of the footnotes. In a paragraph's text, a footnote's number
+    reads as NOTE_MARK. Changes by an author in `accept` are taken as made: their insertions are plain text, their
+    deletions are gone.
     """
     with zipfile.ZipFile(path) as z:
         comments = _comments(z)
         body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+        notes = ET.fromstring(z.read("word/footnotes.xml")) if "word/footnotes.xml" in z.namelist() else None
     out: list[dict] = []
     if body is None:
         return out
     open_comments: dict[str, list[str]] = {}  # a comment's range can run across paragraphs
-    for p in body.iter(f"{W}p"):
+    found = [(p, False) for p in body.iter(f"{W}p")]
+    for note in notes.iter(f"{W}footnote") if notes is not None else []:
+        if _attr(note, "type") in ("", "normal"):  # not the rule that separates the notes from the text
+            found += [(p, True) for p in note.iter(f"{W}p")]
+    for p, in_note in found:
         para = {"anchor": None, "original": "", "revised": "", "changes": [], "comments": [], "inserted": False, "deleted": False,
-                "joined": None}
+                "joined": None, "note": in_note}
         seen: list[str] = []
 
         def walk(node, state: tuple[str, str, str] | None) -> None:
@@ -113,7 +124,9 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
                     seen.append(cid)
                     para["comments"].append(comments[cid] | {"quote": "".join(open_comments.pop(cid, [])).strip()})
             text = {f"{W}t": node.text or "", f"{W}delText": node.text or "", f"{W}tab": "\t", f"{W}br": "\n",
-                    f"{W}noBreakHyphen": "-"}.get(tag)
+                    f"{W}noBreakHyphen": "-", f"{W}footnoteReference": NOTE_MARK}.get(tag)
+            if text and in_note and not para["original"] and not para["revised"]:
+                text = text.lstrip()  # the space Word puts between a note's number and its words
             if text:
                 kind = state[0] if state else ("del" if tag == f"{W}delText" else None)
                 if kind in ("ins", "del"):
@@ -154,6 +167,7 @@ def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[di
         return " ".join(text.split())
 
     sent_text = {p["anchor"]: p["original"] for p in sent if p["anchor"]}
+    sent_note = {p["anchor"]: bool(p.get("note")) for p in sent if p["anchor"]}
     known = {u["id"] for u in units}
     items, last, found = [], None, set()
     # paragraphs that never had an anchor (table cells, code, captions, the reference list) are matched by their text
@@ -168,8 +182,8 @@ def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[di
     for p in returned:
         if p["anchor"] or p["inserted"] or p["loose"]:
             continue
-        best = max(((difflib.SequenceMatcher(None, p["original"], text).ratio(), a) for a, text in sent_text.items() if a not in present),
-                   default=(0, None))
+        best = max(((difflib.SequenceMatcher(None, p["original"], text).ratio(), a) for a, text in sent_text.items()
+                    if a not in present and sent_note[a] == bool(p.get("note"))), default=(0, None))
         if best[0] > 0.6:
             p["anchor"] = best[1]
             present.add(best[1])
@@ -177,6 +191,8 @@ def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[di
         unit = p["anchor"] if p["anchor"] in known else None
         who = {"author": ", ".join(sorted({c["author"] for c in p["changes"] if c["author"]})),
                "date": max((c["date"] for c in p["changes"]), default="")}
+        if p.get("note"):
+            who["note"] = True  # the item is about a footnote's text
         if unit:
             found.add(unit)
             last = unit
@@ -198,7 +214,8 @@ def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[di
                           "text": "This paragraph was joined with the one after it (a tracked change to the paragraph break).",
                           "quote": "", "structural": True})
         for c in p["comments"]:
-            items.append({"kind": "comment", "unit": unit or last, "author": c["author"], "date": c["date"], "text": c["text"], "quote": c["quote"]})
+            items.append({"kind": "comment", "unit": unit or last, "author": c["author"], "date": c["date"], "text": c["text"], "quote": c["quote"]}
+                         | ({"note": True} if p.get("note") else {}))
     for unit in (u["id"] for u in units if u["id"] not in found):
         if sent_text.get(unit, "").strip():
             items.append({"kind": "removed", "unit": unit, "sent": sent_text[unit], "tracked": False, "author": "", "date": ""})
@@ -281,14 +298,26 @@ def merge_inline(holder, sent: str, revised: str) -> list[str]:
     for leaf, marks in richdoc.flatten(holder):
         if isinstance(leaf, str):
             cells += [(token, marks, None) for token in TOKEN.findall(re.sub(r"[ \t\r\n]+", " ", leaf))]
+        elif richdoc.is_note(leaf):
+            cells.append((NOTE_MARK, marks, leaf))  # in Word's text the note's number reads as this mark, so the two match
         else:
             cells.append((f"\ue000{len(cells)}", marks, leaf))
     edits, skipped = plan([c[0] for c in cells], TOKEN.findall(sent), TOKEN.findall(revised))
     for start, end, new in sorted(edits, key=lambda e: e[0], reverse=True):
         marks = cells[start][1] if start < end else cells[start - 1][1] if start > 0 else cells[start][1] if start < len(cells) else ()
-        cells[start:end] = [(token, marks, None) for token in new]
+        kept = [c for c in cells[start:end] if c[0] == NOTE_MARK and c[2] is not None]  # footnotes inside the words replaced
+        fresh: list[tuple] = []
+        for token in new:
+            if token != NOTE_MARK:
+                fresh.append((token, marks, None))
+            elif kept:
+                fresh.append(kept.pop(0))  # the same footnote, where the reviewer left its number
+            else:  # a footnote the reviewer added: where its number stands is known, its words are a paragraph of their own
+                before = "".join(c[0] for c in cells[max(0, start - 6):start] if c[2] is None).strip()[-40:]
+                skipped.append(f'a footnote added after "{before}"')
+        cells[start:end] = fresh
     holder.children = richdoc.rebuild([(atom if atom is not None else token, marks) for token, marks, atom in cells])
-    return skipped
+    return [s.replace(NOTE_MARK, "[footnote]") for s in skipped]
 
 
 def inline_diff(sent: str, revised: str) -> list[dict]:

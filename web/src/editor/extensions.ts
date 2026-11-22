@@ -2,17 +2,17 @@
 
    ParagraphFormat  indents, first-line or hanging indent, space before and after, line spacing and a named style
                     (title, subtitle, caption), as attributes of paragraphs and headings
-   BlockId          a `data-id` on every block that stays with it while it is edited, so a reviewed Word copy can be
-                    matched back to the draft paragraph by paragraph
+   BlockId          a `data-id` on every block and footnote that stays with it while it is edited, so a reviewed
+                    Word copy can be matched back to the draft paragraph by paragraph
    Citation         an inline citation of one or more works, each with the passage it rests on
    Figure           a picture with its caption: resized by its corner, placed left, centre or right, with text
                     wrapping around it on one side if wanted
    MoveBlock        moves the block under the cursor up or down
    PageBreak        a forced page break
 
-   The HTML these write is the document format the service reads (richdoc.py). */
+   Footnotes are in footnote.ts. The HTML these write is the document format the service reads (richdoc.py). */
 
-import { Extension, mergeAttributes, Node } from '@tiptap/core';
+import { type Editor, Extension, mergeAttributes, Node } from '@tiptap/core';
 import type { Node as ProseNode } from '@tiptap/pm/model';
 import { NodeSelection, Plugin, PluginKey } from '@tiptap/pm/state';
 
@@ -103,7 +103,7 @@ export const ParagraphFormat = Extension.create({
   },
 });
 
-const IDENTIFIED = new Set(['paragraph', 'heading', 'codeBlock', 'figure', 'table']);
+const IDENTIFIED = new Set(['paragraph', 'heading', 'codeBlock', 'figure', 'table', 'footnote']);
 
 export function newBlockId(): string {
   return `b${Math.random().toString(16).slice(2, 10).padEnd(8, '0')}`;
@@ -164,6 +164,30 @@ export const BlockId = Extension.create({
   },
 });
 
+/** A citation as it is drawn: "(Schneider et al. 2014)", drawn again when the reference list changes. */
+export function citationChip(cites: string, editor: Editor): { dom: HTMLElement; set: (cites: string) => void; destroy: () => void } {
+  const dom = document.createElement('span');
+  dom.className = 'cite';
+  let now = cites;
+  const draw = (): void => {
+    dom.setAttribute('data-cite', now);
+    dom.textContent = editor.storage.citation.label(now);
+    dom.title = now.split(';').join(', ');
+  };
+  draw();
+  editor.storage.citation.listeners.add(draw);
+  return {
+    dom,
+    set: (next) => {
+      now = next;
+      draw();
+    },
+    destroy: () => {
+      editor.storage.citation.listeners.delete(draw);
+    },
+  };
+}
+
 export const Citation = Node.create({
   name: 'citation',
   group: 'inline',
@@ -190,27 +214,15 @@ export const Citation = Node.create({
   },
   addNodeView() {
     return ({ node, editor }) => {
-      const dom = document.createElement('span');
-      dom.className = 'cite';
-      let cites = String(node.attrs.cites);
-      const draw = (): void => {
-        dom.setAttribute('data-cite', cites);
-        dom.textContent = editor.storage.citation.label(cites);
-        dom.title = cites.split(';').join(', ');
-      };
-      draw();
-      editor.storage.citation.listeners.add(draw);
+      const chip = citationChip(String(node.attrs.cites), editor);
       return {
-        dom,
+        dom: chip.dom,
         update: (next) => {
           if (next.type.name !== 'citation') return false;
-          cites = String(next.attrs.cites);
-          draw();
+          chip.set(String(next.attrs.cites));
           return true;
         },
-        destroy: () => {
-          editor.storage.citation.listeners.delete(draw);
-        },
+        destroy: chip.destroy,
       };
     };
   },

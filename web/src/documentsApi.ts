@@ -121,6 +121,8 @@ export interface ReviewItem {
   text?: string;
   quote?: string;
   structural?: boolean;
+  /** the item is about a footnote's text */
+  note?: boolean;
 }
 
 export interface ReviewDecision {

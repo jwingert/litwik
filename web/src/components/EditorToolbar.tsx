@@ -35,7 +35,8 @@ import {
 import { type JSX, type ReactNode, useEffect, useRef, useState } from 'react';
 
 import type { FigureAlign, FigureWrap, ParagraphAttrs } from '../editor/extensions';
-import { FONT_SIZES, FONTS, fromUnit, LINE_SPACINGS, MARGIN_PRESETS, type PageSetup, PAPER, toUnit } from '../lib/page';
+import '../editor/footnote'; // the footnote command's types
+import { FONT_SIZES, FONTS, fromUnit, LINE_SPACINGS, MARGIN_PRESETS, type PageSetup, PAPER, type Slot, toUnit } from '../lib/page';
 
 const STYLES: { id: string; label: string }[] = [
   { id: 'normal', label: 'Normal' },
@@ -100,6 +101,13 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, 
       };
     },
   });
+
+  // a double-click on the sheet's header or footer opens page setup
+  useEffect(() => {
+    const show = (): void => setOpen('page');
+    window.addEventListener('litwik:page-setup', show);
+    return () => window.removeEventListener('litwik:page-setup', show);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -227,6 +235,13 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, 
         </span>
         <span className="sep" />
         {button('Citation: find one for the selected text, or open the citation panel', <Quote size={15} />, onCitation)}
+        {button(
+          'Footnote (Ctrl+Alt+F): its number goes at the cursor, its text at the foot of the sheet',
+          <span className="tool__glyph">
+            ab<sup>1</sup>
+          </span>,
+          () => run().insertFootnote().run(),
+        )}
         {button('Picture from this computer', <ImageUp size={15} />, () => file.current?.click())}
         <input
           ref={file}
@@ -315,7 +330,7 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, 
         {button('Page break (Ctrl+Enter)', <SeparatorHorizontal size={15} />, () => run().insertPageBreak().run())}
         <span className="sep" />
         <span className="pop">
-          {button('Page setup: size, margins, body font', <FileCog size={15} />, () => toggle('page'), open === 'page')}
+          {button('Page setup: size, margins, body font, header, footer and page numbers', <FileCog size={15} />, () => toggle('page'), open === 'page')}
           {open === 'page' ? <PageBox key={JSON.stringify(page)} page={page} onApply={(p) => (onPage(p), setOpen(''))} /> : null}
         </span>
         <span style={{ flex: 1 }} />
@@ -445,9 +460,21 @@ function ParagraphBox({ unit, now, body, onApply }: { unit: PageSetup['unit']; n
   );
 }
 
-/** Paper, orientation, margins, and the body text every paragraph starts from. */
+/** Paper, orientation, margins, the body text every paragraph starts from, and what stands at the top and foot of each page. */
 function PageBox({ page, onApply }: { page: PageSetup; onApply: (page: PageSetup) => void }): JSX.Element {
   const [draft, setDraft] = useState(page);
+  const band = (which: 'header' | 'footer', slot: Slot, label: string): JSX.Element => (
+    <Field label={label}>
+      <input
+        className="input"
+        aria-label={`${which === 'header' ? 'Header' : 'Footer'}, ${label.toLowerCase()}`}
+        maxLength={200}
+        value={draft[which][slot]}
+        onChange={(e) => setDraft({ ...draft, [which]: { ...draft[which], [slot]: e.target.value } })}
+      />
+    </Field>
+  );
+  const numbered = draft.page_number.place !== 'none';
   const margin = (side: keyof PageSetup['margins']): JSX.Element => (
     <Field label={side[0]?.toUpperCase() + side.slice(1)}>
       <NumberInput label={`${side} margin`} min={0} value={toUnit(draft.margins[side], draft.unit)} onChange={(n) => setDraft({ ...draft, margins: { ...draft.margins, [side]: fromUnit(n, draft.unit) } })} />
@@ -515,6 +542,76 @@ function PageBox({ page, onApply }: { page: PageSetup; onApply: (page: PageSetup
           <NumberInput label="Space after each paragraph" step={1} min={0} value={draft.space_after} onChange={(n) => setDraft({ ...draft, space_after: n })} />
         </Field>
       </div>
+      <h5>Header and footer</h5>
+      <div className="muted small">Header: the line at the top of every page</div>
+      <div className="grid3">
+        {band('header', 'left', 'Left')}
+        {band('header', 'center', 'Centre')}
+        {band('header', 'right', 'Right')}
+      </div>
+      <div className="muted small">Footer: the line at the foot of every page</div>
+      <div className="grid3">
+        {band('footer', 'left', 'Left')}
+        {band('footer', 'center', 'Centre')}
+        {band('footer', 'right', 'Right')}
+      </div>
+      <div className="grid2">
+        <Field label="Page numbers">
+          <select
+            className="input"
+            aria-label="Page numbers"
+            value={draft.page_number.place}
+            onChange={(e) => setDraft({ ...draft, page_number: { ...draft.page_number, place: e.target.value as PageSetup['page_number']['place'] } })}
+          >
+            <option value="none">None</option>
+            <option value="header">In the header</option>
+            <option value="footer">In the footer</option>
+          </select>
+        </Field>
+        <Field label="Position">
+          <select
+            className="input"
+            aria-label="Page number position"
+            disabled={!numbered}
+            value={draft.page_number.align}
+            onChange={(e) => setDraft({ ...draft, page_number: { ...draft.page_number, align: e.target.value as Slot } })}
+          >
+            <option value="left">Left</option>
+            <option value="center">Centre</option>
+            <option value="right">Right</option>
+          </select>
+        </Field>
+        <Field label="Reads">
+          <select
+            className="input"
+            aria-label="Page number format"
+            disabled={!numbered}
+            value={draft.page_number.format}
+            onChange={(e) => setDraft({ ...draft, page_number: { ...draft.page_number, format: e.target.value as PageSetup['page_number']['format'] } })}
+          >
+            <option value="n">1</option>
+            <option value="page">Page 1</option>
+            <option value="of">1 of 9</option>
+          </select>
+        </Field>
+        <Field label="First page is number">
+          <input
+            className="input"
+            type="number"
+            step={1}
+            min={0}
+            aria-label="Number of the first page"
+            disabled={!numbered}
+            value={draft.page_number.start}
+            onChange={(e) => setDraft({ ...draft, page_number: { ...draft.page_number, start: Math.max(0, Math.round(Number(e.target.value) || 0)) } })}
+          />
+        </Field>
+      </div>
+      <label className="checkline">
+        <input type="checkbox" checked={draft.first_page_different} onChange={(e) => setDraft({ ...draft, first_page_different: e.target.checked })} />
+        Nothing on the first page (a title page)
+      </label>
+      <div className="muted small">On screen the pages end where litwik estimates, so a page number shown here can be off by one. Word counts the pages in the export.</div>
       <div className="form__foot">
         <button type="button" className="btn primary small" onClick={() => onApply(draft)}>
           Apply to the document

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { chatToHtml, citeLabel, citesIn, citeValue, parseCites, wordCount } from './draft';
+import { chatToHtml, citeLabel, citesIn, citeValue, noteStats, parseCites, splitNotes, wordCount } from './draft';
 
 describe('citations as the document stores them', () => {
   it('reads the works and passages of one citation', () => {
@@ -36,5 +36,25 @@ describe('text', () => {
     expect(html).toContain('<strong>suppresses</strong>');
     expect(html).toContain('<span data-cite="schneider-2014-corollary-discharge#p7;zhou-2014-scaling-down"></span>');
     expect(chatToHtml('An address [a@b.org] stays text.')).toContain('[a@b.org]');
+  });
+});
+
+describe('footnotes in a document', () => {
+  const html =
+    '<p data-id="a">One two.<span data-id="n1" data-footnote="true">Three <span style="color: #c00000">four</span> <span data-cite="k#p1"></span> five.</span> Six.</p>' +
+    '<p><span style="font-size: 14pt">Seven</span><span data-footnote="true" data-id="n2">Eight.</span></p>';
+  it('takes the notes out of the text, however many spans a note holds', () => {
+    const { body, notes } = splitNotes(html);
+    expect(notes).toEqual(['Three <span style="color: #c00000">four</span> <span data-cite="k#p1"></span> five.', 'Eight.']);
+    expect(body).toBe('<p data-id="a">One two. Six.</p><p><span style="font-size: 14pt">Seven</span></p>');
+    expect(splitNotes('<p>No notes here.</p>')).toEqual({ body: '<p>No notes here.</p>', notes: [] });
+  });
+  it('counts the words of the text and of the notes apart', () => {
+    expect(wordCount(html)).toBe(4);
+    expect(noteStats(html)).toEqual({ count: 2, words: 4 });
+    expect(noteStats('<p>None.</p>')).toEqual({ count: 0, words: 0 });
+  });
+  it('still finds the citations inside a note', () => {
+    expect(citesIn(html)).toEqual([{ key: 'k', pid: 'p1' }]);
   });
 });

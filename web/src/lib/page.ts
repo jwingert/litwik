@@ -12,6 +12,24 @@ export interface PageSetup {
   space_after: number;
   /** the unit lengths are shown in */
   unit: 'in' | 'cm';
+  /** a line of text at the top and at the foot of every page: at the left, in the centre, at the right */
+  header: Band;
+  footer: Band;
+  page_number: PageNumber;
+  /** the first page has no header, footer or page number */
+  first_page_different: boolean;
+}
+
+export type Slot = 'left' | 'center' | 'right';
+export type Band = Record<Slot, string>;
+
+export interface PageNumber {
+  place: 'none' | 'header' | 'footer';
+  align: Slot;
+  /** n: "1"; page: "Page 1"; of: "1 of 9" */
+  format: 'n' | 'page' | 'of';
+  /** the number of the first page */
+  start: number;
 }
 
 export const PAPER: Record<PageSetup['size'], { label: string; width: number; height: number }> = {
@@ -29,6 +47,10 @@ export const DEFAULT_PAGE: PageSetup = {
   line_spacing: 1.5,
   space_after: 8,
   unit: 'in',
+  header: { left: '', center: '', right: '' },
+  footer: { left: '', center: '', right: '' },
+  page_number: { place: 'none', align: 'center', format: 'n', start: 1 },
+  first_page_different: false,
 };
 
 export const FONTS = ['Times New Roman', 'Arial', 'Calibri', 'Cambria', 'Georgia', 'Garamond', 'Helvetica', 'Verdana', 'Tahoma', 'Courier New', 'Consolas'];
@@ -78,4 +100,37 @@ export function pageStarts(contentHeight: number, page: PageSetup): number[] {
   const out: number[] = [];
   for (let y = each; y < contentHeight - 1; y += each) out.push(y);
   return out;
+}
+
+/** How a page's number reads. `index` counts pages from 0; `count` is how many pages the document has. */
+export function pageNumberText(page: PageSetup, index: number, count: number): string {
+  const number = page.page_number ?? DEFAULT_PAGE.page_number;
+  const n = (Number(number.start) || 0) + index;
+  return number.format === 'page' ? `Page ${n}` : number.format === 'of' ? `${n} of ${count}` : String(n);
+}
+
+/** What stands in the header and the footer of one page: its text, with the page number where page setup puts it. */
+export function bands(page: PageSetup, index: number, count: number): { header: Band; footer: Band } {
+  const number = page.page_number ?? DEFAULT_PAGE.page_number;
+  const band = (which: 'header' | 'footer'): Band => {
+    const out: Band = { left: '', center: '', right: '' };
+    if (page.first_page_different && index === 0) return out;
+    for (const slot of ['left', 'center', 'right'] as const) out[slot] = (page[which]?.[slot] ?? '').trim();
+    if (number.place === which) {
+      const slot = number.align ?? 'center';
+      out[slot] = [out[slot], pageNumberText(page, index, count)].filter(Boolean).join(' ');
+    }
+    return out;
+  };
+  return { header: band('header'), footer: band('footer') };
+}
+
+/** A header or footer on one line, for a small label: "Running title · 3". */
+export function bandLine(band: Band): string {
+  return [band.left, band.center, band.right].filter(Boolean).join(' · ');
+}
+
+/** How far from the paper's edge the header and the footer stand, in points: half an inch, or half the margin when that is less. */
+export function bandEdge(margin: number): number {
+  return Math.min(36, margin / 2);
 }

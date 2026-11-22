@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ReturnedCopy, ReviewItem } from '../documentsApi';
-import { acceptable, anchorText, findable, isOpen, kindLabel, openCount, summary, unfinished } from './review';
+import { acceptable, anchorText, findable, isOpen, kindLabel, NOTE_MARK, openCount, summary, unfinished, withNoteMarks } from './review';
 
 const item = (id: string, kind: ReviewItem['kind'], more: Partial<ReviewItem> = {}): ReviewItem => ({ id, kind, author: 'A', date: '2026-11-21', where: '', ...more });
 
@@ -37,6 +37,19 @@ describe('labels', () => {
   it('names each kind of item', () => {
     expect(copy.items.map(kindLabel)).toEqual(['Edit', 'Comment', 'New paragraph', 'Paragraph removed', 'Edit in a table, code or the reference list']);
     expect(kindLabel({ kind: 'comment', structural: true })).toBe('Paragraphs joined');
+  });
+  it('says when an item is about a footnote', () => {
+    expect((['edit', 'added', 'removed', 'comment'] as const).map((kind) => kindLabel({ kind, unit: 'n1', note: true }))).toEqual([
+      'Edit in a footnote',
+      'New footnote',
+      'Footnote removed',
+      'Comment on a footnote',
+    ]);
+  });
+  it("splits a paragraph's text where a footnote's number stands", () => {
+    expect(withNoteMarks(`in cortex${NOTE_MARK} during`)).toEqual(['in cortex', null, ' during']);
+    expect(withNoteMarks('no note')).toEqual(['no note']);
+    expect(withNoteMarks(NOTE_MARK)).toEqual([null]);
   });
   it('sums a copy up', () => {
     expect(summary(copy)).toBe('2 edits, 1 new paragraph, 1 removed paragraph, 1 comment');

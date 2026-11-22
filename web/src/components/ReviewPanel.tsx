@@ -3,7 +3,7 @@ import { Download } from 'lucide-react';
 import { type JSX, useEffect, useState } from 'react';
 
 import { type Decision, documentsApi, type ReturnedCopy, type ReviewItem, type SentRound } from '../documentsApi';
-import { acceptable, anchorText, findable, isOpen, kindLabel, openCount, summary, unfinished } from '../lib/review';
+import { acceptable, anchorText, findable, isOpen, kindLabel, openCount, summary, unfinished, withNoteMarks } from '../lib/review';
 import { plural } from '../lib/text';
 import { Empty, ErrorNote, Spinner } from './common';
 
@@ -240,6 +240,23 @@ function Copy({ n, copy, busy, onDecide, onAll, onReveal }: { n: number; copy: R
   );
 }
 
+/** A review item's text, with a small mark where a footnote's number stands. */
+function Words({ text }: { text: string }): JSX.Element {
+  return (
+    <>
+      {withNoteMarks(text).map((piece, i) =>
+        piece === null ? (
+          <sup key={i} className="notemark" title="A footnote's number stands here">
+            note
+          </sup>
+        ) : (
+          piece
+        ),
+      )}
+    </>
+  );
+}
+
 function Item({ item, copy, busy, onDecide, onReveal }: { item: ReviewItem; copy: ReturnedCopy; busy: string; onDecide: (item: ReviewItem, decision: Decision) => Promise<void>; onReveal: (text: string) => boolean }): JSX.Element {
   const decision = copy.decisions[item.id];
   const [missing, setMissing] = useState(false);
@@ -268,7 +285,21 @@ function Item({ item, copy, busy, onDecide, onReveal }: { item: ReviewItem; copy
       </div>
       {item.kind === 'edit' ? (
         <div className="diff">
-          {(item.diff ?? []).map((run, i) => (run.op === 'same' ? <span key={i}>{run.text}</span> : run.op === 'del' ? <del key={i}>{run.text}</del> : <ins key={i}>{run.text}</ins>))}
+          {(item.diff ?? []).map((run, i) =>
+            run.op === 'same' ? (
+              <span key={i}>
+                <Words text={run.text} />
+              </span>
+            ) : run.op === 'del' ? (
+              <del key={i}>
+                <Words text={run.text} />
+              </del>
+            ) : (
+              <ins key={i}>
+                <Words text={run.text} />
+              </ins>
+            ),
+          )}
         </div>
       ) : null}
       {item.kind === 'added' ? (
@@ -278,7 +309,9 @@ function Item({ item, copy, busy, onDecide, onReveal }: { item: ReviewItem; copy
       ) : null}
       {item.kind === 'removed' ? (
         <div className="diff">
-          <del>{item.sent}</del>
+          <del>
+            <Words text={item.sent ?? ''} />
+          </del>
         </div>
       ) : null}
       {item.kind === 'comment' ? (

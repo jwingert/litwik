@@ -23,7 +23,26 @@ export function acceptable(copy: ReturnedCopy): ReviewItem[] {
   return copy.items.filter((item) => item.kind !== 'comment' && !copy.decisions[item.id]);
 }
 
-export function kindLabel(item: Pick<ReviewItem, 'kind' | 'unit' | 'structural'>): string {
+/** The sign that stands for a footnote's number in a paragraph's text as the service reads it from Word (review.py). */
+export const NOTE_MARK = '\u203b';
+
+/** Text of a review item as pieces: the words, and `null` where a footnote's number stands. */
+export function withNoteMarks(text: string): (string | null)[] {
+  const out: (string | null)[] = [];
+  text.split(NOTE_MARK).forEach((piece, i) => {
+    if (i > 0) out.push(null);
+    if (piece) out.push(piece);
+  });
+  return out;
+}
+
+export function kindLabel(item: Pick<ReviewItem, 'kind' | 'unit' | 'structural' | 'note'>): string {
+  if (item.note) {
+    if (item.kind === 'edit') return 'Edit in a footnote';
+    if (item.kind === 'added') return 'New footnote';
+    if (item.kind === 'removed') return 'Footnote removed';
+    return 'Comment on a footnote';
+  }
   if (item.kind === 'edit') return item.unit ? 'Edit' : 'Edit in a table, code or the reference list';
   if (item.kind === 'added') return 'New paragraph';
   if (item.kind === 'removed') return 'Paragraph removed';

@@ -5,7 +5,8 @@ A document is a folder under the wiki's documents root (wiki.toml `[writer] dir`
 
     <slug>/
       draft.html      the document as the editor writes it: text and formatting (richdoc.py describes the format)
-      document.json   title, dates, citation style, page setup (paper, margins, body font and spacing)
+      document.json   title, dates, citation style, page setup (paper, margins, body font and spacing, header, footer
+                      and page numbers)
       refs.json       the bibliography: one CSL-JSON entry per cited work
       figures/        images the draft embeds: ![caption](figures/name.png)
       context/        other files you add for the agent to read
@@ -58,8 +59,15 @@ STYLE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 HISTORY_KEEP = 80        # kept versions of a draft; the oldest go first
 AUTO_SNAPSHOT_S = 600    # while you write, a version is kept at most this often
 PAPER = {"letter": (612.0, 792.0), "a4": (595.3, 841.9), "legal": (612.0, 1008.0)}  # points
+SLOTS = ("left", "center", "right")
+# header and footer: a line of text at the left, the centre and the right of every page. page_number: where the number
+# stands ("none", "header" or "footer", and which side), how it reads ("n": 1, "page": Page 1, "of": 1 of 9) and the
+# number of the first page. first_page_different: the first page has no header, footer or number.
 PAGE = {"size": "letter", "orientation": "portrait", "margins": {"top": 72.0, "right": 72.0, "bottom": 72.0, "left": 72.0},
-        "font": "Times New Roman", "font_size": 12.0, "line_spacing": 1.5, "space_after": 8.0, "unit": "in"}
+        "font": "Times New Roman", "font_size": 12.0, "line_spacing": 1.5, "space_after": 8.0, "unit": "in",
+        "header": {"left": "", "center": "", "right": ""}, "footer": {"left": "", "center": "", "right": ""},
+        "page_number": {"place": "none", "align": "center", "format": "n", "start": 1}, "first_page_different": False}
+NESTED = ("margins", "header", "footer", "page_number")  # the settings of PAGE that are groups of their own
 UA = "litwik-writer/0.1 (personal research wiki; Python urllib)"
 # doi.org's CSL-JSON often carries the registry's own name for a type; a citation processor needs the CSL one, or it
 # formats a journal article as a chapter ("In Nature, vol. 513")
@@ -160,7 +168,9 @@ class Documents:
         except (OSError, ValueError):
             meta = {}
         page = PAGE | {k: v for k, v in dict(meta.get("page") or {}).items() if k in PAGE}
-        page["margins"] = PAGE["margins"] | {k: v for k, v in dict(page.get("margins") or {}).items() if k in PAGE["margins"]}
+        for group in NESTED:  # a document saved before a setting existed takes its default
+            given = page.get(group) if isinstance(page.get(group), dict) else {}
+            page[group] = PAGE[group] | {k: v for k, v in given.items() if k in PAGE[group]}
         return {"title": folder.name, "created": "", "style": "", "template": ""} | meta | {"page": page}
 
     def _refs(self, folder: Path) -> list[dict]:
@@ -275,6 +285,15 @@ class Documents:
         margins = dict(page.get("margins") or {})
         out["margins"] = {side: number(margins.get(side), 0, (height if side in ("top", "bottom") else width) / 2 - 36, PAGE["margins"][side])
                           for side in ("top", "right", "bottom", "left")}
+        for band in ("header", "footer"):
+            given = page.get(band) if isinstance(page.get(band), dict) else {}
+            out[band] = {slot: " ".join(str(given.get(slot) or "").split())[:200] for slot in SLOTS}
+        given = page.get("page_number") if isinstance(page.get("page_number"), dict) else {}
+        out["page_number"] = {"place": given.get("place") if given.get("place") in ("none", "header", "footer") else "none",
+                              "align": given.get("align") if given.get("align") in SLOTS else "center",
+                              "format": given.get("format") if given.get("format") in ("n", "page", "of") else "n",
+                              "start": int(number(given.get("start"), 0, 9999, 1))}
+        out["first_page_different"] = page.get("first_page_different") is True
         return out
 
     def file(self, doc: str, relative: str) -> Path:
@@ -382,7 +401,7 @@ class Documents:
         refs = {r.get("id") for r in self._refs(folder)}
         out = []
         for unit in richdoc.units(root):
-            if unit["kind"] not in ("paragraph", "list item") or unit["node"].attrs.get("data-style") in ("title", "subtitle", "caption"):
+            if unit["kind"] not in ("paragraph", "list item", "footnote") or unit["node"].attrs.get("data-style") in ("title", "subtitle", "caption"):
                 continue
             block = " ".join(richdoc.inline_text(unit["node"]).split())  # citations read [@key#p7]
             previous = ""
@@ -625,13 +644,17 @@ class Documents:
     # -- the draft as an agent reads and changes it
     def outline(self, doc: str) -> dict:
         """The draft block by block, each with the id that operations of `edit` name: {id, kind, text}. Text is
-        Markdown with citations written [@key#p7]."""
+        Markdown with citations written [@key#p7]. A footnote is shown twice: where its number stands in its block,
+        as ^[the note's text], and after that block as an entry of its own ("footnote 3", with its id)."""
         folder = self.folder(doc)
         root = self.tree(folder)
         if richdoc.ensure_ids(root):
             self._write(self.draft(folder), richdoc.serialize(root))
-        blocks = [{"id": u["id"], "kind": u["kind"] + (f" {u['level']}" if u["kind"] == "heading" else ""),
-                   "text": " ".join(richdoc.inline_text(u["node"], marks=True).split())} for u in richdoc.units(root)]
+        blocks, notes = [], 0
+        for u in richdoc.units(root):
+            notes += u["kind"] == "footnote"
+            kind = f"heading {u['level']}" if u["kind"] == "heading" else f"footnote {notes}" if u["kind"] == "footnote" else u["kind"]
+            blocks.append({"id": u["id"], "kind": kind, "text": " ".join(richdoc.inline_text(u["node"], marks=True, note=richdoc.note_markdown).split())})
         figures = sorted(p.name for p in (folder / "figures").glob("*") if p.suffix.lower() in IMAGE_EXT) if (folder / "figures").is_dir() else []
         return {"document": doc, "title": self._meta(folder)["title"], "blocks": blocks, "figure_files": [f"figures/{n}" for n in figures]}
 
@@ -645,15 +668,18 @@ class Documents:
     def describe_edit(self, doc: str, operations: list) -> str:
         """What a set of operations would do, in words, for the person asked to allow it."""
         try:
-            where = {b["id"]: b["text"] for b in self.outline(doc)["blocks"]}
+            listed = self.outline(doc)["blocks"]
         except DocumentError:
-            where = {}
+            listed = []
+        where = {b["id"]: b["text"] for b in listed}
+        notes = {b["id"] for b in listed if b["kind"].startswith("footnote")}
 
         def at(block: str) -> str:
             if block in ("start", "end"):
                 return f"at the {block} of the document"
             text = where.get(block, "")
-            return f'the paragraph "{text[:60]}{"..." if len(text) > 60 else ""}"' if text else f"block {block}"
+            what = "footnote" if block in notes else "paragraph"
+            return f'the {what} "{text[:60]}{"..." if len(text) > 60 else ""}"' if text else f"block {block}"
 
         lines = []
         for op in operations if isinstance(operations, list) else []:
@@ -668,6 +694,8 @@ class Documents:
                 lines.append(f"Delete {at(str(op.get('block', '')))}")
             elif kind == "cite":
                 lines.append(f"Add the citation {text} to {at(str(op.get('block', '')))}")
+            elif kind == "footnote":
+                lines.append(f"Add a footnote to {at(str(op.get('block', '')))}{shown}")
             elif kind == "figure":
                 lines.append(f"Insert the figure {op.get('figure') or op.get('file')}{shown}")
             else:
@@ -681,12 +709,16 @@ class Documents:
           {"op": "replace", "block": id, "markdown": "..."}                            rewrite one block (it keeps its formatting)
           {"op": "delete",  "block": id}
           {"op": "cite",    "block": id, "after": "words of the block", "citation": "[@key#p7; @other]"}
+          {"op": "footnote", "block": id, "after": "words of the block", "markdown": "the note's text"}
           {"op": "figure",  "after": id | "start" | "end", "figure": "citekey#fig2" or "file": "figures/x.png",
                             "caption": "...", "width": 60, "wrap": "none" | "left" | "right"}
 
-        Markdown is plain: **bold**, *italic*, # headings, - lists, pipe tables, citations as [@key#p7]. All the
-        operations are applied or none is: a bad one stops the call and the draft is left as it was. The draft as it
-        stood is kept in the document's history first. Cited papers of the corpus join the reference list."""
+        Markdown is plain: **bold**, *italic*, # headings, - lists, pipe tables, citations as [@key#p7], and a
+        footnote where its number stands as ^[the note's text]. A footnote has an id of its own in the outline:
+        "replace" with that id rewrites the note, "delete" takes it out, "cite" adds a citation inside it. A block
+        rewritten without its ^[...] loses that note. All the operations are applied or none is: a bad one stops the
+        call and the draft is left as it was. The draft as it stood is kept in the document's history first. Cited
+        papers of the corpus join the reference list."""
         if not isinstance(operations, list) or not operations:
             raise DocumentError("give a list of operations")
         if len(operations) > 40:
@@ -736,12 +768,38 @@ class Documents:
                     at = root.children.index(top) + 1
                     root.children[at:at] = nodes
 
+        def note_text(markdown) -> list:
+            """One paragraph of Markdown as the inline content of a footnote."""
+            nodes = self._content(markdown)
+            if len(nodes) != 1 or nodes[0].tag not in richdoc.TEXT_BLOCKS:
+                raise DocumentError("a footnote is one paragraph of text")
+            if any(richdoc.is_note(n) for n in nodes[0].walk()):
+                raise DocumentError("a footnote cannot hold another footnote")
+            return nodes[0].children
+
+        def holder(found: list) -> richdoc.Node:
+            """The element of a block that holds its words; a table has none of its own."""
+            if found[-1].tag == "table":
+                raise DocumentError("name the paragraph of a cell, not the table")
+            return richdoc.text_holder(found[-1])
+
         if kind == "insert":
             nodes = self._content(op.get("markdown", ""))
             place(op.get("after"), nodes)
             return f"inserted {len(nodes)} block{'s' if len(nodes) != 1 else ''}"
+        if kind == "footnote":
+            found = path(op.get("block"))
+            if any(richdoc.is_note(n) for n in found):
+                raise DocumentError("a footnote cannot hold another footnote")
+            note = richdoc.Node("span", {"data-footnote": "true", "data-id": richdoc.new_id()}, note_text(op.get("markdown", "")))
+            if not richdoc.insert_inline(holder(found), str(op.get("after", "")), note):
+                raise DocumentError(f"the words \"{str(op.get('after', ''))[:60]}\" are not in that block")
+            return "added the footnote"
         if kind == "replace":
             found = path(op.get("block"))
+            if richdoc.is_note(found[-1]):
+                found[-1].children = note_text(op.get("markdown", ""))  # same note, same id and place, new words
+                return "rewrote the footnote"
             nodes = self._content(op.get("markdown", ""))
             block = found[-1]
             if len(nodes) == 1 and nodes[0].tag in richdoc.TEXT_BLOCKS and block.tag in (*richdoc.TEXT_BLOCKS, "figure"):
@@ -754,15 +812,16 @@ class Documents:
             parent.children[at:at + 1] = nodes
             return f"replaced the block with {len(nodes)} blocks"
         if kind == "delete":
-            richdoc.remove(path(op.get("block")))
-            return "deleted the block"
+            found = path(op.get("block"))
+            richdoc.remove(found)
+            return "deleted the footnote" if richdoc.is_note(found[-1]) else "deleted the block"
         if kind == "cite":
             found = path(op.get("block"))
             parts = [(m.group("key"), m.group("pid")) for m in CITATION.finditer(str(op.get("citation", "")))]
             if not parts:
                 raise DocumentError("a citation is written [@citekey] or [@citekey#p12]")
             node = richdoc.Node("span", {"data-cite": ";".join(f"{k}#{p}" if p else k for k, p in parts)})
-            if not richdoc.insert_inline(richdoc.text_holder(found[-1]), str(op.get("after", "")), node):
+            if not richdoc.insert_inline(holder(found), str(op.get("after", "")), node):
                 raise DocumentError(f"the words \"{str(op.get('after', ''))[:60]}\" are not in that block")
             return "added the citation"
         if kind == "figure":
@@ -778,7 +837,7 @@ class Documents:
                 attrs["data-wrap"] = str(op["wrap"])
             place(op.get("after"), [richdoc.Node("figure", attrs, [richdoc.Node("img", {"src": added["file"]}), richdoc.Node("figcaption", {}, caption)])])
             return f"inserted {added['file']}"
-        raise DocumentError(f"'{kind}' is not an operation: use insert, replace, delete, cite or figure")
+        raise DocumentError(f"'{kind}' is not an operation: use insert, replace, delete, cite, footnote or figure")
 
     # -- rounds of review in Word
     def _round(self, doc: str, n: int) -> tuple[Path, dict]:
@@ -942,6 +1001,9 @@ class Documents:
         "accepted", "in part" or "by hand". A block is found by its id, which stays with it while it is edited."""
         gone = "this paragraph is no longer in the draft, so the change has no certain place"
         since = "applied to the paragraph as it now stands in the draft, which has been edited since it was sent: check the result"
+        if item["kind"] == "added" and item.get("note"):
+            return False, ("this is a new footnote. Its number is marked in the paragraph it was added to; put the note in there "
+                           "yourself (Insert, Footnote) and paste these words"), "by hand"
         if item["kind"] == "added":
             new = richdoc.Node("p", {"data-id": richdoc.new_id()}, [item["text"]])
             if not item.get("after"):

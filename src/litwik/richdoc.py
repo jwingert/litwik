@@ -7,11 +7,13 @@ The editor is what-you-see-is-what-you-get, so the file holds formatting as well
   <strong> <em> <u> <s> <sub> <sup> <a href> <code>
   <span style="font-family: Arial; font-size: 14pt; color: #c00000; background-color: #ffff00">
   <span data-cite="schneider-2014-corollary-discharge#p7;zhou-2014-scaling-down"></span>      a citation
+  <span data-footnote="true" data-id="...">the note's text, with <em>marks</em> and citations</span>   a footnote, kept
+      where its number stands in the text; notes are numbered in the order they come
   <figure data-id="..." data-width="80"><img src="figures/fig1.png"><figcaption>...</figcaption></figure>
   <ul> <ol> <li>, <table> <tr> <th> <td>, <blockquote>, <pre>, <hr>, <div data-page-break="true"></div>
 
-Every block carries a `data-id` that stays with it while it is edited, which is what lets a reviewed Word copy be
-matched back to the draft paragraph by paragraph (review.py).
+Every block, and every footnote, carries a `data-id` that stays with it while it is edited, which is what lets a
+reviewed Word copy be matched back to the draft paragraph by paragraph (review.py).
 
 This module reads that HTML into a small tree, writes it back, and gives the views other parts need: the blocks in
 order (docxwrite.py), the text with citations as [@key#p7] (the sentence check, and what a chat agent reads), and
@@ -137,12 +139,22 @@ def new_id() -> str:
     return "b" + secrets.token_hex(4)
 
 
+def is_note(node) -> bool:
+    """A footnote: an inline element that holds the note's own text."""
+    return isinstance(node, Node) and node.tag == "span" and "data-footnote" in node.attrs
+
+
+def notes(root: Node) -> list[Node]:
+    """The footnotes of the document, in the order they are numbered."""
+    return [node for node in root.walk() if is_note(node)]
+
+
 def ensure_ids(root: Node) -> bool:
-    """Give every block that lacks one a `data-id`, and a new one to a second block carrying the same id. Returns
-    whether anything changed."""
+    """Give every block and footnote that lacks one a `data-id`, and a new one to a second one carrying the same id.
+    Returns whether anything changed."""
     seen, changed = set(), False
     for node in root.walk():
-        if node.tag in IDENTIFIED:
+        if node.tag in IDENTIFIED or is_note(node):
             current = node.attrs.get("data-id", "")
             if not re.fullmatch(r"[A-Za-z0-9]{1,32}", current) or current in seen:
                 node.attrs["data-id"] = current = new_id()
@@ -184,9 +196,10 @@ def cite_markdown(parts: list[tuple[str, str | None]], passages: bool = True) ->
 
 
 # ------------------------------------------------------------------------------------------ text views
-def inline_text(node, cite=None, marks: bool = False) -> str:
+def inline_text(node, cite=None, marks: bool = False, note=None, _top: bool = True) -> str:
     """The text of inline content. `cite(parts)` gives what a citation reads as (default: [@key#p7]); with `marks`,
-    bold and italic are written as Markdown."""
+    bold and italic are written as Markdown. A footnote inside the content is not part of the block's own text: it
+    reads as `note(node)`, or as nothing. Asked for a footnote itself, this gives the note's text."""
     if isinstance(node, str):
         return node
     if is_cite(node):
@@ -196,7 +209,9 @@ def inline_text(node, cite=None, marks: bool = False) -> str:
         return "\n"
     if node.tag == "img":
         return ""
-    inner = "".join(inline_text(c, cite, marks) for c in node.children)
+    if is_note(node) and not _top:
+        return note(node) if note else ""
+    inner = "".join(inline_text(c, cite, marks, note, False) for c in node.children)
     if marks and inner.strip():
         if node.tag in ("strong", "b"):
             return f"**{inner}**"
@@ -209,24 +224,29 @@ def inline_text(node, cite=None, marks: bool = False) -> str:
 
 def units(root: Node) -> list[dict]:
     """The blocks a reader sees, in order, each with its id, kind and inline content:
-    {"id", "kind": heading | paragraph | list item | caption | code | cell, "level", "node"}. A table cell's and a
-    list item's paragraphs are units of their own."""
+    {"id", "kind": heading | paragraph | list item | caption | code | cell | footnote, "level", "node"}. A table
+    cell's and a list item's paragraphs are units of their own, and so is each footnote, which comes right after the
+    block its number stands in."""
     out = []
+
+    def add(unit: dict) -> None:
+        out.append(unit)
+        out.extend({"id": n.attrs.get("data-id", ""), "kind": "footnote", "level": 0, "node": n} for n in unit["node"].walk() if is_note(n))
 
     def visit(node: Node, inside: str = "") -> None:
         for child in node.children:
             if not isinstance(child, Node):
                 continue
             if child.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
-                out.append({"id": child.attrs.get("data-id", ""), "kind": "heading", "level": int(child.tag[1]), "node": child})
+                add({"id": child.attrs.get("data-id", ""), "kind": "heading", "level": int(child.tag[1]), "node": child})
             elif child.tag == "p":
                 kind = "list item" if inside == "li" else "cell" if inside == "cell" else "paragraph"
-                out.append({"id": child.attrs.get("data-id", ""), "kind": kind, "level": 0, "node": child})
+                add({"id": child.attrs.get("data-id", ""), "kind": kind, "level": 0, "node": child})
             elif child.tag == "pre":
-                out.append({"id": child.attrs.get("data-id", ""), "kind": "code", "level": 0, "node": child})
+                add({"id": child.attrs.get("data-id", ""), "kind": "code", "level": 0, "node": child})
             elif child.tag == "figure":
                 for caption in child.find("figcaption"):
-                    out.append({"id": child.attrs.get("data-id", ""), "kind": "caption", "level": 0, "node": caption})
+                    add({"id": child.attrs.get("data-id", ""), "kind": "caption", "level": 0, "node": caption})
             elif child.tag == "li":
                 visit(child, "li")
             elif child.tag in ("td", "th"):
@@ -240,14 +260,16 @@ def units(root: Node) -> list[dict]:
 
 def to_markdown(root: Node, passages: bool = True) -> str:
     """The document as plain Markdown with [@key#p7] citations: what the sentence check works on and what an agent
-    reads. Direct formatting (fonts, sizes, indents) has no place in it and is left out."""
+    reads. A footnote is written where its number stands, as ^[the note's text]. Direct formatting (fonts, sizes,
+    indents) has no place in it and is left out."""
     lines: list[str] = []
+    cited = lambda p: cite_markdown(p, passages)  # noqa: E731
 
     def block(node: Node, prefix: str = "") -> None:
         for child in node.children:
             if not isinstance(child, Node):
                 continue
-            text = lambda n: " ".join(inline_text(n, lambda p: cite_markdown(p, passages), True).split())  # noqa: E731
+            text = lambda n: " ".join(inline_text(n, cited, True, lambda x: note_markdown(x, cited)).split())  # noqa: E731
             if child.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
                 lines.append(f"{'#' * int(child.tag[1])} {text(child)}")
             elif child.tag == "p":
@@ -293,8 +315,15 @@ def to_markdown(root: Node, passages: bool = True) -> str:
     return "\n".join(out).strip() + "\n"
 
 
-def plain_text(root: Node) -> str:
-    return "\n".join(" ".join(inline_text(u["node"], lambda p: "").split()) for u in units(root))
+def note_markdown(node: Node, cite=None) -> str:
+    """A footnote as Markdown writes one in place: ^[the note's text]."""
+    return "^[" + " ".join(inline_text(node, cite, True).split()) + "]"
+
+
+def plain_text(root: Node, footnotes: bool = False) -> str:
+    """The words of the document, one block to a line. Footnotes are left out unless asked for: a word count is of
+    the body text."""
+    return "\n".join(" ".join(inline_text(u["node"], lambda p: "").split()) for u in units(root) if footnotes or u["kind"] != "footnote")
 
 
 # ------------------------------------------------------------------------------------------ from Markdown
@@ -306,6 +335,7 @@ def from_markdown(markdown: str, pandoc: str | None) -> str:
                               encoding="utf-8", errors="replace", timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if done.returncode == 0:
             root = parse(done.stdout)
+            _notes_from_pandoc(root)
             for node in list(root.walk()):
                 if node.tag == "span" and "citation" in node.attrs.get("class", "").split():
                     keys = [k for k in node.attrs.get("data-cites", "").split() if CITE_PART.match(k)]
@@ -328,6 +358,38 @@ def from_markdown(markdown: str, pandoc: str | None) -> str:
     return "\n".join(parts) + "\n"
 
 
+def _notes_from_pandoc(root: Node) -> None:
+    """Pandoc writes a footnote as a numbered link in the text and its words in a list at the end. Put each note's
+    words where its number stands, as this format keeps them, and drop the list."""
+    def classes(node: Node) -> list[str]:
+        return node.attrs.get("class", "").split()
+
+    lists = [n for n in root.walk() if n.tag in ("section", "div") and "footnotes" in classes(n)]
+    if not lists:
+        return
+    words: dict[str, list] = {}
+    for item in (li for holder in lists for li in holder.find("li")):
+        content: list = []
+        for para in (c for c in item.children if isinstance(c, Node)):
+            inner = [c for c in para.children if not (isinstance(c, Node) and c.tag == "a" and "footnote-back" in classes(c))]
+            if inner and content:
+                content.append(" ")
+            content += inner
+        words[item.attrs.get("id", "")] = content
+
+    def place(node: Node) -> None:
+        for i, child in enumerate(node.children):
+            if not isinstance(child, Node):
+                continue
+            if child.tag == "a" and "footnote-ref" in classes(child):
+                node.children[i] = Node("span", {"data-footnote": "true", "data-id": new_id()}, words.get(child.attrs.get("href", "").lstrip("#"), []))
+            else:
+                place(child)
+        node.children = [c for c in node.children if c not in lists]
+
+    place(root)
+
+
 # ------------------------------------------------------------------------------------------ changing a block
 def path_to(root: Node, block_id: str) -> list[Node] | None:
     """The elements from the root down to the block with this id, or None."""
@@ -342,7 +404,8 @@ def path_to(root: Node, block_id: str) -> list[Node] | None:
 
 
 def text_holder(block: Node) -> Node:
-    """The element whose inline content is a block's text: a figure's caption, otherwise the block itself."""
+    """The element whose inline content is a block's text: a figure's caption, otherwise the block (or the
+    footnote) itself."""
     if block.tag == "figure":
         caption = next(iter(block.find("figcaption")), None)
         if caption is None:
@@ -373,11 +436,11 @@ def remove(path: list[Node]) -> None:
 
 
 def flatten(node: Node, marks: tuple = ()) -> list[tuple]:
-    """A block's inline content as leaves in order: (a string, or a citation, picture or line break; the inline
-    elements around it, outermost first, each as (tag, attributes))."""
+    """A block's inline content as leaves in order: (a string, or a citation, footnote, picture or line break; the
+    inline elements around it, outermost first, each as (tag, attributes))."""
     out = []
     for child in node.children:
-        if isinstance(child, str) or is_cite(child) or child.tag in ("br", "img"):
+        if isinstance(child, str) or is_cite(child) or is_note(child) or child.tag in ("br", "img"):
             out.append((child, marks))
         else:
             out += flatten(child, marks + ((child.tag, tuple(child.attrs.items())),))
@@ -408,9 +471,10 @@ def rebuild(leaves: list[tuple]) -> list:
 
 
 def insert_inline(holder: Node, after: str, node: Node) -> bool:
-    """Put an inline node (a citation) into a block, after the first place its text reads `after` (formatting
-    aside), or, with no `after`, at the end of the block before its closing full stop. A space is put before it
-    when the text does not already end in one. False when `after` is not in the block."""
+    """Put an inline node (a citation, a footnote) into a block, after the first place its text reads `after`
+    (formatting aside), or, with no `after`, at the end of the block: a citation before its closing full stop, a
+    footnote after it. A space is put before a citation when the text does not already end in one; a footnote's
+    number stands against the word or the stop before it. False when `after` is not in the block."""
     leaves = flatten(holder)
     text = "".join(leaf if isinstance(leaf, str) else "\ue000" for leaf, _ in leaves)
     words = after.split()
@@ -419,10 +483,12 @@ def insert_inline(holder: Node, after: str, node: Node) -> bool:
         if not m:
             return False
         pos = m.end()
+        if is_note(node) and text[pos:pos + 1] in (".", ",", ";", ":", "!", "?"):
+            pos += 1  # a note's number goes after the punctuation that follows the words
     else:
         stripped = text.rstrip()
-        pos = len(stripped) - (1 if stripped.endswith((".", "!", "?")) else 0)
-    gap = [(" ", ())] if pos > 0 and not text[pos - 1].isspace() else []
+        pos = len(stripped) - (1 if stripped.endswith((".", "!", "?")) and not is_note(node) else 0)
+    gap = [(" ", ())] if pos > 0 and not text[pos - 1].isspace() and not is_note(node) else []
     out, seen, placed = [], 0, False
     for leaf, marks in leaves:
         size = len(leaf) if isinstance(leaf, str) else 1

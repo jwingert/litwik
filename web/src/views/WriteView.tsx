@@ -9,7 +9,7 @@ import { ReviewPanel } from '../components/ReviewPanel';
 import { RichEditor, type RichEditorHandle } from '../components/RichEditor';
 import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type Support } from '../documentsApi';
 import { connectDocument } from '../lib/bridge';
-import { citeLabel, citesIn, citeValue, wordCount } from '../lib/draft';
+import { citeLabel, citesIn, citeValue, noteStats, wordCount } from '../lib/draft';
 import type { PageSetup } from '../lib/page';
 import { figureLabel, plural, shortCite } from '../lib/text';
 
@@ -221,6 +221,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const label = useCallback((cites: string): string => citeLabel(cites, (key) => refs.get(key) ?? corpus.get(key) ?? null), [refs, corpus]);
   const fileUrl = useCallback((src: string): string => (/^(https?:|data:|\/)/.test(src) ? src : documentsApi.fileUrl(wiki.name, doc, src)), [wiki.name, doc]);
   const cited = useMemo(() => citesIn(text), [text]);
+  const noted = useMemo(() => noteStats(text), [text]);
 
   // the chat pane's side of the document: save before an agent reads or changes it, load what it changed
   useEffect(
@@ -301,8 +302,9 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         >
           {state === 'saved' ? 'saved' : state === 'saving' ? 'saving' : state === 'unsaved' ? 'not saved yet' : state === 'conflict' ? 'changed on disk' : 'not saved'}
         </span>
-        <span className="muted">
+        <span className="muted" title="Words of the text. Footnotes are counted apart, as Word does unless asked to include them.">
           {plural(wordCount(text), 'word')} · {plural(cited.length, 'citation')}
+          {noted.count ? ` · ${plural(noted.count, 'footnote')} (${plural(noted.words, 'word')}, counted apart)` : ''}
         </span>
         <span style={{ flex: 1 }} />
         <HistoryMenu wiki={wiki.name} doc={doc} onRestored={adopt} />

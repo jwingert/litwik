@@ -11,8 +11,9 @@ import { Bold, Bot, Italic, TextSearch, Underline } from 'lucide-react';
 import { type CSSProperties, forwardRef, type JSX, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
 import { BlockId, Citation, Figure, findText, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
+import { Footnote, type FootnoteView } from '../editor/footnote';
 import { chatToHtml } from '../lib/draft';
-import { pageBox, type PageSetup, pageStarts } from '../lib/page';
+import { type Band, bandEdge, bandLine, bands, pageBox, type PageSetup, pageStarts } from '../lib/page';
 import { EditorToolbar } from './EditorToolbar';
 
 export interface RichEditorHandle {
@@ -20,11 +21,12 @@ export interface RichEditorHandle {
   insertText: (text: string) => void;
   /**
    * Put a citation in. `cites` is "key#p7;other-key". With a citation selected, the works are added to it; after
-   * "find a citation" for a selection, it goes at the end of that claim; otherwise at the cursor.
+   * "find a citation" for a selection, it goes at the end of that claim; otherwise at the cursor. While a footnote
+   * is being written in, it goes into that footnote.
    */
   cite: (cites: string) => void;
   insertFigure: (src: string, caption: string) => void;
-  /** select this text and bring it into view; false when it is not in the document */
+  /** select this text and bring it into view, or go to the footnote that holds it; false when it is not in the document */
   reveal: (text: string) => boolean;
   /** the selected text, or '' */
   selection: () => string;
@@ -65,6 +67,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   const [zoom, setZoom] = useState(() => Number(localStorage.getItem('litwik.write.zoom')) || 1);
   const [guides, setGuides] = useState<number[]>([]);
   const sheet = useRef<HTMLDivElement>(null);
+  const notes = useRef<HTMLDivElement>(null); // the notes area: each footnote puts its row here (editor/footnote.ts)
 
   const editor = useEditor({
     extensions: [
@@ -81,6 +84,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       Figure.extend({ addStorage: () => ({ resolve: (src: string) => fileOf.current(src) }) }),
       PageBreak,
       MoveBlock,
+      Footnote,
     ],
     content: value,
     editorProps: {
@@ -123,19 +127,35 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     editor.commands.setContent(value, { emitUpdate: false });
   }, [editor, value]);
 
-  // where the pages end, measured from the text as it is laid out
+  // the footnotes' rows go in the notes area at the foot of the sheet
+  useEffect(() => {
+    if (!editor) return;
+    editor.storage.footnote.area = notes.current;
+    editor.storage.footnote.layout();
+    return () => {
+      editor.storage.footnote.area = null;
+    };
+  }, [editor]);
+
+  // where the pages end, measured from the text and the notes as they are laid out
   useLayoutEffect(() => {
     const text = sheet.current?.querySelector<HTMLElement>('.sheet__text');
+    const under = notes.current;
     if (!text) return;
-    const measure = (): void => setGuides(pageStarts((text.offsetHeight * 72) / 96, page));
+    const measure = (): void => setGuides(pageStarts(((text.offsetHeight + (under?.offsetHeight ?? 0)) * 72) / 96, page));
     measure();
     const watch = new ResizeObserver(measure);
     watch.observe(text);
+    if (under) watch.observe(under);
     return () => watch.disconnect();
   }, [editor, page]);
 
+  /** the footnote being written in, if the cursor is in one */
+  const note = (): FootnoteView | null => editor?.storage.footnote.active ?? null;
   const selected = (): string => {
     if (!editor) return '';
+    const inNote = note();
+    if (inNote) return inNote.selected();
     const { from, to } = editor.state.selection;
     return from === to ? '' : editor.state.doc.textBetween(from, to, ' ').trim();
   };
@@ -144,7 +164,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     const { from, to } = editor.state.selection;
     const text = selected();
     if (!text) return;
-    claim.current = { from, to };
+    claim.current = note() ? null : { from, to }; // in a footnote, the citation goes where the selection there ends
     onFindCitation(text);
   };
 
@@ -156,6 +176,11 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       },
       cite: (cites) => {
         if (!editor) return;
+        const inNote = note();
+        if (inNote) {
+          inNote.cite(cites);
+          return;
+        }
         const node = (editor.state.selection as { node?: { type: { name: string } } }).node;
         const at = claim.current;
         if (node?.type.name === 'citation' || !at) {
@@ -180,9 +205,22 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       reveal: (text) => {
         if (!editor) return false;
         const found = findText(editor.state.doc, text);
-        if (!found) return false;
-        editor.chain().focus().setTextSelection(found).scrollIntoView().run();
-        return true;
+        if (found) {
+          editor.chain().focus().setTextSelection(found).scrollIntoView().run();
+          return true;
+        }
+        // not in the text: in a footnote, perhaps
+        const wanted = text.trim();
+        let inNote = '';
+        if (wanted) {
+          editor.state.doc.descendants((node) => {
+            if (inNote) return false;
+            if (node.type.name !== 'footnote') return true;
+            if (node.textContent.includes(wanted)) inNote = String(node.attrs.id ?? '');
+            return false;
+          });
+        }
+        return inNote ? editor.storage.footnote.focus(inNote) : false;
       },
       selection: selected,
     }),
@@ -191,6 +229,20 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   );
 
   const box = pageBox(page);
+  const pages = guides.length + 1;
+  const band = (which: 'header' | 'footer', shown: Band): JSX.Element | null =>
+    bandLine(shown) ? (
+      <div
+        className={`sheet__band sheet__band--${which}`}
+        style={{ [which === 'header' ? 'top' : 'bottom']: `${bandEdge(page.margins[which === 'header' ? 'top' : 'bottom'])}pt`, left: `${page.margins.left}pt`, right: `${page.margins.right}pt` }}
+        title={`The ${which} of ${which === 'header' ? 'the first' : 'the last'} page. Double-click to change it in Page setup.`}
+        onDoubleClick={() => window.dispatchEvent(new CustomEvent('litwik:page-setup'))}
+      >
+        <span>{shown.left}</span>
+        <span>{shown.center}</span>
+        <span>{shown.right}</span>
+      </div>
+    ) : null;
   const style = {
     width: `${box.width}pt`,
     minHeight: `${box.height}pt`,
@@ -221,12 +273,20 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       ) : null}
       <div className="desk" onMouseDown={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}>
         <div className="sheet" ref={sheet} style={style}>
+          {band('header', bands(page, 0, pages).header)}
           <EditorContent editor={editor} />
-          {guides.map((y, i) => (
-            <div className="pageguide" key={y} style={{ top: `${page.margins.top + y}pt` }} title="Where this page ends, approximately: Word decides the exact line">
-              <span>page {i + 2}</span>
-            </div>
-          ))}
+          <div className="sheet__notes" ref={notes} aria-label="Footnotes" />
+          {guides.map((y, i) => {
+            const foot = bandLine(bands(page, i, pages).footer);
+            const head = bandLine(bands(page, i + 1, pages).header);
+            return (
+              <div className="pageguide" key={y} style={{ top: `${page.margins.top + y}pt` }} title="Where this page ends, approximately: Word decides the exact line, and so the page numbers">
+                {foot || head ? <em>{[foot ? `footer: ${foot}` : '', head ? `header: ${head}` : ''].filter(Boolean).join('  ·  ')}</em> : null}
+                <span>page {i + 2}</span>
+              </div>
+            );
+          })}
+          {band('footer', bands(page, pages - 1, pages).footer)}
         </div>
       </div>
       {editor ? (

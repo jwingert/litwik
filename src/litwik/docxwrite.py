@@ -10,9 +10,14 @@ a manuscript needs:
                       Heading 1-3, Caption, Bibliography. The same styles are drawn by the app's stylesheet
                       (web/src/styles.css, ".sheet"): change both together.
   word/numbering.xml  bullets and numbers; every numbered list starts again at 1
+  word/footnotes.xml  the footnotes, when the document has any: Word numbers them and sets them at the foot of the
+                      page each is on
+  word/header1.xml, word/footer1.xml   the header and the footer of every page, when page setup gives them text or
+                      the page number (a PAGE field, so Word counts the pages); header2.xml and footer2.xml are
+                      the empty ones of a first page that is set to differ
 
 What the editor shows is what Word shows: fonts, sizes, colours, alignment, indents, spacing and margins are
-carried over as they are. Page breaks fall where Word puts them.
+carried over as they are. Page breaks fall where Word puts them, and so do page numbers and footnotes.
 
 `write` takes the citations already formatted (as inline HTML, from a citation processor) and the reference list;
 `anchors=True` puts a hidden bookmark at the start of each block that has an id (`_lw_<id>`), which is how a
@@ -42,6 +47,7 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".bmp": "image/bmp"}
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 ANCHOR = "_lw_"
+SLOTS = ("left", "center", "right")
 
 
 def twips(points: float) -> int:
@@ -76,6 +82,9 @@ class _Writer:
         self.bookmarks = 0
         self.pictures = 0
         self.cite_index = 0
+        self.notes: list[str] = []  # each footnote's paragraph, in the order of their numbers
+        self.note_rels: list[tuple[str, str, str, bool]] = []  # links and pictures inside footnotes: that part has its own
+        self.in_note = False
         self.warnings: list[str] = []
         size = PAPER.get(page.get("size", "letter"), PAPER["letter"])
         self.paper = size if page.get("orientation") != "landscape" else size[::-1]
@@ -136,6 +145,8 @@ class _Writer:
             shown = self.cite(self.cite_index, parts) if parts else []
             self.cite_index += 1 if parts else 0
             return "".join(self.inline(c, f) for c in shown)
+        if richdoc.is_note(node):
+            return self.note(node)
         tag = node.tag
         if tag == "br":
             return f"<w:r>{self.rpr(f)}<w:br/></w:r>"
@@ -180,6 +191,23 @@ class _Writer:
             inner = "".join(self.inline(c, g, pre) for c in node.children)
             return f'<w:hyperlink r:id="{self.rel("hyperlink", href, True)}">{inner}</w:hyperlink>'
         return inner
+
+    def note(self, node: Node) -> str:
+        """A footnote: its number in the text, and its words kept for word/footnotes.xml. The words are written now,
+        so that the citations in them are counted where the note stands."""
+        if self.in_note:  # a note inside a note has no place in Word: its words stay in the outer note
+            return "".join(self.inline(c, {}) for c in node.children)
+        number = len(self.notes) + 1
+        self.notes.append("")
+        self.in_note, self.rels, body_rels = True, self.note_rels, self.rels
+        try:
+            runs = "".join(self.inline(c, {}) for c in node.children)
+        finally:
+            self.in_note, self.rels = False, body_rels
+        reference = '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>{}</w:r>'
+        self.notes[number - 1] = (f'<w:footnote w:id="{number}"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>{self.anchor(node)}'
+                                  f'{reference.format("<w:footnoteRef/>")}<w:r><w:t xml:space="preserve"> </w:t></w:r>{runs}</w:p></w:footnote>')
+        return reference.format(f'<w:footnoteReference w:id="{number}"/>')
 
     # -- paragraphs
     def ppr(self, node: Node | None, style: str = "", lst: tuple[int, int] | None = None, extra: str = "") -> str:
@@ -425,6 +453,10 @@ def _styles(page: dict) -> str:
             + style("Bibliography", "Bibliography", '<w:spacing w:line="288" w:lineRule="auto"/><w:ind w:left="720" w:hanging="720"/>')
             + style("SourceCode", "Source Code", '<w:shd w:val="clear" w:color="auto" w:fill="F3F3F3"/><w:spacing w:line="312" w:lineRule="auto"/>',
                     '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/>' + sz(10))
+            + style("Header", "header", '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>', nxt="Header")
+            + style("Footer", "footer", '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>', nxt="Footer")
+            + style("FootnoteText", "footnote text", '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>', sz(10), nxt="FootnoteText")
+            + '<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>'
             + '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>'
             + '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/>'
               '<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/>'
@@ -457,6 +489,33 @@ def _numbering(lists: list[str]) -> str:
             f'<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>{levels("number")}</w:abstractNum>{nums}</w:numbering>')
 
 
+def _field(code: str) -> str:
+    """A field Word fills in: PAGE (this page's number), NUMPAGES (how many pages there are)."""
+    return ('<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            f'<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>')
+
+
+def _band(w: _Writer, page: dict, which: str) -> str:
+    """The one paragraph of the header or the footer: its text at the left, the centre and the right, with the page
+    number where page setup puts it. "" when there is nothing to show."""
+    given = page.get(which) if isinstance(page.get(which), dict) else {}
+    texts = {slot: " ".join(str(given.get(slot) or "").split()) for slot in SLOTS}
+    runs = {slot: w.run(texts[slot], {}) for slot in SLOTS}
+    number = page.get("page_number") if isinstance(page.get("page_number"), dict) else {}
+    if number.get("place") == which:
+        slot = number.get("align") if number.get("align") in SLOTS else "center"
+        kind = number.get("format")
+        runs[slot] += ((w.run(" ", {}) if texts[slot] else "") + (w.run("Page ", {}) if kind == "page" else "") + _field("PAGE")
+                       + (w.run(" of ", {}) + _field("NUMPAGES") if kind == "of" else ""))
+    if not any(runs.values()):
+        return ""
+    tabs = f'<w:tabs><w:tab w:val="center" w:pos="{twips(w.text_width / 2)}"/><w:tab w:val="right" w:pos="{twips(w.text_width)}"/></w:tabs>'
+    tab = "<w:r><w:tab/></w:r>"
+    body = runs["left"] + (tab + runs["center"] if runs["center"] or runs["right"] else "") + (tab + runs["right"] if runs["right"] else "")
+    return f'<w:p><w:pPr><w:pStyle w:val="{which.capitalize()}"/>{tabs}</w:pPr>{body}</w:p>'
+
+
 def write(out: Path, root: Node, page: dict, title: str = "", cite=None, bibliography: list[Node] | None = None, files=None,
           anchors: bool = False, references_title: str = "References") -> list[str]:
     """Write `root` to `out` as a .docx. `cite(index, parts)` gives a citation's inline content (strings and inline
@@ -470,17 +529,50 @@ def write(out: Path, root: Node, page: dict, title: str = "", cite=None, bibliog
         body += "".join(f'<w:p><w:pPr><w:pStyle w:val="Bibliography"/></w:pPr>{"".join(w.inline(c, {}) for c in entry.children)}</w:p>' for entry in bibliography)
     m = page.get("margins", {})
     orient = ' w:orient="landscape"' if page.get("orientation") == "landscape" else ""
-    sect = (f'<w:sectPr><w:pgSz w:w="{twips(w.paper[0])}" w:h="{twips(w.paper[1])}"{orient}/>'
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    wml = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    # the other parts of the document, each with the id document.xml names it by: (file, kind, id, XML)
+    extra: list[tuple[str, str, str, str]] = []
+    if w.notes:
+        quiet = '<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:{}/></w:r></w:p>'
+        extra.append(("footnotes.xml", "footnotes", "rId4",
+                      f'{head}<w:footnotes {W_NS}><w:footnote w:type="separator" w:id="-1">{quiet.format("separator")}</w:footnote>'
+                      f'<w:footnote w:type="continuationSeparator" w:id="0">{quiet.format("continuationSeparator")}</w:footnote>{"".join(w.notes)}</w:footnotes>'))
+    bands, refs = {"header": _band(w, page, "header"), "footer": _band(w, page, "footer")}, ""
+    tags = {"header": "hdr", "footer": "ftr"}
+    for n, which in enumerate(("header", "footer")):
+        if bands[which]:
+            extra.append((f"{which}1.xml", which, f"rId{5 + n}", f'{head}<w:{tags[which]} {W_NS}>{bands[which]}</w:{tags[which]}>'))
+            refs += f'<w:{which}Reference w:type="default" r:id="rId{5 + n}"/>'
+    first = bool(page.get("first_page_different")) and any(bands.values())
+    if first:  # a first page that differs has a header and a footer of its own, with nothing in them
+        for n, which in enumerate(("header", "footer")):
+            extra.append((f"{which}2.xml", which, f"rId{7 + n}",
+                          f'{head}<w:{tags[which]} {W_NS}><w:p><w:pPr><w:pStyle w:val="{which.capitalize()}"/></w:pPr></w:p></w:{tags[which]}>'))
+            refs += f'<w:{which}Reference w:type="first" r:id="rId{7 + n}"/>'
+    number = page.get("page_number") if isinstance(page.get("page_number"), dict) else {}
+    try:
+        start = max(0, int(number.get("start") or 1))
+    except (TypeError, ValueError):
+        start = 1
+    edge = {side: twips(min(36.0, float(m.get(side, 72)) / 2)) for side in ("top", "bottom")}  # where the header and the footer stand
+    sect = (f'<w:sectPr>{refs}<w:pgSz w:w="{twips(w.paper[0])}" w:h="{twips(w.paper[1])}"{orient}/>'
             f'<w:pgMar w:top="{twips(float(m.get("top", 72)))}" w:right="{twips(float(m.get("right", 72)))}" w:bottom="{twips(float(m.get("bottom", 72)))}" '
-            f'w:left="{twips(float(m.get("left", 72)))}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
-    document = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W_NS}><w:body>{body or "<w:p/>"}{sect}</w:body></w:document>'
+            f'w:left="{twips(float(m.get("left", 72)))}" w:header="{edge["top"]}" w:footer="{edge["bottom"]}" w:gutter="0"/>'
+            + (f'<w:pgNumType w:start="{start}"/>' if start != 1 else "") + ("<w:titlePg/>" if first else "") + "</w:sectPr>")
+    document = f'{head}<w:document {W_NS}><w:body>{body or "<w:p/>"}{sect}</w:body></w:document>'
     kinds = {"hyperlink": "hyperlink", "image": "image"}
     base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            f'<Relationship Id="rId1" Type="{base}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="{base}/numbering" Target="numbering.xml"/>'
+
+    def links(found: list) -> str:
+        return "".join(f'<Relationship Id="{rid}" Type="{base}/{kinds[kind]}" Target="{escape(target, {chr(34): "&quot;"})}"'
+                       + (' TargetMode="External"' if external else "") + "/>" for rid, kind, target, external in found)
+
+    opening = f'{head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    rels = (f'{opening}<Relationship Id="rId1" Type="{base}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="{base}/numbering" Target="numbering.xml"/>'
             f'<Relationship Id="rId3" Type="{base}/settings" Target="settings.xml"/>'
-            + "".join(f'<Relationship Id="{rid}" Type="{base}/{kinds[kind]}" Target="{escape(target, {chr(34): "&quot;"})}"'
-                      + (' TargetMode="External"' if external else "") + "/>" for rid, kind, target, external in w.rels) + "</Relationships>")
+            + "".join(f'<Relationship Id="{rid}" Type="{base}/{kind}" Target="{name}"/>' for name, kind, rid, _ in extra)
+            + links(w.rels) + "</Relationships>")
     types = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
              '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
              + "".join(f'<Default Extension="{ext[1:]}" ContentType="{kind}"/>' for ext, kind in IMAGE_TYPES.items())
@@ -488,7 +580,8 @@ def write(out: Path, root: Node, page: dict, title: str = "", cite=None, bibliog
                '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
                '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>'
                '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>'
-               '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>')
+             + "".join(f'<Override PartName="/word/{name}" ContentType="{wml}.{kind}+xml"/>' for name, kind, _, _ in extra)
+             + '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>')
     core = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties '
             'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">'
             f"<dc:title>{text_xml(title)}</dc:title></cp:coreProperties>")
@@ -497,6 +590,7 @@ def write(out: Path, root: Node, page: dict, title: str = "", cite=None, bibliog
                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
                "</Relationships>")
     settings = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings {W_NS}><w:defaultTabStop w:val="720"/>'
+                + ('<w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>' if w.notes else "") +
                 '<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>')
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
@@ -508,6 +602,10 @@ def write(out: Path, root: Node, page: dict, title: str = "", cite=None, bibliog
         z.writestr("word/numbering.xml", _numbering(w.lists))
         z.writestr("word/settings.xml", settings)
         z.writestr("word/_rels/document.xml.rels", rels)
+        for name, _, _, xml in extra:
+            z.writestr(f"word/{name}", xml)
+        if w.note_rels:
+            z.writestr("word/_rels/footnotes.xml.rels", f"{opening}{links(w.note_rels)}</Relationships>")
         for name, data in w.media.items():
             z.writestr(f"word/media/{name}", data)
     return w.warnings

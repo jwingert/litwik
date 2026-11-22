@@ -2789,3 +2789,187 @@ mark {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- the writer: header and footer, page numbers, footnotes ---- */
+
+.tool__glyph {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 12.5px;
+  line-height: 1;
+}
+
+.tool__glyph sup {
+  font-size: 8.5px;
+}
+
+.popover.form--wide {
+  max-height: min(78vh, 760px);
+  overflow-y: auto;
+}
+
+.grid3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
+  margin: 3px 0 8px;
+}
+
+.checkline {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 2px 0 6px;
+  color: var(--text-2);
+}
+
+/* the header and the footer as the first and the last page carry them; the pages between show theirs on the guides */
+.sheet__band {
+  position: absolute;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 12pt;
+  color: #555;
+  line-height: 1.2;
+  cursor: default;
+  user-select: none;
+}
+
+.sheet__band span:nth-child(2) {
+  text-align: center;
+}
+
+.sheet__band span:nth-child(3) {
+  text-align: right;
+}
+
+.pageguide em {
+  position: absolute;
+  top: -7px;
+  left: 6px;
+  max-width: 70%;
+  overflow: hidden;
+  padding: 0 4px;
+  background: #fff;
+  color: #9aa1ad;
+  font-family: var(--font-ui);
+  font-size: 9.5px;
+  font-style: normal;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* a footnote's number in the text */
+.sheet .fnref {
+  padding: 0 1px;
+  border-radius: 2px;
+  color: #1f4e79;
+  font-size: 0.7em;
+  line-height: 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sheet .fnref:hover,
+.sheet .fnref--on {
+  background: #dfe8ff;
+}
+
+/* the notes, listed at the foot of the document under a short rule, as Word sets them at the foot of a page */
+.sheet__notes:empty {
+  display: none;
+}
+
+.sheet__notes::before {
+  display: block;
+  width: 144pt;
+  margin: 18pt 0 6pt;
+  border-top: 0.75pt solid #000;
+  content: '';
+}
+
+.fnrow {
+  position: relative;
+  display: flex;
+  gap: 4pt;
+  align-items: baseline;
+  margin: 0 0 2pt;
+  font-size: 10pt;
+  line-height: 1.2;
+}
+
+.fnrow--on {
+  background: #f3f6ff;
+}
+
+.fnrow__n {
+  flex: none;
+  min-width: 12pt;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #1f4e79;
+  font: inherit;
+  font-size: 0.75em;
+  text-align: left;
+  vertical-align: super;
+  cursor: pointer;
+  transform: translateY(-0.35em);
+}
+
+.fnrow__text {
+  flex: 1;
+  min-width: 0;
+  outline: none;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+
+.fnrow--empty .fnrow__text::before {
+  float: left;
+  height: 0;
+  color: #9aa1ad;
+  content: attr(data-placeholder);
+  pointer-events: none;
+}
+
+.fnrow__tools {
+  display: none;
+  flex: none;
+  gap: 2px;
+}
+
+.fnrow:hover .fnrow__tools,
+.fnrow:focus-within .fnrow__tools {
+  display: inline-flex;
+}
+
+.fnrow__tool {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid #c9ced8;
+  border-radius: 3px;
+  background: #fff;
+  color: #444;
+  font-family: var(--font-ui);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fnrow__tool:hover {
+  background: #eef2ff;
+}
+
+.notemark {
+  margin: 0 1px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-family: var(--font-ui);
+  font-size: 9px;
+  font-style: normal;
+  text-decoration: none;
+}
