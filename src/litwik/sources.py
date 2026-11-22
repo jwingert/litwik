@@ -82,16 +82,19 @@ def biorxiv(query: str, limit: int, fetch: Fetch) -> list[dict]:
 
 
 def crossref(query: str, limit: int, fetch: Fetch) -> list[dict]:
-    """DOIs of journal articles and preprints matching free text, most relevant first."""
+    """DOIs of journal articles and preprints matching free text, most relevant first. Pages are taken by offset
+    with the results sorted by score: Crossref's cursor paging does not keep the order of relevance (seen on a live
+    check, 2026-11-21), and a free-text search is only worth its first few hundred hits. Offsets stop at 10,000."""
     out: list[dict] = []
-    cursor = "*"
-    while cursor and len(out) < limit:
+    limit = min(limit, 10000)
+    while len(out) < limit:
         page = json.loads(fetch(_url("https://api.crossref.org/works", {
-            "query.bibliographic": query, "filter": "type:journal-article,type:posted-content", "select": "DOI",
-            "rows": min(1000, limit - len(out)), "cursor": cursor}))).get("message", {})
+            "query.bibliographic": query, "filter": "type:journal-article,type:posted-content", "select": "DOI", "sort": "score",
+            "order": "desc", "rows": min(1000, limit - len(out)), "offset": len(out)}))).get("message", {})
         items = page.get("items", [])
         out += [{"doi": _doi(i.get("DOI"))} for i in items if i.get("DOI")]
-        cursor = page.get("next-cursor") if items else None
+        if len(items) < min(1000, limit):
+            break
     return out[:limit]
 
 

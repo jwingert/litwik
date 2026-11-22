@@ -375,7 +375,7 @@ def canned(url: str) -> bytes:
             return json.dumps({"hitCount": 3, "nextCursorMark": "next", "resultList": {"result": [{"doi": "https://doi.org/10.1/EPMC1", "pmid": "2001"}, {"pmid": "2002"}, {"id": "PPR9"}]}}).encode()
         return json.dumps({"hitCount": 3, "nextCursorMark": "next", "resultList": {"result": []}}).encode()
     if "crossref" in parts.netloc:
-        return json.dumps({"message": {"items": [{"DOI": "10.1/CR1"}, {"DOI": "10.1/cr2"}] if q["cursor"] == "*" else [], "next-cursor": "c2"}}).encode()
+        return json.dumps({"message": {"items": [{"DOI": "10.1/CR1"}, {"DOI": "10.1/cr2"}] if q["offset"] == "0" and q["sort"] == "score" else []}}).encode()
     if "arxiv" in parts.netloc:
         return ('<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom"><entry><id>http://arxiv.org/abs/2101.00001v2</id>'
                 "<arxiv:doi>10.1/Journal1</arxiv:doi></entry><entry><id>http://arxiv.org/abs/q-bio/0601001v1</id></entry></feed>").encode()
