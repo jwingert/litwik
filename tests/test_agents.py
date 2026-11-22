@@ -26,11 +26,12 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
+T = Path(tempfile.mkdtemp(prefix="litwik_agents_test_"))
+os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")  # set before the wiki is read: the document an agent changes lives here
 from litwik import config, service  # noqa: E402
 
 AC = config.active()
 os.environ["LITWIK_WIKI"] = str(AC.config_path)  # by path from here on: the test moves ~/.litwik, where names are looked up
-T = Path(tempfile.mkdtemp(prefix="litwik_agents_test_"))
 RESULTS: list[tuple[bool, str]] = []
 SECRET = "sk-test-not-a-real-key-7f3a"
 
@@ -86,6 +87,14 @@ class Fake(http.server.BaseHTTPRequestHandler):
                        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '{"query": "locomotion suppresses'}}]}}]},
                        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": ' tone responses", "k": 2}'}}]}}]},
                        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}])
+        elif last["role"] == "user" and "add a sentence" in last["content"]:
+            arguments = json.dumps({"document": "agent-draft", "operations": [
+                {"op": "insert", "after": "end", "markdown": "Movement **suppresses** responses [@schneider-2014-corollary-discharge#p7]."}]})
+            sse(self, [{"choices": [{"delta": {"role": "assistant", "tool_calls": [
+                {"index": 0, "id": "call_edit", "type": "function", "function": {"name": "edit_document", "arguments": arguments}}]}}]},
+                       {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}])
+        elif last["role"] == "tool" and last.get("tool_call_id") == "call_edit":
+            sse(self, [{"choices": [{"delta": {"content": "Changed." if '"applied"' in last["content"] else "Not changed."}}]}])
         elif last["role"] == "tool":
             pid = json.loads(last["content"])[0]["pid"]
             sse(self, [{"choices": [{"delta": {"content": "Locomotion suppresses tone-evoked responses "}}]},
@@ -157,8 +166,9 @@ agents.claude_status = lambda: {"loggedIn": False, "authMethod": "none"}
 status, listed = call("/api/agents")
 by_id = {a["id"]: a for a in listed}
 check(status == 200 and {"claude", "openrouter", "ollama", "llama-server", "fake"} <= set(by_id), "built-in agents and the one from agents.toml are listed")
-check(by_id["fake"]["available"] and by_id["fake"]["models"] == ["fake-1", "fake-2"] and by_id["fake"]["local"] and not by_id["fake"]["edits"],
-      "an endpoint that answers is available, with the models it lists")
+check(by_id["fake"]["available"] and by_id["fake"]["models"] == ["fake-1", "fake-2"] and by_id["fake"]["local"]
+      and by_id["fake"]["edit_scope"] == "your documents" and by_id["claude"]["edit_scope"] == "the wiki and your documents",
+      "an endpoint that answers is available, with the models it lists and what it may change when allowed to edit")
 check(not by_id["openrouter"]["available"] and "openrouter_key.txt" in by_id["openrouter"]["note"] and by_id["openrouter"]["sends_to"] == "openrouter.ai",
       "OpenRouter without a key says where the key goes")
 check(not by_id["ollama"]["available"] and "Start the model server" in by_id["ollama"]["note"], "a local server that is not running says so")
@@ -168,8 +178,8 @@ check({a["id"]: a for a in call("/api/agents")[1]}["claude"]["available"], "sign
 check(SECRET not in json.dumps(listed), "no key appears in the listing")
 
 print("\n== 2. An OpenAI-compatible agent with the wiki's tools")
-status, chat = call("/api/wikis/ac/agent/sessions", {"agent": "fake", "mode": "edit"})
-check(status == 200 and chat["model"] == "fake-1" and chat["mode"] == "read", "a chat opens with the agent's default model, read-only whatever was asked")
+status, chat = call("/api/wikis/ac/agent/sessions", {"agent": "fake"})
+check(status == 200 and chat["model"] == "fake-1" and chat["mode"] == "read", "a chat opens with the agent's default model, read-only unless asked otherwise")
 events = turn(chat["id"], "search what locomotion does to tone responses")
 kinds = [e["type"] for e in events]
 check(kinds[0] == "start" and kinds[-1] == "done" and "error" not in kinds, f"the turn streams start ... done ({len(events)} events)")
@@ -184,8 +194,9 @@ check(text == f"Locomotion suppresses tone-evoked responses ({pid})." and "#" in
 check(SEEN[0]["auth"] == f"Bearer {SECRET}" and SEEN[0]["body"]["model"] == "fake-1" and SEEN[0]["body"]["stream"] is True,
       "the endpoint received the key and the model")
 names = [t["function"]["name"] for t in SEEN[0]["body"]["tools"]]
-check(len(names) == 16 and {"search_literature", "check_draft", "read_wiki_page", "search_works", "read_document"} <= set(names)
-      and "get_figure" not in names, "it was offered the 16 read-only tools")
+check(len(names) == 17 and {"search_literature", "check_draft", "read_wiki_page", "search_works", "read_document", "document_outline"} <= set(names)
+      and "get_figure" not in names and "edit_document" not in names, "it was offered the 17 read-only tools, and none that changes anything")
+check("cannot change anything" in SEEN[0]["body"]["messages"][0]["content"], "and told that this chat is read-only")
 check(SEEN[0]["body"]["messages"][0]["role"] == "system" and AC.title in SEEN[0]["body"]["messages"][0]["content"], "with a system prompt naming the wiki")
 check(events[-1].get("usage") == {"prompt_tokens": 11, "completion_tokens": 7}, "usage is reported at the end")
 again = turn(chat["id"], "thanks")
@@ -205,7 +216,55 @@ check(call(f"/api/agent/sessions/{chat['id']}", method="DELETE")[0] == 200 and c
 check(call("/api/wikis/ac/agent/sessions", {"agent": "fake"}, headers={"Origin": "https://evil.example"})[0] == 403,
       "a page from another site cannot open a chat")
 
-print("\n== 3. The Claude Code agent, with a stand-in for the SDK client")
+print("\n== 3. An agent that changes a document")
+from litwik import documents  # noqa: E402
+
+documents.csl_by_doi = lambda doi: None  # no lookup on the network: the entry is built from what the wiki holds
+status, made = call("/api/wikis/ac/documents", {"title": "Agent draft"})
+DOC = f"/api/wikis/ac/documents/{made['id']}"
+draft_file = Path(made["path"]) / "draft.html"
+outline = call(f"{DOC}/outline")[1]
+check(made["id"] == "agent-draft" and Path(made["path"]).parent == T / "documents" and [b["kind"] for b in outline["blocks"]] == ["paragraph", "paragraph"] and all(b["id"] for b in outline["blocks"]),
+      "a document is read block by block, each with an id")
+before = draft_file.read_text(encoding="utf-8")
+status, reader = call("/api/wikis/ac/agent/sessions", {"agent": "fake"})
+events = turn(reader["id"], "add a sentence about movement to my draft")
+result = next((e for e in events if e["type"] == "tool_result"), {})
+check(not result.get("ok") and "read-only" in result.get("summary", "") and draft_file.read_text(encoding="utf-8") == before
+      and not any(e["type"] == "permission" for e in events), "a read-only chat cannot change a document, and does not ask to")
+status, editing = call("/api/wikis/ac/agent/sessions", {"agent": "fake", "mode": "edit"})
+check(status == 200 and editing["mode"] == "edit", "a chat that may edit can be opened with any agent")
+for answer in (False, True):
+    asked: list[dict] = []
+
+    def on_edit(event, answer=answer):
+        if event["type"] == "permission":
+            asked.append(event)
+            threading.Thread(target=call, args=(f"/api/agent/sessions/{editing['id']}/permission", {"request_id": event["request_id"], "allow": answer})).start()
+
+    events = turn(editing["id"], "add a sentence about movement to my draft", on_edit)
+    text = "".join(e["delta"] for e in events if e["type"] == "text")
+    now = draft_file.read_text(encoding="utf-8")
+    if not answer:
+        check(len(asked) == 1 and asked[0]["tool"] == "edit_document" and asked[0]["title"] == "Change the document agent-draft"
+              and "Insert at the end of the document" in asked[0]["description"] and "Movement **suppresses**" in asked[0]["description"],
+              f"the change is put to the user in words first: {asked[0]['description'][:70] if asked else ''}...")
+        check(text == "Not changed." and now == before, "refused, the draft is left as it was and the agent is told")
+    else:
+        check(text == "Changed." and "Movement <strong>suppresses</strong> responses" in now
+              and 'data-cite="schneider-2014-corollary-discharge#p7"' in now and now.startswith(before.rstrip("\n")),
+              "allowed, the paragraph is added with its formatting and its citation")
+names = [t["function"]["name"] for t in SEEN[-1]["body"]["tools"]]
+check("edit_document" in names and len(names) == 18 and "edit_document" in SEEN[-1]["body"]["messages"][0]["content"],
+      "only a chat that may edit is offered the tool that changes documents, and told how to use it")
+versions = call(f"{DOC}/history")[1]
+refs = json.loads((Path(made["path"]) / "refs.json").read_text(encoding="utf-8"))
+check(len(versions) == 1 and versions[0]["why"] == "before an agent's change" and [r["id"] for r in refs] == ["schneider-2014-corollary-discharge"],
+      "the draft as it stood is kept in the document's history, and the cited paper joins the reference list")
+restored = call(f"{DOC}/history/restore", {"name": versions[0]["name"]})[1]
+check(restored["html"] == before and len(call(f"{DOC}/history")[1]) == 2, "going back to that version restores it, and keeps the one it replaced")
+
+print("\n== 4. The Claude Code agent, with a stand-in for the SDK client")
 import claude_agent_sdk  # noqa: E402
 from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage  # noqa: E402
 
@@ -236,6 +295,10 @@ class StandIn:
         if "write" in self.prompt:
             verdict = await self.options.can_use_tool("Write", {"file_path": "notes.md", "content": "x"}, None)
             yield AssistantMessage(content=[TextBlock(text=f"Write was {verdict.behavior}.")], model="stand-in")
+        if "draft" in self.prompt:
+            verdict = await self.options.can_use_tool("mcp__litwik-docs__edit_document", {"document": "agent-draft", "operations": [
+                {"op": "delete", "block": "nope"}]}, None)
+            yield AssistantMessage(content=[TextBlock(text=f"Edit was {verdict.behavior}.")], model="stand-in")
         yield ResultMessage(subtype="success", duration_ms=5, duration_api_ms=4, is_error=False, num_turns=2, session_id="s",
                             total_cost_usd=0.0, usage={"input_tokens": 3, "output_tokens": 2})
 
@@ -253,8 +316,9 @@ events = turn(chat["id"], "what suppresses tone responses? then write a note")
 o = OPTIONS[-1]
 check(Path(o.cwd) == AC.root and o.model == "sonnet" and o.setting_sources == ["project"] and o.include_partial_messages,
       "Claude Code runs in the wiki's folder, with the wiki's own CLAUDE.md and the chosen model")
-check(o.mcp_servers == {"ac-kb": {"type": "http", "url": f"{BASE}/mcp/ac/"}} and o.strict_mcp_config and o.allowed_tools == ["Read", "Grep", "Glob", "mcp__ac-kb"],
-      "its knowledge-base tools are this service's, and only reading is allowed outright")
+check(o.mcp_servers["ac-kb"] == {"type": "http", "url": f"{BASE}/mcp/ac/"} and set(o.mcp_servers) == {"ac-kb", "litwik-docs"} and o.strict_mcp_config
+      and o.allowed_tools == ["Read", "Grep", "Glob", "mcp__ac-kb", "mcp__litwik-docs__document_outline"],
+      "its knowledge-base tools are this service's, it gets the document tools, and only reading is allowed outright")
 check(o.system_prompt["preset"] == "claude_code" and "litwik" in o.system_prompt["append"] and o.cli_path, "it keeps Claude Code's own prompt and the installed program")
 check([e["type"] for e in events] == ["start", "text", "tool", "tool_result", "text", "done"], "its messages become the same events")
 check("".join(e["delta"] for e in events if e["type"] == "text") == "Searching. Write was deny." and not any(e["type"] == "permission" for e in events),
@@ -276,10 +340,23 @@ for answer in (True, False):
     check(len(asked) == 1 and asked[0]["tool"] == "Write" and asked[0]["input"]["file_path"] == "notes.md"
           and text.endswith(f"Write was {'allow' if answer else 'deny'}."),
           f"a chat that may edit asks first, and the answer '{'allow' if answer else 'deny'}' reaches Claude Code")
+asked = []
+
+
+def on_draft(event):
+    if event["type"] == "permission":
+        asked.append(event)
+        threading.Thread(target=call, args=(f"/api/agent/sessions/{chat['id']}/permission", {"request_id": event["request_id"], "allow": True})).start()
+
+
+events = turn(chat["id"], "tidy my draft", on_draft)
+check(len(asked) == 1 and asked[0]["title"] == "Change the document agent-draft" and asked[0]["description"].startswith("Delete block nope")
+      and "".join(e["delta"] for e in events if e["type"] == "text").endswith("Edit was allow."),
+      "a change to a document by Claude Code is asked about in words too")
 check(call(f"/api/agent/sessions/{chat['id']}/permission", {"request_id": "nope", "allow": True})[0] == 404, "an answer to no question is refused")
 claude_agent_sdk.ClaudeSDKClient = real_client
 
-print("\n== 4. One real message through your signed-in Claude Code")
+print("\n== 5. One real message through your signed-in Claude Code")
 if os.environ.get("LITWIK_TEST_CLAUDE") != "1":
     print("  skipped: set LITWIK_TEST_CLAUDE=1 to run it (it uses your Claude plan)")
 else:

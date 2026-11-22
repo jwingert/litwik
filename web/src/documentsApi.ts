@@ -1,6 +1,6 @@
 /* The writer's routes (documents.py): documents, their bibliography and figures, checking and export. */
 
-import type { Hit } from './api';
+import type { Hit, Work } from './api';
 import type { PageSetup } from './lib/page';
 
 export interface DocumentRow {
@@ -33,7 +33,24 @@ export interface DocumentFull {
   figures: string[];
   context: string[];
   can_export: { docx: boolean; pdf: boolean };
+  /** the relevance from which the corpus clearly covers a statement */
+  cutoff: number;
   conflict?: boolean;
+}
+
+/** Passages that could be cited for a claim, each with how well it fits, and works close by abstract. */
+export interface Support {
+  claim: string;
+  cutoff: number;
+  passages: (Hit & { citekey: string; relevance: number; fit: 'strong' | 'plausible' | 'weak'; in_bibliography: boolean })[];
+  works: Work[];
+}
+
+export interface Version {
+  name: string;
+  at: string;
+  why: string;
+  words: number;
 }
 
 export interface SaveResult {
@@ -187,6 +204,11 @@ export const documentsApi = {
   export: (wiki: string, doc: string, format: 'docx' | 'pdf') => send<ExportResult>(`${one(wiki, doc)}/export`, 'POST', { format }),
   fileUrl: (wiki: string, doc: string, path: string) => `${one(wiki, doc)}/file?path=${encodeURIComponent(path)}`,
 
+  support: (wiki: string, doc: string, claim: string) => send<Support>(`${one(wiki, doc)}/support`, 'POST', { claim }),
+  history: (wiki: string, doc: string) => send<Version[]>(`${one(wiki, doc)}/history`),
+  restore: (wiki: string, doc: string, name: string) => send<DocumentFull>(`${one(wiki, doc)}/history/restore`, 'POST', { name }),
+  /** The address and body of a save, for a last write as the page closes. */
+  saveRequest: (wiki: string, doc: string, html: string, stamp: string | null) => ({ url: one(wiki, doc), body: JSON.stringify({ html, stamp }) }),
   rounds: (wiki: string, doc: string) => send<RoundRow[]>(`${one(wiki, doc)}/reviews`),
   sendRound: (wiki: string, doc: string, note: string, tracked: boolean) => send<SentRound>(`${one(wiki, doc)}/reviews`, 'POST', { note, tracked }),
   round: (wiki: string, doc: string, n: number) => send<ReviewRound>(`${one(wiki, doc)}/reviews/${n}`),

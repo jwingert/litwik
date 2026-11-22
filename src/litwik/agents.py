@@ -65,7 +65,9 @@ CLAUDE_APPEND = """You are running inside the litwik app, in a chat pane beside 
 The working folder is a literature wiki; its CLAUDE.md is the contract to follow. Use the knowledge-base tools \
 (search_literature, get_passage, find_citations, check_draft and the rest) for anything about the papers, quote \
 passages verbatim with their passage IDs (for example schneider-2014-corollary-discharge#p12), and say so when the \
-corpus does not cover something. The app turns passage IDs and [[page-name]] links into links the user can click."""
+corpus does not cover something. The app turns passage IDs and [[page-name]] links into links the user can click. \
+The documents the user writes in the app are not Markdown: read one with document_outline (blocks with ids) and change it \
+with edit_document, never by editing its draft.html yourself. In text for a document, write citations as [@citekey#p12]."""
 
 OPENAI_SYSTEM = """You are a research assistant inside the litwik app, working on the literature wiki "{title}".
 
@@ -79,7 +81,12 @@ by title and abstract only.
 - Keep findings and your own interpretation apart. Be concise and technical.
 - list_documents and read_document read the drafts the user is writing in the app. When asked for text to put in a \
 draft, write it with citations in the form [@citekey#p12], using a passage you have actually read.
-- You can read the wiki, the corpus and the drafts. You cannot edit files."""
+- document_outline gives a draft block by block with ids. {editing}"""
+READ_ONLY_NOTE = "You can read the wiki, the corpus and the drafts. You cannot change anything in this chat."
+EDIT_NOTE = ("In this chat you may change the user's drafts with edit_document: read document_outline first, name blocks by "
+             "their ids, and keep each change as small as the request needs. The user is asked to allow every change. You "
+             "cannot edit the wiki's own files.")
+DOCS_SERVER = "litwik-docs"  # the in-process tools a Claude Code chat gets for the user's documents
 
 
 # ---------------------------------------------------------------------------------------------- the agents on offer
@@ -172,7 +179,8 @@ def describe() -> list[dict]:
     out = []
     for name, spec in agents().items():
         entry = {"id": name, "kind": spec["kind"], "label": spec.get("label", name), "model": spec.get("model", ""),
-                 "models": list(spec.get("models", [])), "edits": spec["kind"] == "claude-code"}
+                 "models": list(spec.get("models", [])), "edits": True,
+                 "edit_scope": "the wiki and your documents" if spec["kind"] == "claude-code" else "your documents"}
         if spec["kind"] == "claude-code":
             cli = claude_cli()
             if cli is None:
@@ -215,8 +223,9 @@ class WikiTools:
         self.calls: dict[str, Callable[..., Any]] = {t.__name__: t for t in self.kb.tools() if t.__name__ != "get_figure"}
         self.calls |= {f.__name__: f for f in (self.get_figure_legend, self.list_wiki_pages, self.read_wiki_page,
                                                self.search_works, self.get_work, self.similar_works,
-                                               self.list_documents, self.read_document)}
-        self._schemas: list[dict] | None = None
+                                               self.list_documents, self.read_document, self.document_outline)}
+        self.writes: dict[str, Callable[..., Any]] = {"edit_document": self.edit_document}  # offered only in a chat that may edit
+        self._schemas: dict[bool, list[dict]] = {}
 
     def get_figure_legend(self, figure_id: str) -> dict:
         """A figure's legend by ID such as 'schneider-2014-corollary-discharge#fig2'. Returns the verbatim legend."""
@@ -272,23 +281,58 @@ class WikiTools:
         return {"document": d["id"], "title": d["title"], "markdown": richdoc.to_markdown(richdoc.parse(d["html"])),
                 "cited": [r["key"] for r in d["refs"]]}
 
-    async def schemas(self) -> list[dict]:
-        if self._schemas is None:
+    def document_outline(self, document: str) -> dict:
+        """A document block by block, each with the id that edit_document's operations name: {id, kind, text}. Text is
+        Markdown with citations as [@citekey#p12]. Also lists the image files the document holds. Read this before
+        changing a document, and again after a change that replaced one block by several."""
+        from .documents import DocumentError, Documents
+
+        try:
+            return Documents(self.wiki).outline(document)
+        except DocumentError as exc:
+            return {"error": str(exc)}
+
+    def edit_document(self, document: str, operations: list[dict]) -> dict:
+        """Change a document the user is writing. `operations` is a list, applied in order, all or none:
+        {"op": "insert", "after": block id or "start" or "end", "markdown": "..."} adds paragraphs, headings, lists or a
+        pipe table; {"op": "replace", "block": id, "markdown": "..."} rewrites one block, which keeps its formatting;
+        {"op": "delete", "block": id}; {"op": "cite", "block": id, "after": "words of that block", "citation":
+        "[@citekey#p12; @other]"} adds a citation after those words; {"op": "figure", "after": id or "start" or "end",
+        "figure": "citekey#fig2" (a figure of the corpus) or "file": "figures/name.png", "caption": "...", "width": 60,
+        "wrap": "none", "left" or "right"} inserts a picture with its caption. Markdown is plain: **bold**, *italic*,
+        # headings, - lists, and citations as [@citekey#p12] from passages you have read. Block ids come from
+        document_outline. The draft as it stood is kept in the document's history."""
+        from .documents import DocumentError, Documents
+
+        try:
+            return Documents(self.wiki).edit(document, operations, "agent")
+        except DocumentError as exc:
+            return {"error": str(exc)}
+
+    def describe_edit(self, arguments: dict) -> str:
+        """What an edit_document call would do, in words, for the person asked to allow it."""
+        from .documents import Documents
+
+        return Documents(self.wiki).describe_edit(str(arguments.get("document", "")), arguments.get("operations") or [])
+
+    async def schemas(self, may_edit: bool = False) -> list[dict]:
+        if may_edit not in self._schemas:
             from mcp.server.mcpserver import MCPServer
 
             server = MCPServer("litwik-agent-tools")
-            for fn in self.calls.values():
+            for fn in (*self.calls.values(), *(self.writes.values() if may_edit else ())):
                 server.add_tool(fn, description=" ".join((fn.__doc__ or "").split()))
-            self._schemas = [{"type": "function", "function": {"name": t.name, "description": t.description,
-                                                               "parameters": t.input_schema}} for t in await server.list_tools()]
-        return self._schemas
+            self._schemas[may_edit] = [{"type": "function", "function": {"name": t.name, "description": t.description,
+                                                                         "parameters": t.input_schema}} for t in await server.list_tools()]
+        return self._schemas[may_edit]
 
-    def call(self, name: str, arguments: dict) -> tuple[bool, str]:
+    def call(self, name: str, arguments: dict, may_edit: bool = False) -> tuple[bool, str]:
         """Run one tool. Returns (ok, text for the model), cut to a sane length."""
-        if name not in self.calls:
-            return False, f"no tool named {name}"
+        fn = self.calls.get(name) or (self.writes.get(name) if may_edit else None)
+        if fn is None:
+            return False, f"no tool named {name}" + (" in a read-only chat" if name in self.writes else "")
         try:
-            text = json.dumps(self.calls[name](**arguments), ensure_ascii=False, default=str)
+            text = json.dumps(fn(**arguments), ensure_ascii=False, default=str)
         except TypeError as exc:  # the model passed arguments the tool does not take
             return False, f"bad arguments for {name}: {exc}"
         except Exception as exc:  # noqa: BLE001 - the model gets the failure and can try something else
@@ -308,8 +352,25 @@ class OpenAIRuntime:
     def __init__(self, session: "Session"):
         self.session = session
         self.tools = WikiTools(session.wiki)
-        self.messages: list[dict] = [{"role": "system", "content": OPENAI_SYSTEM.format(title=session.wiki.title)}]
+        self.may_edit = session.mode == "edit"
+        self.messages: list[dict] = [{"role": "system", "content": OPENAI_SYSTEM.format(
+            title=session.wiki.title, editing=EDIT_NOTE if self.may_edit else READ_ONLY_NOTE)}]
         self.stop = threading.Event()
+
+    async def _permit(self, name: str, arguments: dict, emit: Emit) -> bool:
+        """Ask the user to allow one change to a document; wait for the answer in the pane."""
+        request_id = uuid.uuid4().hex[:12]
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
+        self.session.pending[request_id] = future
+        description = await asyncio.to_thread(self.tools.describe_edit, arguments)
+        emit({"type": "permission", "request_id": request_id, "tool": name, "input": arguments,
+              "title": f"Change the document {arguments.get('document', '')}", "description": description})
+        try:
+            return bool(await asyncio.wait_for(future, PERMISSION_WAIT_S))
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            self.session.pending.pop(request_id, None)
 
     def _stream_once(self, schemas: list[dict], emit: Emit) -> tuple[str, list[dict], dict]:
         """One model call. Text deltas are emitted as they arrive; returns the text, the tool calls and the usage."""
@@ -348,7 +409,7 @@ class OpenAIRuntime:
     async def run(self, text: str, emit: Emit) -> None:
         self.stop.clear()
         self.messages.append({"role": "user", "content": text})
-        schemas = await self.tools.schemas()
+        schemas = await self.tools.schemas(self.may_edit)
         started, usage = time.perf_counter(), {}
         for _ in range(MAX_ROUNDS):
             try:
@@ -374,8 +435,12 @@ class OpenAIRuntime:
                 except ValueError:
                     arguments = None
                 emit({"type": "tool", "id": call["id"], "name": name, "input": arguments if arguments is not None else {}})
-                ok, result = (False, "the arguments were not valid JSON") if arguments is None else \
-                    await asyncio.to_thread(self.tools.call, name, arguments)
+                if arguments is None:
+                    ok, result = False, "the arguments were not valid JSON"
+                elif name in self.tools.writes and self.may_edit and not await self._permit(name, arguments, emit):
+                    ok, result = False, "The user did not allow this change."
+                else:
+                    ok, result = await asyncio.to_thread(self.tools.call, name, arguments, self.may_edit)
                 emit({"type": "tool_result", "id": call["id"], "ok": ok, "summary": result[:300]})
                 self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
         else:
@@ -398,6 +463,28 @@ class ClaudeRuntime:
         self.client = None
         self.emit: Emit = lambda event: None
         self.streamed = False
+        self.tools = WikiTools(session.wiki)
+
+    def _document_tools(self):
+        """The document tools as an in-process MCP server for Claude Code: the outline is free to call, a change is not."""
+        from claude_agent_sdk import create_sdk_mcp_server, tool
+
+        def answer(result: Any) -> dict:
+            failed = isinstance(result, dict) and "error" in result
+            return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, default=str)[:TOOL_RESULT_CHARS]}], "is_error": failed}
+
+        @tool("document_outline", " ".join((self.tools.document_outline.__doc__ or "").split()),
+              {"type": "object", "properties": {"document": {"type": "string"}}, "required": ["document"]})
+        async def outline(args: dict) -> dict:
+            return answer(await asyncio.to_thread(self.tools.document_outline, str(args.get("document", ""))))
+
+        @tool("edit_document", " ".join((self.tools.edit_document.__doc__ or "").split()),
+              {"type": "object", "properties": {"document": {"type": "string"}, "operations": {"type": "array", "items": {"type": "object"}}},
+               "required": ["document", "operations"]})
+        async def change(args: dict) -> dict:
+            return answer(await asyncio.to_thread(self.tools.edit_document, str(args.get("document", "")), args.get("operations") or []))
+
+        return create_sdk_mcp_server(DOCS_SERVER, tools=[outline, change])
 
     def _server_name(self) -> str:
         return f"{self.session.wiki.name}-kb"
@@ -408,12 +495,16 @@ class ClaudeRuntime:
 
         if self.session.mode != "edit":
             return PermissionResultDeny(message="This chat is read-only, so that tool is not available. The user can start "
-                                                "a chat that may edit the wiki from the app.")
+                                                "a chat that may edit from the app.")
         request_id = uuid.uuid4().hex[:12]
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.session.pending[request_id] = future
+        title, description = getattr(context, "title", None) or "", getattr(context, "description", None) or ""
+        if tool_name.endswith("edit_document"):  # say in words what would change, not only the JSON
+            title = f"Change the document {input_data.get('document', '')}"
+            description = await asyncio.to_thread(self.tools.describe_edit, input_data)
         self.emit({"type": "permission", "request_id": request_id, "tool": tool_name, "input": input_data,
-                   "title": getattr(context, "title", None) or "", "description": getattr(context, "description", None) or ""})
+                   "title": title, "description": description})
         try:
             allowed = await asyncio.wait_for(future, PERMISSION_WAIT_S)
         except asyncio.TimeoutError:
@@ -430,12 +521,14 @@ class ClaudeRuntime:
             cwd=str(wiki.root), cli_path=claude_cli(), model=self.session.model or None,
             system_prompt={"type": "preset", "preset": "claude_code", "append": CLAUDE_APPEND},
             # the wiki's own tools come from this service, so the chat shares the loaded models
-            mcp_servers={name: {"type": "http", "url": f"{self.session.service_url}/mcp/{self.session.wiki_name}/"}},
+            mcp_servers={name: {"type": "http", "url": f"{self.session.service_url}/mcp/{self.session.wiki_name}/"},
+                         DOCS_SERVER: self._document_tools()},
             strict_mcp_config=True, setting_sources=["project"], include_partial_messages=True,
             # documents written in the app live outside the wiki folder: let Claude Code read (and, when the chat
             # may edit, change) them too
             add_dirs=[str(wiki.documents_dir)] if wiki.documents_dir.is_dir() else [],
-            allowed_tools=[*READ_TOOLS, f"mcp__{name}"], permission_mode="default", can_use_tool=self._ask)
+            allowed_tools=[*READ_TOOLS, f"mcp__{name}", f"mcp__{DOCS_SERVER}__document_outline"], permission_mode="default",
+            can_use_tool=self._ask)
         self.client = ClaudeSDKClient(options)
         await self.client.connect()
 
@@ -577,8 +670,7 @@ class Sessions:
         if agent not in specs:
             raise KeyError(f"no agent '{agent}' (known: {', '.join(specs)})")
         spec = specs[agent]
-        if spec["kind"] != "claude-code":
-            mode = "read"  # only Claude Code edits files
+        if spec["kind"] != "claude-code":  # these agents never edit the wiki's files; in "edit" they may change your documents
             model = model or spec.get("model", "")
             if not model:
                 raise ValueError(f"choose a model for {spec.get('label', agent)}")

@@ -55,6 +55,8 @@ IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".tif", ".tiff", ".webp")
 CSL_FIELDS = ("type", "title", "author", "issued", "container-title", "container-title-short", "volume", "issue", "page",
               "DOI", "URL", "publisher", "editor", "PMID", "PMCID")
 STYLE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+HISTORY_KEEP = 80        # kept versions of a draft; the oldest go first
+AUTO_SNAPSHOT_S = 600    # while you write, a version is kept at most this often
 PAPER = {"letter": (612.0, 792.0), "a4": (595.3, 841.9), "legal": (612.0, 1008.0)}  # points
 PAGE = {"size": "letter", "orientation": "portrait", "margins": {"top": 72.0, "right": 72.0, "bottom": 72.0, "left": 72.0},
         "font": "Times New Roman", "font_size": 12.0, "line_spacing": 1.5, "space_after": 8.0, "unit": "in"}
@@ -215,7 +217,8 @@ class Documents:
                 "refs": [{"key": r.get("id", ""), "label": label(r), "title": r.get("title", ""), "incomplete": bool(r.get("note"))} for r in refs],
                 "figures": sorted(p.name for p in (folder / "figures").glob("*") if p.suffix.lower() in IMAGE_EXT) if (folder / "figures").is_dir() else [],
                 "context": sorted(p.name for p in (folder / "context").glob("*") if p.is_file()) if (folder / "context").is_dir() else [],
-                "can_export": {"docx": True, "pdf": os.name == "nt"}, "citation_styles": pandoc() is not None}
+                "can_export": {"docx": True, "pdf": os.name == "nt"}, "citation_styles": pandoc() is not None,
+                "cutoff": self._cutoff(self.kb.conn()) if self.wiki.db_path.is_file() else 0.5}
 
     def save(self, doc: str, text: str | None, stamp: str | None = None, title: str | None = None, style: str | None = None,
              page: dict | None = None) -> dict:
@@ -227,6 +230,7 @@ class Documents:
         if text is not None:
             if stamp is not None and stamp != self._stamp(draft):
                 return self.get(doc) | {"conflict": True}
+            self._keep_if_stale(folder, "auto", AUTO_SNAPSHOT_S)
             self._write(draft, text)
         meta = self._meta(folder)
         if title is not None or style is not None or page is not None:
@@ -237,6 +241,12 @@ class Documents:
                 meta["page"] = self._page(page)
             self._write(folder / "document.json", json.dumps(meta, indent=2) + "\n")
         return {"id": doc, "stamp": self._stamp(draft), "conflict": False, **meta}
+
+    def _keep_if_stale(self, folder: Path, why: str, seconds: float) -> None:
+        """Keep a version of the draft unless one was kept in the last `seconds`."""
+        newest = max((p.stat().st_mtime for p in (folder / "history").glob("*.html")), default=0.0) if (folder / "history").is_dir() else 0.0
+        if time.time() - newest > seconds:
+            self.snapshot(folder, why)
 
     @staticmethod
     def _page(page: dict) -> dict:
@@ -538,6 +548,238 @@ class Documents:
             entries.append(richdoc.Node("p", {}, parts))
         return shown, entries, [line.strip() for line in done.stderr.splitlines() if line.strip()]
 
+    # -- what could be cited for a claim
+    def support(self, doc: str, claim: str, k: int = 8) -> dict:
+        """Passages that could be cited for a claim, each with how well it fits: the reranker's relevance (0 to 1),
+        read against the calibrated cutoff below which the corpus does not clearly cover a statement. Also works in
+        scope that are close by abstract but not read in full text. This retrieves and scores; whether a passage
+        supports the claim is the author's to judge by reading it."""
+        claim = " ".join(str(claim).split())
+        if len(claim.split()) < 3:
+            raise DocumentError("select a claim of at least a few words")
+        folder = self.folder(doc)
+        conn = self.kb.conn()
+        cutoff = self._cutoff(conn)
+        listed = {r.get("id") for r in self._refs(folder)}
+        pool = self.kb.search(claim[:1200], k=24, rerank=False, conn=conn)
+        scores = rerank_scores([(claim[:1200], h["text"]) for h in pool], self.wiki.rerank_model) if pool else []
+        passages, per_paper = [], {}
+        for hit, score in sorted(zip(pool, scores), key=lambda x: x[1], reverse=True):
+            key = hit["pid"].split("#")[0]
+            if per_paper.get(key, 0) >= 2:
+                continue
+            per_paper[key] = per_paper.get(key, 0) + 1
+            relevance = round(float(score), 3)
+            passages.append(_brief(hit, 700) | {"citekey": key, "relevance": relevance, "in_bibliography": key in listed,
+                                                "fit": "strong" if relevance >= max(0.8, cutoff) else "plausible" if relevance >= cutoff else "weak"})
+            if len(passages) >= k:
+                break
+        works = [w for w in self.works.listing(q=claim[:600], limit=14)["items"] if not w.get("citekey")][:5]
+        return {"claim": claim, "cutoff": cutoff, "passages": passages, "works": works}
+
+    @staticmethod
+    def _cutoff(conn) -> float:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()
+        return float(row[0]) if row else 0.5
+
+    # -- versions of the draft
+    def snapshot(self, folder: Path, why: str) -> str | None:
+        """Keep a copy of the draft as it stands in history/, unless the newest copy is the same. Returns its name."""
+        draft = folder / "draft.html"
+        if not draft.is_file():
+            return None
+        kept = folder / "history"
+        kept.mkdir(exist_ok=True)
+        existing = sorted(kept.glob("*.html"))
+        text = draft.read_text(encoding="utf-8")
+        if existing and existing[-1].read_text(encoding="utf-8") == text:
+            return None
+        name = f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^a-z0-9]+', '-', why.lower()).strip('-') or 'copy'}.html"
+        self._write(kept / name, text)
+        for old in existing[:max(0, len(existing) + 1 - HISTORY_KEEP)]:
+            old.unlink(missing_ok=True)
+        return name
+
+    def history(self, doc: str) -> list[dict]:
+        """The kept versions of a draft, newest first: when each was kept, why, and how long it was."""
+        folder = self.folder(doc)
+        out = []
+        for path in sorted((folder / "history").glob("*.html"), reverse=True) if (folder / "history").is_dir() else []:
+            m = re.match(r"(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-(.*)$", path.stem)
+            if m:
+                words = len(re.findall(r"\w+", richdoc.plain_text(richdoc.parse(path.read_text(encoding="utf-8")))))
+                out.append({"name": path.name, "at": f"{m.group(1)}-{m.group(2)}-{m.group(3)} {m.group(4)}:{m.group(5)}",
+                            "why": {"auto": "while you wrote", "agent": "before an agent's change", "review": "before a review change",
+                                    "restore": "before going back to an earlier version", "edit": "before a change through the edit tools"}.get(m.group(7), m.group(7).replace("-", " ")), "words": words})
+        return out
+
+    def restore(self, doc: str, name: str) -> dict:
+        """Make a kept version the draft again. The draft as it stood is kept first, so this can be undone."""
+        folder = self.folder(doc)
+        if not re.fullmatch(r"\d{8}-\d{6}-[a-z0-9-]+\.html", name) or not (folder / "history" / name).is_file():
+            raise DocumentError("no such kept version of this document", 404)
+        self.snapshot(folder, "restore")
+        self._write(self.draft(folder), (folder / "history" / name).read_text(encoding="utf-8"))
+        return self.get(doc)
+
+    # -- the draft as an agent reads and changes it
+    def outline(self, doc: str) -> dict:
+        """The draft block by block, each with the id that operations of `edit` name: {id, kind, text}. Text is
+        Markdown with citations written [@key#p7]."""
+        folder = self.folder(doc)
+        root = self.tree(folder)
+        if richdoc.ensure_ids(root):
+            self._write(self.draft(folder), richdoc.serialize(root))
+        blocks = [{"id": u["id"], "kind": u["kind"] + (f" {u['level']}" if u["kind"] == "heading" else ""),
+                   "text": " ".join(richdoc.inline_text(u["node"], marks=True).split())} for u in richdoc.units(root)]
+        figures = sorted(p.name for p in (folder / "figures").glob("*") if p.suffix.lower() in IMAGE_EXT) if (folder / "figures").is_dir() else []
+        return {"document": doc, "title": self._meta(folder)["title"], "blocks": blocks, "figure_files": [f"figures/{n}" for n in figures]}
+
+    def _content(self, markdown: str) -> list:
+        """Markdown from an agent as blocks of the document (citations [@key#p7] become citations)."""
+        nodes = [n for n in richdoc.parse(richdoc.from_markdown(str(markdown), pandoc())).children if isinstance(n, richdoc.Node)]
+        if not nodes:
+            raise DocumentError("that operation has no content")
+        return nodes
+
+    def describe_edit(self, doc: str, operations: list) -> str:
+        """What a set of operations would do, in words, for the person asked to allow it."""
+        try:
+            where = {b["id"]: b["text"] for b in self.outline(doc)["blocks"]}
+        except DocumentError:
+            where = {}
+
+        def at(block: str) -> str:
+            if block in ("start", "end"):
+                return f"at the {block} of the document"
+            text = where.get(block, "")
+            return f'the paragraph "{text[:60]}{"..." if len(text) > 60 else ""}"' if text else f"block {block}"
+
+        lines = []
+        for op in operations if isinstance(operations, list) else []:
+            kind, text = str(op.get("op", "")), " ".join(str(op.get("markdown") or op.get("caption") or op.get("citation") or "").split())
+            shown = f': "{text[:160]}{"..." if len(text) > 160 else ""}"' if text else ""
+            if kind == "insert":
+                lines.append(f"Insert after {at(str(op.get('after', 'end')))}{shown}" if op.get("after") not in ("start", "end", None) else
+                             f"Insert {at(str(op.get('after') or 'end'))}{shown}")
+            elif kind == "replace":
+                lines.append(f"Rewrite {at(str(op.get('block', '')))} as{shown}")
+            elif kind == "delete":
+                lines.append(f"Delete {at(str(op.get('block', '')))}")
+            elif kind == "cite":
+                lines.append(f"Add the citation {text} to {at(str(op.get('block', '')))}")
+            elif kind == "figure":
+                lines.append(f"Insert the figure {op.get('figure') or op.get('file')}{shown}")
+            else:
+                lines.append(f"(an operation litwik does not know: {kind})")
+        return "\n".join(lines) or "No change."
+
+    def edit(self, doc: str, operations: list, by: str = "agent") -> dict:
+        """Change the draft block by block. Each operation is one of:
+
+          {"op": "insert",  "after": block id | "start" | "end", "markdown": "..."}   new paragraphs, headings, lists, tables
+          {"op": "replace", "block": id, "markdown": "..."}                            rewrite one block (it keeps its formatting)
+          {"op": "delete",  "block": id}
+          {"op": "cite",    "block": id, "after": "words of the block", "citation": "[@key#p7; @other]"}
+          {"op": "figure",  "after": id | "start" | "end", "figure": "citekey#fig2" or "file": "figures/x.png",
+                            "caption": "...", "width": 60, "wrap": "none" | "left" | "right"}
+
+        Markdown is plain: **bold**, *italic*, # headings, - lists, pipe tables, citations as [@key#p7]. All the
+        operations are applied or none is: a bad one stops the call and the draft is left as it was. The draft as it
+        stood is kept in the document's history first. Cited papers of the corpus join the reference list."""
+        if not isinstance(operations, list) or not operations:
+            raise DocumentError("give a list of operations")
+        if len(operations) > 40:
+            raise DocumentError("at most 40 operations in one call")
+        folder = self.folder(doc)
+        draft = self.draft(folder)
+        root = richdoc.parse(draft.read_text(encoding="utf-8"))
+        richdoc.ensure_ids(root)
+        applied = []
+        for n, op in enumerate(operations, 1):
+            try:
+                applied.append(self._edit_one(doc, root, dict(op)))
+            except DocumentError as exc:
+                raise DocumentError(f"operation {n}: {exc}; nothing was changed", exc.status)
+        self.snapshot(folder, by)
+        richdoc.ensure_ids(root)
+        self._write(draft, richdoc.serialize(root))
+        corpus = {r[0] for r in connect(self.wiki.db_path).execute("SELECT citekey FROM papers")}
+        have = {r.get("id") for r in self._refs(folder)}
+        for key in sorted({k for g in richdoc.citation_groups(root) for k, _ in g} - have):
+            if key in corpus:
+                with contextlib.suppress(DocumentError):
+                    self.cite(doc, citekey=key)
+        return {"document": doc, "applied": applied, "stamp": self._stamp(draft)}
+
+    def _edit_one(self, doc: str, root: richdoc.Node, op: dict) -> str:
+        kind = str(op.get("op", ""))
+
+        def path(block) -> list:
+            found = richdoc.path_to(root, str(block or ""))
+            if found is None:
+                raise DocumentError(f"there is no block '{block}' (read the outline again: ids change when a block is replaced by several)", 404)
+            return found
+
+        def place(after, nodes: list) -> None:
+            after = str(after or "end")
+            if after == "start":
+                root.children[0:0] = nodes
+            elif after == "end":
+                root.children.extend(nodes)
+            else:
+                found = path(after)
+                if len(nodes) == 1 and nodes[0].tag == "p" and found[-2].tag == "li":
+                    richdoc.insert_after(found, nodes[0])  # one paragraph after a list item: the next item
+                else:
+                    top = found[1]  # after the whole list, table or figure the block is in
+                    at = root.children.index(top) + 1
+                    root.children[at:at] = nodes
+
+        if kind == "insert":
+            nodes = self._content(op.get("markdown", ""))
+            place(op.get("after"), nodes)
+            return f"inserted {len(nodes)} block{'s' if len(nodes) != 1 else ''}"
+        if kind == "replace":
+            found = path(op.get("block"))
+            nodes = self._content(op.get("markdown", ""))
+            block = found[-1]
+            if len(nodes) == 1 and nodes[0].tag in richdoc.TEXT_BLOCKS and block.tag in (*richdoc.TEXT_BLOCKS, "figure"):
+                richdoc.text_holder(block).children = nodes[0].children  # same block, same id and formatting, new words
+                if block.tag != "figure" and nodes[0].tag.startswith("h") and block.tag != nodes[0].tag and found[-2].tag not in ("li", "td", "th"):
+                    block.tag = nodes[0].tag
+                return "rewrote the block"
+            parent = found[-2]
+            at = parent.children.index(block)
+            parent.children[at:at + 1] = nodes
+            return f"replaced the block with {len(nodes)} blocks"
+        if kind == "delete":
+            richdoc.remove(path(op.get("block")))
+            return "deleted the block"
+        if kind == "cite":
+            found = path(op.get("block"))
+            parts = [(m.group("key"), m.group("pid")) for m in CITATION.finditer(str(op.get("citation", "")))]
+            if not parts:
+                raise DocumentError("a citation is written [@citekey] or [@citekey#p12]")
+            node = richdoc.Node("span", {"data-cite": ";".join(f"{k}#{p}" if p else k for k, p in parts)})
+            if not richdoc.insert_inline(richdoc.text_holder(found[-1]), str(op.get("after", "")), node):
+                raise DocumentError(f"the words \"{str(op.get('after', ''))[:60]}\" are not in that block")
+            return "added the citation"
+        if kind == "figure":
+            if op.get("figure"):
+                added = self.add_figure(doc, figure_id=str(op["figure"]))
+            else:
+                src = str(op.get("file", ""))
+                self.file(doc, src)
+                added = {"file": src, "caption": ""}
+            caption = self._content(str(op.get("caption") or added["caption"] or "Figure."))[0].children
+            attrs = {"data-id": richdoc.new_id(), "data-width": str(int(min(100, max(10, float(op.get("width") or 100)))))}
+            if op.get("wrap") in ("left", "right"):
+                attrs["data-wrap"] = str(op["wrap"])
+            place(op.get("after"), [richdoc.Node("figure", attrs, [richdoc.Node("img", {"src": added["file"]}), richdoc.Node("figcaption", {}, caption)])])
+            return f"inserted {added['file']}"
+        raise DocumentError(f"'{kind}' is not an operation: use insert, replace, delete, cite or figure")
+
     # -- rounds of review in Word
     def _round(self, doc: str, n: int) -> tuple[Path, dict]:
         folder = self.folder(doc) / "reviews" / f"round-{int(n)}"
@@ -687,6 +929,7 @@ class Documents:
             as_sent = richdoc.parse((here / "sent.html").read_text(encoding="utf-8")) if (here / "sent.html").is_file() else None
             changed, why, outcome = self._apply(root, as_sent, item)
             if changed:
+                self._keep_if_stale(folder, "review", 120)
                 self._write(draft, richdoc.serialize(root))
         if decision != "reopen":
             back["decisions"][item_id] = {"outcome": outcome, "why": why, "at": time.strftime("%Y-%m-%d %H:%M")}

@@ -7,6 +7,8 @@ export interface AgentInfo {
   model: string;
   models: string[];
   edits: boolean;
+  /** what a chat that may edit can change: "the wiki and your documents", or "your documents" */
+  edit_scope: string;
   available: boolean;
   local: boolean;
   note: string;

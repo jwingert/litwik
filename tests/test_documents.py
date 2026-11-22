@@ -159,7 +159,9 @@ BODY = (f'<p data-style="title" data-id="t1">Motor signals in auditory cortex</p
         '<ol><li><p data-id="l1">First numbered</p><ul><li><p data-id="l2">Nested bullet</p></li></ul></li><li><p data-id="l3">Second numbered</p></li></ol>\n'
         '<div data-page-break="true"></div>\n'
         '<table data-id="tb"><tbody><tr><th><p data-id="c1">Study</p></th><th colspan="2"><p data-id="c2">Finding</p></th></tr>'
-        '<tr><td><p data-id="c3">A</p></td><td><p data-id="c4">B</p></td><td><p data-id="c5">C</p></td></tr></tbody></table>\n')
+        '<tr><td><p data-id="c3">A</p></td><td><p data-id="c4">B</p></td><td><p data-id="c5">C</p></td></tr></tbody></table>\n'
+        '<table data-id="tb2"><tbody><tr><td rowspan="2" colwidth="120"><p data-id="d1">Tall</p></td><td colwidth="240"><p data-id="d2">Top</p></td></tr>'
+        '<tr><td><p data-id="d3">Bottom</p></td></tr></tbody></table>\n')
 status, saved, _ = call(D, {"html": BODY, "stamp": doc["stamp"]}, "PUT")
 check(status == 200 and not saved["conflict"] and (folder / "draft.html").read_text(encoding="utf-8") == BODY, "the draft is saved as the editor wrote it")
 status, stale, _ = call(D, {"html": "<p>overwrite</p>", "stamp": doc["stamp"]}, "PUT")
@@ -199,7 +201,8 @@ status, up, _ = call(f"{D}/figures", {"name": "my plot.png", "data": PNG})
 check(status == 200 and up["file"] == "figures/my-plot.png" and call(f"{D}/file?path=figures/my-plot.png", raw=True)[0] == 200, "an uploaded image is stored under a safe name and served")
 check(call(f"{D}/figures", {"name": "evil.exe", "data": PNG})[0] == 400 and call(f"{D}/file?path=../../wiki.toml", raw=True)[0] == 404,
       "a file that is not an image, or a path outside the document, is refused")
-WITH_FIGURE = BODY + f'<figure data-id="f1" data-width="60"><img src="{added["file"]}"><figcaption>{added["caption"]}</figcaption></figure>\n'
+WITH_FIGURE = (BODY + f'<figure data-id="f1" data-width="60" data-wrap="left"><img src="{added["file"]}"><figcaption>{added["caption"]}</figcaption></figure>\n'
+               + f'<figure data-id="f2" data-width="50" data-align="right"><img src="{up["file"]}"><figcaption>My own plot.</figcaption></figure>\n')
 status, saved, _ = call(D, {"html": WITH_FIGURE, "stamp": saved["stamp"]}, "PUT")
 
 print("\n== 7. The sentence check")
@@ -236,8 +239,15 @@ if ok:
                                  '<w:u w:val="single"/>', "<w:strike/>", 'w:ascii="Arial"')), "fonts, sizes, colours, highlight, sub- and superscript, underline and strike")
     check("<w:hyperlink r:id=" in xml and 'Target="https://example.org/page" TargetMode="External"' in rels, "a link is a link")
     check(xml.count("<w:numPr>") == 3 and '<w:ilvl w:val="1"/>' in xml and '<w:br w:type="page"/>' in xml, "lists with their levels, and the page break")
-    check("<w:tbl>" in xml and '<w:gridSpan w:val="2"/>' in xml and xml.count("<w:tc>") == 5, "the table, with its merged cell")
-    check("<w:drawing>" in xml and any(n.startswith("word/media/image1") for n in names), "the picture is embedded")
+    check(xml.count("<w:tbl>") == 2 and '<w:gridSpan w:val="2"/>' in xml and xml.count("<w:tc>") == 9, "the tables, with a cell merged across")
+    check('<w:vMerge w:val="restart"/>' in xml and "<w:vMerge/>" in xml and '<w:gridCol w:w="1800"/><w:gridCol w:w="3600"/>' in xml,
+          "a cell merged downwards, and the column widths set by dragging")
+    check(xml.count("<w:drawing>") == 2 and any(n.startswith("word/media/image1") for n in names), "the pictures are embedded")
+    check(xml.count('w:wrap="around"') == 2 and 'w:xAlign="left"' in xml and re.search(r'<w:framePr w:w="(\d+)"', xml)
+          and abs(int(re.search(r'<w:framePr w:w="(\d+)"', xml).group(1)) - round((841.9 - got["margins"]["left"] - 90) * 0.6 * 20)) <= 2,
+          "a picture with text wrapping is a frame of its own width, with its caption, that the text flows around")
+    check(re.search(r'<w:jc w:val="right"/></w:pPr><w:r><w:drawing>', xml) and re.search(r'<w:pStyle w:val="Caption"/><w:ind w:left="\d+" w:right="0"/>', xml),
+          "a picture placed on the right keeps its caption under it")
     plain = re.sub(r"<[^>]+>", "", xml)
     check("data-cite" not in xml and f"#{pid}" not in plain and KEY not in plain, "no citation key or passage id reaches the page")
     check(plain.count("References") == 1 and "Nature" in plain and "Schneider" in plain, "the reference list is there")
@@ -254,6 +264,49 @@ if os.name == "nt" and any(Path(p, "Microsoft Office").is_dir() for p in (os.env
 else:
     print("  skipped: Microsoft Word was not found, so the PDF was not made")
 check(call(f"{D}/export", {"format": "odt"})[0] == 400, "another format is refused")
+
+print("\n== 9. What could be cited for a claim")
+status, found, _ = call(f"{D}/support", {"claim": sentence})
+top = found["passages"][0] if status == 200 and found["passages"] else {}
+check(status == 200 and top.get("relevance", 0) >= found["cutoff"] and top.get("fit") in ("strong", "plausible") and top.get("citekey") == KEY
+      and top.get("in_bibliography") and [x["relevance"] for x in found["passages"]] == sorted((x["relevance"] for x in found["passages"]), reverse=True),
+      f"a claim the corpus covers gets its passages, best first, each with how well it fits ({top.get('fit')} {top.get('relevance')})")
+check(all(sum(1 for x in found["passages"] if x["citekey"] == k) <= 2 for k in {x["citekey"] for x in found["passages"]}), "at most two passages from one paper")
+status, off, _ = call(f"{D}/support", {"claim": "The French revolution began in 1789 and changed European politics for decades."})
+check(status == 200 and (not off["passages"] or off["passages"][0]["fit"] == "weak"), "a claim the corpus does not cover gets only weak matches")
+check(call(f"{D}/support", {"claim": "too short"})[0] == 400, "a claim of two words is not looked up")
+
+print("\n== 10. Changing the draft block by block, and its history")
+status, outline, _ = call(f"{D}/outline")
+ids = {b["id"]: b for b in outline["blocks"]}
+check(status == 200 and ids["p2"]["text"].startswith("The French revolution") and f"[@{KEY}#{pid}]" in ids["p2"]["text"] and ids["h1"]["kind"] == "heading 1"
+      and added["file"] in outline["figure_files"], "the outline gives each block's id, kind and text, and the picture files")
+ops = [{"op": "replace", "block": "p2", "markdown": f"Movement *reduces* sound-evoked responses [@{KEY}#{pid}]."},
+       {"op": "cite", "block": "l3", "after": "Second", "citation": f"[@{KEY}]"},
+       {"op": "insert", "after": "l1", "markdown": "A new numbered item"},
+       {"op": "insert", "after": "h1", "markdown": "## A new section\n\n| a | b |\n|---|---|\n| 1 | 2 |"},
+       {"op": "delete", "block": "p3"},
+       {"op": "figure", "after": "end", "file": up["file"], "caption": "Placed by a tool.", "width": 40, "wrap": "right"}]
+status, edited, _ = call(f"{D}/edit", {"operations": ops})
+now = (folder / "draft.html").read_text(encoding="utf-8")
+check(status == 200 and len(edited["applied"]) == 6, "a list of operations is applied" + ("" if status == 200 else f": {edited}"))
+check(f'<p data-id="p2" style="margin-left: 36pt; margin-right: 18pt; margin-top: 6pt; margin-bottom: 12pt; line-height: 2">Movement <em>reduces</em> sound-evoked responses '
+      f'<span data-cite="{KEY}#{pid}"></span>.</p>' in now, "a rewritten block keeps its id and its paragraph formatting")
+check(f'Second <span data-cite="{KEY}"></span> numbered' in now and '<li><p data-id="l1">First numbered</p>' in now and "A new numbered item</p></li>" in now,
+      "a citation goes in after the words named, and a paragraph after a list item becomes the next item")
+check(re.search(r'<h1 data-id="h1">Introduction</h1>\n<h2 data-id="\w+">A new section</h2>\n<table', now) and 'data-id="p3"' not in now,
+      "headings and a table come in from Markdown, and a deleted block is gone")
+check(re.search(r'<figure data-id="\w+" data-width="40" data-wrap="right"><img src="figures/my-plot.png"><figcaption>Placed by a tool.</figcaption></figure>\n$', now),
+      "a picture is placed with its width, wrapping and caption")
+before = now
+status, bad, _ = call(f"{D}/edit", {"operations": [{"op": "delete", "block": "h1"}, {"op": "replace", "block": "nope", "markdown": "x"}]})
+check(status == 404 and "operation 2" in bad["error"] and (folder / "draft.html").read_text(encoding="utf-8") == before, "one bad operation stops the call and nothing is changed")
+status, versions, _ = call(f"{D}/history")
+check(status == 200 and len(versions) >= 2 and versions[0]["why"].startswith("before a change") and versions[-1]["why"] == "while you wrote" and versions[0]["words"] > 40,
+      f"versions of the draft are kept while you write and before a tool changes it ({[v['why'] for v in versions]})")
+status, back, _ = call(f"{D}/history/restore", {"name": versions[0]["name"]})
+check(status == 200 and 'data-id="p3"' in back["html"] and call(f"{D}/history/restore", {"name": "../../x.html"})[0] == 404,
+      "an earlier version can be brought back; a name that is not a kept version is refused")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

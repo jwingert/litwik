@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 
 import { api } from '../api';
 import { agentApi, type AgentInfo } from '../agentApi';
+import { bridge, changesDocuments } from '../lib/bridge';
 import { answerPermission, applyEvent, type Block, toolName, toolSummary, viewContext } from '../lib/chat';
 import { linkPassageIds, renderPage } from '../lib/markdown';
 import { Spinner } from './common';
@@ -82,7 +83,14 @@ export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; docum
         id = opened.id;
         setChat(id);
       }
-      await agentApi.turn(id, withView && view ? `${text}\n\n[${view}]` : text, (event) => setBlocks((b) => applyEvent(b, event)));
+      await bridge.flush(); // what is typed in an open document is saved before the agent reads or changes it
+      const seen = withView ? [view, bridge.context()].filter(Boolean).join(' Also: ') : '';
+      const tools = new Map<string, string>();
+      await agentApi.turn(id, seen ? `${text}\n\n[${seen}]` : text, (event) => {
+        if (event.type === 'tool') tools.set(event.id, event.name);
+        if ((event.type === 'tool_result' && changesDocuments(tools.get(event.id) ?? '')) || event.type === 'done') bridge.changed();
+        setBlocks((b) => applyEvent(b, event));
+      });
     } catch (error) {
       setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error) }]);
     } finally {
@@ -159,7 +167,7 @@ export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; docum
           {agent.edits ? (
             <select className="input" aria-label="What the agent may do" value={choice.mode} onChange={(e) => reset({ mode: e.target.value as Choice['mode'] })}>
               <option value="read">Read only</option>
-              <option value="edit">May edit the wiki (asks first)</option>
+              <option value="edit">May edit {agent.edit_scope || 'the wiki'} (asks first)</option>
             </select>
           ) : (
             <span className="badge">read only</span>
@@ -277,14 +285,21 @@ function BlockView({
   if (block.kind === 'permission')
     return (
       <div className="ask">
-        <div>
-          The agent wants to use <b>{toolName(block.tool)}</b>
-          {toolSummary(block.input) ? (
-            <>
-              : <code>{toolSummary(block.input)}</code>
-            </>
-          ) : null}
-        </div>
+        {block.description ? (
+          <div>
+            <b>{block.title || `The agent wants to use ${toolName(block.tool)}`}</b>
+            <div className="ask__what">{block.description}</div>
+          </div>
+        ) : (
+          <div>
+            The agent wants to use <b>{toolName(block.tool)}</b>
+            {toolSummary(block.input) ? (
+              <>
+                : <code>{toolSummary(block.input)}</code>
+              </>
+            ) : null}
+          </div>
+        )}
         {block.answer ? (
           <span className={`badge ${block.answer === 'allow' ? 'ok' : 'bad'}`}>{block.answer === 'allow' ? 'allowed' : 'refused'}</span>
         ) : (

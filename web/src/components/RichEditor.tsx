@@ -5,10 +5,12 @@ import { TableKit } from '@tiptap/extension-table';
 import { TextAlign } from '@tiptap/extension-text-align';
 import { TextStyleKit } from '@tiptap/extension-text-style';
 import { EditorContent, useEditor } from '@tiptap/react';
+import { BubbleMenu } from '@tiptap/react/menus';
 import StarterKit from '@tiptap/starter-kit';
+import { Bold, Bot, Italic, TextSearch, Underline } from 'lucide-react';
 import { type CSSProperties, forwardRef, type JSX, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
-import { BlockId, Citation, Figure, findText, PageBreak, ParagraphFormat } from '../editor/extensions';
+import { BlockId, Citation, Figure, findText, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
 import { chatToHtml } from '../lib/draft';
 import { pageBox, type PageSetup, pageStarts } from '../lib/page';
 import { EditorToolbar } from './EditorToolbar';
@@ -16,11 +18,16 @@ import { EditorToolbar } from './EditorToolbar';
 export interface RichEditorHandle {
   /** text from elsewhere (a chat answer, a pasted note), read as simple Markdown, put at the cursor */
   insertText: (text: string) => void;
-  /** `cites` is "key#p7;other-key" */
-  insertCitation: (cites: string) => void;
+  /**
+   * Put a citation in. `cites` is "key#p7;other-key". With a citation selected, the works are added to it; after
+   * "find a citation" for a selection, it goes at the end of that claim; otherwise at the cursor.
+   */
+  cite: (cites: string) => void;
   insertFigure: (src: string, caption: string) => void;
   /** select this text and bring it into view; false when it is not in the document */
   reveal: (text: string) => boolean;
+  /** the selected text, or '' */
+  selection: () => string;
 }
 
 interface Props {
@@ -32,16 +39,29 @@ interface Props {
   citeLabel: (cites: string) => string;
   /** the address an embedded file of the document is served at */
   resolveFile: (src: string) => string;
-  onWantCitation: () => void;
+  /** the user asked what could be cited for this text */
+  onFindCitation: (claim: string) => void;
   onWantFigure: () => void;
+  /** an image file was chosen, pasted or dropped: store it and give back its place in the document's folder */
+  onPicture: (file: File) => Promise<string | null>;
 }
+
+const SENTENCE_END = /[.!?]$/;
 
 /** The document as a page: what you see is what is saved, and what Word will show. */
 export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEditor(
-  { value, page, onChange, onPage, citeLabel, resolveFile, onWantCitation, onWantFigure },
+  { value, page, onChange, onPage, citeLabel, resolveFile, onFindCitation, onWantFigure, onPicture },
   ref,
 ): JSX.Element {
   const written = useRef(value); // the HTML this editor last reported or was given
+  const claim = useRef<{ from: number; to: number } | null>(null); // the text "find a citation" was asked for
+  const picture = useRef(onPicture);
+  picture.current = onPicture;
+  // the document's own nodes draw with these from their first moment, and with the latest ones after
+  const labelOf = useRef(citeLabel);
+  labelOf.current = citeLabel;
+  const fileOf = useRef(resolveFile);
+  fileOf.current = resolveFile;
   const [zoom, setZoom] = useState(() => Number(localStorage.getItem('litwik.write.zoom')) || 1);
   const [guides, setGuides] = useState<number[]>([]);
   const sheet = useRef<HTMLDivElement>(null);
@@ -53,36 +73,53 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       Subscript,
       Superscript,
-      TableKit.configure({ table: { resizable: false } }),
+      TableKit.configure({ table: { resizable: true, cellMinWidth: 40, lastColumnResizable: false } }),
       ImageExtension.configure({ inline: true }),
       ParagraphFormat,
       BlockId,
-      Citation,
-      Figure,
+      Citation.extend({ addStorage: () => ({ label: (cites: string) => labelOf.current(cites), listeners: new Set<() => void>() }) }),
+      Figure.extend({ addStorage: () => ({ resolve: (src: string) => fileOf.current(src) }) }),
       PageBreak,
+      MoveBlock,
     ],
     content: value,
-    editorProps: { attributes: { class: 'sheet__text', spellcheck: 'true' } },
+    editorProps: {
+      attributes: { class: 'sheet__text', spellcheck: 'true' },
+      // an image pasted or dropped from outside becomes a picture of the document
+      handlePaste: (_view, event) => takeImages(event.clipboardData?.files),
+      handleDrop: (_view, event, _slice, moved) => !moved && takeImages((event as DragEvent).dataTransfer?.files),
+    },
     onUpdate: ({ editor: e }) => {
       written.current = e.getHTML();
       onChange(written.current);
     },
+    onTransaction: ({ transaction }) => {
+      if (claim.current && transaction.docChanged) {
+        claim.current = { from: transaction.mapping.map(claim.current.from), to: transaction.mapping.map(claim.current.to, -1) };
+      }
+    },
   });
 
-  // labels and file addresses the document's own nodes draw with
+  const addPicture = async (file: File): Promise<void> => {
+    const src = await picture.current(file);
+    if (src) editor?.chain().focus().insertFigure(src, '').run();
+  };
+  function takeImages(files: FileList | null | undefined): boolean {
+    const images = [...(files ?? [])].filter((f) => f.type.startsWith('image/'));
+    images.forEach((file) => void addPicture(file));
+    return images.length > 0;
+  }
+
+  // a citation's label changes when the reference list does: draw the ones on the page again
   useEffect(() => {
-    if (!editor) return;
-    editor.storage.citation.label = citeLabel;
-    editor.storage.citation.listeners.forEach((draw) => draw());
+    editor?.storage.citation.listeners.forEach((draw) => draw());
   }, [editor, citeLabel]);
-  useEffect(() => {
-    if (editor) editor.storage.figure.resolve = resolveFile;
-  }, [editor, resolveFile]);
 
   // text that changed on disk (the agent wrote it, a review change was merged) replaces what is shown
   useEffect(() => {
     if (!editor || value === written.current) return;
     written.current = value;
+    claim.current = null;
     editor.commands.setContent(value, { emitUpdate: false });
   }, [editor, value]);
 
@@ -97,14 +134,45 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     return () => watch.disconnect();
   }, [editor, page]);
 
+  const selected = (): string => {
+    if (!editor) return '';
+    const { from, to } = editor.state.selection;
+    return from === to ? '' : editor.state.doc.textBetween(from, to, ' ').trim();
+  };
+  const findCitation = (): void => {
+    if (!editor) return;
+    const { from, to } = editor.state.selection;
+    const text = selected();
+    if (!text) return;
+    claim.current = { from, to };
+    onFindCitation(text);
+  };
+
   useImperativeHandle(
     ref,
     () => ({
       insertText: (text) => {
         editor?.chain().focus().insertContent(chatToHtml(text)).run();
       },
-      insertCitation: (cites) => {
-        editor?.chain().focus().insertCitation(cites).run();
+      cite: (cites) => {
+        if (!editor) return;
+        const node = (editor.state.selection as { node?: { type: { name: string } } }).node;
+        const at = claim.current;
+        if (node?.type.name === 'citation' || !at) {
+          editor.chain().focus().insertCitation(cites).run();
+          return;
+        }
+        // at the end of the claim, before its full stop, with a space before the citation
+        const end = Math.min(at.to, editor.state.doc.content.size);
+        const last = editor.state.doc.textBetween(Math.max(at.from, end - 1), end, ' ');
+        const safe = SENTENCE_END.test(last) ? end - 1 : end;
+        const before = editor.state.doc.textBetween(Math.max(0, safe - 1), safe, ' ');
+        editor
+          .chain()
+          .focus()
+          .insertContentAt(safe, [...(before && before !== ' ' ? [{ type: 'text', text: ' ' }] : []), { type: 'citation', attrs: { cites } }])
+          .run();
+        claim.current = null;
       },
       insertFigure: (src, caption) => {
         editor?.chain().focus().insertFigure(src, caption).run();
@@ -116,7 +184,9 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
         editor.chain().focus().setTextSelection(found).scrollIntoView().run();
         return true;
       },
+      selection: selected,
     }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [editor],
   );
 
@@ -144,8 +214,9 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
             setZoom(z);
             localStorage.setItem('litwik.write.zoom', String(z));
           }}
-          onWantCitation={onWantCitation}
+          onCitation={() => (selected() ? findCitation() : onFindCitation(''))}
           onWantFigure={onWantFigure}
+          onPicture={(file) => void addPicture(file)}
         />
       ) : null}
       <div className="desk" onMouseDown={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}>
@@ -158,6 +229,37 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
           ))}
         </div>
       </div>
+      {editor ? (
+        <BubbleMenu
+          editor={editor}
+          shouldShow={({ editor: e, state }) => !state.selection.empty && !e.isActive('figure') && !e.isActive('citation') && !(state.selection as { node?: unknown }).node}
+        >
+          <div className="bubble">
+            <button type="button" className="tool" title="Bold" aria-pressed={editor.isActive('bold')} onMouseDown={(e) => e.preventDefault()} onClick={() => editor.chain().focus().toggleBold().run()}>
+              <Bold size={14} />
+            </button>
+            <button type="button" className="tool" title="Italic" aria-pressed={editor.isActive('italic')} onMouseDown={(e) => e.preventDefault()} onClick={() => editor.chain().focus().toggleItalic().run()}>
+              <Italic size={14} />
+            </button>
+            <button type="button" className="tool" title="Underline" aria-pressed={editor.isActive('underline')} onMouseDown={(e) => e.preventDefault()} onClick={() => editor.chain().focus().toggleUnderline().run()}>
+              <Underline size={14} />
+            </button>
+            <span className="sep" />
+            <button type="button" className="bubble__action" title="Search the corpus for passages that could be cited for the selected text, and see how well each fits" onMouseDown={(e) => e.preventDefault()} onClick={findCitation}>
+              <TextSearch size={14} /> Find a citation
+            </button>
+            <button
+              type="button"
+              className="bubble__action"
+              title="Put the selected text to the chat agent"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => window.dispatchEvent(new CustomEvent('litwik:ask', { detail: `About this passage of my draft:\n\n"${selected()}"\n\n` }))}
+            >
+              <Bot size={14} /> Ask the agent
+            </button>
+          </div>
+        </BubbleMenu>
+      ) : null}
     </div>
   );
 });

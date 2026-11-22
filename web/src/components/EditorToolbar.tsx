@@ -5,11 +5,14 @@ import {
   AlignJustify,
   AlignLeft,
   AlignRight,
+  ArrowDown,
+  ArrowUp,
   Baseline,
   Bold,
   FileCog,
   Highlighter,
   Image as ImageIcon,
+  ImageUp,
   IndentDecrease,
   IndentIncrease,
   Italic,
@@ -25,12 +28,13 @@ import {
   Subscript as SubscriptIcon,
   Superscript as SuperscriptIcon,
   Table as TableIcon,
+  Trash2,
   Underline,
   Undo2,
 } from 'lucide-react';
 import { type JSX, type ReactNode, useEffect, useRef, useState } from 'react';
 
-import type { ParagraphAttrs } from '../editor/extensions';
+import type { FigureAlign, FigureWrap, ParagraphAttrs } from '../editor/extensions';
 import { FONT_SIZES, FONTS, fromUnit, LINE_SPACINGS, MARGIN_PRESETS, type PageSetup, PAPER, toUnit } from '../lib/page';
 
 const STYLES: { id: string; label: string }[] = [
@@ -52,14 +56,19 @@ interface Props {
   onPage: (page: PageSetup) => void;
   zoom: number;
   onZoom: (zoom: number) => void;
-  onWantCitation: () => void;
+  /** find what could be cited for the selected text, or open the citation panel when nothing is selected */
+  onCitation: () => void;
   onWantFigure: () => void;
+  /** an image file chosen from this computer */
+  onPicture: (file: File) => void;
 }
 
 /** The formatting bar: what Word's Home, Insert and Layout tabs hold that a manuscript uses. */
-export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onWantCitation, onWantFigure }: Props): JSX.Element {
+export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, onWantFigure, onPicture }: Props): JSX.Element {
   const [open, setOpen] = useState<Open>('');
+  const [grid, setGrid] = useState({ rows: 3, cols: 3 });
   const bar = useRef<HTMLDivElement>(null);
+  const file = useRef<HTMLInputElement>(null);
   const s = useEditorState({
     editor,
     selector: ({ editor: e }) => {
@@ -82,6 +91,9 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onWantCitati
         lineHeight: (block.lineHeight as number | null) ?? null,
         paragraph: block as ParagraphAttrs,
         inTable: e.isActive('table'),
+        figure: e.isActive('figure') ? (e.getAttributes('figure') as { width?: number; wrap?: FigureWrap; align?: FigureAlign }) : null,
+        canMerge: e.can().mergeCells(),
+        canSplit: e.can().splitCell(),
         link: (e.getAttributes('link').href as string | undefined) ?? '',
         canUndo: e.can().undo(),
         canRedo: e.can().redo(),
@@ -184,10 +196,10 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onWantCitati
         {button('Clear formatting', <RemoveFormatting size={15} />, () => run().unsetAllMarks().setParagraphFormat({ indentLeft: null, indentRight: null, firstLine: null, spaceBefore: null, spaceAfter: null, lineHeight: null }).unsetTextAlign().run())}
       </div>
       <div className="ribbon__row">
-        {button('Align left', <AlignLeft size={15} />, () => run().setTextAlign('left').run(), s.align === 'left')}
-        {button('Centre', <AlignCenter size={15} />, () => run().setTextAlign('center').run(), s.align === 'center')}
-        {button('Align right', <AlignRight size={15} />, () => run().setTextAlign('right').run(), s.align === 'right')}
-        {button('Justify', <AlignJustify size={15} />, () => run().setTextAlign('justify').run(), s.align === 'justify')}
+        {button('Align left', <AlignLeft size={15} />, () => (s.figure ? run().setFigure({ align: 'left' }).run() : run().setTextAlign('left').run()), s.figure ? s.figure.align === 'left' : s.align === 'left')}
+        {button('Centre', <AlignCenter size={15} />, () => (s.figure ? run().setFigure({ align: 'center' }).run() : run().setTextAlign('center').run()), s.figure ? (s.figure.align ?? 'center') === 'center' : s.align === 'center')}
+        {button('Align right', <AlignRight size={15} />, () => (s.figure ? run().setFigure({ align: 'right' }).run() : run().setTextAlign('right').run()), s.figure ? s.figure.align === 'right' : s.align === 'right')}
+        {button('Justify', <AlignJustify size={15} />, () => run().setTextAlign('justify').run(), !s.figure && s.align === 'justify', s.figure !== null)}
         <span className="sep" />
         {button('Bulleted list', <List size={15} />, () => run().toggleBulletList().run(), s.bullets)}
         {button('Numbered list', <ListOrdered size={15} />, () => run().toggleOrderedList().run(), s.numbers)}
@@ -214,22 +226,61 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onWantCitati
           ) : null}
         </span>
         <span className="sep" />
-        {button('Citation', <Quote size={15} />, onWantCitation)}
-        {button('Figure', <ImageIcon size={15} />, onWantFigure)}
+        {button('Citation: find one for the selected text, or open the citation panel', <Quote size={15} />, onCitation)}
+        {button('Picture from this computer', <ImageUp size={15} />, () => file.current?.click())}
+        <input
+          ref={file}
+          type="file"
+          accept="image/*"
+          hidden
+          aria-label="Picture file"
+          onChange={(e) => {
+            const chosen = e.target.files?.[0];
+            if (chosen) onPicture(chosen);
+            e.target.value = '';
+          }}
+        />
+        {button('Figure from a cited paper, or one already in this document', <ImageIcon size={15} />, onWantFigure)}
         <span className="pop">
           {button('Table', <TableIcon size={15} />, () => toggle('table'), open === 'table' || s.inTable)}
           {open === 'table' ? (
             <div className="popover menu">
-              <button type="button" onClick={() => (run().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(), setOpen(''))}>
-                Insert a 3 × 3 table
-              </button>
+              <div className="tablegrid" onMouseLeave={() => setGrid({ rows: 3, cols: 3 })} aria-label="Table size">
+                {Array.from({ length: 6 }, (_r, r) =>
+                  Array.from({ length: 8 }, (_c, c) => (
+                    <button
+                      type="button"
+                      key={`${r}-${c}`}
+                      className={r < grid.rows && c < grid.cols ? 'on' : ''}
+                      aria-label={`${r + 1} rows by ${c + 1} columns`}
+                      onMouseEnter={() => setGrid({ rows: r + 1, cols: c + 1 })}
+                      onClick={() => (run().insertTable({ rows: r + 1, cols: c + 1, withHeaderRow: true }).run(), setOpen(''))}
+                    />
+                  )),
+                )}
+              </div>
+              <div className="muted small" style={{ padding: '2px 10px 6px' }}>
+                Insert a table: {grid.rows} × {grid.cols}
+              </div>
               {s.inTable ? (
                 <>
+                  <button type="button" onClick={() => run().addRowBefore().run()}>
+                    Add a row above
+                  </button>
                   <button type="button" onClick={() => run().addRowAfter().run()}>
                     Add a row below
                   </button>
+                  <button type="button" onClick={() => run().addColumnBefore().run()}>
+                    Add a column to the left
+                  </button>
                   <button type="button" onClick={() => run().addColumnAfter().run()}>
                     Add a column to the right
+                  </button>
+                  <button type="button" disabled={!s.canMerge} onClick={() => run().mergeCells().run()}>
+                    Merge the selected cells
+                  </button>
+                  <button type="button" disabled={!s.canSplit} onClick={() => run().splitCell().run()}>
+                    Split the cell
                   </button>
                   <button type="button" onClick={() => run().deleteRow().run()}>
                     Delete this row
@@ -276,6 +327,37 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onWantCitati
           ))}
         </select>
       </div>
+      {s.figure ? (
+        <div className="ribbon__row ribbon__row--context">
+          <b>Picture</b>
+          <label>
+            Wrap text
+            <select className="input" aria-label="Text wrapping" value={s.figure.wrap ?? 'none'} onChange={(e) => run().setFigure({ wrap: e.target.value as FigureWrap }).run()}>
+              <option value="none">Top and bottom</option>
+              <option value="left">Square: picture on the left</option>
+              <option value="right">Square: picture on the right</option>
+            </select>
+          </label>
+          <label>
+            Width
+            <input
+              className="input ribbon__size"
+              type="number"
+              min={10}
+              max={100}
+              step={5}
+              aria-label="Picture width, percent of the text width"
+              value={s.figure.width ?? 100}
+              onChange={(e) => run().setFigure({ width: Math.min(100, Math.max(10, Number(e.target.value) || 100)) }).run()}
+            />
+            % of the text width
+          </label>
+          {button('Move up (Alt+Shift+Up)', <ArrowUp size={15} />, () => run().moveBlock('up').run())}
+          {button('Move down (Alt+Shift+Down)', <ArrowDown size={15} />, () => run().moveBlock('down').run())}
+          {button('Delete the picture', <Trash2 size={15} />, () => run().deleteNode('figure').run())}
+          <span className="muted small">Drag the corner to resize, or drag the picture to move it.</span>
+        </div>
+      ) : null}
     </div>
   );
 }
