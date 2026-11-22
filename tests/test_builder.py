@@ -447,6 +447,26 @@ check(shared.key_file("openalex") == T / "home" / "keys" / "openalex_key.txt" an
       "a wiki with no key of its own uses the one kept for every wiki on this machine")
 (T / "home" / "keys" / "openalex_key.txt").unlink()
 row = seed_db.execute("SELECT title, abstract, year, venue, status, pmid FROM candidates WHERE openalex = 'W11'").fetchone()
+
+
+class Embedder:
+    """Stands in for the embedding model: a text is close to the probes when it says "replay"."""
+
+    def encode(self, texts, **options):
+        import numpy as np
+
+        return np.array([[1.0, 0.0] if "replay" in t.lower() else [0.2, 0.98] for t in texts], dtype="float32")
+
+
+from litwik import search as search_module  # noqa: E402
+
+search_module.embedder = lambda *a, **k: Embedder()
+discover.cmd_prefilter(seed_db)
+states = dict(seed_db.execute("SELECT status, count(*) FROM candidates GROUP BY 1").fetchall())
+note = json.loads(seed_db.execute("SELECT value FROM meta WHERE key = 'discovery_prefilter'").fetchone()[0])
+check(states == {"pending": 7} and note == {"cutoff": None, "n_known": 0}
+      and seed_db.execute("SELECT count(*) FROM candidates WHERE score IS NOT NULL").fetchone()[0] == 7,
+      "on a new wiki, with no paper known to be in scope, the prefilter scores every candidate and parks none")
 check(tuple(row) == ("Work 11", "Sleep replay", 2020, "A Journal", "harvested", "2001"), "a candidate found by another source looks like any other")
 ASKED.clear()
 PAGES.clear()

@@ -250,6 +250,20 @@ def forget(name: str) -> None:
     _write(path, tomlfile.set_value(path.read_text(encoding="utf-8"), "wikis", name, None))
 
 
+def _model_cache() -> str:
+    """A line for a new wiki's [kb] table that points it at the models another wiki on this machine has already
+    downloaded, so making a wiki does not fetch the embedding and reranking models a second time. "" when no wiki
+    has a model cache yet."""
+    for path in config.registry().values():
+        try:
+            other = config.load(config.find(str(path)))
+        except SystemExit:
+            continue
+        if other.hf_home.is_dir() and any(other.hf_home.iterdir()):
+            return f"hf_home = {tomlfile.fmt(other.hf_home.as_posix())}   # the models already downloaded for '{other.name}'\n"
+    return ""
+
+
 def screen_question(topic: str, rules: str) -> dict:
     """The single in-scope verdict a decision model gives each candidate, worded from the wiki's own scope."""
     inside, _, outside = rules.partition("OUT OF SCOPE")
@@ -289,7 +303,7 @@ title = {tomlfile.fmt(title)}
 [kb]                       # derived data: local, rebuildable from this folder with `litwik build`
 {"dir = " + tomlfile.fmt(kb) if given else "# dir = ...              (when left out: <litwik's own folder>/kb/" + name + ")"}
 db = {tomlfile.fmt(name + ".sqlite")}
-
+{_model_cache()}
 [models]
 embed = {tomlfile.fmt(config.DEFAULT_EMBED)}
 rerank = {tomlfile.fmt(config.DEFAULT_RERANK)}

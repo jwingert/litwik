@@ -49,6 +49,7 @@ BATCH_DIR = KB_DIR / "batches"
 KEY_FILE = WIKI.key_file("openalex")  # the user's own OpenAlex key ($1/day free tier); never printed
 META_DDL = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);"  # the same table build.py makes
 AUDIT_FRACTION = 0.03  # share of parked candidates still sent to screening, to measure what the prefilter loses
+MIN_KNOWN = 20  # included papers needed before the prefilter sets a cutoff from them
 _last = [0.0]
 
 
@@ -470,9 +471,19 @@ def cmd_prefilter(conn) -> None:
         docs = [f"{r['title']}. {r['abstract'][:3000]}" for r in items]
         return (model.encode(docs, batch_size=32, normalize_embeddings=True) @ probes.T).max(axis=1)
 
+    s = scores(rows)
+    if len(known) < MIN_KNOWN:
+        # a new wiki: no papers are known to be in scope yet, so there is nothing to set a cutoff from. Every
+        # candidate is scored and goes on; the cutoff starts to park the off-topic ones once enough are included.
+        for r, sc in zip(rows, s):
+            conn.execute("UPDATE candidates SET score = ?, status = 'pending', audit = 0, audit_of = NULL WHERE openalex = ?", (float(sc), r["openalex"]))
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('discovery_prefilter', ?)", (json.dumps({"cutoff": None, "n_known": len(known)}),))
+        conn.commit()
+        print(f"prefilter: {len(rows)} candidates scored against the probes (median {float(np.median(s)):.3f}); all go on to screening. "
+              f"No cutoff yet: one is set from the papers known to be in scope once there are {MIN_KNOWN} ({len(known)} so far).")
+        return
     pos = scores(known)
     cutoff = float(np.percentile(pos, 2)) - 0.03  # keep ~all known in-scope papers, with margin
-    s = scores(rows)
     rng = random.Random(len(rows))
     passed = parked = audit = 0
     for r, sc in zip(rows, s):
