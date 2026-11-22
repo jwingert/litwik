@@ -331,7 +331,8 @@ calibration = "config/calibration.json"
            + "# Reading queue\n\nCandidate sources not yet ingested. Discovery fills this in.\n")
     _write(root / "wiki" / "pdf-checklist.md", front.format(kind="meta", title="PDF checklist", today=today)
            + "# PDF checklist\n\nIngested sources still missing a local PDF or figure images.\n")
-    _write(root / "index.md", f"# {title}: index\n\n## Overview\n- [[overview]]: the big picture\n\n## Debates\n\n## Concepts\n\n## Methods\n\n"
+    _write(root / "index.md", f"# {title}: index\n\n## Overview\n- [[overview]]: the big picture\n- [[reading-queue]]: works screened into scope and not yet read\n"
+                              "- [[pdf-checklist]]: ingested sources still missing a local PDF or figure images\n\n## Debates\n\n## Concepts\n\n## Methods\n\n"
                               "## Syntheses\n\n## Sources\n")
     _write(root / "log.md", f"# Log\n\n## [{today}] setup | wiki created\n- Created by litwik's builder. Topic: {topic}\n")
     rules = (f"IN SCOPE: primary papers, reviews and methods papers about: {topic}. "

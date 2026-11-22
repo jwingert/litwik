@@ -298,7 +298,7 @@ stand-in.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
-`tests/test_builder.py` covers the builder (87 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
+`tests/test_builder.py` covers the builder (88 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
 the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
 steps run as processes (a report, a practice run of the screening question), the decision seat against an

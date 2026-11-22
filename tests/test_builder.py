@@ -195,6 +195,9 @@ check(call(f"{W}/builder/settings", {"embed": "not a model"}, "PUT")[0] == 400 a
 print("\n== 5. Scope and sources")
 sc = state["scope"]
 check(sc["topic"] == TOPIC, "a new wiki keeps its topic sentence in the scope file, for the screening prompts")
+index_links = (T / "wikis" / "sleep" / "index.md").read_text(encoding="utf-8")
+check(all(f"[[{name}]]" in index_links for name in ("overview", "reading-queue", "pdf-checklist")),
+      "a new wiki's index lists its overview, reading queue and PDF checklist, so the page checker finds nothing missing")
 status, saved = call(f"{W}/builder/scope", {"topic": "  how sleep   consolidates memories. "}, "PUT")
 check(status == 200 and saved["topic"] == "how sleep consolidates memories" and saved["rules"] == sc["rules"]
       and json.loads((T / "wikis" / "sleep" / "config" / "scope.json").read_text(encoding="utf-8"))["topic"] == "how sleep consolidates memories",
