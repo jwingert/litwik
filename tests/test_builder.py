@@ -332,6 +332,11 @@ class Fake(BaseHTTPRequestHandler):
 fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
 threading.Thread(target=fake.serve_forever, daemon=True).start()
 (T / "home" / "agents.toml").write_text(f'[agents.fake]\nkind = "openai-compatible"\nlabel = "Stand-in"\nbase_url = "http://127.0.0.1:{fake.server_address[1]}/v1"\n', encoding="utf-8")
+status, preview = run("shortlist-preview", {"cut": 0.5, "backend": "mock"})
+check(preview["ok"] and '"scored": 4' in preview["log"] and "no calibration sample" in preview["log"] and "dry run" in preview["log"],
+      "the shortlist can be previewed on a wiki with no calibration sample, from a practice run's answers, and changes nothing")
+check("backend" not in {s["id"]: s for st in call(f"{W}/pipeline")[1]["stages"] for s in st["steps"]}["shortlist"].get("options", {}),
+      "made-up answers can be previewed, never applied")
 status, ask = run("screen", {"limit": 3})
 rows = sqlite3.connect(db).execute("SELECT openalex, answer FROM facet_qa WHERE model = 'fake-model' ORDER BY openalex").fetchall()
 check(ask.get("ok") is True and "model fake-model" in ask["log"] and "price set by the endpoint" in ask["log"] and len(rows) == 3
@@ -485,6 +490,19 @@ print("\n== 11. Nothing outside the temp folder was touched")
 check((REAL_REGISTRY.read_bytes() if REAL_REGISTRY.is_file() else None) == REAL_BEFORE, "this machine's own list of wikis is as it was")
 check(sorted(config.registry()) == ["seed", "sleep"] and all(T in p.parents for p in config.registry().values()), "the wikis made here are listed only in the temp folder")
 check(jobs.Jobs().listing("sleep") == [] and call(f"{W}/pipeline")[1]["running"] is None, "no step is left running")
+
+# the screening decisions, last, because they take candidates out of the pool the checks above count
+status, none = run("import")
+check(none["ok"] and "no decision files" in none["log"], "importing decisions with none written says where they go")
+some = [r[0] for r in sqlite3.connect(db).execute("SELECT openalex FROM candidates ORDER BY openalex LIMIT 2")]
+(T / "kb" / "sleep" / "decisions").mkdir(exist_ok=True)
+(T / "kb" / "sleep" / "decisions" / "batch-001.jsonl").write_text(
+    json.dumps({"openalex": some[0], "decision": "include", "reason": "measures sleep replay"}) + "\n"
+    + json.dumps({"openalex": some[1], "decision": "exclude", "reason": "no sleep data"}) + "\n", encoding="utf-8")
+status, imported = run("import")
+decided = dict(sqlite3.connect(db).execute("SELECT openalex, decision FROM candidates WHERE decision IS NOT NULL").fetchall())
+check(imported["ok"] and "import: 2 decisions" in imported["log"] and decided == {some[0]: "include", some[1]: "exclude"},
+      "decision files in the knowledge-base folder are imported by one step, with no file to name")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

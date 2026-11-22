@@ -9,7 +9,8 @@ Usage (each step is safe to rerun):
   litwik discover abstracts           backfill missing abstracts from Europe PMC (free)
   litwik discover prefilter           embedding score vs scope probes; low scorers parked
   litwik discover batches [--size 80] pending candidates -> <kb dir>/batches/*.jsonl
-  litwik discover import FILE...      screening decisions (JSONL) into the candidates table
+  litwik discover import [FILE...]    screening decisions (JSONL) into the candidates table; with no file,
+                                      every file in <kb dir>/decisions
   litwik discover report              counts, and discovery/candidates.jsonl (audit record)
   litwik discover map                 wiki/field-map.md: themes, species, decades, reachability
 
@@ -700,7 +701,12 @@ def main() -> int:
     if args.step == "batches":
         cmd_batches(conn, args.size, args.prefix, args.borderline)
     if args.step == "import":
-        cmd_import(conn, args.files)
+        files = args.files or sorted(str(p) for p in (KB_DIR / "decisions").glob("*.jsonl"))  # with none named: every decisions file
+        if not files:
+            print(f"import: no decision files in {KB_DIR / 'decisions'}. The screening agents write them there, one JSON object "
+                  'per line: {"openalex": "W...", "decision": "include" | "exclude" | "borderline", "reason": "..."}')
+        else:
+            cmd_import(conn, files)
     return 0
 
 

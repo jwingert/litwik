@@ -818,8 +818,13 @@ def cmd_shortlist(conn, qset: dict, model: str, cut: float, audit: float, apply:
     if len(scored) < len(pool):
         print(f"shortlist: {len(pool) - len(scored)} of {len(pool)} undecided candidates have no verdict yet; they are left as they are")
     # pool recall and precision at the cut, from the calibration sample (weights = inverse sampling probability)
+    # a wiki that has not drawn a calibration sample yet (snowball sample) has no such table: the cut is then
+    # applied as given, with no estimate of what it keeps
+    sampled = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'calib'").fetchone() is not None
     cal = [(w, answers[oa][name]["noul"], d == "include") for oa, w, d in conn.execute(
-        "SELECT c.openalex, c.weight, k.decision FROM calib c JOIN candidates k USING (openalex)") if oa in answers]
+        "SELECT c.openalex, c.weight, k.decision FROM calib c JOIN candidates k USING (openalex)") if oa in answers] if sampled else []
+    if not cal:
+        print("shortlist: this wiki has no calibration sample with verdicts yet, so how much of the in-scope literature the cut keeps is not estimated")
     w = np.array([c[0] for c in cal])
     p = np.array([c[1] for c in cal])
     y = np.array([c[2] for c in cal], dtype=float)
@@ -842,7 +847,7 @@ def cmd_shortlist(conn, qset: dict, model: str, cut: float, audit: float, apply:
                       for oa, s, k, a in picked])
     conn.execute("INSERT OR REPLACE INTO meta VALUES ('jev_shortlist', ?)", (json.dumps(report),))
     conn.commit()
-    print("shortlist: statuses written; `discover.py batches` now orders pending candidates by Jev's verdict")
+    print("shortlist: statuses written; `litwik discover batches` now orders pending candidates by the verdict")
 
 
 def main() -> int:
