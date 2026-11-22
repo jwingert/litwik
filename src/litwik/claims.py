@@ -616,6 +616,7 @@ def cmd_prepare(conn, citekeys: list[str], cfg: dict, keep_out: bool = False) ->
     skip = [re.compile(x) for x in cfg["skip_sections"]]
     (WORK / "input").mkdir(parents=True, exist_ok=True)
     (WORK / "out").mkdir(parents=True, exist_ok=True)
+    (WORK / "scratch").mkdir(parents=True, exist_ok=True)  # agents' helper scripts, one name prefix per paper
     stamp = time.strftime("%Y%m%d-%H%M%S")
     papers = []
     for key in keys:

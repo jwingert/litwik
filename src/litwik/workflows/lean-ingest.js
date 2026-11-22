@@ -78,6 +78,10 @@ const MATCHED = {
 
 const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only.`
 
+// Agents for other papers run at the same time and share /tmp: two repair agents once both saved /tmp/fix.py,
+// and one ran the other's script, which appended items to the other paper's file a second time.
+const SCRATCH = (p) => `Helper scripts, if you write any, go in ${args.claimsRoot}\\scratch\\ with names that start with "${p.citekey}-" (for example ${p.citekey}-fix.py), never in /tmp, the Temp folder or any other shared place: agents for other papers run at the same time. Never run a script you did not write in this step, and never touch another paper's files.`
+
 // The rule for where a claim's content may come from, shown to every agent word for word (as in extract-claims.js).
 const SOURCES_RULE = `Where a claim's content may come from:
    - The result itself must be stated in the span: the effect and its direction, the conditions compared, and the population measured (layer, cell type, which cells or trials). Its numbers (n, statistics, values) must be in the span or in the legend of the figure panel the item cites in "figure". When the span refers back ("these cells", "this effect"), the same paragraph may supply what it refers to.
@@ -164,7 +168,7 @@ ${args.checker} "${p.claims}"
 
 10. Return the citekey, the counts (general findings, evidence items, of them controls, methods, interpretations), how many check failures remain, and whether the page was written.
 
-Do not open any other files under ${args.claimsRoot}, and do not write files other than the three named above.`
+Do not open any other files under ${args.claimsRoot} except your own helper scripts, and do not write files other than the three named above and those scripts. ${SCRATCH(p)}`
 }
 
 function reviewPrompt(p, out) {
@@ -217,7 +221,7 @@ ${args.checker} "${p.claims}"
 {"items_changed": ["c004"], "items_added": ["c061"], "items_deleted": ["c010"], "findings_changed": ["G3"], "findings_deleted": [], "page_sections_changed": ["Key findings"], "not_fixed": ["<one line each: a flag you left as it is, and why>"]}
    List every item and general finding whose text or fields you changed, even slightly.
 
-Do not edit the reviewer's files, and do not open other files under ${args.claimsRoot}.
+Do not edit the reviewer's files, and do not open other files under ${args.claimsRoot} except your own helper scripts. ${SCRATCH(p)}
 Return the citekey, the counts of items changed, added and deleted, general findings changed and deleted, page sections changed, flags not fixed, and check failures left.`
 }
 

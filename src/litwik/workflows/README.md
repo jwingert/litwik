@@ -100,6 +100,8 @@ The screening workflows (`screen.js`, `dual-screen.js`, `adjudicate.js`, `screen
   - **Repair:** when anything was flagged, an agent fixes the flagged claims, general findings and page sentences. It adds missing results that qualify a finding, above all where an effect fails, and lists what it changed in `<citekey>.repair.json`.
   - **Recheck:** a blind agent judges what the repair changed. It writes `<citekey>.recheck-verdicts.jsonl`, `<citekey>.recheck-gverdicts.jsonl` and `<citekey>.recheck-page.json`. `import` lets these replace the reviewer's verdicts for the ids they judge.
   - **Retries:** an agent that returns nothing or an empty result (a safety-classifier stop, or a fallback model that answered something else) is retried once in a fresh agent. Work that stays unjudged stays flagged.
+  - **Models:** all four stages run on Sonnet at effort medium since 2026-11-22. Sonnet never tripped the biology safeguard in the pilot, which sent about a fifth of Opus 5.5 calls to the fallback model.
+  - **Helper scripts:** agents for different papers run at once and share `/tmp`. On 2026-11-22 two repair agents both saved `/tmp/fix.py`, and one ran the other's script, which appended the other paper's new items a second time. The writer and repair prompts now send helper scripts to `<kb dir>/claims/scratch/`, named with the citekey; `claims prepare` creates the folder.
   - **Arguments:** those of `litwik claims prepare`, plus optional `effort` and `model` per stage (`write`, `review`, `repair`, `recheck`). Calibration options: `extraReview` (`{effort, model, suffix}`: a second blind reviewer whose files take the suffix) and, per paper, `reference` (`{ref, defaultClaims, match}`: a comparison with reference groupings).
   - **Sequence:**
     1. `litwik claims prepare <citekey> ...`
@@ -129,7 +131,12 @@ The screening workflows (`screen.js`, `dual-screen.js`, `adjudicate.js`, `screen
     - `litwik topics index` regenerates the hubs' topic lists and paper tables and the root `index.md`, keeping the summaries already written there.
     - `litwik topics compile` regenerates the evidence tables alone; run it after any change to the findings.
   - Generated text sits only between `<!-- litwik:generated start: <name> -->` and `<!-- litwik:generated end -->`; nothing else on a page is touched.
+  - Helper scripts go to `<kb dir>/topics/scratch/`, named with the page (`topics route` creates the folder), for the reason given under `lean-ingest.js`.
   - Tests: `tests/test_topics.py` (temp data; findings and topics, 23 checks).
+- `read-scope.js`: the full-text read before the lean ingest (a wiki's CLAUDE.md, Ingest steps 4 and 5), added 2026-11-22 from the pilot's read step.
+  - **Input:** per paper, the text from `litwik jats_text <citekey> --out <dir>`, its supplement file names, the screeners' inclusion reason and Jev's provisional tags. Arguments: `vault`, `scratch` (where supplement text may be written), `papers`, and optional `model` (default Sonnet) and `effort` (default medium).
+  - **Agent, per paper:** reads the abstract, Methods, and enough of the Results and legends. It checks the screening decision against the full text under the wiki's scope rules, quoting the sentence that settles it. For an in-scope paper it returns the source page's full-text fields: tags, species, preparation, methods, areas, state variables, source kind and notes for the writer. It writes no files except converted supplement text.
+  - **Afterwards:** source pages for the in-scope papers get frontmatter from these fields plus bibliographic lookups (OpenAlex, PubMed); out-of-scope papers are recorded with `screened_by: fulltext`. Then `litwik build`, `claims prepare` and `lean-ingest.js`.
 
 **Calibration sequence** (snowball rounds):
 1. `snowball.py rank`

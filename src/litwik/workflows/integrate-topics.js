@@ -14,6 +14,8 @@ export const meta = {
 //     sources, index, date, effort? }
 const EFFORT = { rewrite: 'medium', review: 'medium', fix: 'medium', ...(args.effort || {}) }
 const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one page and this step only.`
+// Agents for other pages run at the same time and share /tmp (see lean-ingest.js: two agents once ran each other's /tmp/fix.py).
+const SCRATCH = (p) => `Helper scripts, if you write any (for example to read the input JSON), go in ${args.topicsRoot}\\scratch\\ with names that start with "${p.page}-", never in /tmp, the Temp folder or any other shared place: agents for other pages run at the same time. Never run a script you did not write in this step.`
 
 const REWRITTEN = {
   type: 'object',
@@ -51,7 +53,7 @@ The page: ${p.wikiPage} (read it whole; do not edit it). Its input: ${p.input}, 
    - Your own synthesis is marked "*Wiki note:*". Nothing from outside the findings, their quotes and the page.
    - Keep the generated region exactly as it is (the lines from "<!-- litwik:generated start: findings -->" to "<!-- litwik:generated end -->"); if the page has none, add an "## Evidence table" heading with those two marker lines, empty between them, after the Evidence section.
 3. If findings here need a topic page the wiki does not have, return it as a proposal (title, the tags it would cover, why). Do not create it.
-Do not open other files under ${args.topicsRoot}, and write only the two files named above.
+Do not open other files under ${args.topicsRoot} except your own helper scripts, and write only the two files named above and those scripts. ${SCRATCH(p)}
 Return the page name, the number of members, how many you added and rejected, how many Contradiction callouts you added, whether the page was written, and any proposals.`
 }
 
@@ -75,7 +77,7 @@ function fixPrompt(p) {
   return `You are fixing a rewritten topic page after a blind review. ${ONE_STEP}
 Read the review (${p.review}), the rewritten page (${p.outPage}), the page as it was (${p.wikiPage}) and the findings (${p.input}).
 For each problem: correct the sentence so the cited findings support it exactly as written, restore a dropped claim (or add the Contradiction callout or the reason it is superseded), mark your own synthesis as "*Wiki note:*", or remove the sentence when nothing supports it. Change nothing else, and keep the generated region exactly as it is.
-Rewrite ${p.outPage} with the Write tool. Do not edit other files.
+Rewrite ${p.outPage} with the Write tool. Do not edit other files. ${SCRATCH(p)}
 Return the page name and how many problems you fixed and left unfixed.`
 }
 

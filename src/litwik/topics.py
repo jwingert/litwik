@@ -152,6 +152,7 @@ def cmd_route(conn, citekeys: list[str]) -> int:
         print(f"  {key}: {len(mine)} verified general findings; routed to {hit} topic pages")
     (WORK / "input").mkdir(parents=True, exist_ok=True)
     (WORK / "out").mkdir(parents=True, exist_ok=True)
+    (WORK / "scratch").mkdir(parents=True, exist_ok=True)  # agents' helper scripts, one name prefix per page
     items = []
     for name, fs in sorted(new.items()):
         cur = [verified[m] for m in sorted(members.get(name, set())) if m in verified]

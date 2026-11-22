@@ -1,0 +1,71 @@
+export const meta = {
+  name: 'read-scope',
+  description: 'Ingest steps 4-5: read each paper, check its screening decision against the full text, and return its source-page fields',
+  whenToUse: 'CLAUDE.md Ingest steps 4-5, after fetch_paper and jats_text and before the source page is written; then build, claims prepare and lean-ingest',
+  phases: [{ title: 'Read', detail: 'one agent per paper: abstract, Methods, Results and legends; scope verdict and page fields' }],
+}
+
+// args: { vault, scratch, model?, effort?, papers: [{ citekey, title, year, journal, first_author, text, supp: [], reason, jev }] }
+//   text: the paper's text from `litwik jats_text <citekey> --out <dir>`; supp: supplement file names in raw/papers/;
+//   reason: the screeners' one-line inclusion reason; jev: Jev's provisional tags with probabilities, or "none".
+const MODEL = args.model || 'sonnet'
+const EFFORT = args.effort || 'medium'
+const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only.`
+
+const FIELDS = {
+  type: 'object',
+  properties: {
+    citekey: { type: 'string' },
+    in_scope: { type: 'boolean' },
+    scope_reason: { type: 'string' },
+    scope_quote: { type: 'string' },
+    source_kind: { type: 'string', enum: ['primary', 'review', 'preprint', 'commentary', 'talk', 'notes'] },
+    tags: { type: 'array', items: { type: 'string' } },
+    species: { type: 'array', items: { type: 'string' } },
+    preparation: { type: 'array', items: { type: 'string' } },
+    methods: { type: 'array', items: { type: 'string' } },
+    areas: { type: 'array', items: { type: 'string' } },
+    state_variables: { type: 'array', items: { type: 'string' } },
+    supplement_read: { type: 'string' },
+    notes: { type: 'string' },
+  },
+  required: ['citekey', 'in_scope', 'scope_reason', 'scope_quote', 'source_kind', 'tags', 'species', 'preparation',
+    'methods', 'areas', 'state_variables', 'supplement_read', 'notes'],
+}
+
+function prompt(p) {
+  return `You are doing Ingest steps 4 and 5 (CLAUDE.md section 6) for one paper of the wiki in ${args.vault}: read the paper and check its screening decision against the full text. ${ONE_STEP} Write no files except the supplement text described below; return the fields.
+
+Paper: ${p.citekey}: "${p.title}" (${p.first_author} et al., ${p.year}, ${p.journal}).
+Full text with every figure legend: ${p.text}. It was made from the JATS XML by \`litwik jats_text\`; read it in parts if the Read tool stops early.
+${p.supp.length ? `Supplement files in raw/papers/: ${p.supp.join(', ')}. Read a supplement only if the Methods send you there for something the fields below need (pdftotext for PDFs, antiword for .doc). Write any converted text to ${args.scratch}\\${p.citekey}-supp-<N>.txt, never to /tmp or another shared place: agents for other papers run at the same time.` : 'No supplement files were fetched.'}
+The screeners included it from its title and abstract, with this reason: "${p.reason}".
+Jev's provisional tags from the abstract (probabilities): ${p.jev}.
+The scope rules are the "rules" string in config/scope.json; read them.
+
+1. Read the abstract, the whole Methods, and enough of the Results and figure legends to know what was recorded, manipulated and measured, in which species, preparation, areas, layers and cell types.
+2. Scope: decide whether the full text is in scope under the rules. In "scope_reason" give one line naming the in-scope variable and area (or why it is out), and in "scope_quote" copy the full-text sentence that settles it (verbatim, at most 40 words).
+3. If in scope, fill the source page's fields (CLAUDE.md section 3) from the full text, mainly the Methods. Look at the frontmatter of wiki/sources/zhou-2014-scaling-down.md for the level of detail: short items, not sentences.
+   - "tags": only tags from the CLAUDE.md section 4 vocabulary (state/, area/, cell/, mod/, species/, method/), for what the paper actually studied or used. Follow the state-tag definitions in CLAUDE.md and wiki/concepts/behavioral-state-variables.md: state/arousal needs arousal directly monitored (pupil, cortical state) or manipulated; state/engagement needs a task contrasted with passive listening; state/context needs task rules, sets or environments, not every comparison of conditions. Add status/stub never.
+   - "species" (e.g. mouse, with strain or Cre lines in "methods" or "preparation" if relevant), "preparation" (awake or anesthetized and the agent, head-fixed or freely moving, treadmill or wheel, task), "methods" (recording and manipulation methods, specific), "areas" (with layers where the paper restricts to them), "state_variables" (the state variables the study manipulated or measured, in the wiki's words: arousal, locomotion, movement, engagement, attention, expectation, reward, learning, context, sleep-anesthesia).
+   - No commas inside a list item (the frontmatter is YAML flow lists); use parentheses or semicolons instead. Keep each item under about 12 words.
+   - "source_kind": primary unless the full text is a review, commentary or other.
+4. "supplement_read": which supplement you read and what it held, or "none".
+5. "notes": anything the page writer must know: a conflict between the full text and the abstract, Methods that are only in a supplement, an author-manuscript title that differs, figures cited but missing from the text, or tags that differ from Jev's and why (one line each). Empty if nothing.
+If the paper is out of scope, give empty lists for the fields and say why in scope_reason.`
+}
+
+async function once(text, o) {
+  const first = await agent(text, o)
+  if (first && first.citekey) return first
+  log(`${o.label}: ${first ? 'empty result' : 'no result'}; retrying once in a fresh agent`)
+  const second = await agent(text, { ...o, label: `${o.label}:retry` })
+  return second && second.citekey ? second : null
+}
+
+log(`${args.papers.length} papers: read, scope check and page fields (${MODEL}, effort ${EFFORT})`)
+const out = await parallel(args.papers.map((p) => () =>
+  once(prompt(p), { label: `read:${p.citekey}`, phase: 'Read', schema: FIELDS, model: MODEL, effort: EFFORT })))
+const missing = args.papers.filter((p, i) => !out[i]).map((p) => p.citekey)
+if (missing.length) log(`No result for: ${missing.join(', ')}`)
+return { results: out.filter(Boolean), missing }
