@@ -347,7 +347,7 @@ def _key_state(wiki: Wiki, service: str) -> dict:
     file = wiki.key_file(service)
     present = any(p.is_file() and p.stat().st_size > 0 for p in (file, file.with_name(file.name + ".txt")))
     return {"service": service, "label": label, "used_for": use, "file": str(file), "present": present, "in_environment": bool(os.environ.get(env)),
-            "env": env}
+            "env": env, "shared": str(config.shared_key_file(service))}
 
 
 def settings(wiki: Wiki) -> dict:

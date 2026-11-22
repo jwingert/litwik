@@ -24,7 +24,7 @@ a `wiki.toml`, normally at the top of that folder:
     calibration = "config/calibration.json" # statements the corpus covers and does not cover
 
     [keys]                            # key files, relative to kb.dir; a key itself never goes in a config
-    openalex = "openalex_key.txt"
+    openalex = "openalex_key.txt"     # a wiki with no key file of its own uses ~/.litwik/keys/<service>_key.txt
     typesafe = "typesafe_key.txt"
 
     [writer]                          # documents you write in the app
@@ -98,8 +98,14 @@ class Wiki:
         return self.files[kind]
 
     def key_file(self, service: str) -> Path:
-        """The file holding this machine's key for an outside service. The key is never part of a config."""
-        return self.keys.get(service, self.kb_dir / f"{service}_key.txt")
+        """The file holding this machine's key for an outside service: the one this wiki names or keeps in its
+        knowledge-base folder, or, when it has neither, the one every wiki on this machine shares
+        (~/.litwik/keys/<service>_key.txt). The key is never part of a config."""
+        own = self.keys.get(service, self.kb_dir / f"{service}_key.txt")
+        shared = shared_key_file(service)
+        if service not in self.keys and not own.exists() and not own.with_name(own.name + ".txt").exists() and shared.exists():
+            return shared
+        return own
 
 
 def documents_folder() -> Path:
@@ -118,6 +124,11 @@ def documents_folder() -> Path:
 
 def home() -> Path:
     return Path(os.environ.get("LITWIK_HOME") or Path.home() / ".litwik")
+
+
+def shared_key_file(service: str) -> Path:
+    """Where a key that every wiki on this machine may use is kept: one file per service, one line."""
+    return home() / "keys" / f"{service}_key.txt"
 
 
 def registry() -> dict[str, Path]:

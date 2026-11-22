@@ -36,6 +36,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import sources
+from .config import shared_key_file
 from .common import (CANDIDATES_DDL, DISCOVERY, KB_DIR, LINKS_DDL, QUERY_STYLE, SOURCES, VAULT, WIKI, connect,
                      frontmatter, migrate_candidates)
 
@@ -88,6 +89,15 @@ def get(path: str, params: dict) -> dict:
 
 
 def paged(filter_: str, limit: int = 20000) -> list[dict]:
+    if not KEY_FILE.exists():
+        # without a key OpenAlex gives a search's first page and no more (seen 2026-11-21): take it, most relevant
+        # first, and say what was left
+        page = get("/works", {"filter": filter_, "select": FIELDS, "per-page": min(200, max(1, limit))})
+        total = int(page.get("meta", {}).get("count") or len(page["results"]))
+        if total > len(page["results"]):
+            print(f"  no OpenAlex key: took the first {len(page['results'])} of {total} hits. With a key in {KEY_FILE} "
+                  f"(or, for every wiki, {shared_key_file('openalex')}) a search is read in full.", flush=True)
+        return page["results"]
     out, cursor = [], "*"
     while cursor and len(out) < limit:
         page = get("/works", {"filter": filter_, "select": FIELDS, "per-page": 200, "cursor": cursor})
@@ -276,7 +286,7 @@ def cmd_query(conn, source: str | None = None) -> None:
     sc = scope()
     if source in (None, "", "openalex"):
         for name, q in sc.get("queries", {}).items():
-            works = paged(f"title_and_abstract.search:{q},type:{TYPES}")
+            works = paged(f"title_and_abstract.search:{q},type:{TYPES}", int(sc.get("source_limits", {}).get("openalex", 20000)))
             n = upsert(conn, works, f"query:{name}", 0)
             print(f"query {name}: {len(works)} hits, {n} new")
     limits = sc.get("source_limits", {})

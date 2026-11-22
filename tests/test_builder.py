@@ -402,6 +402,7 @@ builder.save_scope(seed, {"queries": {"openalex": {"own": '"sleep" AND replay'},
                           "limits": {"pubmed": 3}})
 discover.scope.cache_clear()
 ASKED: list[str] = []
+PAGING: list[bool] = []  # whether each OpenAlex search asked for cursor paging, which needs a key
 
 
 def work(n: int, doi: str = "", pmid: str = "", kind: str = "article") -> dict:
@@ -418,7 +419,8 @@ def openalex(path: str, params: dict) -> dict:
     flt = params["filter"]
     ASKED.append(flt)
     if flt.startswith("title_and_abstract.search:"):
-        return {"results": [work(10, "10.1/own")], "meta": {"next_cursor": None}}
+        PAGING.append("cursor" in params)
+        return {"results": [work(10, "10.1/own")], "meta": {"next_cursor": None, "count": 5000}}
     kind, _, values = flt.partition(":")
     return {"results": [KNOWN[f"{kind}:{v}"] for v in values.split("|") if f"{kind}:{v}" in KNOWN]}
 
@@ -436,6 +438,14 @@ check(found == {"W10": "query:own", "W13": "pubmed:replay", "W14": "pubmed:repla
 check(any(f.startswith("pmid:1000|1001|1002") for f in ASKED) and any(f == "doi:10.1/epmc1" for f in ASKED) and any(f == "pmid:2002" for f in ASKED)
       and any("retmax=3" in u for u in PAGES) and not any("crossref" in u for u in PAGES),
       "identifiers are looked up in OpenAlex by DOI, or by PMID when there is no DOI; a source's limit is kept; a source with no searches is not asked")
+check(PAGING == [False] and not discover.KEY_FILE.exists(), "with no OpenAlex key, a search takes its first page and does not ask for more")
+(T / "home" / "keys").mkdir(parents=True, exist_ok=True)
+(T / "home" / "keys" / "openalex_key.txt").write_text("not-a-real-key\n", encoding="utf-8")
+shared = config.load(seed.config_path)
+check(shared.key_file("openalex") == T / "home" / "keys" / "openalex_key.txt" and shared.key_file("typesafe").parent == shared.kb_dir
+      and builder.settings(shared)["keys"][0]["present"],
+      "a wiki with no key of its own uses the one kept for every wiki on this machine")
+(T / "home" / "keys" / "openalex_key.txt").unlink()
 row = seed_db.execute("SELECT title, abstract, year, venue, status, pmid FROM candidates WHERE openalex = 'W11'").fetchone()
 check(tuple(row) == ("Work 11", "Sleep replay", 2020, "A Journal", "harvested", "2001"), "a candidate found by another source looks like any other")
 ASKED.clear()
