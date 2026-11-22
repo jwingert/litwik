@@ -1,0 +1,26 @@
+# A wiki's settings. Put this file at the top of the wiki folder (beside wiki/, raw/, discovery/, index.md).
+# Every table is optional; the values shown are the defaults unless a comment says otherwise.
+
+name = "mywiki"                   # short name; the MCP server is "<name>-kb". Default: the folder's name
+title = "My wiki"                 # shown in reports. Default: the name
+# root = "D:/somewhere/else"      # only when this file is kept outside the wiki folder
+
+[kb]                              # derived data: keep it outside any synced folder (sync can corrupt a live database)
+dir = "~/.litwik/kb/mywiki"      # default: ~/.litwik/kb/<name>
+db = "mywiki.sqlite"              # relative to dir. Default: <name>.sqlite
+# hf_home = "~/.cache/huggingface"  # model cache. Default: <dir>/hf
+
+[models]
+embed = "Qwen/Qwen3-Embedding-0.6B"     # must be listed in EMBED_MODELS (common.py); a change means re-embedding
+rerank = "BAAI/bge-reranker-v2-m3"
+
+[files]                           # topic content, relative to the wiki folder (or absolute)
+scope = "config/scope.json"             # scope rules, prefilter probes, discovery queries
+facets = "config/facets.json"           # decision-model questions, sets, tag map
+gold = "config/gold.jsonl"              # retrieval gold set
+pairs = "config/pairs.json"             # decision-model question for duplicate pairs
+calibration = "config/calibration.json" # {"covered": [...], "not_covered": [...]}
+
+[keys]                            # key files, relative to kb.dir. A key itself never goes in this file.
+openalex = "openalex_key.txt"
+typesafe = "typesafe_key.txt"

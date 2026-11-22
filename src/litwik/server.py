@@ -1,0 +1,238 @@
+"""MCP server (stdio) exposing a wiki's knowledge base to agents, named `<wiki name>-kb` (`ac-kb` for the AC wiki).
+
+Every tool returns verbatim text with stable passage IDs (`<citekey>#p12`, `#fig2`, `#figS4`)
+and short citations, so answers can be checked against raw/ and cited precisely. The corpus
+is local: a miss here means "not in this corpus", not "never published".
+"""
+
+from __future__ import annotations
+
+import io
+import re
+import threading
+from pathlib import Path
+
+from mcp.server.mcpserver import Image, MCPServer
+
+from .common import EMBED_MODEL, VAULT, WIKI, connect
+from .search import embedder, hydrate, reranker, search
+
+mcp = MCPServer(f"{WIKI.name}-kb")
+CITATION = re.compile(r"\b([A-Z][A-Za-z'\-]+)(?: et al\.?| (?:and|&) [A-Z][A-Za-z'\-]+)?,? \(?((?:19|20)\d{2})[a-z]?\)?")
+
+
+def _conn():
+    return connect()
+
+
+def _brief(hit: dict, chars: int | None = None) -> dict:
+    text = hit["text"] if chars is None else hit["text"][:chars]
+    out = {"pid": hit["pid"], "cite": hit["cite"], "journal": hit["journal"], "doi": hit["doi"],
+           "kind": hit["kind"], "section": hit["section"], "text": text, "score": round(hit.get("score", 0), 4)}
+    if hit.get("label"):
+        out["label"] = hit["label"]
+    if hit.get("image"):
+        out["image"] = hit["image"]
+    if hit.get("figures_mentioned"):
+        out["figures_mentioned"] = hit["figures_mentioned"]
+    if hit.get("cites"):
+        out["cites"] = hit["cites"]
+    return out
+
+
+@mcp.tool()
+def search_literature(query: str, k: int = 8, papers: list[str] | None = None,
+                      kinds: list[str] | None = None) -> list[dict]:
+    """Hybrid search (BM25 + embeddings) over full text, figure legends, tables and supplements.
+
+    Returns verbatim passages ranked by relevance, each with its passage ID, short citation,
+    section, the references it cites, figures it mentions, and an image path for figure legends.
+    `papers` limits to citekeys; `kinds` to any of abstract, body, figure, table, supplement.
+    Quote passages exactly; cite as (cite, pid). Absence here means absent from this corpus only.
+    """
+    return [_brief(h) for h in search(query, k=k, paper=papers, kind=kinds, rerank=True)]
+
+
+@mcp.tool()
+def get_passage(pid: str, context: int = 1) -> list[dict]:
+    """A passage by ID plus `context` neighboring passages on each side, in document order."""
+    conn = _conn()
+    row = conn.execute("SELECT id, citekey, ord FROM passages WHERE pid = ?", (pid,)).fetchone()
+    if row is None:
+        return [{"error": f"no passage {pid}"}]
+    ids = [r[0] for r in conn.execute(
+        "SELECT id FROM passages WHERE citekey = ? AND ord BETWEEN ? AND ? ORDER BY ord",
+        (row["citekey"], row["ord"] - context, row["ord"] + context))]
+    return [_brief(h) | {"target": h["pid"] == pid} for h in hydrate(conn, ids)]
+
+
+@mcp.tool()
+def get_paper(citekey: str) -> dict:
+    """Bibliographic data, abstract, figure list, wiki page and in-corpus citation links for one paper."""
+    conn = _conn()
+    p = conn.execute("SELECT * FROM papers WHERE citekey = ?", (citekey,)).fetchone()
+    if p is None:
+        return {"error": f"no paper {citekey}; try list_papers"}
+    abstract = [r[0] for r in conn.execute(
+        "SELECT text FROM passages WHERE citekey = ? AND kind = 'abstract' ORDER BY ord", (citekey,))]
+    figs = [{"id": r["pid"], "label": r["label"], "legend_start": r["text"][:160], "has_image": bool(r["image"])}
+            for r in conn.execute("SELECT pid, label, text, image FROM passages WHERE citekey = ? AND kind = 'figure' "
+                                  "ORDER BY ord", (citekey,))]
+    cites = [r[0] for r in conn.execute("SELECT DISTINCT target FROM refs WHERE citekey = ? AND target IS NOT NULL", (citekey,))]
+    cited_by = [r[0] for r in conn.execute("SELECT DISTINCT citekey FROM refs WHERE target = ?", (citekey,))]
+    n_refs = conn.execute("SELECT count(*) FROM refs WHERE citekey = ?", (citekey,)).fetchone()[0]
+    return {**{k: p[k] for k in p.keys()}, "abstract": abstract, "figures": figs, "n_references": n_refs,
+            "cites_in_corpus": cites, "cited_by_in_corpus": cited_by,
+            "wiki_page": str(VAULT / p["source_page"])}
+
+
+@mcp.tool()
+def get_figure(figure_id: str) -> list:
+    """A figure's legend and image, by ID such as 'schneider-2014-corollary-discharge#fig2' or '#figS4'.
+
+    Returns the legend (verbatim) and the image, downscaled for display. Figures without an image
+    file in raw/assets (see wiki/pdf-checklist.md) return the legend only.
+    """
+    conn = _conn()
+    row = conn.execute("SELECT p.pid, p.label, p.text, p.image, pa.cite FROM passages p JOIN papers pa "
+                       "ON pa.citekey = p.citekey WHERE p.pid = ? AND p.kind IN ('figure', 'table')",
+                       (figure_id,)).fetchone()
+    if row is None:
+        return [f"No figure {figure_id}. Use get_paper(citekey) to list figure IDs."]
+    head = f"{row['cite']}, {row['label'] or row['pid']} ({row['pid']})\nImage file: {row['image'] or 'none'}\n\n{row['text']}"
+    if not row["image"] or not Path(row["image"]).exists():
+        return [head]
+    from PIL import Image as PILImage
+    im = PILImage.open(row["image"]).convert("RGB")
+    im.thumbnail((1600, 1600))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=85)
+    return [head, Image(data=buf.getvalue(), format="jpeg")]
+
+
+@mcp.tool()
+def find_citations(statement: str, k: int = 5) -> list[dict]:
+    """Best-fit citations for a statement: the strongest passage from each matching paper.
+
+    Use for 'what should I cite for this?' and 'has this been done?'. Each result gives the paper,
+    the supporting passage verbatim and its ID. Read the passage before citing it: high rank means
+    topical match, not proof of support.
+    """
+    hits = search(statement, k=40, rerank=True)
+    best: dict[str, dict] = {}
+    for h in hits:
+        best.setdefault(h["citekey"], h)
+    return [_brief(h) for h in list(best.values())[:k]]
+
+
+def _sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z(])", " ".join(text.split()))
+    return [s for s in parts if len(s.split()) >= 5]
+
+
+@mcp.tool()
+def check_draft(text: str, k: int = 3) -> list[dict]:
+    """Check each sentence of a draft against the corpus.
+
+    For every sentence: the closest passages (verbatim, with IDs) with a reranker relevance score
+    (0-1), any author-year citations found in the sentence and whether those papers are in the
+    corpus and among the matches. Flags sentences whose best passage falls below the calibrated
+    relevance cutoff ('possibly uncited, or outside this corpus') and citations whose paper did
+    not match. The caller must read the passages to judge support or contradiction; this tool
+    retrieves, it does not decide.
+    """
+    conn = _conn()
+    papers = conn.execute("SELECT citekey, cite, authors, year FROM papers").fetchall()
+    cutoff_row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()
+    cutoff = float(cutoff_row[0]) if cutoff_row else 0.5  # set per model by calibrate.py
+    out = []
+    sentences = _sentences(text)
+    for i, sent in enumerate(sentences):
+        # Candidates come from the sentence alone and with the previous sentence (which resolves
+        # "This suppression..."), but every candidate is scored against the sentence alone, so
+        # context cannot lend relevance to an unsupported sentence.
+        pool = {h["pid"]: h for h in search(sent, k=10, rerank=False, conn=conn)}
+        if i:
+            pool.update({h["pid"]: h for h in search(f"{sentences[i - 1]} {sent}", k=10, rerank=False, conn=conn)})
+        cands = list(pool.values())
+        scores = reranker().predict([(sent, h["text"]) for h in cands], batch_size=32)
+        for h, s in zip(cands, scores):
+            h["relevance"] = float(s)
+        hits = sorted(cands, key=lambda h: h["relevance"], reverse=True)[:k]
+        cited = []
+        for surname, year in CITATION.findall(sent):
+            match = [p["citekey"] for p in papers if str(p["year"]) == year
+                     and p["authors"].strip("[]").split(",")[0].strip().split()[0].lower() == surname.lower()]
+            entry = {"citation": f"{surname} {year}", "in_corpus": match}
+            if match:
+                # The cited paper's own best passage, scored against this sentence.
+                inner = search(f"{sentences[i - 1]} {sent}" if i else sent,
+                               k=3, paper=match, rerank=False, conn=conn)
+                if inner:
+                    rel = reranker().predict([(sent, h["text"]) for h in inner], batch_size=8)
+                    top = max(zip(inner, rel), key=lambda x: x[1])
+                    entry["best_passage_in_cited_paper"] = _brief(top[0], 400) | {"relevance": round(float(top[1]), 3)}
+            cited.append(entry)
+        best = max((h.get("relevance", 0.0) for h in hits), default=0.0)
+        flags = []
+        if best < cutoff:
+            flags.append(f"no close passage in corpus (best relevance {best:.2f} < {cutoff:.2f}): "
+                         "possibly uncited, or outside this corpus")
+        for c in cited:
+            if not c["in_corpus"]:
+                flags.append(f"{c['citation']}: not in corpus, cannot verify here")
+            elif c.get("best_passage_in_cited_paper", {}).get("relevance", 0.0) < cutoff:
+                flags.append(f"{c['citation']}: no passage in the cited paper clearly matches this sentence")
+        out.append({"sentence": sent, "flags": flags, "citations_in_sentence": cited,
+                    "closest": [_brief(h, 400) | {"relevance": round(h.get("relevance", 0.0), 3)} for h in hits]})
+    return out
+
+
+@mcp.tool()
+def related_papers(citekey: str) -> dict:
+    """In-corpus citation links and bibliographic coupling (shared references) for one paper."""
+    conn = _conn()
+    cites = [r[0] for r in conn.execute("SELECT DISTINCT target FROM refs WHERE citekey = ? AND target IS NOT NULL", (citekey,))]
+    cited_by = [r[0] for r in conn.execute("SELECT DISTINCT citekey FROM refs WHERE target = ?", (citekey,))]
+    coupling = conn.execute(
+        "SELECT b.citekey, count(*) AS shared FROM refs a JOIN refs b ON a.doi = b.doi AND a.doi != '' "
+        "WHERE a.citekey = ? AND b.citekey != ? GROUP BY b.citekey ORDER BY shared DESC", (citekey, citekey)).fetchall()
+    return {"cites": cites, "cited_by": cited_by,
+            "shared_references": [{"citekey": r["citekey"], "shared": r["shared"]} for r in coupling]}
+
+
+@mcp.tool()
+def list_papers(contains: str = "", species: str = "", area: str = "", state: str = "",
+                year_from: int = 0, year_to: int = 9999) -> list[dict]:
+    """Papers in the corpus, optionally filtered (substring match on title/authors and metadata fields)."""
+    conn = _conn()
+    rows = conn.execute(
+        "SELECT citekey, cite, title, journal, year, species, areas, state_variables, evidence_basis, figures_status "
+        "FROM papers WHERE (title LIKE ? OR authors LIKE ?) AND species LIKE ? AND areas LIKE ? "
+        "AND state_variables LIKE ? AND year BETWEEN ? AND ? ORDER BY year",
+        (f"%{contains}%", f"%{contains}%", f"%{species}%", f"%{area}%", f"%{state}%", year_from, year_to)).fetchall()
+    return [dict(r) for r in rows]
+
+
+@mcp.tool()
+def corpus_stats() -> dict:
+    """Size of the corpus, models in use, last build time and the latest retrieval-accuracy scores."""
+    conn = _conn()
+    stats = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages", "refs", "claims")}
+    stats["figures_with_images"] = conn.execute("SELECT count(*) FROM passages WHERE kind = 'figure' AND image != ''").fetchone()[0]
+    stats["corpus_citation_edges"] = conn.execute("SELECT count(*) FROM refs WHERE target IS NOT NULL").fetchone()[0]
+    stats |= {r[0]: r[1] for r in conn.execute("SELECT key, value FROM meta")}
+    stats["embed_model_loaded"] = EMBED_MODEL
+    return stats
+
+
+def _warm() -> None:
+    try:
+        embedder()
+    except Exception:  # noqa: BLE001 - warm-up is best effort; first query loads it otherwise
+        pass
+
+
+if __name__ == "__main__":
+    threading.Thread(target=_warm, daemon=True).start()
+    mcp.run()

@@ -1,0 +1,56 @@
+export const meta = {
+  name: 'dual-screen',
+  description: 'Two independent screenings of each literature candidate batch, for calibration samples and model-agreement checks',
+  whenToUse: 'After litwik snowball sample; then snowball.py merge, adjudicate.js on the conflict batches, discover.py import, snowball.py calib',
+  phases: [
+    { title: 'Screen', detail: 'screeners A and B judge every batch independently; neither sees the other' },
+  ],
+}
+
+// args: { scopeFile, outDir, themes: [...], batches: [{ name, file, n }],
+//         screeners: [{ key: 'a', tag: 'dual-a-sonnet', model: 'sonnet', effort: 'high' },
+//                     { key: 'b', tag: 'dual-b-default', effort: 'high' }] }   (model, effort optional)
+// The prompt matches workflows/screen.js (the round-1 first pass), so screener agreement here
+// also measures how reliable that first pass is.
+
+const SUMMARY = {
+  type: 'object',
+  properties: {
+    batch: { type: 'string' },
+    screener: { type: 'string' },
+    file_written: { type: 'string' },
+    n: { type: 'integer' },
+    include: { type: 'integer' },
+    exclude: { type: 'integer' },
+    borderline: { type: 'integer' },
+  },
+  required: ['batch', 'screener', 'file_written', 'n', 'include', 'exclude', 'borderline'],
+}
+
+function prompt(b, s) {
+  const out = `${args.outDir}\\${b.name}-${s.key}.jsonl`
+  return `You are screening scientific papers for an exhaustive research knowledge base on how behavioral state, movement, task engagement and context shape auditory cortex, and on active or moving behavior in other sensory areas.
+
+1. Read the scope rules: the "rules" field of ${args.scopeFile}. Apply them exactly. Note the restriction for non-auditory areas: attention, reward, learning or task context alone does not qualify there.
+2. Read the batch file ${b.file} (JSONL; fields openalex, title, year, venue, type, abstract). It holds ${b.n} candidates. Judge every candidate from its title and abstract only. Reviews and methods papers that fall in scope are included. With no abstract, judge from the title; mark "borderline" if the title alone cannot decide. When unsure between include and exclude, choose "borderline".
+3. Write ${out} with the Write tool: one JSON object per line, one line per candidate (all ${b.n} of them), exactly these keys:
+{"openalex": "<id>", "decision": "include" | "exclude" | "borderline", "reason": "<one sentence, at most 25 words, naming the scope criterion met or missed>", "themes": [<0-3 of: ${args.themes.join(', ')}>], "species": [<e.g. mouse, rat, ferret, gerbil, marmoset, macaque, human, songbird, cat, other>], "areas": [<e.g. A1, auditory cortex, MGB, IC, V1, S1, barrel cortex, olfactory bulb, piriform, M2, brainwide>], "paper_kind": "primary" | "review" | "methods" | "commentary" | "other", "screened_by": "${s.tag}"}
+4. Re-read the file you wrote and confirm it has one valid line per candidate in the batch. Fix it if not.
+
+Work only from the scope rules and the batch file. Do not open other files in ${args.outDir}: another screener is judging the same batch independently.
+
+Return the summary: batch name, screener "${s.key}", the path written, and the counts.`
+}
+
+const jobs = args.batches.flatMap((b) => args.screeners.map((s) => ({ b, s })))
+const results = await parallel(jobs.map(({ b, s }) => () =>
+  agent(prompt(b, s), {
+    label: `screen-${s.key}:${b.name}`,
+    phase: 'Screen',
+    schema: SUMMARY,
+    ...(s.model ? { model: s.model } : {}),
+    ...(s.effort ? { effort: s.effort } : {}),
+  })))
+const missing = jobs.filter((j, i) => !results[i]).map((j) => `${j.b.name}-${j.s.key}`)
+if (missing.length) log(`No result for: ${missing.join(', ')} (rerun these)`)
+return { results: results.filter(Boolean), missing }

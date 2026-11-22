@@ -1,0 +1,28 @@
+[project]
+name = "litwik"
+version = "0.1.0"
+description = "Tools that build and serve an LLM-maintained literature wiki and its knowledge base"
+readme = "README.md"
+requires-python = ">=3.12"
+# Unpinned on purpose for now: the code is tested only with the versions in the AC wiki's environment
+# (mcp 2.3, sentence-transformers 6.3, torch 2.11 + CUDA 12.8, sqlite-vec 0.1.9, numpy 2.5, scikit-learn 1.9).
+dependencies = [
+    "mcp>=2",
+    "numpy",
+    "pillow",
+    "pyyaml",
+    "scikit-learn",
+    "sentence-transformers",
+    "sqlite-vec",
+    "torch",
+]
+
+[project.scripts]
+litwik = "litwik.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/litwik"]

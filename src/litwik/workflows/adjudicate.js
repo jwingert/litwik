@@ -1,0 +1,39 @@
+export const meta = {
+  name: 'adjudicate-borderline',
+  description: 'Second-pass decisions on borderline or disputed literature candidates for a wiki',
+  whenToUse: 'After first-pass screening (batches from discover.py batches --borderline) or dual screening (conflict batches from snowball.py merge)',
+  phases: [
+    { title: 'Adjudicate', detail: 'one agent per batch decides include or exclude for each borderline candidate' },
+  ],
+}
+
+const SUMMARY = {
+  type: 'object',
+  properties: {
+    batch: { type: 'string' },
+    file_written: { type: 'string' },
+    n: { type: 'integer' },
+    include: { type: 'integer' },
+    exclude: { type: 'integer' },
+  },
+  required: ['batch', 'file_written', 'n', 'include', 'exclude'],
+}
+
+function prompt(b) {
+  return `You are the second-pass adjudicator for unsettled candidates in an exhaustive research knowledge base on how behavioral state, movement, task engagement and context shape auditory cortex, and on active or moving behavior in other sensory areas.
+
+1. Read the scope rules: the "rules" field of ${args.scopeFile}. Apply them strictly, including the restriction that for non-auditory areas attention, reward, learning or task context alone does not qualify.
+2. Read ${b.file} (JSONL). Each line is a candidate that first-pass screening did not settle: a screener marked it borderline, or two independent screeners disagreed. It has its title, abstract and the earlier decision(s) with reasons ("first_screener_reason"). Weigh those reasons, but decide from the scope rules, title and abstract.
+3. Decide include or exclude for every candidate (no borderline). The knowledge base aims to be exhaustive: include when the paper plausibly studies an in-scope variable together with an in-scope area or system; exclude when the connection is only incidental, when it is outside the listed systems, or when a title without an abstract gives no evidence of an in-scope manipulation.
+4. Write ${args.decisionsDir}\\${b.name}-adjudicated.jsonl with the Write tool, one JSON object per line, one line per candidate, exactly these keys:
+{"openalex": "<id>", "decision": "include" | "exclude", "reason": "<one sentence, at most 25 words>", "themes": [<0-3 of: ${args.themes.join(', ')}>], "species": [<species>], "areas": [<areas>], "paper_kind": "primary" | "review" | "methods" | "commentary" | "other", "screened_by": "${args.tag || 'screen-2'}"}
+5. Re-read the file and confirm one valid line per candidate.
+
+Return the summary: batch name, path written, counts.`
+}
+
+const results = await pipeline(args.batches, (b) =>
+  agent(prompt(b), { label: `adjudicate:${b.name}`, phase: 'Adjudicate', schema: SUMMARY }))
+const missing = args.batches.filter((b, i) => !results[i]).map((b) => b.name)
+if (missing.length) log(`No result for: ${missing.join(', ')} (rerun these)`)
+return { results: results.filter(Boolean), missing }

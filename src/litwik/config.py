@@ -1,0 +1,153 @@
+"""One wiki's settings: where its files are, where its knowledge base lives, which models it uses.
+
+Standard library only. A wiki is a folder that holds wiki/, raw/, discovery/ and index.md. It is described by
+a `wiki.toml`, normally at the top of that folder:
+
+    name = "ac"                       # short name: the MCP server is "<name>-kb"
+    title = "AC wiki"
+    # root = "G:/My Drive/AC_wiki"    # only when this file is kept outside the wiki folder
+
+    [kb]                              # derived data, kept outside any synced folder
+    dir = "~/.ac_kb"
+    db = "ac.sqlite"                  # relative to dir
+    # hf_home = "~/.ac_kb/hf"         # model cache (default: <dir>/hf)
+
+    [models]
+    embed = "Qwen/Qwen3-Embedding-0.6B"
+    rerank = "BAAI/bge-reranker-v2-m3"
+
+    [files]                           # topic content, relative to the wiki folder (or absolute)
+    scope = "config/scope.json"             # scope rules, prefilter probes, discovery queries
+    facets = "config/facets.json"           # decision-model questions, sets, tag map
+    gold = "config/gold.jsonl"              # retrieval gold set
+    pairs = "config/pairs.json"             # decision-model question for duplicate pairs
+    calibration = "config/calibration.json" # statements the corpus covers and does not cover
+
+    [keys]                            # key files, relative to kb.dir; a key itself never goes in a config
+    openalex = "openalex_key.txt"
+    typesafe = "typesafe_key.txt"
+
+Every table is optional; the values above are the defaults, except that `dir` defaults to ~/.litwik/kb/<name>
+and `db` to <name>.sqlite.
+
+The active wiki is chosen by, in order:
+  1. LITWIK_WIKI (set by `litwik --wiki ...`): a wiki.toml, a wiki folder, or a name listed under [wikis] in
+     ~/.litwik/wikis.toml
+  2. the nearest wiki.toml at or above the current folder
+LITWIK_KB_DIR, LITWIK_DB, LITWIK_EMBED and LITWIK_RERANK override the file, for tests and experiments.
+LITWIK_HOME moves ~/.litwik.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CONFIG_NAME = "wiki.toml"
+DEFAULT_EMBED = "Qwen/Qwen3-Embedding-0.6B"
+DEFAULT_RERANK = "BAAI/bge-reranker-v2-m3"
+DEFAULT_FILES = {"scope": "config/scope.json", "facets": "config/facets.json", "gold": "config/gold.jsonl",
+                 "pairs": "config/pairs.json", "calibration": "config/calibration.json"}
+
+
+class ConfigError(SystemExit):
+    """No wiki could be resolved, or its wiki.toml is unusable. Exits with the message when uncaught."""
+
+
+@dataclass(frozen=True)
+class Wiki:
+    name: str
+    title: str
+    root: Path  # the wiki folder: wiki/, raw/, discovery/, index.md
+    config_path: Path
+    kb_dir: Path
+    db_path: Path
+    hf_home: Path
+    embed_model: str
+    rerank_model: str
+    files: dict[str, Path] = field(default_factory=dict)
+    keys: dict[str, Path] = field(default_factory=dict)
+
+    def file(self, kind: str) -> Path:
+        """Where this wiki keeps one kind of topic content (scope, facets, gold, pairs, calibration)."""
+        if kind not in self.files:
+            raise ConfigError(f"{self.config_path}: no '{kind}' file is known; kinds: {', '.join(sorted(self.files))}")
+        return self.files[kind]
+
+    def key_file(self, service: str) -> Path:
+        """The file holding this machine's key for an outside service. The key is never part of a config."""
+        return self.keys.get(service, self.kb_dir / f"{service}_key.txt")
+
+
+def home() -> Path:
+    return Path(os.environ.get("LITWIK_HOME") or Path.home() / ".litwik")
+
+
+def registry() -> dict[str, Path]:
+    """Wikis this machine knows by name: [wikis] in ~/.litwik/wikis.toml, name -> wiki.toml or wiki folder."""
+    path = home() / "wikis.toml"
+    if not path.exists():
+        return {}
+    with path.open("rb") as f:
+        return {name: _expand(value) for name, value in tomllib.load(f).get("wikis", {}).items()}
+
+
+def _expand(value: str, base: Path | None = None) -> Path:
+    path = Path(os.path.expandvars(value)).expanduser()
+    return path if path.is_absolute() or base is None else base / path
+
+
+def _config_file(path: Path) -> Path | None:
+    if path.is_file():
+        return path
+    if (path / CONFIG_NAME).is_file():
+        return path / CONFIG_NAME
+    return None
+
+
+def find(spec: str | None = None, start: Path | None = None) -> Path:
+    """The wiki.toml that `spec` (a file, a folder or a registered name) names, or the nearest one above `start`."""
+    if spec:
+        found = _config_file(Path(spec).expanduser())
+        if found is None and spec in (known := registry()):
+            found = _config_file(known[spec])
+            if found is None:
+                raise ConfigError(f"wiki '{spec}' is registered at {known[spec]}, but no {CONFIG_NAME} is there")
+        if found is None:
+            names = ", ".join(sorted(registry())) or "none"
+            raise ConfigError(f"no wiki '{spec}': not a {CONFIG_NAME}, not a folder holding one, and not a name in "
+                              f"{home() / 'wikis.toml'} (registered: {names})")
+        return found.resolve()
+    here = (start or Path.cwd()).resolve()
+    for folder in (here, *here.parents):
+        if (folder / CONFIG_NAME).is_file():
+            return folder / CONFIG_NAME
+    raise ConfigError(f"no wiki: no {CONFIG_NAME} at or above {here}. Run from inside a wiki folder, or name one "
+                      f"with `litwik --wiki <name or path>` (or LITWIK_WIKI).")
+
+
+def load(config_path: Path) -> Wiki:
+    try:
+        with config_path.open("rb") as f:
+            cfg = tomllib.load(f)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{config_path}: not valid TOML ({exc})")
+    root = _expand(cfg["root"], config_path.parent) if "root" in cfg else config_path.parent
+    name = cfg.get("name") or root.name.lower().replace(" ", "-")
+    kb, models = cfg.get("kb", {}), cfg.get("models", {})
+    env = os.environ.get
+    kb_dir = Path(env("LITWIK_KB_DIR") or _expand(kb.get("dir") or str(home() / "kb" / name)))
+    db_path = Path(env("LITWIK_DB") or _expand(kb.get("db") or f"{name}.sqlite", kb_dir))
+    hf_home = _expand(kb["hf_home"]) if kb.get("hf_home") else kb_dir / "hf"
+    files = {kind: _expand(value, root) for kind, value in (DEFAULT_FILES | cfg.get("files", {})).items()}
+    keys = {service: _expand(value, kb_dir) for service, value in cfg.get("keys", {}).items()}
+    return Wiki(name=name, title=cfg.get("title") or name, root=root, config_path=config_path, kb_dir=kb_dir,
+                db_path=db_path, hf_home=hf_home, embed_model=env("LITWIK_EMBED") or models.get("embed") or DEFAULT_EMBED,
+                rerank_model=env("LITWIK_RERANK") or models.get("rerank") or DEFAULT_RERANK, files=files, keys=keys)
+
+
+def active() -> Wiki:
+    """The wiki this process works on. Modules read it once, when they are imported."""
+    return load(find(os.environ.get("LITWIK_WIKI")))

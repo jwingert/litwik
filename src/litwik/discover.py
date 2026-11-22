@@ -1,0 +1,629 @@
+"""Map the field (CLAUDE.md section 6, Discovery): harvest candidates from OpenAlex, prefilter
+them locally against the scope, hand them to screening, and snowball from what gets included.
+
+Usage (each step is safe to rerun):
+  litwik discover seed                corpus papers (included) + reading-queue DOIs
+  litwik discover query               topic searches from the wiki's scope file
+  litwik discover snowball            references + citing works of included, unexpanded papers
+  litwik discover abstracts           backfill missing abstracts from Europe PMC (free)
+  litwik discover prefilter           embedding score vs scope probes; low scorers parked
+  litwik discover batches [--size 80] pending candidates -> <kb dir>/batches/*.jsonl
+  litwik discover import FILE...      screening decisions (JSONL) into the candidates table
+  litwik discover report              counts, and discovery/candidates.jsonl (audit record)
+  litwik discover map                 wiki/field-map.md: themes, species, decades, reachability
+
+Statuses: harvested -> pending (scored above the cutoff, or an audit sample below it) or
+parked (below the cutoff) -> screened (decision include | exclude | borderline). Bibliographic
+data comes only from OpenAlex. Requests identify the tool honestly and back off on rate limits.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from functools import lru_cache
+from pathlib import Path
+
+from .common import (CANDIDATES_DDL, DISCOVERY, KB_DIR, LINKS_DDL, QUERY_STYLE, SOURCES, VAULT, WIKI, connect,
+                     frontmatter, migrate_candidates)
+
+API = "https://api.openalex.org"
+UA = {"User-Agent": "litwik-discover/0.1 (personal research wiki; Python urllib)"}
+FIELDS = ("id,doi,display_name,publication_year,type,cited_by_count,primary_location,ids,open_access,"
+          "abstract_inverted_index,referenced_works,authorships")
+TYPES = "article|review|preprint"
+BATCH_DIR = KB_DIR / "batches"
+KEY_FILE = WIKI.key_file("openalex")  # the user's own OpenAlex key ($1/day free tier); never printed
+AUDIT_FRACTION = 0.03  # share of parked candidates still sent to screening, to measure what the prefilter loses
+_last = [0.0]
+
+
+@lru_cache(maxsize=1)
+def scope() -> dict:
+    """The wiki's scope file: the rules the screeners apply, prefilter probes and discovery queries."""
+    return json.loads(WIKI.file("scope").read_text(encoding="utf-8"))
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%d %H:%M")
+
+
+def get(path: str, params: dict) -> dict:
+    if KEY_FILE.exists():
+        params = {**params, "api_key": KEY_FILE.read_text(encoding="utf-8-sig").strip()}
+    url = f"{API}{path}?{urllib.parse.urlencode(params, safe=':|,*')}"
+    for attempt in range(6):
+        wait = 0.15 - (time.time() - _last[0])
+        if wait > 0:
+            time.sleep(wait)
+        _last[0] = time.time()
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                body = exc.read().decode("utf-8", "replace")[:300]
+                raise SystemExit(f"OpenAlex refused the request (HTTP {exc.code}): {body}\n"
+                                 "If the key is pending, click the activation link OpenAlex emailed you. "
+                                 "Without a key the shared free budget is about 100 requests a day.")
+            if exc.code not in (429, 500, 502, 503, 504):
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            pass
+        time.sleep(3 * (attempt + 1))
+    raise SystemExit(f"OpenAlex unavailable for {url}")
+
+
+def paged(filter_: str, limit: int = 20000) -> list[dict]:
+    out, cursor = [], "*"
+    while cursor and len(out) < limit:
+        page = get("/works", {"filter": filter_, "select": FIELDS, "per-page": 200, "cursor": cursor})
+        out += page["results"]
+        cursor = page["meta"].get("next_cursor")
+        if not page["results"]:
+            break
+    return out
+
+
+def by_ids(ids: list[str]) -> list[dict]:
+    out = []
+    for i in range(0, len(ids), 50):
+        chunk = [x.rsplit("/", 1)[-1] for x in ids[i:i + 50]]
+        out += get("/works", {"filter": "openalex:" + "|".join(chunk), "select": FIELDS, "per-page": 50})["results"]
+    return out
+
+
+def by_doi(dois: list[str]) -> list[dict]:
+    out = []
+    for i in range(0, len(dois), 50):
+        chunk = dois[i:i + 50]
+        out += get("/works", {"filter": "doi:" + "|".join(chunk), "select": FIELDS, "per-page": 50})["results"]
+    return out
+
+
+def abstract(inv: dict | None) -> str:
+    if not inv:
+        return ""
+    pos = {p: w for w, ps in inv.items() for p in ps}
+    return " ".join(pos[i] for i in sorted(pos))
+
+
+def row(w: dict) -> dict:
+    loc = w.get("primary_location") or {}
+    oa = w.get("open_access") or {}
+    ids = w.get("ids") or {}
+    auth = (w.get("authorships") or [{}])[0].get("author") or {}
+    return {
+        "openalex": w["id"].rsplit("/", 1)[-1], "doi": (w.get("doi") or "").replace("https://doi.org/", "").lower(),
+        "pmid": (ids.get("pmid") or "").rsplit("/", 1)[-1], "pmcid": (ids.get("pmcid") or "").rsplit("/", 1)[-1],
+        "title": w.get("display_name") or "", "abstract": abstract(w.get("abstract_inverted_index")),
+        "year": w.get("publication_year"), "venue": ((loc.get("source") or {}).get("display_name") or ""),
+        "type": w.get("type") or "", "cited_by": w.get("cited_by_count") or 0,
+        "first_author": auth.get("display_name") or "", "oa_status": oa.get("oa_status") or "",
+        "oa_pdf": oa.get("oa_url") or "",
+    }
+
+
+def upsert(conn, works: list[dict], via: str, rnd: int, status: str = "harvested") -> int:
+    """Insert new works; for known ones only append `via` to found_via. Returns the number of new rows."""
+    new = 0
+    for w in works:
+        if not w.get("id") or (w.get("type") or "") not in TYPES.split("|"):
+            continue
+        r = row(w)
+        old = conn.execute("SELECT found_via FROM candidates WHERE openalex = ?", (r["openalex"],)).fetchone()
+        if old:
+            vias = set(filter(None, (old[0] or "").split(";"))) | {via}
+            conn.execute("UPDATE candidates SET found_via = ? WHERE openalex = ?", (";".join(sorted(vias)), r["openalex"]))
+            continue
+        r |= {"found_via": via, "round": rnd, "status": status, "updated": now()}
+        conn.execute(f"INSERT INTO candidates ({','.join(r)}) VALUES ({','.join('?' * len(r))})", list(r.values()))
+        new += 1
+    conn.commit()
+    return new
+
+
+def norm_doi(doi: str | None) -> str:
+    return re.sub(r"^\s*(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", doi or "", flags=re.I).strip().lower()
+
+
+def version_link(conn, old, new) -> str | None:
+    """How a record that carried a page's citekey relates to the record the page now names: 'linked' when dedupe already
+    treats them as one work (same DOI or PMID, a preprint link either way, or one marked a duplicate of the other),
+    'page-upgrade' when a preprint gave way to a published version (CLAUDE.md, Upgrade a preprint page), else None."""
+    if (norm_doi(old["doi"]) and norm_doi(old["doi"]) == norm_doi(new["doi"])) or (old["pmid"] and old["pmid"] == new["pmid"]):
+        return "linked"
+    if old["duplicate_of"] == new["openalex"] or new["duplicate_of"] == old["openalex"] \
+            or (old["duplicate_of"] and old["duplicate_of"] == new["duplicate_of"]):
+        return "linked"
+    for a, b in ((old, new), (new, old)):
+        if conn.execute("SELECT 1 FROM preprint_links WHERE preprint = ? AND ((published_doi != '' AND published_doi = ?) "
+                        "OR (published_pmid != '' AND published_pmid = ?))",
+                        (a["openalex"], norm_doi(b["doi"]), b["pmid"] or "")).fetchone():
+            return "linked"
+    if old["type"] == "preprint" and new["type"] != "preprint":
+        return "page-upgrade"
+    return None
+
+
+def cmd_seed(conn) -> None:
+    conn.executescript(LINKS_DDL)
+    corpus, page_oa = {}, {}
+    for page in SOURCES.glob("*.md"):
+        fm = frontmatter(page)
+        if norm_doi(fm.get("doi")) not in ("", "null", "none"):
+            corpus[norm_doi(fm["doi"])] = page.stem
+        if fm.get("openalex", "").startswith("W"):
+            page_oa[page.stem] = fm["openalex"]
+    works = by_doi(sorted(corpus))
+    upsert(conn, works, "seed:corpus", 0)
+    found: dict[str, list[str]] = {}  # citekey -> the records OpenAlex returns for its page's DOI
+    for w in works:
+        if corpus.get(norm_doi(w.get("doi"))):
+            found.setdefault(corpus[norm_doi(w.get("doi"))], []).append(w["id"].rsplit("/", 1)[-1])
+    for ck, oa in page_oa.items():  # OpenAlex filed the page's DOI under another work (merged versions): the page's own ID
+        if ck not in found and conn.execute("SELECT 1 FROM candidates WHERE openalex = ?", (oa,)).fetchone():
+            found[ck] = [oa]
+    # One record per page. OpenAlex can hold several works for one DOI: the citekey stays where it is, else goes to the
+    # best-documented one; dedupe.py apply groups the others by the shared DOI.
+    held: dict[str, str] = {}
+    for ck, keys in sorted(found.items()):
+        recs = conn.execute(f"SELECT openalex, citekey, pmcid, pmid, cited_by FROM candidates WHERE openalex IN "
+                            f"({','.join('?' * len(keys))})", keys).fetchall()
+        if not recs:
+            continue
+        best = min(recs, key=lambda r: (r["citekey"] != ck, not r["pmcid"], not r["pmid"], -(r["cited_by"] or 0), r[0]))
+        conn.execute("UPDATE candidates SET status = 'screened', decision = 'include', reason = 'already ingested', "
+                     "screened_by = 'corpus', citekey = ? WHERE openalex = ?", (ck, best["openalex"]))
+        held[ck] = best["openalex"]
+    # A page that now names another record (a preprint page upgraded to the version of record, CLAUDE.md section 6):
+    # its citekey leaves the old record, and the two are linked so dedupe.py apply groups them, whatever their titles.
+    # Records nothing links keep the citekey and are reported: a corrected DOI or a different work needs a decision.
+    moved, unlinked = 0, []
+    for ck, key in sorted(held.items()):
+        new = conn.execute("SELECT * FROM candidates WHERE openalex = ?", (key,)).fetchone()
+        for old in conn.execute("SELECT * FROM candidates WHERE citekey = ? AND openalex != ?", (ck, key)).fetchall():
+            how = version_link(conn, old, new)
+            if how is None:
+                unlinked.append(f"{ck}: page names {key} ({new['doi'] or 'no DOI'}, {new['type']}); {old['openalex']} "
+                                f"({old['doi'] or 'no DOI'}, {old['type']}) still carries the citekey")
+                continue
+            if how == "page-upgrade":
+                conn.execute("INSERT OR IGNORE INTO preprint_links VALUES (?, ?, ?, 'page-upgrade', ?)",
+                             (old["openalex"], norm_doi(new["doi"]), new["pmid"] or "", now()))
+            conn.execute("UPDATE candidates SET citekey = NULL, reason = ?, updated = ? WHERE openalex = ?",
+                         (f"citekey {ck} moved to {key}, the version its page now reads ({how})", now(), old["openalex"]))
+            moved += 1
+    missing = sorted(set(corpus.values()) - set(held))
+    if missing:
+        print(f"seed: {len(missing)} source pages got no candidate record, so their citekeys were not placed (OpenAlex "
+              f"did not return their DOI or openalex ID, or typed it outside {TYPES}): {', '.join(missing)}")
+    if moved:
+        print(f"seed: {moved} citekeys moved to the record their page now reads; run dedupe.py apply next")
+    for line in unlinked:
+        print(f"seed: unlinked: {line}. Nothing shows they are one work. If the page's DOI was corrected, clear the "
+              "old record's citekey; if they are two versions of one work, link them (CLAUDE.md, Upgrade a preprint page)")
+    queue_text = (VAULT / "wiki" / "reading-queue.md").read_text(encoding="utf-8")
+    dois = sorted({d.rstrip(".").lower() for d in re.findall(r"doi:(10\.\S+?)(?=[\s)]|\.\s|\.$)", queue_text)} - set(corpus))
+    n = upsert(conn, by_doi(dois), "seed:queue", 0)
+    conn.commit()
+    print(f"seed: {len(works)} corpus papers (included), {n} new from the reading queue ({len(dois)} DOIs)")
+
+
+def cmd_query(conn) -> None:
+    for name, q in scope()["queries"].items():
+        works = paged(f"title_and_abstract.search:{q},type:{TYPES}")
+        n = upsert(conn, works, f"query:{name}", 0)
+        print(f"query {name}: {len(works)} hits, {n} new")
+
+
+EPMC = "https://www.ebi.ac.uk/europepmc/webservices/rest"
+SKIP_PUBTYPES = ("editorial", "comment", "erratum", "retraction", "news", "letter")
+
+
+def epmc_get(path: str, params: dict) -> dict:
+    url = f"{EPMC}{path}?{urllib.parse.urlencode(params)}"
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+                time.sleep(0.1)
+                return json.load(r)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            time.sleep(2 * (attempt + 1))
+    return {}
+
+
+def epmc_links(pmid: str, kind: str) -> list[tuple[str, str]]:
+    """(source, id) of a PubMed record's references or citing works, from Europe PMC (free)."""
+    key, item = ("referenceList", "reference") if kind == "references" else ("citationList", "citation")
+    out, page = [], 1
+    while True:
+        items = (epmc_get(f"/MED/{pmid}/{kind}", {"format": "json", "pageSize": 1000, "page": page})
+                 .get(key) or {}).get(item) or []
+        out += [(it.get("source"), str(it.get("id"))) for it in items if it.get("id") and it.get("source") in ("MED", "PPR")]
+        if len(items) < 1000:
+            return out
+        page += 1
+
+
+def epmc_records(ids: list[tuple[str, str]]) -> list[dict]:
+    """Core metadata (with abstracts) for Europe PMC records, 40 per query."""
+    out = []
+    for src in ("MED", "PPR"):
+        group = [i for s, i in ids if s == src]
+        for k in range(0, len(group), 40):
+            q = f"EXT_ID:({' OR '.join(group[k:k + 40])}) AND SRC:{src}"
+            out += (epmc_get("/search", {"query": q, "resultType": "core", "format": "json", "pageSize": 100})
+                    .get("resultList") or {}).get("result") or []
+    return out
+
+
+def epmc_row(res: dict) -> dict | None:
+    types = " ".join((res.get("pubTypeList") or {}).get("pubType") or []).lower()
+    if any(t in types for t in SKIP_PUBTYPES) and "research" not in types and "review" not in types:
+        return None
+    pmid, source = res.get("pmid") or "", res.get("source", "")
+    authors = ((res.get("authorList") or {}).get("author") or [{}])
+    return {
+        "openalex": f"PMID:{pmid}" if pmid else f"{source}:{res.get('id')}", "doi": (res.get("doi") or "").lower(),
+        "pmid": pmid, "pmcid": res.get("pmcid") or "", "title": res.get("title") or "",
+        "abstract": re.sub(r"<[^>]+>", "", res.get("abstractText") or "").strip(),
+        "year": int(res["pubYear"]) if str(res.get("pubYear", "")).isdigit() else None,
+        "venue": ((res.get("journalInfo") or {}).get("journal") or {}).get("title", ""),
+        "type": "preprint" if source == "PPR" else ("review" if "review" in types else "article"),
+        "cited_by": int(res.get("citedByCount") or 0), "first_author": authors[0].get("fullName", ""),
+        "oa_status": "oa" if res.get("isOpenAccess") == "Y" else "", "oa_pdf": "",
+    }
+
+
+def add_row(conn, r: dict, via: str, rnd: int) -> bool:
+    """Insert unless the same work is already a candidate (by key, PMID or DOI); then just record `via`."""
+    old = conn.execute("SELECT openalex, found_via FROM candidates WHERE openalex = ? OR (pmid != '' AND pmid = ?) "
+                       "OR (doi != '' AND doi = ?)", (r["openalex"], r["pmid"], r["doi"])).fetchone()
+    if old:
+        vias = set(filter(None, (old["found_via"] or "").split(";"))) | {via}
+        conn.execute("UPDATE candidates SET found_via = ? WHERE openalex = ?", (";".join(sorted(vias)), old["openalex"]))
+        return False
+    r = r | {"found_via": via, "round": rnd, "status": "harvested", "updated": now()}
+    conn.execute(f"INSERT INTO candidates ({','.join(r)}) VALUES ({','.join('?' * len(r))})", list(r.values()))
+    return True
+
+
+def cmd_snowball(conn) -> None:
+    """References and citing works of every included, unexpanded paper. PubMed records go through
+    Europe PMC (free); papers without a PMID fall back to OpenAlex (paid per call)."""
+    todo = conn.execute("SELECT openalex, pmid FROM candidates WHERE decision = 'include' AND expanded = 0").fetchall()
+    rnd = (conn.execute("SELECT max(round) FROM candidates").fetchone()[0] or 0) + 1
+    known = {r[0] for r in conn.execute("SELECT pmid FROM candidates WHERE pmid != ''")}
+    total = fallback = 0
+    for n, row_ in enumerate(todo, 1):
+        key, pmid = row_["openalex"], row_["pmid"]
+        if pmid:
+            for kind in ("references", "citations"):
+                label = f"{'refs' if kind == 'references' else 'cites'}:{key}"
+                links = epmc_links(pmid, kind)
+                fresh = [(s, i) for s, i in links if not (s == "MED" and i in known)]
+                for res in epmc_records(fresh):
+                    r = epmc_row(res)
+                    if r and add_row(conn, r, label, rnd):
+                        total += 1
+                        known.add(r["pmid"])
+                for s, i in links:  # already-known works still get the edge recorded
+                    if s == "MED" and i in known:
+                        conn.execute("UPDATE candidates SET found_via = found_via || ? WHERE pmid = ? AND instr(found_via, ?) = 0",
+                                     (f";{label}", i, label))
+        elif key.startswith("W"):
+            fallback += 1
+            w = get(f"/works/{key}", {"select": "id,referenced_works"})
+            refs = w.get("referenced_works") or []
+            total += upsert(conn, by_ids(refs), f"refs:{key}", rnd) if refs else 0
+            total += upsert(conn, paged(f"cites:{key},type:{TYPES}"), f"cites:{key}", rnd)
+        conn.execute("UPDATE candidates SET expanded = 1 WHERE openalex = ?", (key,))
+        conn.commit()
+        if n % 50 == 0:
+            print(f"  expanded {n}/{len(todo)}, {total} new so far", flush=True)
+    print(f"snowball round {rnd}: expanded {len(todo)} included papers ({fallback} via OpenAlex), {total} new candidates")
+
+
+def cmd_abstracts(conn) -> None:
+    """Backfill missing abstracts from Europe PMC (PubMed records), by PMID then DOI; free, no key.
+    Backfilled candidates go back to 'harvested' so the prefilter rescores them with the abstract."""
+    base = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+    rows = conn.execute("SELECT openalex, pmid, doi FROM candidates WHERE (abstract IS NULL OR abstract = '') "
+                        "AND status IN ('pending', 'parked', 'harvested')").fetchall()
+    filled = 0
+    for field, key in (("EXT_ID", "pmid"), ("DOI", "doi")):
+        todo = [r for r in rows if r[key]]
+        for i in range(0, len(todo), 40):
+            chunk = todo[i:i + 40]
+            terms = " OR ".join(f'"{r[key]}"' for r in chunk)
+            query = f"{field}:({terms})" + (" AND SRC:MED" if key == "pmid" else "")
+            url = f"{base}?{urllib.parse.urlencode({'query': query, 'resultType': 'core', 'format': 'json', 'pageSize': 100})}"
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+                    results = json.load(r)["resultList"]["result"]
+            except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError):
+                continue
+            found = {(res.get("pmid") if key == "pmid" else (res.get("doi") or "").lower()): res.get("abstractText", "")
+                     for res in results}
+            for r in chunk:
+                text = re.sub(r"<[^>]+>", "", found.get(r[key], "") or "").strip()
+                if text:
+                    conn.execute("UPDATE candidates SET abstract = ?, status = CASE WHEN status = 'pending' AND audit = 1 "
+                                 "THEN 'pending' ELSE 'harvested' END WHERE openalex = ?", (text, r["openalex"]))
+                    filled += 1
+            conn.commit()
+            time.sleep(0.2)
+        rows = conn.execute("SELECT openalex, pmid, doi FROM candidates WHERE (abstract IS NULL OR abstract = '') "
+                            "AND status IN ('pending', 'parked', 'harvested')").fetchall()
+    print(f"abstracts: filled {filled} from Europe PMC; {len(rows)} candidates still without an abstract")
+
+
+def cmd_prefilter(conn) -> None:
+    import numpy as np
+    from .search import embedder
+
+    rows = conn.execute("SELECT openalex, title, abstract FROM candidates WHERE status = 'harvested'").fetchall()
+    known = conn.execute("SELECT openalex, title, abstract FROM candidates WHERE decision = 'include'").fetchall()
+    if not rows:
+        print("prefilter: nothing new")
+        return
+    model = embedder()
+    kw = {"prompt_name": QUERY_STYLE["prompt_name"]} if "prompt_name" in QUERY_STYLE else {}
+    probes = model.encode(scope()["probes"] if kw else [QUERY_STYLE["prefix"] + p for p in scope()["probes"]],
+                          normalize_embeddings=True, **kw)
+
+    def scores(items) -> np.ndarray:
+        docs = [f"{r['title']}. {r['abstract'][:3000]}" for r in items]
+        return (model.encode(docs, batch_size=32, normalize_embeddings=True) @ probes.T).max(axis=1)
+
+    pos = scores(known)
+    cutoff = float(np.percentile(pos, 2)) - 0.03  # keep ~all known in-scope papers, with margin
+    s = scores(rows)
+    rng = random.Random(len(rows))
+    passed = parked = audit = 0
+    for r, sc in zip(rows, s):
+        no_abs = not r["abstract"]
+        keep = sc >= cutoff - (0.05 if no_abs else 0.0)  # titles alone score lower; be lenient
+        sampled = not keep and rng.random() < AUDIT_FRACTION
+        status = "pending" if keep or sampled else "parked"
+        conn.execute("UPDATE candidates SET score = ?, status = ?, audit = ?, audit_of = ? WHERE openalex = ?",
+                     (float(sc), status, int(sampled), "prefilter" if sampled else None, r["openalex"]))
+        passed += keep
+        parked += status == "parked"
+        audit += sampled
+    conn.execute("INSERT OR REPLACE INTO meta VALUES ('discovery_prefilter', ?)", (json.dumps(
+        {"cutoff": round(cutoff, 4), "known_p2": round(float(np.percentile(pos, 2)), 4),
+         "known_min": round(float(pos.min()), 4), "n_known": len(known)}),))
+    conn.commit()
+    print(f"prefilter: cutoff {cutoff:.3f} (known in-scope: min {pos.min():.3f}, n={len(known)}); "
+          f"{passed} pending, {audit} audit samples, {parked} parked")
+
+
+def cmd_batches(conn, size: int, prefix: str = "batch", borderline: bool = False) -> None:
+    BATCH_DIR.mkdir(parents=True, exist_ok=True)
+    for old in BATCH_DIR.glob(f"{prefix}-*.jsonl"):
+        old.unlink()
+    where = "decision = 'borderline'" if borderline else "status = 'pending'"
+    rows = conn.execute("SELECT openalex, title, abstract, year, venue, type, found_via, reason FROM candidates "
+                        f"WHERE {where} ORDER BY score DESC").fetchall()
+    for i in range(0, len(rows), size):
+        path = BATCH_DIR / f"{prefix}-{i // size + 1:03d}.jsonl"
+        with path.open("w", encoding="utf-8") as f:
+            for r in rows[i:i + size]:
+                f.write(json.dumps({"openalex": r["openalex"], "title": r["title"], "year": r["year"],
+                                    "venue": r["venue"], "type": r["type"],
+                                    "abstract": (r["abstract"] or "(no abstract available)")[:2500],
+                                    **({"first_screener_reason": r["reason"]} if borderline else {})}) + "\n")
+    print(f"batches: {len(rows)} {'borderline' if borderline else 'pending'} candidates in "
+          f"{-(-len(rows) // size)} files under {BATCH_DIR}")
+
+
+def cmd_import(conn, files: list[str]) -> None:
+    """First-pass files first, then '-adjudicated' files, so second-pass decisions win."""
+    n = 0
+    files = sorted(files, key=lambda f: ("-adjudicated" in f, f))
+    for f in files:
+        for line in Path(f).read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            d = json.loads(line)
+            if d.get("decision") not in ("include", "exclude", "borderline"):
+                continue
+            conn.execute(
+                "UPDATE candidates SET status = 'screened', decision = ?, reason = ?, themes = ?, species = ?, "
+                "areas = ?, paper_kind = ?, screened_by = ?, updated = ? WHERE openalex = ? AND (citekey IS NULL)",
+                (d["decision"], d.get("reason", ""), ";".join(d.get("themes", [])), ";".join(d.get("species", [])),
+                 ";".join(d.get("areas", [])), d.get("paper_kind", ""), d.get("screened_by", "screen-1"), now(),
+                 d["openalex"]))
+            n += 1
+    conn.commit()
+    left = conn.execute("SELECT count(*) FROM candidates WHERE status = 'pending'").fetchone()[0]
+    still = conn.execute("SELECT count(*) FROM candidates WHERE decision = 'borderline'").fetchone()[0]
+    print(f"import: {n} decisions; {left} pending candidates still without a decision; {still} still borderline")
+
+
+def surname(name: str | None) -> str:
+    """Family name from 'Mathis A' (PubMed style), 'Risto Näätänen' (OpenAlex style) or 'Turishcheva, Polina'."""
+    if name and "," in name:
+        return name.split(",", 1)[0].strip() or "?"
+    parts = (name or "?").split()
+    last = parts[-1].replace(".", "")
+    if len(parts) > 1 and last.isupper() and len(last) <= 3:
+        return " ".join(parts[:-1])
+    return parts[-1]
+
+
+def cut_audit(conn) -> dict | None:
+    """In-scope rate among the random audit sample below the Jev cut (Wilson 95% interval), and the parked count it
+    extrapolates to. None before a Jev shortlist has been applied and its audit sample screened."""
+    row = conn.execute("SELECT value FROM meta WHERE key = 'jev_shortlist'").fetchone()
+    if not row:
+        return None
+    cut = json.loads(row[0])["cut"]
+    dec = [r[0] for r in conn.execute("SELECT decision FROM candidates WHERE audit = 1 AND audit_of = 'jev' AND score < ? "
+                                      "AND decision IN ('include', 'exclude')", (cut,))]
+    n, k = len(dec), dec.count("include")
+    if not n:
+        return None
+    z, p = 1.96, k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    parked = conn.execute("SELECT count(*) FROM candidates WHERE status = 'parked' AND score < ?", (cut,)).fetchone()[0]
+    return {"cut": cut, "n": n, "k": k, "p": p, "lo": max(0.0, centre - half), "hi": centre + half, "parked": parked}
+
+
+def cmd_report(conn) -> None:
+    q = lambda sql: conn.execute(sql).fetchall()  # noqa: E731
+    print("status:", dict(q("SELECT status, count(*) FROM candidates GROUP BY status")))
+    print("decision:", dict(q("SELECT decision, count(*) FROM candidates WHERE decision IS NOT NULL GROUP BY decision")))
+    print("included works (one record each):",
+          q("SELECT count(*) FROM candidates WHERE decision = 'include' AND duplicate_of IS NULL")[0][0],
+          "| duplicate records:", dict(q("SELECT dup_relation, count(*) FROM candidates WHERE duplicate_of IS NOT NULL "
+                                        "GROUP BY dup_relation")))
+    audit = q("SELECT audit_of, decision, count(*) FROM candidates WHERE audit = 1 AND decision IS NOT NULL "
+              "GROUP BY audit_of, decision")
+    if audit:
+        print("audit samples below a cut:", ", ".join(f"{a or '?'} {d} {n}" for a, d, n in audit))
+    ca = cut_audit(conn)
+    if ca:
+        print(f"Jev cut {ca['cut']}: {ca['k']} of {ca['n']} audit papers included; est. {ca['p'] * ca['parked']:.0f} in-scope "
+              f"(95% CI {ca['lo'] * ca['parked']:.0f}-{ca['hi'] * ca['parked']:.0f}) among {ca['parked']} parked")
+    DISCOVERY.mkdir(exist_ok=True)
+    cols = ["openalex", "doi", "pmid", "pmcid", "title", "year", "venue", "type", "cited_by", "first_author",
+            "oa_status", "found_via", "round", "score", "status", "audit", "audit_of", "decision", "reason", "themes",
+            "species", "areas", "paper_kind", "screened_by", "citekey", "updated", "duplicate_of", "dup_relation"]
+    with (DISCOVERY / "candidates.jsonl").open("w", encoding="utf-8") as f:
+        for r in conn.execute(f"SELECT {','.join(cols)} FROM candidates ORDER BY decision, cited_by DESC"):
+            f.write(json.dumps(dict(r), ensure_ascii=False) + "\n")
+    print(f"wrote {DISCOVERY / 'candidates.jsonl'}")
+
+
+def cmd_map(conn) -> None:
+    """Write wiki/field-map.md: what the screened-in literature looks like and how much is reachable."""
+    inc = conn.execute("SELECT * FROM candidates WHERE decision = 'include' AND duplicate_of IS NULL").fetchall()
+    dups = dict(conn.execute("SELECT dup_relation, count(*) FROM candidates WHERE duplicate_of IS NOT NULL "
+                             "GROUP BY dup_relation").fetchall())
+    exc = conn.execute("SELECT count(*) FROM candidates WHERE decision = 'exclude'").fetchone()[0]
+    parked = conn.execute("SELECT count(*) FROM candidates WHERE status = 'parked'").fetchone()[0]
+    pending = conn.execute("SELECT count(*) FROM candidates WHERE status = 'pending'").fetchone()[0]
+    audit = dict(conn.execute("SELECT decision, count(*) FROM candidates WHERE audit = 1 AND decision IS NOT NULL "
+                              "GROUP BY decision").fetchall())
+    ca = cut_audit(conn)
+    if ca:
+        miss = ca["p"] * ca["parked"]
+        audit_line = (f"- **Audit of the Jev cut** (in-scope probability at or above {ca['cut']}): {ca['k']} of {ca['n']} "
+                      f"papers sampled at random below the cut were included ({ca['p']:.1%}). That puts about {miss:,.0f} "
+                      f"in-scope papers (95% CI {ca['lo'] * ca['parked']:,.0f}-{ca['hi'] * ca['parked']:,.0f}) among the "
+                      f"{ca['parked']:,} parked, so the included set holds about {len(inc) / (len(inc) + miss):.0%} of the "
+                      "in-scope papers among all harvested candidates. The earlier estimate from the calibration sample is in "
+                      "`discovery/calib-report.md`.")
+    else:
+        audit_line = (f"- **Audit of the cut:** of candidates sampled at random below the cut and screened so far, "
+                      f"{audit.get('include', 0)} included vs {audit.get('exclude', 0)} excluded"
+                      f"{' (borderline: ' + str(audit['borderline']) + ')' if audit.get('borderline') else ''}. "
+                      "This estimates how much the cut loses. The in-scope estimate for the snowball pool is in "
+                      "`discovery/calib-report.md`.")
+
+    def tally(field: str) -> list[tuple[str, int]]:
+        counts: dict[str, int] = {}
+        for r in inc:
+            for v in filter(None, (r[field] or "").split(";")):
+                counts[v.strip()] = counts.get(v.strip(), 0) + 1
+        return sorted(counts.items(), key=lambda kv: -kv[1])
+
+    decades: dict[str, int] = {}
+    for r in inc:
+        d = f"{(r['year'] or 0) // 10 * 10}s" if r["year"] else "unknown"
+        decades[d] = decades.get(d, 0) + 1
+    kinds = dict(conn.execute("SELECT paper_kind, count(*) FROM candidates WHERE decision = 'include' "
+                              "AND duplicate_of IS NULL GROUP BY paper_kind"))
+    with_pmc = sum(1 for r in inc if r["pmcid"])
+    oa = sum(1 for r in inc if r["oa_status"] and r["oa_status"] != "closed")
+    today = time.strftime("%Y-%m-%d")
+    lines = ["---", "type: meta", "title: Field map", f"created: {today}", f"updated: {today}", "tags: []", "---", "",
+             "# Field map", "",
+             "Generated by `litwik discover map` from the discovery candidates table (audit record: "
+             "`discovery/candidates.jsonl`). It describes what the screened-in literature looks like and how much of it "
+             "can be fetched automatically. Screening reads titles and abstracts only; inclusion is not a quality judgment.",
+             "",
+             "## Status",
+             f"- **Included:** {len(inc)} works ({', '.join(f'{v} {k or 'unlabeled'}' for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]))}).",
+             *([f"- **Duplicates merged:** {sum(dups.values())} further records of included works point to the record "
+                "kept for each work, the version of record where one exists "
+                f"({', '.join(f'{v} {k}' for k, v in sorted(dups.items(), key=lambda kv: -kv[1]))}; "
+                "`discovery/dedupe-report.md`)."] if dups else []),
+             f"- **Excluded:** {exc}. **Parked below the screening cut:** {parked}. "
+             f"**Awaiting screening:** {pending}.",
+             audit_line,
+             f"- **Reachable full text:** {with_pmc} of {len(inc)} have a PMC ID (XML text, often figures, fetched automatically); "
+             f"{oa} are open access somewhere. The rest need a browser download for figures.",
+             "", "## Included papers by theme", "", "| Theme | Papers |", "|---|---|"]
+    lines += [f"| {k} | {v} |" for k, v in tally("themes")]
+    lines += ["", "## By species", "", "| Species | Papers |", "|---|---|"] + [f"| {k} | {v} |" for k, v in tally("species")[:15]]
+    lines += ["", "## By decade", "", "| Decade | Papers |", "|---|---|"] + [f"| {k} | {v} |" for k, v in sorted(decades.items())]
+    lines += ["", "## Most-cited included papers per theme", ""]
+    for theme, _ in tally("themes"):
+        top = sorted((r for r in inc if theme in (r["themes"] or "").split(";")), key=lambda r: -(r["cited_by"] or 0))[:5]
+        lines.append(f"**{theme}:** " + "; ".join(
+            f"{surname(r['first_author'])} {r['year']}, *{r['title'][:90]}* (doi:{r['doi']}, cited {r['cited_by']})"
+            for r in top))
+        lines.append("")
+    reasons = conn.execute("SELECT reason FROM candidates WHERE decision = 'exclude' ORDER BY random() LIMIT 8").fetchall()
+    lines += ["## Sample exclusion reasons", ""] + [f"- {r[0]}" for r in reasons]
+    (VAULT / "wiki" / "field-map.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"wrote wiki/field-map.md: {len(inc)} included, {exc} excluded, {parked} parked, {pending} pending")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Map the field via OpenAlex.")
+    parser.add_argument("step", choices=["seed", "query", "snowball", "abstracts", "prefilter", "batches", "import", "report", "map"])
+    parser.add_argument("files", nargs="*")
+    parser.add_argument("--size", type=int, default=80)
+    parser.add_argument("--prefix", default="batch")
+    parser.add_argument("--borderline", action="store_true", help="batch the borderline decisions for adjudication")
+    args = parser.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
+    conn = connect()
+    conn.executescript(CANDIDATES_DDL)
+    migrate_candidates(conn)
+    {"seed": cmd_seed, "query": cmd_query, "snowball": cmd_snowball, "abstracts": cmd_abstracts,
+     "prefilter": cmd_prefilter,
+     "report": cmd_report, "map": cmd_map}.get(args.step, lambda c: None)(conn)
+    if args.step == "batches":
+        cmd_batches(conn, args.size, args.prefix, args.borderline)
+    if args.step == "import":
+        cmd_import(conn, args.files)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
