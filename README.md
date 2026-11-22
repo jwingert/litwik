@@ -48,6 +48,26 @@ installed.
 
 Every other tool follows the same pattern: the module's name is the command.
 
+## The local service
+
+```
+litwik service [--port 8765] [--only NAME ...] [--online]
+```
+
+One process keeps the embedding and reranking models loaded and serves every wiki registered on this machine,
+on this computer only (127.0.0.1):
+
+- `/api/...`: JSON for an app. `/api/wikis` lists the wikis; under `/api/wikis/<wiki>/` are `stats`, `search`,
+  `papers`, `papers/<citekey>` (with `/related` and `/passages`), `passage`, `figure`, `figure/image`, `pages`,
+  `pages/<slug>`, and the POST routes `citations` and `check-draft`. `search?rerank=0` returns the first-stage
+  hits without the reranker.
+- `/mcp/<wiki>/`: that wiki's MCP server over HTTP, the same nine tools `litwik server` gives over stdio. An
+  agent that connects here shares the loaded models instead of starting its own copy.
+
+The nine lookups are the methods of `kb.Kb(wiki)`; both the MCP server and the JSON routes call them. Requests
+not addressed to a local name, and browser requests from another site, are refused. Batch tools (`build`,
+`discover`, `dedupe`, `facets`) stay separate commands.
+
 ## Install
 
 The package needs Python 3.12 or later, and a CUDA build of PyTorch for the embedding and reranking models.
@@ -66,6 +86,10 @@ wiki's `raw/papers`, so it needs that wiki:
 litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 ```
 
+`tests/test_service.py` covers the service (38 checks): two wikis in one process, every JSON route, the local-only
+rule and MCP over HTTP. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
+a temp folder, and needs the GPU models. Its last line reports search timings.
+
 ## What is still specific to the AC wiki
 
 The move made paths, files, models, keys and names configurable. Three pieces of topic logic are still in code:
@@ -75,6 +99,7 @@ The move made paths, files, models, keys and names configurable. Three pieces of
 - `tag_audit.py`: the failure modes it samples for (`TARGETS`) and the species map (`SPECIES_TAG`).
 - `workflows/`: the screening prompts are Claude Code workflow scripts, so only Claude Code can run them.
 
-Also still to do: fixtures of this repo's own for the tests, embedding models chosen in config without a code
-change (`EMBED_MODELS` in `common.py`), and one process serving several wikis (modules read the active wiki once,
-when they are imported).
+Also still to do: fixtures of this repo's own for the tests, and embedding models chosen in config without a code
+change (`EMBED_MODELS` in `common.py`). Search and the nine lookups take a wiki explicitly, so the service holds
+several; the batch tools still read the active wiki once, when they are imported, and so run one wiki per
+process.

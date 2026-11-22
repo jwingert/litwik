@@ -13,28 +13,57 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from functools import lru_cache
+import threading
 
-from .common import EMBED_MODEL, QUERY_STYLE, RERANK_MODEL, connect
+from .common import EMBED_MODEL, EMBED_MODELS, RERANK_MODEL, connect
 
 RRF_K = 60
 STOP = set("a an and are as at be by for from has have in is it its of on or that the this to was were with "
            "which what when where who how does did do not no than then there these those into about".split())
 
 
-@lru_cache(maxsize=1)
-def embedder():
-    from sentence_transformers import SentenceTransformer
-    return SentenceTransformer(EMBED_MODEL, device="cuda")
+# One process can serve several wikis (service.py). Models are loaded once per model name and shared by the
+# wikis that use them. Loading and GPU work each run one call at a time: the model library's lazy imports fail
+# (RecursionError) when two threads trigger them at once, as a warm-up thread and a first query do.
+_GPU = threading.Lock()
+_LOADING = threading.Lock()
+_MODELS: dict[tuple[str, str], object] = {}
 
 
-@lru_cache(maxsize=1)
-def reranker():
-    import torch
-    from sentence_transformers import CrossEncoder
-    # Half precision: 3.4x faster than fp32 on the gold set (2.3 s -> 0.67 s for 50 passages) with the
-    # same hit@1/5/10 (measured 2026-11-21). Passages are not truncated: max_length stays the model's.
-    return CrossEncoder(RERANK_MODEL, device="cuda", model_kwargs={"torch_dtype": torch.float16})
+def embedder(model: str | None = None):
+    model = model or EMBED_MODEL
+    with _LOADING:
+        if ("embed", model) not in _MODELS:
+            from sentence_transformers import SentenceTransformer
+            _MODELS["embed", model] = SentenceTransformer(model, device="cuda")
+        return _MODELS["embed", model]
+
+
+def reranker(model: str | None = None):
+    model = model or RERANK_MODEL
+    with _LOADING:
+        if ("rerank", model) not in _MODELS:
+            import torch
+            from sentence_transformers import CrossEncoder
+            # Half precision: 3.4x faster than fp32 on the gold set (2.3 s -> 0.67 s for 50 passages) with the
+            # same hit@1/5/10 (measured 2026-11-21). Passages are not truncated: max_length stays the model's.
+            _MODELS["rerank", model] = CrossEncoder(model, device="cuda", model_kwargs={"torch_dtype": torch.float16})
+        return _MODELS["rerank", model]
+
+
+def embed_query(query: str, model: str = EMBED_MODEL):
+    """The query's embedding, marked the way this model expects queries to be marked."""
+    style = EMBED_MODELS[model][1]
+    with _GPU:
+        if "prompt_name" in style:
+            return embedder(model).encode([query], prompt_name=style["prompt_name"], normalize_embeddings=True)[0]
+        return embedder(model).encode([style["prefix"] + query], normalize_embeddings=True)[0]
+
+
+def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch_size: int = 32):
+    """Cross-encoder relevance (0-1) of each (query, passage) pair."""
+    with _GPU:
+        return reranker(model).predict(pairs, batch_size=batch_size)
 
 
 def fts_query(query: str) -> str:
@@ -65,14 +94,10 @@ def bm25(conn, query: str, n: int, paper=None, kind=None) -> list[int]:
     return [r[0] for r in rows]
 
 
-def dense(conn, query: str, n: int, paper=None, kind=None) -> list[int]:
+def dense(conn, query: str, n: int, paper=None, kind=None, model: str = EMBED_MODEL) -> list[int]:
     if conn.execute("SELECT value FROM meta WHERE key = 'embed_model'").fetchone()[0] == "none":
         return []
-    if "prompt_name" in QUERY_STYLE:
-        vec = embedder().encode([query], prompt_name=QUERY_STYLE["prompt_name"], normalize_embeddings=True)[0]
-    else:
-        vec = embedder().encode([QUERY_STYLE["prefix"] + query], normalize_embeddings=True)[0]
-    vec = vec.astype("float32").tobytes()
+    vec = embed_query(query, model).astype("float32").tobytes()
     where, args = filters(paper, kind)
     pool = n * 4 if (paper or kind) else n  # vec0 KNN runs before the filter, so over-fetch
     rows = conn.execute(
@@ -105,9 +130,12 @@ def hydrate(conn, ids: list[int]) -> list[dict]:
 
 
 def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[str] | None = None,
-           rerank: bool = True, pool: int = 50, conn=None) -> list[dict]:
-    conn = conn or connect()
-    lists = [bm25(conn, query, pool, paper, kind), dense(conn, query, pool, paper, kind)]
+           rerank: bool = True, pool: int = 50, conn=None, wiki=None) -> list[dict]:
+    """`wiki` (a config.Wiki) names the wiki to search; without it, the wiki this process started on."""
+    embed_model = wiki.embed_model if wiki else EMBED_MODEL
+    rerank_model = wiki.rerank_model if wiki else RERANK_MODEL
+    conn = conn or (connect(wiki.db_path) if wiki else connect())
+    lists = [bm25(conn, query, pool, paper, kind), dense(conn, query, pool, paper, kind, embed_model)]
     scores: dict[int, float] = {}
     for ranked in lists:
         for rank, rid in enumerate(ranked):
@@ -119,7 +147,7 @@ def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[st
     if rerank and hits:
         # The cross-encoder's order is fused with the first-stage order (equal-weight RRF):
         # on the gold set this keeps the reranker's top-5 gain without losing first-place precision.
-        rr = reranker().predict([(query, h["text"]) for h in hits], batch_size=32)
+        rr = rerank_scores([(query, h["text"]) for h in hits], rerank_model)
         rerank_rank = {id(h): r for r, (h, _) in enumerate(sorted(zip(hits, rr), key=lambda x: -x[1]))}
         for h, s in zip(hits, rr):
             h["relevance"] = float(s)  # cross-encoder relevance (0-1); used for coverage flags

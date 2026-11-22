@@ -14,7 +14,9 @@ dependencies = [
     "scikit-learn",
     "sentence-transformers",
     "sqlite-vec",
+    "starlette",
     "torch",
+    "uvicorn",
 ]
 
 [project.scripts]
