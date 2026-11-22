@@ -4,17 +4,21 @@ A document is a folder under the wiki's documents root (wiki.toml `[writer] dir`
 <Documents>/litwik/<wiki name>, outside the wiki so that a manuscript is yours and the wiki stays the agent's):
 
     <slug>/
-      draft.md        the text, in Pandoc Markdown
-      document.json   title, dates, citation style, Word template
+      draft.html      the document as the editor writes it: text and formatting (richdoc.py describes the format)
+      document.json   title, dates, citation style, page setup (paper, margins, body font and spacing)
       refs.json       the bibliography: one CSL-JSON entry per cited work
       figures/        images the draft embeds: ![caption](figures/name.png)
       context/        other files you add for the agent to read
       exports/        the .docx and .pdf files produced
       reviews/        one folder per round sent to co-authors: what was sent, what came back, what was decided
 
-Citations are Pandoc's: [@schneider-2014-corollary-discharge], several as [@a; @b]. A citation can also record
-the passage it rests on: [@schneider-2014-corollary-discharge#p12]. The passage part is litwik's own; it is used to
-check the sentence against that passage and to link to it, and it is removed before export.
+The editor is what-you-see-is-what-you-get: fonts, sizes, indents, spacing and margins are set with its toolbar and
+kept in the file, and the Word export carries them over (docxwrite.py). A document made before this, with a
+draft.md in Markdown, is converted the first time it is opened; its draft.md is left where it was.
+
+A citation names one or more works of refs.json, and can record the passage each rests on (key#p12). The passage
+is litwik's own: it is used to check the sentence against that passage and to link to it, and it never appears in
+an export. In text an agent reads or writes, the same citation is written [@key#p12; @other-key].
 
 Bibliographic data for refs.json comes from a lookup by DOI (doi.org's CSL-JSON, the registry's own record), never
 from memory. When the lookup cannot be made, the entry is built from what the wiki holds and marked incomplete.
@@ -23,7 +27,7 @@ from memory. When the lookup cannot be made, the entry is built from what the wi
 from __future__ import annotations
 
 import contextlib
-import difflib
+import html
 import json
 import os
 import re
@@ -36,7 +40,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import review
+from . import docxwrite, review, richdoc
 from .common import connect
 from .config import Wiki, home
 from .kb import Kb, _brief, _sentences
@@ -51,7 +55,15 @@ IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".tif", ".tiff", ".webp")
 CSL_FIELDS = ("type", "title", "author", "issued", "container-title", "container-title-short", "volume", "issue", "page",
               "DOI", "URL", "publisher", "editor", "PMID", "PMCID")
 STYLE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+PAPER = {"letter": (612.0, 792.0), "a4": (595.3, 841.9), "legal": (612.0, 1008.0)}  # points
+PAGE = {"size": "letter", "orientation": "portrait", "margins": {"top": 72.0, "right": 72.0, "bottom": 72.0, "left": 72.0},
+        "font": "Times New Roman", "font_size": 12.0, "line_spacing": 1.5, "space_after": 8.0, "unit": "in"}
 UA = "litwik-writer/0.1 (personal research wiki; Python urllib)"
+# doi.org's CSL-JSON often carries the registry's own name for a type; a citation processor needs the CSL one, or it
+# formats a journal article as a chapter ("In Nature, vol. 513")
+CSL_TYPE = {"journal-article": "article-journal", "proceedings-article": "paper-conference", "book-chapter": "chapter", "posted-content": "article",
+            "monograph": "book", "edited-book": "book", "reference-book": "book", "dissertation": "thesis", "report-component": "report",
+            "journal-issue": "article-journal", "peer-review": "review", "book-section": "chapter", "book-part": "chapter"}
 
 
 class DocumentError(Exception):
@@ -79,27 +91,7 @@ def slugify(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:60].strip("-") or "document"
 
 
-# ------------------------------------------------------------------------------------------ citations in a draft
-def citations(markdown: str) -> list[tuple[str, str | None]]:
-    """Every citation in the text, in order: (key, passage part or None). Code spans and fences are skipped."""
-    out, fenced = [], False
-    for line in markdown.split("\n"):
-        if re.match(r"\s*(```|~~~)", line):
-            fenced = not fenced
-            continue
-        if fenced:
-            continue
-        for part in re.split(r"(`[^`]*`)", line):
-            if not part.startswith("`"):
-                out += [(m.group("key"), m.group("pid")) for m in CITATION.finditer(part)]
-    return out
-
-
-def without_passages(markdown: str) -> str:
-    """The text as Pandoc should see it: [@key#p12] becomes [@key]."""
-    return CITATION.sub(lambda m: f"@{m.group('key')}", markdown)
-
-
+# ------------------------------------------------------------------------------------------ the bibliography
 def label(entry: dict) -> str:
     """'Doe 1999', 'Doe & Smith 1999', 'Doe et al. 1999' from a CSL entry."""
     names = [a.get("family") or a.get("literal") or "" for a in entry.get("author") or []]
@@ -118,7 +110,11 @@ def csl_by_doi(doi: str) -> dict | None:
             record = json.load(r)
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return None
-    return {k: record[k] for k in CSL_FIELDS if record.get(k)} if isinstance(record, dict) and record.get("title") else None
+    if not isinstance(record, dict) or not record.get("title"):
+        return None
+    entry = {k: record[k] for k in CSL_FIELDS if record.get(k)}
+    entry["type"] = CSL_TYPE.get(str(entry.get("type", "")), entry.get("type") or "article-journal")
+    return entry
 
 
 def _authors(text: str) -> list[dict]:
@@ -142,16 +138,28 @@ class Documents:
         if not SLUG.match(doc or ""):
             raise DocumentError("a document is named by lowercase letters, digits and hyphens", 404)
         folder = self.root / doc
-        if not (folder / "draft.md").is_file():
+        if not (folder / "draft.html").is_file() and not (folder / "draft.md").is_file():
             raise DocumentError(f"no document '{doc}'", 404)
         return folder
+
+    def draft(self, folder: Path) -> Path:
+        """The document's draft.html. A document that only has an earlier Markdown draft gets one made from it."""
+        path = folder / "draft.html"
+        if not path.is_file():
+            self._write(path, richdoc.from_markdown((folder / "draft.md").read_text(encoding="utf-8"), pandoc()))
+        return path
+
+    def tree(self, folder: Path) -> richdoc.Node:
+        return richdoc.parse(self.draft(folder).read_text(encoding="utf-8"))
 
     def _meta(self, folder: Path) -> dict:
         try:
             meta = json.loads((folder / "document.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             meta = {}
-        return {"title": folder.name, "created": "", "style": "", "template": ""} | meta
+        page = PAGE | {k: v for k, v in dict(meta.get("page") or {}).items() if k in PAGE}
+        page["margins"] = PAGE["margins"] | {k: v for k, v in dict(page.get("margins") or {}).items() if k in PAGE["margins"]}
+        return {"title": folder.name, "created": "", "style": "", "template": ""} | meta | {"page": page}
 
     def _refs(self, folder: Path) -> list[dict]:
         try:
@@ -173,11 +181,11 @@ class Documents:
     def listing(self) -> list[dict]:
         out = []
         for folder in sorted(self.root.iterdir()) if self.root.is_dir() else []:
-            draft = folder / "draft.md"
-            if folder.is_dir() and draft.is_file() and SLUG.match(folder.name):
-                text = draft.read_text(encoding="utf-8")
-                out.append({"id": folder.name, "title": self._meta(folder)["title"], "words": len(re.findall(r"\w+", text)),
-                            "citations": len(citations(text)),
+            if folder.is_dir() and SLUG.match(folder.name) and ((folder / "draft.html").is_file() or (folder / "draft.md").is_file()):
+                draft = self.draft(folder)
+                root = richdoc.parse(draft.read_text(encoding="utf-8"))
+                out.append({"id": folder.name, "title": self._meta(folder)["title"], "words": len(re.findall(r"\w+", richdoc.plain_text(root))),
+                            "citations": sum(len(g) for g in richdoc.citation_groups(root)),
                             "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(draft.stat().st_mtime))})
         return sorted(out, key=lambda d: d["updated"], reverse=True)
 
@@ -191,38 +199,73 @@ class Documents:
         folder = self.root / slug
         for sub in ("figures", "context", "exports"):
             (folder / sub).mkdir(parents=True)
-        self._write(folder / "draft.md", f"# {title}\n\n")
+        self._write(folder / "draft.html", f'<p data-style="title" data-id="{richdoc.new_id()}">{html.escape(title, quote=False)}</p>\n'
+                                           f'<p data-id="{richdoc.new_id()}"></p>\n')
         self._write(folder / "document.json", json.dumps({"title": title, "created": time.strftime("%Y-%m-%d"), "wiki": self.wiki.name,
-                                                          "style": "", "template": ""}, indent=2) + "\n")
+                                                          "style": "", "template": "", "page": PAGE}, indent=2) + "\n")
         self._write(folder / "refs.json", "[]\n")
         return self.get(slug)
 
     def get(self, doc: str) -> dict:
         folder = self.folder(doc)
-        draft = folder / "draft.md"
+        draft = self.draft(folder)
         refs = self._refs(folder)
-        return {"id": doc, **self._meta(folder), "path": str(folder), "markdown": draft.read_text(encoding="utf-8"),
+        return {"id": doc, **self._meta(folder), "path": str(folder), "html": draft.read_text(encoding="utf-8"),
                 "stamp": self._stamp(draft),
                 "refs": [{"key": r.get("id", ""), "label": label(r), "title": r.get("title", ""), "incomplete": bool(r.get("note"))} for r in refs],
                 "figures": sorted(p.name for p in (folder / "figures").glob("*") if p.suffix.lower() in IMAGE_EXT) if (folder / "figures").is_dir() else [],
                 "context": sorted(p.name for p in (folder / "context").glob("*") if p.is_file()) if (folder / "context").is_dir() else [],
-                "can_export": {"docx": pandoc() is not None, "pdf": pandoc() is not None and os.name == "nt"}}
+                "can_export": {"docx": True, "pdf": os.name == "nt"}, "citation_styles": pandoc() is not None}
 
-    def save(self, doc: str, markdown: str, stamp: str | None = None, title: str | None = None, style: str | None = None) -> dict:
-        """Write the draft. `stamp` is the one the caller last read: when the file has changed since (the agent, or
-        another window, wrote it), nothing is written and the current text comes back with conflict set."""
+    def save(self, doc: str, text: str | None, stamp: str | None = None, title: str | None = None, style: str | None = None,
+             page: dict | None = None) -> dict:
+        """Write the draft (its HTML) and any changed settings. `stamp` is the one the caller last read: when the file
+        has changed since (the agent, or another window, wrote it), nothing is written and the current text comes
+        back with conflict set. `text` None leaves the draft alone."""
         folder = self.folder(doc)
-        draft = folder / "draft.md"
-        if stamp is not None and stamp != self._stamp(draft):
-            return self.get(doc) | {"conflict": True}
-        self._write(draft, markdown)
+        draft = self.draft(folder)
+        if text is not None:
+            if stamp is not None and stamp != self._stamp(draft):
+                return self.get(doc) | {"conflict": True}
+            self._write(draft, text)
         meta = self._meta(folder)
-        if title is not None or style is not None:
+        if title is not None or style is not None or page is not None:
             if style is not None and style and not STYLE.match(style):
                 raise DocumentError("a citation style is named like 'nature' or 'apa' (letters, digits, hyphens)")
             meta |= {k: v for k, v in (("title", title), ("style", style)) if v is not None}
+            if page is not None:
+                meta["page"] = self._page(page)
             self._write(folder / "document.json", json.dumps(meta, indent=2) + "\n")
         return {"id": doc, "stamp": self._stamp(draft), "conflict": False, **meta}
+
+    @staticmethod
+    def _page(page: dict) -> dict:
+        """Page setup as sent by the app, checked: paper, orientation, margins and body text within what a printer takes."""
+        out = dict(PAGE)
+        if page.get("size") in PAPER:
+            out["size"] = page["size"]
+        if page.get("orientation") in ("portrait", "landscape"):
+            out["orientation"] = page["orientation"]
+        if page.get("unit") in ("in", "cm"):
+            out["unit"] = page["unit"]
+        font = " ".join(str(page.get("font") or "").split())
+        if font and re.fullmatch(r"[\w .'-]{1,60}", font):
+            out["font"] = font
+
+        def number(value, low: float, high: float, default: float) -> float:
+            try:
+                return min(high, max(low, round(float(value), 2)))
+            except (TypeError, ValueError):
+                return default
+
+        out["font_size"] = number(page.get("font_size"), 6, 72, PAGE["font_size"])
+        out["line_spacing"] = number(page.get("line_spacing"), 0.8, 4, PAGE["line_spacing"])
+        out["space_after"] = number(page.get("space_after"), 0, 72, PAGE["space_after"])
+        width, height = PAPER[out["size"]] if out["orientation"] == "portrait" else PAPER[out["size"]][::-1]
+        margins = dict(page.get("margins") or {})
+        out["margins"] = {side: number(margins.get(side), 0, (height if side in ("top", "bottom") else width) / 2 - 36, PAGE["margins"][side])
+                          for side in ("top", "right", "bottom", "left")}
+        return out
 
     def file(self, doc: str, relative: str) -> Path:
         """A file inside the document's folder (an embedded image), and nothing outside it."""
@@ -300,9 +343,8 @@ class Documents:
             target = folder / "figures" / source.name
             if not target.exists():
                 shutil.copyfile(source, target)
-            citekey = figure_id.split("#")[0]
-            caption = f"{row['label'] or figure_id} of {row['cite']}, reproduced [@{citekey}#{figure_id.split('#')[1]}]."
-            return {"file": f"figures/{target.name}", "markdown": f"![{caption}](figures/{target.name})", "from": figure_id}
+            caption = f"{row['label'] or figure_id} of {row['cite']}, reproduced."
+            return {"file": f"figures/{target.name}", "caption": caption, "from": figure_id}
         clean = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(name).name).strip("-.")
         if not clean or Path(clean).suffix.lower() not in IMAGE_EXT:
             raise DocumentError("an uploaded figure needs an image file name (.png, .jpg, .svg, .tif, .gif, .webp)")
@@ -313,7 +355,7 @@ class Documents:
             n += 1
             target = folder / "figures" / f"{Path(clean).stem}-{n}{Path(clean).suffix}"
         target.write_bytes(data)
-        return {"file": f"figures/{target.name}", "markdown": f"![Figure caption](figures/{target.name})", "from": "upload"}
+        return {"file": f"figures/{target.name}", "caption": "", "from": "upload"}
 
     # -- checking the draft against the corpus
     def check(self, doc: str) -> dict:
@@ -322,25 +364,21 @@ class Documents:
         the cutoff is the calibrated one. This retrieves and scores; whether a passage supports a sentence is for the
         author to judge by reading it."""
         folder = self.folder(doc)
-        text = (folder / "draft.md").read_text(encoding="utf-8")
+        root = self.tree(folder)
         conn = self.kb.conn()
         cutoff_row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()
         cutoff = float(cutoff_row[0]) if cutoff_row else 0.5
         corpus = {r[0] for r in conn.execute("SELECT citekey FROM papers")}
         refs = {r.get("id") for r in self._refs(folder)}
-        out, in_code = [], False
-        for block in re.split(r"\n\s*\n", text):
-            first = block.lstrip().split("\n", 1)[0]
-            if re.match(r"(```|~~~)", first):
-                in_code = not in_code if block.count("```") % 2 or block.count("~~~") % 2 else in_code
+        out = []
+        for unit in richdoc.units(root):
+            if unit["kind"] not in ("paragraph", "list item") or unit["node"].attrs.get("data-style") in ("title", "subtitle", "caption"):
                 continue
-            if in_code or re.match(r"(#{1,6}\s|!\[|\||:::|<!--|---\s*$)", first):
-                continue
+            block = " ".join(richdoc.inline_text(unit["node"]).split())  # citations read [@key#p7]
             previous = ""
             for raw in _sentences(GROUP.sub(lambda m: f" {m.group(0)}", block)):
-                cited = citations(raw)
-                plain = " ".join(GROUP.sub("", CITATION.sub("", raw)).split())
-                plain = re.sub(r"\s+([.,;:])", r"\1", re.sub(r"[*_`]|\[([^\]]*)\]\([^)]*\)", lambda m: m.group(1) or "", plain))
+                cited = [(m.group("key"), m.group("pid")) for m in CITATION.finditer(raw)]
+                plain = re.sub(r"\s+([.,;:])", r"\1", " ".join(GROUP.sub("", CITATION.sub("", raw)).split()))
                 if len(plain.split()) < 5:
                     previous = plain
                     continue
@@ -403,47 +441,102 @@ class Documents:
         return path
 
     def export(self, doc: str, fmt: str = "docx") -> dict:
-        """Write exports/<doc>.docx (and .pdf through Word). Returns the file and anything Pandoc warned about."""
+        """Write exports/<doc>.docx (and .pdf through Word). Returns the file and notes about anything left out."""
         if fmt not in ("docx", "pdf"):
             raise DocumentError("export to docx or pdf")
-        exe = pandoc()
-        if exe is None:
-            raise DocumentError("Pandoc is not installed, and it does the conversion to Word (https://pandoc.org/installing.html)", 501)
         folder = self.folder(doc)
-        meta = self._meta(folder)
-        text = (folder / "draft.md").read_text(encoding="utf-8")
-        corpus = {r[0] for r in connect(self.wiki.db_path).execute("SELECT citekey FROM papers")}
-        have = {r.get("id") for r in self._refs(folder)}
-        for key in sorted({k for k, _ in citations(text)} - have):
-            if key in corpus:  # cited by hand, by citekey: add its entry
-                self.cite(doc, citekey=key)
         (folder / "exports").mkdir(exist_ok=True)
         out = folder / "exports" / f"{doc}.docx"
-        warnings = self._to_docx(exe, folder, meta, text, out)
+        warnings = self._docx(doc, folder, self.tree(folder), out)
         if fmt == "pdf":
             out = self._pdf_through_word(out)
         return {"file": str(out), "name": out.name, "warnings": warnings}
 
-    def _to_docx(self, exe: str, folder: Path, meta: dict, markdown: str, out: Path) -> list[str]:
-        """Markdown to .docx through Pandoc, with this document's bibliography, style and template. Returns warnings."""
-        prepared = out.with_name(f"_{out.stem}.md")
-        self._write(prepared, without_passages(markdown))
-        cmd = [exe, str(prepared), "--from", "markdown", "--to", "docx", "--output", str(out), "--citeproc",
-               "--bibliography", str(folder / "refs.json"), "--resource-path", str(folder),
-               "--metadata", "link-citations=true", "--metadata", "reference-section-title=References"]
+    def _docx(self, doc: str, folder: Path, root: richdoc.Node, out: Path, anchors: bool = False) -> list[str]:
+        """The document as a Word file: its own formatting (docxwrite.py), citations and reference list in the
+        document's citation style, pictures embedded. With `anchors`, each block carries a hidden bookmark."""
+        meta = self._meta(folder)
+        groups = richdoc.citation_groups(root)
+        corpus = {r[0] for r in connect(self.wiki.db_path).execute("SELECT citekey FROM papers")}
+        have = {r.get("id") for r in self._refs(folder)}
+        for key in sorted({k for g in groups for k, _ in g} - have):
+            if key in corpus:  # cited by hand or by an agent, by citekey: add its entry
+                self.cite(doc, citekey=key)
+        shown, entries, notes = self._citations(folder, meta, groups)
+
+        def embedded(src: str) -> Path | None:
+            try:
+                return self.file(doc, src)
+            except DocumentError:
+                return None
+
+        def cite(index: int, parts: list) -> list:
+            return shown[index] if index < len(shown) else ["(" + "; ".join(k for k, _ in parts) + ")"]
+
+        return notes + docxwrite.write(out, root, meta["page"], meta["title"], cite=cite, bibliography=entries, files=embedded, anchors=anchors)
+
+    def _citations(self, folder: Path, meta: dict, groups: list) -> tuple[list[list], list[richdoc.Node], list[str]]:
+        """Each citation as it reads in the document's style (inline content), the reference list (one node per
+        entry), and notes. Pandoc's citation processor formats them from refs.json, with any CSL style. Without
+        Pandoc, citations read "(Author Year)" and the list is plain."""
+        if not groups:
+            return [], [], []
+        listed = self._refs(folder)
+        if any(r.get("type") in CSL_TYPE for r in listed):  # entries saved before types were put right
+            for r in listed:
+                r["type"] = CSL_TYPE.get(str(r.get("type", "")), r.get("type"))
+            self._write(folder / "refs.json", json.dumps(listed, indent=1, ensure_ascii=False) + "\n")
+        refs = {r.get("id"): r for r in listed}
+        plain: list[list] = [["(" + "; ".join(label(refs[k]) if k in refs else f"{k}?" for k, _ in g) + ")"] for g in groups]
+        cited = [refs[k] for k in dict.fromkeys(k for g in groups for k, _ in g) if k in refs]
+
+        def simple(entry: dict) -> richdoc.Node:
+            names = "; ".join(" ".join(x for x in (a.get("family") or a.get("literal") or "", a.get("given") or "") if x) for a in entry.get("author") or [])
+            year = ((entry.get("issued") or {}).get("date-parts") or [[None]])[0][0]
+            title = str(entry.get("title", "")).rstrip(".")
+            tail = ". ".join(str(x) for x in (entry.get("container-title"), entry.get("DOI") and f"https://doi.org/{entry['DOI']}") if x)
+            return richdoc.Node("p", {}, [f"{names} ({year}). {title}. {tail}".strip()])
+
+        exe = pandoc()
+        if exe is None:
+            return plain, [simple(e) for e in sorted(cited, key=label)], [
+                "Pandoc was not found, so citations are in a plain author-year form and the citation style was not applied"]
+        source = "".join(richdoc.cite_markdown(g, passages=False) + "\n\n" for g in groups) + "::: {#refs}\n:::\n"
+        cmd = [exe, "--from", "markdown", "--to", "html", "--wrap=none", "--citeproc", "--bibliography", str(folder / "refs.json"),
+               "--metadata", "link-citations=false"]
         style = self._style_file(meta.get("style", ""))
         if style:
             cmd += ["--csl", str(style)]
-        if meta.get("template") and Path(meta["template"]).is_file():
-            cmd += ["--reference-doc", meta["template"]]
         try:
-            done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, cwd=str(folder),
+            done = subprocess.run(cmd, input=source, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, cwd=str(folder),
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        finally:
-            prepared.unlink(missing_ok=True)
-        if done.returncode != 0 or not out.is_file():
-            raise DocumentError(f"Pandoc could not write the document: {done.stderr.strip()[:600]}", 500)
-        return [line.strip() for line in done.stderr.splitlines() if line.strip()]
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return plain, [simple(e) for e in cited], [f"the citation processor did not run ({type(exc).__name__}); citations are in a plain form"]
+        if done.returncode != 0:
+            return plain, [simple(e) for e in cited], [f"the citation processor failed; citations are in a plain form: {done.stderr.strip()[:300]}"]
+        tree = richdoc.parse(done.stdout)
+        paragraphs = [c for c in tree.children if isinstance(c, richdoc.Node) and c.tag == "p"]
+        shown: list[list] = []
+        for i in range(len(groups)):
+            if i >= len(paragraphs):
+                shown.append(plain[i])
+                continue
+            span = next((n for n in paragraphs[i].walk() if n.tag == "span" and "citation" in n.attrs.get("class", "").split()), None)
+            shown.append(list((span if span is not None else paragraphs[i]).children))
+        entries = []
+        for entry in (n for n in tree.walk() if n.tag == "div" and "csl-entry" in n.attrs.get("class", "").split()):
+            parts: list = []
+            for child in entry.children:
+                if isinstance(child, richdoc.Node) and child.tag == "div":  # a numbered style: the number, then the entry
+                    parts += [*child.children, " "]
+                else:
+                    parts.append(child)
+            while parts and isinstance(parts[0], str) and not parts[0].strip():
+                parts.pop(0)
+            if parts and isinstance(parts[0], str):
+                parts[0] = parts[0].lstrip()
+            entries.append(richdoc.Node("p", {}, parts))
+        return shown, entries, [line.strip() for line in done.stderr.splitlines() if line.strip()]
 
     # -- rounds of review in Word
     def _round(self, doc: str, n: int) -> tuple[Path, dict]:
@@ -473,29 +566,29 @@ class Documents:
         return sum(1 for i in returned["items"] if returned["decisions"].get(i["id"], {}).get("outcome", "by hand") in ("by hand", "in part"))
 
     def send(self, doc: str, note: str = "", tracked: bool = False) -> dict:
-        """Start a round: write the .docx to send, with a hidden anchor on every paragraph, and keep what was sent.
+        """Start a round: write the .docx to send, with a hidden bookmark on every block, and keep what was sent.
         With `tracked`, the file shows the changes since the previous round as tracked changes (made by Word's own
         Compare), so co-authors see what is new."""
-        exe = pandoc()
-        if exe is None:
-            raise DocumentError("Pandoc is not installed, and it writes the Word file", 501)
         folder = self.folder(doc)
-        text = (folder / "draft.md").read_text(encoding="utf-8")
+        draft = self.draft(folder)
+        root = richdoc.parse(draft.read_text(encoding="utf-8"))
+        if richdoc.ensure_ids(root):  # every block needs its id before it goes out
+            self._write(draft, richdoc.serialize(root))
         previous = self.rounds(doc)
         n = (previous[-1]["n"] + 1) if previous else 1
+        if tracked and not previous:
+            raise DocumentError("there is no earlier round to show changes against")
         here = folder / "reviews" / f"round-{n}"
         here.mkdir(parents=True)
-        anchored, units = review.anchor(text)
-        self._write(here / "sent.md", text)
-        warnings = self._to_docx(exe, folder, self._meta(folder), anchored, here / "sent.docx")
+        self._write(here / "sent.html", richdoc.serialize(root))
+        warnings = self._docx(doc, folder, root, here / "sent.docx", anchors=True)
         file = "sent.docx"
         if tracked:
-            if not previous:
-                raise DocumentError("there is no earlier round to show changes against")
             self._compare(folder / "reviews" / f"round-{previous[-1]['n']}" / "sent.docx", here / "sent.docx", here / "tracked.docx")
             file = "tracked.docx"
+        units = [{"id": u["id"], "kind": u["kind"]} for u in richdoc.units(root) if u["id"]]
         data = {"n": n, "sent": time.strftime("%Y-%m-%d %H:%M"), "note": note, "file": file, "tracked": tracked, "units": units,
-                "current": {u["id"]: u["markdown"] for u in units}, "returned": [], "warnings": warnings}
+                "returned": [], "warnings": warnings}
         self._save_round(here, data)
         return {"n": n, "file": f"reviews/round-{n}/{file}", "path": str(here / file), "units": len(units), "warnings": warnings}
 
@@ -572,9 +665,10 @@ class Documents:
                 "tracked": state["tracked"], "returned": state["returned"]}
 
     def decide(self, doc: str, n: int, returned: int, item_id: str, decision: str) -> dict:
-        """Accept or reject one item of a returned copy. Accepting an edit carries it into the draft's Markdown. What
-        has no certain place there (a change on a citation, say) is not guessed at: the outcome is then "in part", with
-        the rest named for you to apply by hand, or "by hand" when nothing could be placed and the draft is as it was."""
+        """Accept or reject one item of a returned copy. Accepting an edit carries it into the draft, word by word,
+        keeping the paragraph's formatting. What has no certain place there (a change inside a citation, say) is not
+        guessed at: the outcome is then "in part", with the rest named for you to apply by hand, or "by hand" when
+        nothing could be placed and the draft is as it was."""
         if decision not in ("accept", "reject", "resolve", "reopen"):
             raise DocumentError("decide accept, reject, resolve or reopen")
         here, state = self._round(doc, n)
@@ -584,75 +678,57 @@ class Documents:
         except (IndexError, StopIteration, ValueError):
             raise DocumentError("no such item in this round", 404)
         folder = self.folder(doc)
-        draft = folder / "draft.md"
-        text = draft.read_text(encoding="utf-8")
-        current = state["current"]
+        draft = self.draft(folder)
         outcome, why = {"accept": "accepted", "reject": "rejected", "resolve": "resolved"}.get(decision, ""), ""
         if decision == "reopen":
             back["decisions"].pop(item_id, None)
         elif decision == "accept" and item["kind"] != "comment":
-            new_text, why, outcome = self._apply(text, current, item)
-            if new_text is not None:
-                self._write(draft, new_text)
+            root = richdoc.parse(draft.read_text(encoding="utf-8"))
+            as_sent = richdoc.parse((here / "sent.html").read_text(encoding="utf-8")) if (here / "sent.html").is_file() else None
+            changed, why, outcome = self._apply(root, as_sent, item)
+            if changed:
+                self._write(draft, richdoc.serialize(root))
         if decision != "reopen":
             back["decisions"][item_id] = {"outcome": outcome, "why": why, "at": time.strftime("%Y-%m-%d %H:%M")}
         self._save_round(here, state)
-        return {"item": item_id, "outcome": outcome, "why": why, "stamp": self._stamp(draft), "markdown": draft.read_text(encoding="utf-8")}
+        return {"item": item_id, "outcome": outcome, "why": why, "stamp": self._stamp(draft), "html": draft.read_text(encoding="utf-8")}
 
     @staticmethod
-    def _apply(text: str, current: dict, item: dict) -> tuple[str | None, str, str]:
-        """The draft with one accepted item applied, a note, and the outcome: "accepted", "in part" or "by hand" (the
-        draft is then None: nothing changed). `current` maps each unit sent to its Markdown as it stands in the draft,
-        and is updated."""
-        gone = "this paragraph is no longer in the draft as it was sent, so the change has no certain place"
+    def _apply(root: richdoc.Node, as_sent: richdoc.Node | None, item: dict) -> tuple[bool, str, str]:
+        """Apply one accepted item to the draft's tree. Returns whether the tree changed, a note, and the outcome:
+        "accepted", "in part" or "by hand". A block is found by its id, which stays with it while it is edited."""
+        gone = "this paragraph is no longer in the draft, so the change has no certain place"
         since = "applied to the paragraph as it now stands in the draft, which has been edited since it was sent: check the result"
-        marker = r"[ \t]*(?:#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+)?"
         if item["kind"] == "added":
-            if not item["after"]:  # before the first paragraph: after any metadata block at the top of the draft
-                head = re.match(r"---\n.*?\n(?:---|\.\.\.)[ \t]*\n+", text, flags=re.S)
-                at = head.end() if head else 0
-                return f"{text[:at]}{item['text']}\n\n{text[at:]}", "", "accepted"
-            before, exact = Documents._locate(text, current.get(item["after"], ""))
-            if before is None:
-                return None, gone, "by hand"
-            line = re.search(rf"^({marker}){re.escape(before)}", text, flags=re.M)
-            bullet = line.group(1) if line and re.search(r"[-*+)]|\d\.", line.group(1)) and "#" not in line.group(1) else None
-            new = f"{before}\n{bullet}{item['text']}" if bullet else f"{before}\n\n{item['text']}"  # after a list item: a list item
-            return text.replace(before, new, 1), "" if exact else since, "accepted"
+            new = richdoc.Node("p", {"data-id": richdoc.new_id()}, [item["text"]])
+            if not item.get("after"):
+                root.children.insert(0, new)
+                return True, "", "accepted"
+            path = richdoc.path_to(root, item["after"])
+            if path is None:
+                return False, gone, "by hand"
+            richdoc.insert_after(path, new)
+            return True, "", "accepted"
         if not item.get("unit"):
-            return None, ("this change is in a table, code, a caption or the reference list, which are not matched to the draft "
-                          "paragraph by paragraph"), "by hand"
-        unit, exact = Documents._locate(text, current.get(item["unit"], ""))
-        if unit is None:
-            return None, gone, "by hand"
+            return False, "this change is outside the paragraphs of the draft (in the reference list, say), so it is not matched to the draft", "by hand"
+        path = richdoc.path_to(root, item["unit"])
+        if path is None:
+            return False, gone, "by hand"
+        target = richdoc.text_holder(path[-1])
+        before = richdoc.path_to(as_sent, item["unit"]) if as_sent is not None else None
+        same = before is None or richdoc.inline_text(richdoc.text_holder(before[-1])) == richdoc.inline_text(target)
         if item["kind"] == "removed":
-            if not exact:
-                return None, "this paragraph has been edited in the draft since it was sent: remove it by hand if you agree", "by hand"
-            current[item["unit"]] = ""
-            whole = re.compile(rf"^{marker}{re.escape(unit)}[ \t]*\n?", flags=re.M)  # with its bullet or heading marks
-            new = whole.sub("", text, count=1) if len(whole.findall(text)) == 1 else text.replace(unit, "", 1)
-            return re.sub(r"\n{3,}", "\n\n", new), "", "accepted"
-        merged, skipped = review.merge_parts(unit, item["sent"], item["revised"])
+            if not same:
+                return False, "this paragraph has been edited in the draft since it was sent: remove it by hand if you agree", "by hand"
+            richdoc.remove(path)
+            return True, "", "accepted"
+        was = richdoc.inline_text(target)
+        skipped = review.merge_inline(target, item["sent"], item["revised"])
         left = f"{'; '.join(skipped)} ({'these fall' if len(skipped) > 1 else 'this falls'} {review.UNPLACED})" if skipped else ""
-        if merged == unit and skipped:
-            return None, left, "by hand"
-        current[item["unit"]] = merged
-        note = ". ".join(n for n in (f"left for you: {left}" if left else "", "" if exact else since) if n)
-        return text.replace(unit, merged, 1), note, "in part" if skipped else "accepted"
-
-    @staticmethod
-    def _locate(text: str, unit: str) -> tuple[str | None, bool]:
-        """A unit's Markdown as it stands in the draft now, and whether that is word for word what was sent (or last
-        merged). A paragraph edited since is found by its wording, when one paragraph of the draft clearly matches."""
-        if unit and text.count(unit) == 1:
-            return unit, True
-        if not unit:
-            return None, False
-        scored = sorted(((difflib.SequenceMatcher(None, unit, u["markdown"], autojunk=False).ratio(), u["markdown"])
-                         for u in review.anchor(text)[1]), reverse=True)
-        if scored and scored[0][0] >= 0.6 and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.15) and text.count(scored[0][1]) == 1:
-            return scored[0][1], False
-        return None, False
+        if skipped and richdoc.inline_text(target) == was:
+            return False, left, "by hand"
+        note = ". ".join(x for x in (f"left for you: {left}" if left else "", "" if same else since) if x)
+        return True, note, "in part" if skipped else "accepted"
 
     @staticmethod
     def _pdf_through_word(docx: Path) -> Path:

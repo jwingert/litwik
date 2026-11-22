@@ -485,7 +485,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         Route(f"{base}/documents", document_route(lambda d, r, data: d.create(str(data.get("title", ""))), body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}", document_route(lambda d, r, data: d.get(doc_id(r)))),
         Route(f"{base}/documents/{{doc}}", document_route(
-            lambda d, r, data: d.save(doc_id(r), str(data.get("markdown", "")), data.get("stamp"), data.get("title"), data.get("style")),
+            lambda d, r, data: d.save(doc_id(r), None if data.get("html") is None else str(data["html"]), data.get("stamp"), data.get("title"),
+                                      data.get("style"), data.get("page") if isinstance(data.get("page"), dict) else None),
             body=True), methods=["PUT"]),
         Route(f"{base}/documents/{{doc}}/cite", document_route(
             lambda d, r, data: d.cite(doc_id(r), str(data.get("citekey", "")), str(data.get("work", "")), str(data.get("doi", ""))),

@@ -17,7 +17,7 @@ interface Props {
   /** save what is typed and not saved yet, so a merge works on the text on screen */
   beforeAct: () => Promise<void>;
   /** the draft as it stands after an accepted change */
-  onDraft: (markdown: string, stamp: string) => void;
+  onDraft: (html: string, stamp: string) => void;
   /** select this text in the editor; false when it is not found */
   onReveal: (text: string) => boolean;
 }
@@ -99,7 +99,7 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
     if (decision === 'accept') await beforeAct();
     const result = await documentsApi.decide(wiki, doc, chosen.n, chosen.k, item.id, decision);
     if (decision === 'accept' && (result.outcome === 'accepted' || result.outcome === 'in part')) {
-      onDraft(result.markdown, result.stamp);
+      onDraft(result.html, result.stamp);
       window.setTimeout(() => reveal(anchorText(item, true)), 80);
     }
     return result.outcome;

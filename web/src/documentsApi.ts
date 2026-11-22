@@ -1,6 +1,7 @@
 /* The writer's routes (documents.py): documents, their bibliography and figures, checking and export. */
 
 import type { Hit } from './api';
+import type { PageSetup } from './lib/page';
 
 export interface DocumentRow {
   id: string;
@@ -24,7 +25,9 @@ export interface DocumentFull {
   style: string;
   template: string;
   path: string;
-  markdown: string;
+  /** the document as the editor writes it (richdoc.py describes the format) */
+  html: string;
+  page: PageSetup;
   stamp: string;
   refs: RefEntry[];
   figures: string[];
@@ -39,7 +42,8 @@ export interface SaveResult {
   conflict: boolean;
   title: string;
   style: string;
-  markdown?: string;
+  page: PageSetup;
+  html?: string;
 }
 
 export interface CheckedCitation {
@@ -149,7 +153,7 @@ export interface Decided {
   outcome: Outcome | '';
   why: string;
   stamp: string;
-  markdown: string;
+  html: string;
 }
 
 export type Decision = 'accept' | 'reject' | 'resolve' | 'reopen';
@@ -172,12 +176,13 @@ export const documentsApi = {
   list: (wiki: string) => send<{ folder: string; documents: DocumentRow[] }>(root(wiki)),
   create: (wiki: string, title: string) => send<DocumentFull>(root(wiki), 'POST', { title }),
   get: (wiki: string, doc: string) => send<DocumentFull>(one(wiki, doc)),
-  save: (wiki: string, doc: string, markdown: string, stamp: string | null, changes: { title?: string; style?: string } = {}) =>
-    send<SaveResult>(one(wiki, doc), 'PUT', { markdown, stamp, ...changes }),
+  /** `html` null changes only the settings (title, citation style, page setup). */
+  save: (wiki: string, doc: string, html: string | null, stamp: string | null, changes: { title?: string; style?: string; page?: PageSetup } = {}) =>
+    send<SaveResult>(one(wiki, doc), 'PUT', { html, stamp, ...changes }),
   cite: (wiki: string, doc: string, source: { citekey?: string; work?: string; doi?: string }) =>
     send<RefEntry>(`${one(wiki, doc)}/cite`, 'POST', source),
   addFigure: (wiki: string, doc: string, source: { figure?: string; name?: string; data?: string }) =>
-    send<{ file: string; markdown: string }>(`${one(wiki, doc)}/figures`, 'POST', source),
+    send<{ file: string; caption: string }>(`${one(wiki, doc)}/figures`, 'POST', source),
   check: (wiki: string, doc: string) => send<CheckReport>(`${one(wiki, doc)}/check`, 'POST', {}),
   export: (wiki: string, doc: string, format: 'docx' | 'pdf') => send<ExportResult>(`${one(wiki, doc)}/export`, 'POST', { format }),
   fileUrl: (wiki: string, doc: string, path: string) => `${one(wiki, doc)}/file?path=${encodeURIComponent(path)}`,

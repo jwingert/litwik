@@ -1641,3 +1641,439 @@ mark {
   flex-shrink: 0;
   white-space: nowrap;
 }
+
+/* ------------------------------------------------------------------ the writer: a page, as in Word */
+.write__body--page {
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+
+.shell--agent .write__body--page {
+  grid-template-columns: minmax(0, 1fr) 300px;
+}
+
+.writer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ribbon {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.ribbon__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  align-items: center;
+}
+
+.ribbon .input {
+  height: 28px;
+  padding: 2px 6px;
+  font-size: 12.5px;
+}
+
+.ribbon__style {
+  width: 104px;
+}
+
+.ribbon__font {
+  width: 150px;
+}
+
+.ribbon__size {
+  width: 58px;
+}
+
+.ribbon__spacing {
+  width: 82px;
+  margin-left: 4px;
+}
+
+.ribbon__zoom {
+  width: 70px;
+}
+
+.ribbon .sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 5px;
+  background: var(--border);
+}
+
+.tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.tool:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.tool[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.tool:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.pop {
+  position: relative;
+  display: inline-flex;
+}
+
+.popover {
+  position: absolute;
+  top: 32px;
+  left: 0;
+  z-index: 30;
+  min-width: 220px;
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: 12.5px;
+}
+
+.popover.swatches {
+  display: grid;
+  grid-template-columns: repeat(5, 24px);
+  gap: 6px;
+  min-width: 0;
+}
+
+.popover.swatches .btn {
+  grid-column: 1 / -1;
+}
+
+.swatch {
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.popover.menu {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+}
+
+.popover.menu button {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.popover.menu button:hover {
+  background: var(--surface-2);
+}
+
+.popover.form {
+  width: 300px;
+}
+
+.popover.form--wide {
+  width: 340px;
+}
+
+.popover h5 {
+  margin: 8px 0 6px;
+  color: var(--text-3);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.popover h5:first-child {
+  margin-top: 0;
+}
+
+.popover .input.inline {
+  width: auto;
+  margin-left: 6px;
+  text-transform: none;
+}
+
+.grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-2);
+}
+
+.field .input,
+.popover > .input {
+  width: 100%;
+}
+
+.form__foot {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+/* the desk the sheet lies on: the same grey in both themes, because paper is white in both */
+.desk {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px 24px 80px;
+  background: #e3e6ea;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .desk {
+    background: #0b0e14;
+  }
+}
+
+.sheet {
+  position: relative;
+  box-sizing: border-box;
+  margin: 0 auto;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%), 0 8px 28px rgb(0 0 0 / 18%);
+  color: #000;
+  line-height: var(--line, 1.5);
+}
+
+.sheet__text {
+  outline: none;
+  min-height: 3em;
+  overflow-wrap: break-word;
+  font-variant-ligatures: none;
+}
+
+.sheet__text > *:first-child {
+  margin-top: 0;
+}
+
+.sheet p {
+  margin: 0 0 var(--after, 8pt);
+}
+
+/* the paragraph styles. docxwrite.py defines the same ones for Word: change both together */
+.sheet h1,
+.sheet h2,
+.sheet h3 {
+  margin: 12pt 0 6pt;
+  font-family: inherit;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #000;
+}
+
+.sheet h1 {
+  font-size: 16pt;
+}
+
+.sheet h2 {
+  font-size: 13pt;
+}
+
+.sheet h3 {
+  font-size: 12pt;
+  font-style: italic;
+}
+
+.sheet p[data-style='title'] {
+  margin: 0 0 12pt;
+  font-size: 20pt;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.sheet p[data-style='subtitle'] {
+  margin: 0 0 12pt;
+  color: #444;
+  font-size: 14pt;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.sheet p[data-style='caption'],
+.sheet figcaption {
+  font-size: 10pt;
+  line-height: 1.3;
+}
+
+.sheet ul,
+.sheet ol {
+  margin: 0 0 var(--after, 8pt);
+  padding-left: 36pt;
+}
+
+.sheet li > p {
+  margin-bottom: 0;
+}
+
+.sheet blockquote {
+  margin: 0 36pt var(--after, 8pt);
+  font-style: italic;
+}
+
+.sheet pre {
+  margin: 0 0 var(--after, 8pt);
+  padding: 6pt;
+  background: #f3f3f3;
+  font-family: 'Courier New', monospace;
+  font-size: 10pt;
+  line-height: 1.3;
+  white-space: pre-wrap;
+}
+
+.sheet code {
+  font-family: 'Courier New', monospace;
+  font-size: 0.92em;
+}
+
+.sheet a {
+  color: #0563c1;
+  text-decoration: underline;
+}
+
+.sheet hr {
+  margin: 10pt 0;
+  border: 0;
+  border-top: 1px solid #999;
+}
+
+.sheet table {
+  width: 100%;
+  margin: 0 0 var(--after, 8pt);
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.sheet td,
+.sheet th {
+  padding: 3pt 5pt;
+  border: 1px solid #000;
+  vertical-align: top;
+  text-align: left;
+}
+
+.sheet th {
+  font-weight: 700;
+}
+
+.sheet td > p,
+.sheet th > p {
+  margin: 0;
+}
+
+.sheet .selectedCell {
+  background: #dbe7ff;
+}
+
+.sheet figure {
+  margin: 6pt 0 var(--after, 8pt);
+  text-align: center;
+}
+
+.sheet figure img {
+  max-width: 100%;
+  height: auto;
+}
+
+.sheet figcaption {
+  margin-top: 4pt;
+  text-align: left;
+}
+
+.sheet figure.ProseMirror-selectednode img,
+.sheet .cite.ProseMirror-selectednode,
+.sheet .pagebreak.ProseMirror-selectednode {
+  outline: 2px solid #3257d6;
+}
+
+.sheet .cite {
+  border-radius: 2px;
+  background: #eef2ff;
+  cursor: default;
+  white-space: nowrap;
+}
+
+.sheet .pagebreak {
+  position: relative;
+  height: 0;
+  margin: 12pt 0;
+  border-top: 1px dashed #777;
+}
+
+.sheet .pagebreak::after {
+  position: absolute;
+  top: -0.75em;
+  left: 50%;
+  padding: 0 8px;
+  background: #fff;
+  color: #777;
+  font-family: var(--font-ui);
+  font-size: 10px;
+  content: 'Page break';
+  transform: translateX(-50%);
+}
+
+.pageguide {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 0;
+  border-top: 1px dotted #b9bec8;
+  pointer-events: none;
+}
+
+.pageguide span {
+  position: absolute;
+  top: -7px;
+  right: 6px;
+  padding: 0 4px;
+  background: #fff;
+  color: #9aa1ad;
+  font-family: var(--font-ui);
+  font-size: 9.5px;
+  line-height: 14px;
+}
+
+@media (max-width: 1250px) {
+  .write__body--page {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+}
