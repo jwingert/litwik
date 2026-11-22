@@ -1,0 +1,196 @@
+/* The builder's routes (builder.py, jobs.py): the wikis on this machine, one wiki's settings, scope and questions,
+   and the pipeline's steps. */
+
+export interface Counts {
+  papers?: number;
+  passages?: number;
+  candidates?: number;
+  included?: number;
+  ingested?: number;
+  no_abstract?: number;
+  by_status?: Record<string, number>;
+  by_decision?: Record<string, number>;
+  by_source?: Record<string, number>;
+}
+
+export interface WikiRow {
+  name: string;
+  path: string;
+  registered: boolean;
+  served: boolean;
+  title?: string;
+  root?: string;
+  kb_dir?: string;
+  has_kb?: boolean;
+  pages?: number;
+  counts?: Counts;
+  /** why the wiki cannot be read: its folder is missing, or its wiki.toml is unreadable */
+  error?: string;
+  note?: string;
+}
+
+export interface KeyState {
+  service: string;
+  label: string;
+  used_for: string;
+  file: string;
+  present: boolean;
+  in_environment: boolean;
+  env: string;
+}
+
+export interface Seat {
+  provider?: string;
+  model?: string;
+  agent?: string;
+}
+
+export interface Settings {
+  name: string;
+  title: string;
+  root: string;
+  config: string;
+  kb_dir: string;
+  db: string;
+  has_kb: boolean;
+  documents_dir: string;
+  models: { embed: string; rerank: string };
+  seats: { decision: Seat; reading: Seat; chat: Seat };
+  seat_notes: Record<string, string>;
+  files: Record<string, { path: string; exists: boolean }>;
+  keys: KeyState[];
+  note?: string;
+}
+
+export interface SourceInfo {
+  id: string;
+  label: string;
+  syntax: string;
+  note: string;
+  queries: Record<string, string>;
+}
+
+export interface Scope {
+  path: string;
+  exists: boolean;
+  rules: string;
+  probes: string[];
+  limits: Record<string, number>;
+  sources: SourceInfo[];
+  changelog: Record<string, string>;
+}
+
+export interface Question {
+  type: 'noul' | 'choice';
+  instructions: string;
+  criteria: Record<string, string>;
+  /** papers that have an answer to this exact wording */
+  answered?: number;
+}
+
+export interface Facets {
+  path: string;
+  exists: boolean;
+  version: string;
+  changes: string;
+  questions: Record<string, Question>;
+  sets: Record<string, string[]>;
+  tag_map: Record<string, string[]>;
+  thresholds: Record<string, number>;
+  groups: string[];
+}
+
+export interface BuilderState {
+  name: string;
+  settings: Settings;
+  scope: Scope;
+  facets: Facets;
+}
+
+export interface StepOption {
+  kind: 'choice' | 'int' | 'float';
+  label: string;
+  choices?: string[];
+  min?: number;
+  max?: number;
+  default?: number;
+}
+
+export interface Step {
+  id: string;
+  stage: string;
+  label: string;
+  about: string;
+  calls: string[];
+  paid: boolean;
+  command: string;
+  options?: Record<string, StepOption>;
+}
+
+export interface Job {
+  id: string;
+  wiki: string;
+  step: string;
+  label: string;
+  command: string;
+  started: string;
+  ended: string;
+  running: boolean;
+  ok: boolean | null;
+  returncode: number | null;
+  stopped: boolean;
+  log?: string;
+}
+
+export interface Stage {
+  id: string;
+  title: string;
+  about: string;
+  numbers: { label: string; value: number }[];
+  steps: Step[];
+  /** what to ask the chat agent, for a stage an agent does */
+  agent_request: string;
+}
+
+export interface Pipeline {
+  has_kb: boolean;
+  counts: Counts;
+  by_source: Record<string, number>;
+  decision_seat: Seat;
+  keys: KeyState[];
+  stages: Stage[];
+  running: Job | null;
+  recent: Job[];
+}
+
+async function send<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? null : JSON.stringify(body),
+  });
+  const data = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) throw new Error(data.error ?? `${response.status} ${response.statusText}`);
+  return data;
+}
+
+const of = (wiki: string): string => `/api/wikis/${encodeURIComponent(wiki)}`;
+
+export const builderApi = {
+  wikis: () => send<{ wikis: WikiRow[]; registry: string; default_kb: string }>('/api/builder/wikis'),
+  create: (wiki: { name: string; title: string; folder: string; topic: string; kb_dir: string }) => send<WikiRow>('/api/builder/wikis', 'POST', wiki),
+  register: (path: string, name: string) => send<WikiRow>('/api/builder/wikis/register', 'POST', { path, name }),
+  forget: (name: string) => send<{ forgotten: string; note: string }>(`/api/builder/wikis/${encodeURIComponent(name)}`, 'DELETE'),
+  state: (wiki: string) => send<BuilderState>(`${of(wiki)}/builder`),
+  saveSettings: (wiki: string, changes: Record<string, unknown>) => send<Settings>(`${of(wiki)}/builder/settings`, 'PUT', changes),
+  saveScope: (wiki: string, scope: { rules: string; probes: string[]; queries: Record<string, Record<string, string>>; limits: Record<string, number>; note: string }) =>
+    send<Scope>(`${of(wiki)}/builder/scope`, 'PUT', scope),
+  saveFacets: (
+    wiki: string,
+    facets: { questions: Record<string, Question>; sets: Record<string, string[]>; tag_map: Record<string, string[]>; thresholds: Record<string, number>; note: string; version: string },
+  ) => send<Facets>(`${of(wiki)}/builder/facets`, 'PUT', facets),
+  pipeline: (wiki: string) => send<Pipeline>(`${of(wiki)}/pipeline`),
+  start: (wiki: string, step: string, options: Record<string, string | number>) => send<Job>(`${of(wiki)}/jobs`, 'POST', { step, options }),
+  job: (id: string) => send<Job>(`/api/jobs/${id}`),
+  stop: (id: string) => send<Job>(`/api/jobs/${id}/stop`, 'POST', {}),
+};

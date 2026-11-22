@@ -1,7 +1,10 @@
 """Decision-model questions about each candidate (CLAUDE.md sections 6 and 9).
 
-A fast decision model (TypeSafe Jev, https://docs.typesafe.ai) answers atomic yes/no and pick-one
-questions about a candidate's title and abstract (the wiki's facets file), each with a probability.
+A fast decision model answers atomic yes/no and pick-one questions about a candidate's title and abstract
+(the wiki's facets file), each with a probability. Which model is the wiki's choice, its "decision seat"
+([seats.decision] in wiki.toml): TypeSafe Jev (https://docs.typesafe.ai), the default, or any model behind an
+OpenAI-compatible endpoint (OpenRouter, Ollama, a llama-server), named by an agent of ~/.litwik/agents.toml.
+Answers are kept per model, so changing the seat asks the questions again and loses nothing.
 Answers are stored per question and per exact wording (a hash), so adding or rewording a question
 costs only that question; nothing already answered is asked again. Named sets in facets.json pick
 the questions a run asks:
@@ -54,8 +57,17 @@ QSET_PATH = WIKI.file("facets")
 QSET_DIR = QSET_PATH.parent  # earlier versions of the question file sit beside it
 KEY_FILE = WIKI.key_file("typesafe")
 ENDPOINT = "https://api.typesafe.ai/v1/systemone"
-MODEL = "jev-1.14.0"  # pinned (not jev-latest) so answers stay comparable across runs
-PRICE_PER_MTOK = 0.042  # USD per million input tokens, output free (docs.typesafe.ai/models, 2026-11-19)
+SEAT = WIKI.seat("decision")  # which model answers: [seats.decision] in wiki.toml
+PROVIDER = SEAT.get("provider") or "typesafe"
+# TypeSafe: pinned (not jev-latest) so answers stay comparable across runs. Another provider: the model the wiki names.
+MODEL = (SEAT.get("model") or "jev-1.14.0") if PROVIDER == "typesafe" else (WIKI.seats.get("decision", {}).get("model") or "")
+PRICE_PER_MTOK = 0.042  # Jev: USD per million input tokens, output free (docs.typesafe.ai/models, 2026-11-19)
+OPENAI_SYSTEM = (
+    "You screen scientific papers for a literature database. You are given one paper (title, abstract, journal, publication type) and a set "
+    "of questions about it, each with its instructions and criteria. Answer every question from the title and abstract alone. Reply with one "
+    'JSON object and nothing else: {"answers": {"<question name>": <answer>, ...}}. For a question of type "noul" the answer is a number from '
+    '0 to 1: the probability that the "true" criterion holds rather than the "false" one. For a question of type "choice" the answer is an '
+    "object that gives every option a probability, and the probabilities sum to 1.")
 TOKEN_FACTOR = 1.05  # billed tokens per (characters / 4), measured on the v1 and v2 runs
 USER_AGENT = "litwik-facets/0.2 (literature screening)"
 ABSTRACT_CHARS = 6000
@@ -64,6 +76,7 @@ CREATE TABLE IF NOT EXISTS facet_qa (openalex TEXT, question TEXT, qhash TEXT, m
   PRIMARY KEY (openalex, question, qhash, model));
 CREATE INDEX IF NOT EXISTS facet_qa_question ON facet_qa(question, qhash, model);
 CREATE TABLE IF NOT EXISTS facet_requests (openalex TEXT, model TEXT, n_questions INTEGER, input_tokens INTEGER, at TEXT);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 SAMPLES = {
     "calib": "openalex IN (SELECT openalex FROM calib)",
@@ -130,6 +143,94 @@ def api_key() -> str:
     if not key:
         sys.exit(f"no TypeSafe key: save it on one line in {KEY_FILE} (or set TYPESAFE_API_KEY)")
     return key
+
+
+def cost(tokens: float) -> str:
+    """What this many input tokens cost, where the price is known."""
+    return f"${tokens / 1e6 * PRICE_PER_MTOK:.2f}" if PROVIDER == "typesafe" else "price set by the endpoint"
+
+
+def decision_endpoint() -> tuple[dict, str]:
+    """The agent in the decision seat, when it is an OpenAI-compatible one, and its key ("" for a local model)."""
+    from . import agents as agent_mod
+
+    name = SEAT.get("agent") or ""
+    spec = agent_mod.agents().get(name)
+    if spec is None or spec.get("kind") != "openai-compatible" or not spec.get("base_url"):
+        sys.exit(f"the decision seat names the agent '{name}', which is not an OpenAI-compatible agent: set [seats.decision] agent in "
+                 f"{WIKI.config_path} to one from {agent_mod.config.home() / 'agents.toml'} (or to openrouter, ollama, llama-server)")
+    if not MODEL:
+        sys.exit(f"the decision seat names no model: set [seats.decision] model in {WIKI.config_path}")
+    key = agent_mod.api_key(spec)
+    if spec.get("needs_key") and not key:
+        sys.exit(f"no key for the agent '{name}': it is read from {spec.get('key_env') or 'its key file'}")
+    return spec, key
+
+
+def openai_answers(text: str, questions: dict) -> dict:
+    """A model's reply as answers in the stored shape, each checked: a probability for a yes/no question, a
+    probability for every option of a choice. A question with no usable answer is left out."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.strip("`").removeprefix("json").strip()
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        data = json.loads(text[start:end + 1]) if start >= 0 and end > start else {}
+    except ValueError:
+        data = {}
+    given = data.get("answers", data) if isinstance(data, dict) else {}
+    out = {}
+    for name, q in questions.items():
+        value = given.get(name) if isinstance(given, dict) else None
+        if q["type"] == "noul":
+            if isinstance(value, dict):
+                value = value.get("true", value.get("noul", value.get("probability")))
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+                continue
+            out[name] = {"type": "noul", "noul": float(value)}
+        elif q["type"] == "choice" and isinstance(value, dict):
+            probs = {k: float(value[k]) for k in q["criteria"] if isinstance(value.get(k), (int, float)) and not isinstance(value.get(k), bool) and value[k] >= 0}
+            total = sum(probs.values())
+            if total <= 0:
+                continue
+            probs = {k: probs.get(k, 0.0) / total for k in q["criteria"]}
+            best = max(probs, key=probs.get)
+            out[name] = {"type": "choice", "choice": best, "confidence": probs[best], "probabilities": probs}
+    return out
+
+
+def openai_response(r, questions: dict, spec: dict, key: str, attempts: int = 5) -> dict:
+    """One chat request to an OpenAI-compatible endpoint, answered in the shape the stored answers have."""
+    body = {"model": MODEL, "temperature": 0, "response_format": {"type": "json_object"}, "messages": [
+        {"role": "system", "content": OPENAI_SYSTEM},
+        {"role": "user", "content": json.dumps({"paper": state_of(r), "questions": questions}, ensure_ascii=False)}]}
+    url = spec["base_url"].rstrip("/") + "/chat/completions"
+    headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT} | ({"Authorization": f"Bearer {key}"} if key else {})
+    for i in range(attempts):
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:400]
+            if e.code == 400 and "response_format" in body:  # an endpoint that does not take the JSON mode: ask without it
+                body.pop("response_format")
+                continue
+            if e.code in (429, 500, 502, 503, 504, 529) and i < attempts - 1:
+                time.sleep(min(60, 2 ** i) + random.random())
+                continue
+            raise RuntimeError(f"HTTP {e.code}: {detail}") from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if i < attempts - 1:
+                time.sleep(min(60, 2 ** i) + random.random())
+                continue
+            raise RuntimeError(f"connection failed: {e}") from None
+    else:
+        raise RuntimeError("no answer from the endpoint")
+    reply = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    return {"model": MODEL, "answers": openai_answers(reply, questions),
+            "usage": {"input_tokens": int((data.get("usage") or {}).get("prompt_tokens", 0)), "output_tokens": int((data.get("usage") or {}).get("completion_tokens", 0))}}
 
 
 def state_of(r) -> dict:
@@ -233,7 +334,7 @@ def cmd_dry(conn, qset: dict, set_name: str | None, sample: str, ids: set[str] |
     print(f"question set {qset.get('version', '?')}, set '{set_name or 'all'}' ({len(qs)} questions), sample '{sample}' "
           f"({len(rows)} papers)")
     print(f"  {len(todo)} papers still lack at least one answer; {sum(asked.values())} answers to fetch")
-    print(f"  ~{tokens / 1e6:.1f}M input tokens, ~${tokens / 1e6 * PRICE_PER_MTOK:.2f} (estimate)")
+    print(f"  ~{tokens / 1e6:.1f}M input tokens, ~{cost(tokens)} (estimate; model {MODEL or '?'})")
     if todo:
         r, m = todo[0]
         print(f"  example request ({len(m)} questions): {json.dumps(state_of(r), ensure_ascii=False)[:300]} ...")
@@ -243,7 +344,9 @@ def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | No
             ids: set[str] | None = None) -> None:
     model = "mock" if backend == "mock" else MODEL
     qs = select(qset, set_name)
-    key = api_key() if backend == "api" else ""
+    spec, key = ({}, "")
+    if backend == "api":
+        spec, key = decision_endpoint() if PROVIDER == "openai-compatible" else ({}, api_key())
     have = answered_names(conn, qs, model)
     todo = [(r, [n for n in qs if n not in have.get(r["openalex"], ())]) for r in sample_rows(conn, sample, ids)]
     todo = [(r, m) for r, m in todo if m]
@@ -257,7 +360,12 @@ def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | No
     def work(item):
         r, missing = item
         sub = {n: qs[n] for n in missing}
-        res = mock_response(r, sub) if backend == "mock" else post({"model": model, "state": state_of(r), "questions": sub}, key)
+        if backend == "mock":
+            res = mock_response(r, sub)
+        elif PROVIDER == "openai-compatible":
+            res = openai_response(r, sub, spec, key)
+        else:
+            res = post({"model": model, "state": state_of(r), "questions": sub}, key)
         return r["openalex"], sub, res
 
     tokens, failures, saved, t0, warned = 0, [], 0, time.time(), False
@@ -290,11 +398,11 @@ def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | No
             if saved % 200 == 0:
                 conn.commit()
                 rate = saved / (time.time() - t0)
-                print(f"  {saved}/{len(todo)} papers, {tokens / 1e6:.2f}M tokens (${tokens / 1e6 * PRICE_PER_MTOK:.2f}), "
+                print(f"  {saved}/{len(todo)} papers, {tokens / 1e6:.2f}M tokens ({cost(tokens)}), "
                       f"{rate:.1f}/s, ~{(len(todo) - saved) / rate / 60:.0f} min left", flush=True)
     conn.commit()
     print(f"ask: {saved} papers answered, {len(failures)} failed, {tokens / 1e6:.2f}M input tokens "
-          f"(${tokens / 1e6 * PRICE_PER_MTOK:.2f})" + (f"; first failure: {failures[0]}" if failures else ""))
+          f"({cost(tokens)})" + (f"; first failure: {failures[0]}" if failures else ""))
 
 
 def cmd_migrate(conn) -> None:
@@ -738,7 +846,7 @@ def cmd_shortlist(conn, qset: dict, model: str, cut: float, audit: float, apply:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Decision-model questions about each candidate (TypeSafe Jev).")
+    parser = argparse.ArgumentParser(description="Decision-model questions about each candidate (the model in the wiki's decision seat).")
     parser.add_argument("step", choices=["dry", "ask", "eval", "tags", "shortlist", "migrate", "purge"])
     parser.add_argument("--cut", type=float, default=0.2, help="shortlist: in-scope probability at or above which a "
                         "candidate goes to the LLM check")

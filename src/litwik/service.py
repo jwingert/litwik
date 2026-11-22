@@ -104,6 +104,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     from .kb import Kb, _brief
     from .search import embedder, reranker
     from . import agents as agent_mod
+    from . import builder as builder_mod
+    from . import jobs as jobs_mod
     from .documents import DocumentError, Documents
     from .server import make_server
     from .works import Works
@@ -113,6 +115,23 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     chats = agent_mod.Sessions(wikis, f"http://127.0.0.1:{port}")
     docs = {name: Documents(wiki) for name, wiki in wikis.items()}
     servers = {name: make_server(wiki) for name, wiki in wikis.items()}
+    jobs = jobs_mod.Jobs()
+
+    def adopt(name: str, wiki: config.Wiki) -> None:
+        """Serve a wiki made or registered while the service runs, or one whose settings changed. Its MCP server
+        is mounted when the service starts, so agents get its tools after a restart."""
+        wikis[name] = wiki
+        kbs[name], works[name], docs[name] = Kb(wiki), Works(wiki), Documents(wiki)
+
+    def ready(kb: Kb) -> bool:
+        """Whether the wiki has a knowledge base to query: a new wiki has none until its first build."""
+        if not kb.wiki.db_path.is_file():
+            return False
+        try:
+            tables = {r[0] for r in kb.conn().execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        except Exception:  # noqa: BLE001 - a file that is not a database is not a knowledge base
+            return False
+        return {"papers", "passages"} <= tables
 
     def warm() -> None:
         for kind, load, names in (("embed", embedder, {w.embed_model for w in wikis.values()}),
@@ -141,12 +160,12 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
             return default
 
     def describe(name: str) -> dict:
-        wiki, row = wikis[name], {}
-        if wiki.db_path.exists():
+        wiki, row, has = wikis[name], {}, ready(kbs[name])
+        if has:
             conn = kbs[name].conn()
             row = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages")}
-        return {"name": name, "title": wiki.title, "folder": str(wiki.root), "database": wiki.db_path.exists(),
-                "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/", **row,
+        return {"name": name, "title": wiki.title, "folder": str(wiki.root), "database": has,
+                "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/" if name in servers else None, **row,
                 "works": works[name].counts(), "documents_dir": str(wiki.documents_dir)}
 
     def health(request):
@@ -155,26 +174,34 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     def list_wikis(request):
         return JSONResponse([describe(name) for name in wikis])
 
-    def with_kb(handler):
+    def with_kb(handler, empty=None):
+        """A route on one wiki's knowledge base. A wiki that has none yet answers `empty(request, kb)` when the
+        route has an empty answer (no papers, no hits), and otherwise says what to run."""
         def endpoint(request):
             kb = kb_of(request)
             if kb is None:
                 return fail(404, f"no wiki '{request.path_params['wiki']}' (serving: {', '.join(wikis)})")
-            if not kb.wiki.db_path.exists():
+            if not ready(kb):
+                if empty is not None:
+                    return JSONResponse(empty(request, kb))
                 return fail(409, f"wiki '{kb.wiki.name}' has no knowledge base yet: run `litwik --wiki {kb.wiki.name} build`")
             return handler(request, kb)
         endpoint.__name__ = handler.__name__
         return endpoint
 
+    def or_empty(empty):
+        return lambda handler: with_kb(handler, empty)
+
     def found(result):
         missing = isinstance(result, dict) and "error" in result
         return JSONResponse(result, status_code=404 if missing else 200)
 
-    @with_kb
+    @or_empty(lambda request, kb: {"papers": 0, "passages": 0, "refs": 0, "claims": 0, "figures_with_images": 0, "corpus_citation_edges": 0,
+                                   "embed_model_loaded": kb.wiki.embed_model, "empty": True})
     def stats(request, kb):
         return JSONResponse(kb.corpus_stats())
 
-    @with_kb
+    @or_empty(lambda request, kb: {"query": request.query_params.get("q", "").strip(), "reranked": False, "ms": 0, "hits": [], "empty": True})
     def search(request, kb):
         query = request.query_params.get("q", "").strip()
         if not query:
@@ -187,7 +214,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         return JSONResponse({"query": query, "reranked": rerank, "ms": round((time.perf_counter() - started) * 1000),
                              "hits": out})
 
-    @with_kb
+    @or_empty(lambda request, kb: [])
     def papers(request, kb):
         q = request.query_params
         return JSONResponse(kb.list_papers(contains=q.get("contains", ""), species=q.get("species", ""),
@@ -310,6 +337,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
             kb = kb_of(request)
             if kb is None:
                 return fail(404, f"no wiki '{request.path_params['wiki']}'")
+            if not ready(kb):
+                return fail(409, f"wiki '{kb.wiki.name}' has no knowledge base yet: run `litwik --wiki {kb.wiki.name} build`")
             data = await body_of(request)
             text = str(data.get(field, "")).strip()
             if not text:
@@ -562,7 +591,94 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
             try:
                 yield
             finally:
+                jobs.stop_all()
                 await chats.close_all()
+
+    # ------------------------------------------------------------------ the builder: wikis, settings, scope, questions, pipeline
+    RESTART = "agents get this wiki's knowledge-base tools (MCP) after the service restarts"
+
+    def builder_route(work, *, body: bool = False, wiki: bool = True):
+        """A builder route. `work(request, data, name, wiki)` runs in a worker thread; a BuilderError or JobError
+        becomes its status and message."""
+        async def endpoint(request):
+            from starlette.concurrency import run_in_threadpool
+
+            name = request.path_params.get("wiki", "")
+            if wiki and name not in wikis:
+                return fail(404, f"no wiki '{name}' (serving: {', '.join(wikis)})")
+            data = await body_of(request) if body else {}
+            try:
+                return JSONResponse(await run_in_threadpool(work, request, data, name, wikis.get(name)))
+            except (builder_mod.BuilderError, jobs_mod.JobError) as exc:
+                return fail(exc.status, str(exc))
+        return endpoint
+
+    def wiki_list(request, data, name, wiki):
+        return {"wikis": builder_mod.overview(wikis), "registry": str(config.home() / "wikis.toml"),
+                "default_kb": str(config.home() / "kb")}
+
+    def wiki_create(request, data, name, wiki):
+        made = builder_mod.create(str(data.get("name", "")), str(data.get("title", "")), str(data.get("folder", "")), str(data.get("topic", "")),
+                                  str(data.get("kb_dir", "")))
+        adopt(made.name, made)
+        return builder_mod.describe(made) | {"registered": True, "served": True, "note": RESTART}
+
+    def wiki_register(request, data, name, wiki):
+        found_wiki = builder_mod.register(str(data.get("path", "")), str(data.get("name", "")))
+        as_name = next((n for n, path in config.registry().items() if config._config_file(path) == found_wiki.config_path), found_wiki.name)
+        adopt(as_name, found_wiki)
+        return builder_mod.describe(found_wiki) | {"name": as_name, "registered": True, "served": True, "note": RESTART}
+
+    def wiki_forget(request, data, name, wiki):
+        target = request.path_params["name"]
+        if jobs.running(target):
+            raise jobs_mod.JobError("a step is running on this wiki: stop it first", 409)
+        builder_mod.forget(target)
+        for held in (wikis, kbs, works, docs):
+            held.pop(target, None)
+        return {"forgotten": target, "note": "the wiki's folder and its knowledge base were not touched"}
+
+    def builder_get(request, data, name, wiki):
+        return {"name": name, "settings": builder_mod.settings(wiki), "scope": builder_mod.scope(wiki), "facets": builder_mod.facets(wiki)}
+
+    def builder_settings(request, data, name, wiki):
+        before = (wiki.embed_model, wiki.rerank_model)
+        changed = builder_mod.save_settings(wiki, data)
+        adopt(name, changed)
+        note = ("the models changed: restart the service to load them, and rebuild the knowledge base (`litwik build`) after a change of "
+                "embedding model") if (changed.embed_model, changed.rerank_model) != before else ""
+        return builder_mod.settings(changed) | {"note": note}
+
+    def builder_scope(request, data, name, wiki):
+        return builder_mod.save_scope(wiki, data, str(data.get("note", "")))
+
+    def builder_facets(request, data, name, wiki):
+        return builder_mod.save_facets(wiki, data, str(data.get("note", "")), str(data.get("version", "")))
+
+    def job_route(work):
+        def endpoint(request):
+            try:
+                return JSONResponse(work(request.path_params["job"]))
+            except jobs_mod.JobError as exc:
+                return fail(exc.status, str(exc))
+        return endpoint
+
+    builder_routes = [
+        Route("/api/builder/wikis", builder_route(wiki_list, wiki=False)),
+        Route("/api/builder/wikis", builder_route(wiki_create, body=True, wiki=False), methods=["POST"]),
+        Route("/api/builder/wikis/register", builder_route(wiki_register, body=True, wiki=False), methods=["POST"]),
+        Route("/api/builder/wikis/{name}", builder_route(wiki_forget, wiki=False), methods=["DELETE"]),
+        Route(f"{base}/builder", builder_route(builder_get)),
+        Route(f"{base}/builder/settings", builder_route(builder_settings, body=True), methods=["PUT"]),
+        Route(f"{base}/builder/scope", builder_route(builder_scope, body=True), methods=["PUT"]),
+        Route(f"{base}/builder/facets", builder_route(builder_facets, body=True), methods=["PUT"]),
+        Route(f"{base}/pipeline", builder_route(lambda request, data, name, wiki: jobs_mod.pipeline(wiki, jobs, name))),
+        Route(f"{base}/jobs", builder_route(
+            lambda request, data, name, wiki: jobs.start(name, wiki, str(data.get("step", "")), data.get("options") if isinstance(data.get("options"), dict) else {}),
+            body=True), methods=["POST"]),
+        Route("/api/jobs/{job}", job_route(jobs.get)),
+        Route("/api/jobs/{job}/stop", job_route(jobs.stop), methods=["POST"]),
+    ]
 
     routes = [
         Route("/api/health", health),
@@ -591,6 +707,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         Route(f"{base}/asset", asset),
         *document_routes,
         *review_routes,
+        *builder_routes,
         Route("/api/agents", agent_list),
         Route(f"{base}/agent/sessions", agent_open, methods=["POST"]),
         Route("/api/agent/sessions/{session}/turn", agent_turn, methods=["POST"]),

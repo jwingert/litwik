@@ -52,6 +52,12 @@ export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; docum
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
   }, [blocks]);
+  // a request prepared elsewhere in the app arrives as an event and is put in the box, to be read and sent by hand
+  useEffect(() => {
+    const onAsk = (event: Event): void => setDraft(String((event as CustomEvent<string>).detail ?? ''));
+    window.addEventListener('litwik:ask', onAsk);
+    return () => window.removeEventListener('litwik:ask', onAsk);
+  }, []);
   // a chat belongs to one wiki: leaving the wiki ends it
   useEffect(() => () => void (chat && agentApi.close(chat).catch(() => undefined)), [chat]);
 

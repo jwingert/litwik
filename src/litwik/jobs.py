@@ -49,7 +49,8 @@ STEPS: list[dict] = [
      "calls": [JEV], "paid": True,
      "about": "The decision model answers the in-scope question for each undecided candidate that lacks an answer. Titles, abstracts, journal "
               "names and publication types are sent.",
-     "options": {"limit": {"kind": "int", "min": 1, "max": 1000000, "label": "At most this many papers", "flag": "--limit"}}},
+     "options": {"limit": {"kind": "int", "min": 1, "max": 1000000, "label": "At most this many papers", "flag": "--limit"},
+                 "backend": {"kind": "choice", "choices": ["", "mock"], "label": "Practice run with made-up answers (sends nothing)", "flag": "--backend"}}},
     {"id": "shortlist-preview", "stage": "verdict", "label": "Preview the shortlist", "argv": ["facets", "shortlist"], "calls": [],
      "about": "How many candidates sit at or above the cut, and what the audit sample below it would be. Changes nothing.",
      "options": {"cut": {"kind": "float", "min": 0.01, "max": 0.99, "label": "In-scope probability cut", "flag": "--cut", "default": 0.2}}},
@@ -62,7 +63,8 @@ STEPS: list[dict] = [
      "about": "What asking the tag questions of every included work would send and cost. Sends nothing."},
     {"id": "tags-ask", "stage": "tags", "label": "Ask the tag questions", "argv": ["facets", "ask", "--set", "tags", "--sample", "included"],
      "calls": [JEV], "paid": True, "about": "The decision model answers the tag questions for each included work that lacks an answer.",
-     "options": {"limit": {"kind": "int", "min": 1, "max": 1000000, "label": "At most this many papers", "flag": "--limit"}}},
+     "options": {"limit": {"kind": "int", "min": 1, "max": 1000000, "label": "At most this many papers", "flag": "--limit"},
+                 "backend": {"kind": "choice", "choices": ["", "mock"], "label": "Practice run with made-up answers (sends nothing)", "flag": "--backend"}}},
     {"id": "tags", "stage": "tags", "label": "Assign the tags", "argv": ["facets", "tags"], "calls": [],
      "about": "Turns the answers into tags (discovery/facet-tags.jsonl). An ingested paper keeps the tags of its source page."},
     {"id": "build", "stage": "ingest", "label": "Rebuild the knowledge base", "argv": ["build"], "calls": [],
@@ -150,6 +152,7 @@ class Jobs:
         code = job["process"].poll()
         if code is not None and not job.get("ended"):
             job["ended"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            builder.forget_counts(job["db"])  # the numbers on screen are read again now that the step has written
         out = {k: job[k] for k in ("id", "wiki", "step", "label", "command", "started")} | {
             "ended": job.get("ended", ""), "running": code is None, "ok": code == 0 if code is not None else None, "returncode": code,
             "stopped": job.get("stopped", False)}
@@ -191,7 +194,7 @@ class Jobs:
                 process = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=str(wiki.root), env=env,
                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self._jobs[job_id] = {"id": job_id, "wiki": name, "step": step_id, "label": step["label"], "command": f"litwik --wiki {name} {' '.join(argv)}",
-                                  "started": time.strftime("%Y-%m-%d %H:%M:%S"), "process": process, "log": log}
+                                  "started": time.strftime("%Y-%m-%d %H:%M:%S"), "process": process, "log": log, "db": str(wiki.db_path)}
             for old in sorted(self._jobs.values(), key=lambda j: j["started"])[:-40]:  # keep the last 40
                 if old["process"].poll() is not None:
                     self._jobs.pop(old["id"], None)

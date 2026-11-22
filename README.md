@@ -157,10 +157,48 @@ What it has so far:
   litwik's own.
 - **Ask**: a chat pane that stays open beside every view. Answers stream in, tool use is shown, and passage IDs
   and page names in an answer are links into the reader and the wiki.
+- **Build**: the wikis on this machine and, for the open one, its scope and sources, its questions and tags, the
+  model in each seat, and the pipeline (next section).
 
-The app only reads the wiki and the knowledge base; it writes your documents, and a Claude Code chat that you set to
-"may edit" can change files after asking. Node.js is needed to build it,
-not to run it.
+The app reads the wiki's pages and the knowledge base. It writes your documents and, from the Build screens, the
+wiki's settings and topic files; a Claude Code chat that you set to "may edit" can change files after asking.
+Node.js is needed to build it, not to run it.
+
+## Build: making and shaping a wiki
+
+The Build screens edit the same plain files the tools read, through forms: no JSON or TOML to type. Behind them
+are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/builder/...`,
+`/api/wikis/<wiki>/builder`, `/pipeline` and `/jobs`.
+
+- **Wikis.** Every wiki this machine knows (`~/.litwik/wikis.toml`), with what each holds. A new wiki is made
+  from a title and a sentence about its topic: the folder gets its operating manual (CLAUDE.md, written for that
+  topic), empty pages, `raw/`, and a starting `config/` whose scope rules and first screening question are worded
+  from the topic. A folder that is already a wiki can be added to the list; forgetting a wiki only takes it off
+  the list. A wiki made or added while the service runs is served at once; agents get its knowledge-base tools
+  (MCP) after a restart. A wiki with no knowledge base yet answers empty, not with an error.
+- **Scope and sources.** The scope rules (the text screeners apply), the prefilter's probes, and the searches of
+  each source: OpenAlex, PubMed, Europe PMC, Crossref, arXiv, and bioRxiv and medRxiv (searched through Europe
+  PMC's preprint index, because bioRxiv's own API has no keyword search). A source other than OpenAlex only says
+  which works match (DOIs and PMIDs); `litwik discover query [--source NAME]` then asks OpenAlex for each record,
+  so a candidate looks the same whatever found it and is found once. Requests to the sources name the tool and
+  carry no key and no contact details. A save keeps the file it replaces in `config/history/`.
+- **Tags and questions.** The questions a decision model answers about each candidate (yes/no with a probability,
+  or one of several named options), the sets a run asks, and the tags the answers assign. Each question shows how
+  many papers have an answer to its wording; answers are stored per name and wording, so the screen says how many
+  would be asked again before a rewording is saved. A save keeps the earlier version beside the file, as
+  `facets-<version>.json`.
+- **Models.** A seat is a job a model does for the wiki, set in `wiki.toml` (`[models]` and `[seats.*]`, edited
+  with their comments kept): embeddings, reranker, the decision model, the reading agent, the chat agent. The
+  decision seat takes TypeSafe Jev (the default) or any model behind an OpenAI-compatible endpoint named in
+  `~/.litwik/agents.toml`; `litwik facets` reads it, asks that model for a JSON object of probabilities, checks
+  the reply, and stores the answers under that model's name, so answers from another model are never mixed in.
+  Keys are shown as present or missing with the file each goes in; the app never takes or shows a key.
+- **Pipeline.** The stages from finding candidates to checks, with the numbers that say how far each has come.
+  A step is one litwik tool started as its own process on that wiki, with its output kept under
+  `<kb dir>/jobs/` and shown while it runs; one step runs per wiki at a time, and only the steps listed in
+  `jobs.py` can be started. A step that is billed needs a second click, and the screening steps have a practice
+  run that makes answers up and sends nothing. The stages an agent does (the LLM check of the shortlist, ingest)
+  put a prepared request into the Ask pane.
 
 ## Install
 
@@ -192,6 +230,17 @@ file for the PDF. The lookup by DOI is replaced by a stand-in.
 `tests/test_review.py` covers the Word round trip (52 checks): the merge into a formatted block, reviewed copies
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, and a revision sent as tracked changes through Word's Compare.
+
+`tests/test_builder.py` covers the builder (75 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
+wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
+the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
+steps run as processes (a report, a practice run of the screening question), the decision seat against an
+OpenAI-compatible stand-in on this computer, and the other literature sources and `discover query` against a
+stood-in network. It makes no request to any outside service.
+
+```
+litwik's Python:  python tests/test_builder.py
+```
 
 `tests/test_agents.py` covers the chat agents (32 checks) with a fake model endpoint and a stand-in for the Claude
 client, so it spends nothing and needs no sign-in. `LITWIK_TEST_CLAUDE=1` adds one real, read-only message through

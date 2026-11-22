@@ -1,0 +1,213 @@
+import { type JSX, useState } from 'react';
+
+import { builderApi, type Scope } from '../../builderApi';
+import { QUERY_NAME, slug } from '../../lib/build';
+import { plural } from '../../lib/text';
+import { ErrorNote } from '../common';
+
+interface QueryRow {
+  name: string;
+  query: string;
+}
+
+/** The scope file: the rules screeners apply, the prefilter's probes, and each source's searches. */
+export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope; onSaved: () => void }): JSX.Element {
+  const [rules, setRules] = useState(scope.rules);
+  const [probes, setProbes] = useState<string[]>(scope.probes.length ? scope.probes : ['']);
+  const [queries, setQueries] = useState<Record<string, QueryRow[]>>(() =>
+    Object.fromEntries(scope.sources.map((s) => [s.id, Object.entries(s.queries).map(([name, query]) => ({ name, query }))])),
+  );
+  const [limits, setLimits] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(scope.limits).map(([k, v]) => [k, String(v)])));
+  const [note, setNote] = useState('');
+  const [error, setError] = useState<unknown>(null);
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const touch = (): void => setSaved(false);
+  const setRow = (source: string, index: number, change: Partial<QueryRow>): void => {
+    touch();
+    setQueries({ ...queries, [source]: (queries[source] ?? []).map((row, i) => (i === index ? { ...row, ...change } : row)) });
+  };
+  const rows = Object.entries(queries).flatMap(([source, list]) => list.map((row) => ({ source, ...row })));
+  const badName = rows.find((r) => r.query.trim() && !QUERY_NAME.test(r.name));
+  const twice = Object.entries(queries).find(([, list]) => new Set(list.map((r) => r.name)).size !== list.length);
+  const problem = !rules.trim()
+    ? 'The scope rules cannot be empty: screeners apply them to every candidate.'
+    : badName
+      ? `"${badName.name || '(no name)'}": a search's name is lowercase letters, digits and hyphens.`
+      : twice
+        ? 'Two searches of one source have the same name.'
+        : '';
+
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      await builderApi.saveScope(wiki, {
+        rules,
+        probes: probes.map((p) => p.trim()).filter(Boolean),
+        queries: Object.fromEntries(Object.entries(queries).map(([source, list]) => [source, Object.fromEntries(list.filter((r) => r.query.trim()).map((r) => [r.name, r.query]))])),
+        limits: Object.fromEntries(Object.entries(limits).filter(([, v]) => /^\d+$/.test(v.trim())).map(([k, v]) => [k, Number(v)])),
+        note,
+      });
+      setSaved(true);
+      setNote('');
+      onSaved();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="build__tab">
+      {error ? <ErrorNote error={error} /> : null}
+      <h2>Scope rules</h2>
+      <p className="muted small">
+        What is in and what is out, in plain words. The screening agents apply this text to each candidate's title and abstract, and the first screening question is worded
+        from it. Say which subjects, which kinds of study and which kinds of paper; name the borderline cases.
+      </p>
+      <textarea
+        className="input rules"
+        rows={9}
+        aria-label="Scope rules"
+        value={rules}
+        onChange={(e) => {
+          touch();
+          setRules(e.target.value);
+        }}
+      />
+
+      <h2>Probes</h2>
+      <p className="muted small">
+        Statements a paper in scope would support, one per line. The embedding model scores each new abstract against them; abstracts far from every probe are parked before
+        any model is paid to read them. Ten to twenty probes that span the topic work well.
+      </p>
+      <div className="card listform">
+        {probes.map((probe, i) => (
+          <div className="listform__row" key={i}>
+            <input
+              className="input"
+              aria-label={`Probe ${i + 1}`}
+              value={probe}
+              placeholder="A statement a paper in scope would support"
+              onChange={(e) => {
+                touch();
+                setProbes(probes.map((p, k) => (k === i ? e.target.value : p)));
+              }}
+            />
+            <button
+              type="button"
+              className="btn small"
+              aria-label={`Remove probe ${i + 1}`}
+              onClick={() => {
+                touch();
+                setProbes(probes.filter((_, k) => k !== i));
+              }}
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+        <div className="listform__row">
+          <button type="button" className="btn small" onClick={() => setProbes([...probes, ''])}>
+            Add a probe
+          </button>
+        </div>
+      </div>
+
+      <h2>Sources</h2>
+      <p className="muted small">
+        Where candidates are searched for. Each source says which works match a search; every candidate's record (title, abstract, year, journal) then comes from OpenAlex,
+        so a paper looks the same whatever found it and is found once. A source with no searches is not used.
+      </p>
+      {scope.sources.map((source) => {
+        const list = queries[source.id] ?? [];
+        return (
+          <div className="card source" key={source.id}>
+            <div className="source__head">
+              <h3>
+                {source.label} <span className="muted small">{list.filter((r) => r.query.trim()).length ? plural(list.filter((r) => r.query.trim()).length, 'search', 'searches') : 'not used'}</span>
+              </h3>
+              {source.id === 'openalex' ? null : (
+                <label className="small">
+                  At most{' '}
+                  <input
+                    className="input narrow"
+                    type="number"
+                    min={1}
+                    max={20000}
+                    aria-label={`${source.label}: most hits per search`}
+                    value={limits[source.id] ?? ''}
+                    placeholder="default"
+                    onChange={(e) => {
+                      touch();
+                      setLimits({ ...limits, [source.id]: e.target.value });
+                    }}
+                  />{' '}
+                  hits per search
+                </label>
+              )}
+            </div>
+            <p className="muted small">
+              {source.note} <span className="syntax">{source.syntax}</span>
+            </p>
+            {list.map((row, i) => (
+              <div className="listform__row" key={i}>
+                <input className="input name" aria-label={`${source.label} search ${i + 1}: name`} value={row.name} placeholder="short-name" onChange={(e) => setRow(source.id, i, { name: e.target.value })} />
+                <input
+                  className="input"
+                  aria-label={`${source.label} search ${i + 1}: query`}
+                  value={row.query}
+                  placeholder="The search, in this source's own syntax"
+                  onChange={(e) => setRow(source.id, i, { query: e.target.value, name: row.name || slug(e.target.value.replace(/\b(AND|OR|NOT)\b/g, ' ')).slice(0, 24) })}
+                />
+                <button
+                  type="button"
+                  className="btn small"
+                  aria-label={`Remove ${source.label} search ${i + 1}`}
+                  onClick={() => {
+                    touch();
+                    setQueries({ ...queries, [source.id]: list.filter((_, k) => k !== i) });
+                  }}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <div className="listform__row">
+              <button type="button" className="btn small" onClick={() => setQueries({ ...queries, [source.id]: [...list, { name: '', query: '' }] })}>
+                Add a search
+              </button>
+            </div>
+          </div>
+        );
+      })}
+
+      {Object.keys(scope.changelog).length ? (
+        <>
+          <h2>Earlier changes</h2>
+          <div className="card changelog">
+            {Object.entries(scope.changelog)
+              .sort(([a], [b]) => b.localeCompare(a))
+              .slice(0, 5)
+              .map(([date, text]) => (
+                <p key={date}>
+                  <b>{date}</b> {text}
+                </p>
+              ))}
+          </div>
+        </>
+      ) : null}
+
+      <div className="savebar">
+        <input className="input" aria-label="What changed and why" placeholder="What changed and why (kept in the file's change log)" value={note} onChange={(e) => setNote(e.target.value)} />
+        <span className={problem ? 'flag small' : 'muted small'}>{problem || (saved ? 'Saved. The file it replaced is kept in config/history.' : scope.path)}</span>
+        <button type="button" className="btn primary" disabled={busy || problem !== ''} onClick={() => void save()}>
+          Save the scope
+        </button>
+      </div>
+    </div>
+  );
+}

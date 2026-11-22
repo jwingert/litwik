@@ -23,6 +23,18 @@ export function Shell(): JSX.Element {
     localStorage.setItem('litwik.agent.open', open ? '1' : '0');
   };
   useEffect(() => setText(shownQuery), [shownQuery]);
+  // a request prepared elsewhere in the app (the Build screen's agent stages) opens the Ask pane; the pane takes the text
+  useEffect(() => {
+    const onAsk = (event: Event): void => {
+      const request = (event as CustomEvent<string>).detail;
+      if (agentOpen) return;
+      setAgentOpen(true);
+      localStorage.setItem('litwik.agent.open', '1');
+      window.setTimeout(() => window.dispatchEvent(new CustomEvent('litwik:ask', { detail: request })), 150); // once the pane is there to hear it
+    };
+    window.addEventListener('litwik:ask', onAsk);
+    return () => window.removeEventListener('litwik:ask', onAsk);
+  }, [agentOpen]);
 
   const current = wikis.data?.find((w) => w.name === wiki);
   const submit = (event: FormEvent): void => {
@@ -63,10 +75,9 @@ export function Shell(): JSX.Element {
           <NavLink to={`/${wiki}/write`}>
             <PenLine size={16} /> Write
           </NavLink>
-          <div className="group">Coming next</div>
-          <a className="soon">
-            <Settings2 size={16} /> Build a wiki
-          </a>
+          <NavLink to={`/${wiki}/build`}>
+            <Settings2 size={16} /> Build
+          </NavLink>
         </nav>
         <div className="foot">
           <span className={`dot ${failed ? 'bad' : ready ? 'ok' : ''}`} />

@@ -1,0 +1,467 @@
+"""Tests for the builder (tomlfile.py, builder.py, jobs.py, sources.py, and what discover.py and facets.py gained).
+
+Run:  litwik's Python:  python tests/test_builder.py
+
+Everything happens in a temp folder: litwik's own folder (LITWIK_HOME), the wikis made through the routes, their
+knowledge bases and their documents. No wiki of this machine is read or written, and nothing leaves the computer:
+the other literature sources and OpenAlex are stood in for by functions that answer from canned records, and the
+OpenAI-compatible decision model is a small server on this computer. The service's models are not needed and are
+not waited for. Exit code 0 when every check passes.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+T = Path(tempfile.mkdtemp(prefix="litwik_builder_test_"))
+REAL_REGISTRY = Path.home() / ".litwik" / "wikis.toml"
+REAL_BEFORE = REAL_REGISTRY.read_bytes() if REAL_REGISTRY.is_file() else None
+os.environ.pop("LITWIK_WIKI", None)  # this suite makes its own wikis
+os.environ["LITWIK_HOME"] = str(T / "home")
+os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
+os.environ["PYTHONPATH"] = str(SRC) + os.pathsep + os.environ.get("PYTHONPATH", "")  # the steps run this checkout's tools
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+from litwik import builder, config, jobs, service, sources, tomlfile  # noqa: E402
+
+RESULTS: list[tuple[bool, str]] = []
+
+
+def check(cond, msg: str) -> None:
+    RESULTS.append((bool(cond), msg))
+    print(("  ok    " if cond else "  FAIL  ") + msg, flush=True)
+
+
+def raises(kind, work) -> str:
+    try:
+        work()
+    except kind as exc:
+        return str(exc) or kind.__name__
+    return ""
+
+
+print("== 1. Changing a settings file without disturbing it")
+TOML = '''# Settings for this wiki.
+name = "demo"
+title = "Demo wiki"   # shown in the app
+
+[kb]                       # derived data
+dir = "~/.demo_kb"
+
+[models]
+embed = "org/embed-model"  # a comment worth keeping
+rerank = "org/rerank"
+'''
+out = tomlfile.set_value(TOML, "", "title", 'A "new" title')
+check('title = "A \\"new\\" title"   # shown in the app' in out and out.count("\n") == TOML.count("\n") and "# Settings for this wiki." in out,
+      "a value is changed on its own line; the comment after it and everything else stay")
+out = tomlfile.set_value(TOML, "models", "embed", "other/model")
+check('embed = "other/model"  # a comment worth keeping' in out and 'rerank = "org/rerank"' in out, "a value inside a table, its comment kept")
+out = tomlfile.set_value(TOML, "kb", "db", "demo.sqlite")
+check('dir = "~/.demo_kb"\ndb = "demo.sqlite"\n\n[models]' in out, "a new key goes at the end of its table")
+out = tomlfile.set_value(TOML, "seats.decision", "provider", "openai-compatible")
+check(out.endswith('\n[seats.decision]\nprovider = "openai-compatible"\n') and tomlfile.set_value(out, "seats.decision", "model", "m").endswith('model = "m"\n'),
+      "a table that is not there yet is added, and then extended")
+check("rerank" not in tomlfile.set_value(TOML, "models", "rerank", None) and tomlfile.set_value(TOML, "models", "absent", None) == TOML, "None removes a key; removing what is not there changes nothing")
+check(tomlfile.set_value(TOML, "", "count", 3).splitlines()[3] == "count = 3" and "flag = true" in tomlfile.set_value(TOML, "kb", "flag", True), "numbers and booleans are written as TOML has them")
+check("several lines" in raises(tomlfile.TomlEditError, lambda: tomlfile.set_value('list = [\n  "a",\n]\n', "", "list", "x")), "a value that runs over several lines is refused, not half-replaced")
+
+print("\n== 2. A new wiki from a topic")
+TOPIC = "How sleep stages and hippocampal replay consolidate memories in the neocortex."
+seed = builder.create("seed", "Seed wiki", str(T / "wikis" / "seed"), TOPIC, str(T / "kb" / "seed"))
+root = seed.root
+check(all((root / p).exists() for p in ("wiki.toml", "CLAUDE.md", "index.md", "log.md", ".mcp.json", "raw/inbox", "raw/papers", "wiki/overview.md", "wiki/sources",
+                                        "discovery", "config/scope.json", "config/facets.json", "config/gold.jsonl", "config/pairs.json", "config/calibration.json")),
+      "the folder has its manual, its pages, raw/ and its starting config")
+manual = (root / "CLAUDE.md").read_text(encoding="utf-8")
+check(TOPIC in manual and "{{" not in manual and "litwik --wiki seed" in manual and "seed-kb" in manual, "the manual is written for this wiki: its topic, its name, no placeholder left")
+check(seed.name == "seed" and seed.title == "Seed wiki" and seed.kb_dir == T / "kb" / "seed" and seed.kb_dir.is_dir() and seed.db_path.name == "seed.sqlite",
+      "its settings read back: name, title, and the knowledge-base folder that was chosen")
+facets0 = json.loads((root / "config" / "facets.json").read_text(encoding="utf-8"))
+check(facets0["sets"]["screen"] == ["holistic_in_scope"] and TOPIC in facets0["questions"]["holistic_in_scope"]["instructions"]
+      and facets0["questions"]["holistic_in_scope"]["criteria"]["false"].startswith("OUT OF SCOPE"), "the first screening question is worded from the topic")
+check(config.registry()["seed"] == root and (T / "home" / "wikis.toml").is_file(), "it is on the list of wikis, in litwik's own folder")
+check("already registered" in raises(builder.BuilderError, lambda: builder.create("seed", "x", str(T / "wikis" / "x"), TOPIC))
+      and "lowercase" in raises(builder.BuilderError, lambda: builder.create("Bad Name", "x", str(T / "wikis" / "x"), TOPIC))
+      and "already has files" in raises(builder.BuilderError, lambda: builder.create("other", "x", str(root), TOPIC))
+      and "sentence" in raises(builder.BuilderError, lambda: builder.create("other", "x", str(T / "wikis" / "x"), "too short"))
+      and "full path" in raises(builder.BuilderError, lambda: builder.create("other", "x", "relative/folder", TOPIC)),
+      "a taken name, a bad name, a folder with files in it, no topic, or a relative path is refused")
+plain = builder.create("plain", "", str(T / "wikis" / "plain"), TOPIC)
+check(plain.kb_dir == T / "home" / "kb" / "plain" and "# dir = " in (plain.root / "wiki.toml").read_text(encoding="utf-8") and plain.title == "plain",
+      "with no knowledge-base folder given, it goes under litwik's own folder, and wiki.toml says so in a comment")
+builder.forget("plain")
+check("plain" not in config.registry() and (plain.root / "wiki.toml").is_file(), "forgetting a wiki takes it off the list and leaves its folder alone")
+
+# ---------------------------------------------------------------- the service, on the seed wiki only
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    PORT = s.getsockname()[1]
+BASE = f"http://127.0.0.1:{PORT}"
+import uvicorn  # noqa: E402
+
+app = service.create_app({"seed": seed}, PORT)
+server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
+threading.Thread(target=server.run, daemon=True).start()
+
+
+def call(path: str, body: dict | None = None, method: str | None = None):
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read() or b"{}")
+
+
+deadline = time.time() + 60
+while time.time() < deadline:
+    try:
+        call("/api/health")
+        break
+    except (urllib.error.URLError, ConnectionError):
+        time.sleep(0.2)
+
+print("\n== 3. A wiki with no knowledge base yet, and wikis added while the service runs")
+status, listed = call("/api/wikis")
+check(status == 200 and [w["name"] for w in listed] == ["seed"] and listed[0]["database"] is False and listed[0]["works"]["included"] == 0, "a new wiki is served, with nothing in it")
+check(call("/api/wikis/seed/stats")[1].get("empty") is True and call("/api/wikis/seed/stats")[1]["papers"] == 0
+      and call("/api/wikis/seed/search?q=sleep")[1] == {"query": "sleep", "reranked": False, "ms": 0, "hits": [], "empty": True}
+      and call("/api/wikis/seed/papers") == (200, []) and call("/api/wikis/seed/works")[0] == 200 and call("/api/wikis/seed/works/tags")[0] == 200,
+      "its statistics, search, papers and works answer empty, not with an error")
+check(call("/api/wikis/seed/papers/none")[0] == 409 and call("/api/wikis/seed/citations", {"statement": "x"})[0] == 409 and call("/api/wikis/seed/pages")[0] == 200,
+      "what needs a knowledge base says there is none yet; its pages are listed")
+new = {"name": "sleep", "title": "Sleep and memory", "folder": str(T / "wikis" / "sleep"), "topic": TOPIC, "kb_dir": str(T / "kb" / "sleep")}
+status, made = call("/api/builder/wikis", new)
+check(status == 200 and made["name"] == "sleep" and made["served"] and "restart" in made["note"] and (T / "wikis" / "sleep" / "wiki.toml").is_file(), "a wiki is made through the app")
+check([w["name"] for w in call("/api/wikis")[1]] == ["seed", "sleep"] and call("/api/wikis/sleep/stats")[1].get("empty") is True and call("/api/wikis/sleep/pages")[0] == 200
+      and next(w for w in call("/api/wikis")[1] if w["name"] == "sleep")["mcp"] is None, "and is served at once; its agent tools wait for a restart")
+check(call("/api/builder/wikis", new)[0] == 409 and call("/api/builder/wikis", new | {"name": "bad name!"})[0] == 400 and call("/api/builder/wikis", new | {"name": "two", "topic": "short"})[0] == 400,
+      "the same refusals come back as 409 and 400")
+status, third = call("/api/builder/wikis", new | {"name": "third", "title": "Third", "folder": str(T / "wikis" / "third"), "kb_dir": str(T / "kb" / "third")})
+status, gone = call("/api/builder/wikis/third", method="DELETE")
+check(status == 200 and "not touched" in gone["note"] and "third" not in [w["name"] for w in call("/api/wikis")[1]] and (T / "wikis" / "third" / "CLAUDE.md").is_file()
+      and call("/api/builder/wikis/third", method="DELETE")[0] == 404, "forgetting stops serving it and deletes nothing; forgetting twice is 404")
+status, back = call("/api/builder/wikis/register", {"path": str(T / "wikis" / "third")})
+check(status == 200 and back["name"] == "third" and "third" in [w["name"] for w in call("/api/wikis")[1]], "a folder that is already a wiki is added to the list and served")
+check(call("/api/builder/wikis/register", {"path": str(T / "nowhere")})[0] == 400 and call("/api/builder/wikis/register", {"path": "relative"})[0] == 400, "a folder that is not a wiki is refused")
+status, overview = call("/api/builder/wikis")
+rows = {w["name"]: w for w in overview["wikis"]}
+check(status == 200 and set(rows) == {"seed", "sleep", "third"} and all(r["served"] and r["registered"] for r in rows.values()) and rows["sleep"]["pages"] == 3
+      and overview["registry"] == str(T / "home" / "wikis.toml"), "the list shows every wiki, where it is, and what it holds")
+shutil.rmtree(T / "wikis" / "third")
+status, overview = call("/api/builder/wikis")
+check("error" in {w["name"]: w for w in overview["wikis"]}["third"], "a wiki whose folder has gone is still listed, with what is wrong")
+call("/api/builder/wikis/third", method="DELETE")
+
+W = "/api/wikis/sleep"
+wiki_toml = T / "wikis" / "sleep" / "wiki.toml"
+print("\n== 4. Settings")
+status, state = call(f"{W}/builder")
+st = state["settings"]
+check(status == 200 and st["title"] == "Sleep and memory" and st["seats"]["decision"] == {"provider": "typesafe", "model": "jev-1.14.0"} and st["seats"]["chat"] == {"agent": "claude"}
+      and set(st["seat_notes"]) == {"embed", "rerank", "decision", "reading", "chat"}, "the settings: title, models, and the model in each of the five seats")
+check([(k["service"], k["present"]) for k in st["keys"]] == [("openalex", False), ("typesafe", False)] and st["keys"][0]["file"].endswith("openalex_key.txt")
+      and not any("key" in k and k != "keys" for k in st), "keys are shown as present or missing with the file each goes in, never their content")
+check(all(f["exists"] for f in st["files"].values()) and st["has_kb"] is False, "and the topic files, all there")
+status, saved = call(f"{W}/builder/settings", {"title": "Sleep, replay and memory", "seats": {"decision": {"provider": "openai-compatible", "agent": "fake", "model": "fake-model"}}}, "PUT")
+text = wiki_toml.read_text(encoding="utf-8")
+check(status == 200 and saved["title"] == "Sleep, replay and memory" and saved["seats"]["decision"] == {"provider": "openai-compatible", "model": "fake-model", "agent": "fake"}
+      and "# Settings for this wiki" in text and "# derived data" in text and '[seats.decision]\nprovider = "openai-compatible"' in text and saved["note"] == "",
+      "a change is written into wiki.toml, with its comments kept")
+check(next(w for w in call("/api/wikis")[1] if w["name"] == "sleep")["title"] == "Sleep, replay and memory", "and the running service uses it at once")
+status, saved = call(f"{W}/builder/settings", {"embed": "org/another-embedder"}, "PUT")
+check(status == 200 and saved["models"]["embed"] == "org/another-embedder" and "rebuild" in saved["note"], "changing the embedding model says what has to be done next")
+call(f"{W}/builder/settings", {"embed": config.DEFAULT_EMBED}, "PUT")
+check(call(f"{W}/builder/settings", {"embed": "not a model"}, "PUT")[0] == 400 and call(f"{W}/builder/settings", {"name": "x"}, "PUT")[0] == 400
+      and call(f"{W}/builder/settings", {"seats": {"cook": {"agent": "x"}}}, "PUT")[0] == 400 and call(f"{W}/builder/settings", {"documents_dir": "relative"}, "PUT")[0] == 400
+      and call("/api/wikis/nope/builder")[0] == 404, "a model name that is not one, a setting that cannot be changed here, an unknown seat or wiki is refused")
+
+print("\n== 5. Scope and sources")
+sc = state["scope"]
+check(sc["rules"].startswith("IN SCOPE") and sc["probes"] == [TOPIC] and [s["id"] for s in sc["sources"]] == ["openalex", "pubmed", "europepmc", "crossref", "arxiv", "biorxiv"]
+      and all(s["queries"] == {} and s["syntax"] and s["note"] for s in sc["sources"]), "the scope starts from the topic; six sources are offered, none used yet")
+scope_file = T / "wikis" / "sleep" / "config" / "scope.json"
+body = {"rules": "IN SCOPE: sleep and memory consolidation. OUT OF SCOPE: sleep disorders without a memory measure.",
+        "probes": ["Slow-wave sleep strengthens declarative memories.", "  Hippocampal replay during sleep predicts later recall.  ", ""],
+        "queries": {"openalex": {"sleep-memory": '"sleep" AND "memory consolidation"'}, "pubmed": {"replay": "hippocampal replay[tiab] AND sleep[tiab]"}, "arxiv": {"models": "all:sleep AND all:replay"}},
+        "limits": {"pubmed": 50}, "note": "First real scope."}
+status, saved = call(f"{W}/builder/scope", body, "PUT")
+on_disk = json.loads(scope_file.read_text(encoding="utf-8"))
+check(status == 200 and on_disk["queries"] == body["queries"]["openalex"] and on_disk["source_queries"] == {"pubmed": body["queries"]["pubmed"], "arxiv": body["queries"]["arxiv"]}
+      and on_disk["source_limits"] == {"pubmed": 50} and on_disk["probes"] == ["Slow-wave sleep strengthens declarative memories.", "Hippocampal replay during sleep predicts later recall."],
+      "rules, probes and each source's searches are written to the scope file; OpenAlex's stay where the tools expect them")
+check("First real scope." in next(iter(sorted(on_disk["changelog"].items(), reverse=True)))[1] and "_doc" in on_disk and len(list((scope_file.parent / "history").glob("scope-*.json"))) == 1
+      and {s["id"]: len(s["queries"]) for s in saved["sources"]} == {"openalex": 1, "pubmed": 1, "europepmc": 0, "crossref": 0, "arxiv": 1, "biorxiv": 0},
+      "the change is logged in the file, what the file held is kept, and the version before is in config/history")
+status, saved = call(f"{W}/builder/scope", {"queries": {"arxiv": {}}}, "PUT")
+check(status == 200 and "arxiv" not in json.loads(scope_file.read_text(encoding="utf-8"))["source_queries"], "a source whose searches are all removed is no longer used")
+check(call(f"{W}/builder/scope", {"rules": "  "}, "PUT")[0] == 400 and call(f"{W}/builder/scope", {"queries": {"pubmed": {"Bad Name": "x"}}}, "PUT")[0] == 400
+      and call(f"{W}/builder/scope", {"queries": {"scholar": {"a": "x"}}}, "PUT")[0] == 400 and call(f"{W}/builder/scope", {"limits": {"pubmed": 0}}, "PUT")[0] == 400
+      and call(f"{W}/builder/scope", {"probes": ["same", "same"]}, "PUT")[0] == 400, "empty rules, a bad search name, an unknown source, a limit of zero or a repeated probe is refused")
+
+print("\n== 6. Questions and tags")
+fa = state["facets"]
+facets_file = T / "wikis" / "sleep" / "config" / "facets.json"
+first_version = fa["version"]
+check(list(fa["questions"]) == ["holistic_in_scope"] and fa["questions"]["holistic_in_scope"]["answered"] == 0 and fa["tag_map"] == {} and first_version.startswith("v1-"),
+      "a new wiki has the one in-scope question and no tags")
+kept = json.loads(facets_file.read_text(encoding="utf-8"))["questions"]["holistic_in_scope"]
+questions = {"holistic_in_scope": {k: kept[k] for k in ("type", "instructions", "criteria")},
+             "sleep_recorded": {"type": "noul", "instructions": "Does the study record sleep with polysomnography or EEG?",
+                                "criteria": {"true": "Sleep is recorded and staged.", "false": "Sleep is not recorded, or only reported by the subject."}},
+             "species": {"type": "choice", "instructions": "Which species does the study mainly use?", "criteria": {"human": "Humans", "rodent": "Rats or mice", "other": "Anything else"}}}
+body = {"questions": questions, "sets": {"screen": ["holistic_in_scope"], "facets": ["sleep_recorded"], "scope": ["holistic_in_scope", "sleep_recorded"], "tags": ["sleep_recorded", "species"]},
+        "tag_map": {"method/polysomnography": ["sleep_recorded"], "species/human": ["species=human"], "species/rodent": ["species=rodent"]}, "thresholds": {"sleep_recorded": 0.6},
+        "note": "Added the sleep recording question and the species choice."}
+status, saved = call(f"{W}/builder/facets", body, "PUT")
+on_disk = json.loads(facets_file.read_text(encoding="utf-8"))
+check(status == 200 and list(on_disk["questions"]) == list(questions) and on_disk["questions"]["holistic_in_scope"] == kept and on_disk["tag_map"] == body["tag_map"]
+      and on_disk["thresholds"] == {"sleep_recorded": 0.6} and saved["groups"] == ["method", "species"], "questions, sets, tags and cuts are written; a question that was not touched is written back exactly as it was")
+check(on_disk["version"].startswith("v2-") and on_disk["changes"].startswith("v2 (") and "Added the sleep recording question" in on_disk["changes"]
+      and (facets_file.parent / f"facets-{first_version}.json").is_file(), "the version moves on, the change is noted, and the version before is kept beside the file")
+status, same = call(f"{W}/builder/facets", body | {"note": ""}, "PUT")
+check(status == 200 and json.loads(facets_file.read_text(encoding="utf-8"))["version"] == on_disk["version"], "saving the same thing again changes nothing")
+bad = [body | {"tag_map": {"species/cat": ["species=cat"]}}, body | {"tag_map": {"method/x": ["no_such_question"]}}, body | {"tag_map": {"Method X": ["sleep_recorded"]}},
+       body | {"tag_map": {"species/all": ["species"]}}, body | {"sets": {"screen": ["missing"]}}, body | {"thresholds": {"sleep_recorded": 1.5}},
+       body | {"questions": questions | {"one_option": {"type": "choice", "instructions": "Which one of these is it?", "criteria": {"only": "one"}}}},
+       body | {"questions": questions | {"Bad-Name": questions["sleep_recorded"]}}, body | {"questions": questions | {"no_words": {"type": "noul", "instructions": "", "criteria": {"true": "a", "false": "b"}}}},
+       body | {"questions": questions | {"half": {"type": "noul", "instructions": "Is this a complete yes/no question?", "criteria": {"true": "yes"}}}}]
+check([call(f"{W}/builder/facets", b, "PUT")[0] for b in bad] == [400] * len(bad),
+      "a tag from an option or question that does not exist, a badly named tag or question, a choice tag without its option, a set naming a missing question, a cut "
+      "outside 0-1, a choice with one option, or a question without its wording is refused")
+check(json.loads(facets_file.read_text(encoding="utf-8")) == on_disk, "and a refused save writes nothing")
+
+print("\n== 7. The pipeline, and steps run from the app")
+status, pipe = call(f"{W}/pipeline")
+check(status == 200 and [s["id"] for s in pipe["stages"]] == ["find", "prefilter", "verdict", "check", "tags", "ingest", "checks"] and pipe["has_kb"] is False
+      and pipe["running"] is None and pipe["decision_seat"]["agent"] == "fake", "the stages, in order, with the decision model in the seat")
+steps = {s["id"]: s for stage in pipe["stages"] for s in stage["steps"]}
+check(steps["screen"]["paid"] and not steps["screen-cost"]["paid"] and steps["query"]["command"] == "litwik discover query" and "argv" not in steps["query"]
+      and steps["prefilter"]["calls"] == [] and all(pipe["stages"][i]["agent_request"] for i in (3, 5)) and not pipe["stages"][0]["agent_request"],
+      "each step says what it runs, what it calls and whether it is billed; the two agent stages carry the request to put to the agent")
+from litwik import common  # noqa: E402  (bound to the seed wiki, the first one the service was given)
+
+db = T / "kb" / "sleep" / "sleep.sqlite"
+conn = sqlite3.connect(db)
+conn.executescript(common.CANDIDATES_DDL)
+for i in range(1, 7):
+    conn.execute("INSERT INTO candidates (openalex, doi, title, abstract, year, venue, type, status, found_via, round) VALUES (?, ?, ?, ?, ?, ?, 'article', 'harvested', 'query:sleep-memory', 0)",
+                 (f"W{i}", f"10.1/s{i}", f"Sleep study {i}", f"Abstract of sleep study {i}: replay during slow-wave sleep.", 2015 + i, "Journal of Sleep"))
+conn.commit()
+conn.close()
+
+
+def run(step: str, options: dict | None = None, wait: float = 120.0) -> tuple[int, dict]:
+    status, job = call(f"{W}/jobs", {"step": step, "options": options or {}})
+    if status != 200:
+        return status, job
+    until = time.time() + wait
+    while time.time() < until:
+        status, job = call(f"/api/jobs/{job['id']}")
+        if not job["running"]:
+            break
+        time.sleep(0.4)
+    return status, job
+
+
+status, first = call(f"{W}/jobs", {"step": "report"})
+status2, second = call(f"{W}/jobs", {"step": "lint"})
+check(status == 200 and first["running"] and first["command"] == "litwik --wiki sleep discover report" and status2 == 409 and "one runs at a time" in second["error"],
+      "a step starts as its own process; a second one on the same wiki waits its turn")
+check(call(f"{W}/pipeline")[1]["running"]["id"] == first["id"], "the pipeline shows what is running")
+while call(f"/api/jobs/{first['id']}")[1]["running"]:
+    time.sleep(0.3)
+status, done = call(f"/api/jobs/{first['id']}")
+check(done["ok"] is True and done["log"].startswith("$ litwik --wiki sleep discover report") and "status: {'harvested': 6}" in done["log"]
+      and (T / "wikis" / "sleep" / "discovery" / "candidates.jsonl").read_text(encoding="utf-8").count("\n") == 6 and list((T / "kb" / "sleep" / "jobs").glob("*-report-*.log")),
+      "it finishes, its output is kept and shown, and the tool did its work on that wiki (a wiki that was never built)")
+check(call(f"{W}/jobs", {"step": "format-disk"})[0] == 404 and call(f"{W}/jobs", {"step": "shortlist", "options": {"cut": 5}})[0] == 400
+      and call(f"{W}/jobs", {"step": "report", "options": {"cut": 0.2}})[0] == 400 and call(f"{W}/jobs", {"step": "query", "options": {"source": "scholar"}})[0] == 400
+      and call("/api/jobs/nope")[0] == 404 and call("/api/jobs/nope/stop", {})[0] == 404,
+      "only the listed steps can be started, with the options each declares; an unknown job is 404")
+status, mock = run("screen", {"backend": "mock", "limit": 4})
+rows = sqlite3.connect(db).execute("SELECT model, count(*), min(answer) FROM facet_qa GROUP BY model").fetchall()
+check(mock["ok"] is True and "4 papers answered" in mock["log"] and len(rows) == 1 and rows[0][:2] == ("mock", 4) and '"noul"' in rows[0][2],
+      "a practice run of the in-scope question stores made-up answers under the model 'mock' and sends nothing")
+check(call(f"{W}/builder")[1]["facets"]["questions"]["holistic_in_scope"]["answered"] == 4
+      and {n["label"]: n["value"] for n in call(f"{W}/pipeline")[1]["stages"][2]["numbers"]}["with a verdict"] == 4 and len(call(f"{W}/pipeline")[1]["recent"]) == 2,
+      "the builder then shows how many papers have an answer to that wording")
+status, stopped = call(f"/api/jobs/{mock['id']}/stop", {})
+check(status == 200 and stopped["running"] is False and stopped["ok"] is True, "stopping a step that has ended leaves it as it ended")
+
+print("\n== 8. The decision seat: a model behind an OpenAI-compatible endpoint (a stand-in on this computer)")
+SEEN: list[dict] = []
+
+
+class Fake(BaseHTTPRequestHandler):
+    def log_message(self, *args):  # noqa: D102 - quiet
+        pass
+
+    def do_POST(self):  # noqa: N802 - the name http.server calls
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        SEEN.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        if "response_format" in body and len(SEEN) == 1:  # the first time: an endpoint that does not take the JSON mode
+            reply, code = {"error": {"message": "response_format is not supported"}}, 400
+        else:
+            asked = json.loads(body["messages"][1]["content"])["questions"]
+            answers = {name: (0.9 if q["type"] == "noul" else {k: (3 if i == 0 else 1) for i, k in enumerate(q["criteria"])}) for name, q in asked.items()}
+            reply, code = {"choices": [{"message": {"content": "```json\n" + json.dumps({"answers": answers}) + "\n```"}}], "usage": {"prompt_tokens": 210, "completion_tokens": 12}}, 200
+        data = json.dumps(reply).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+threading.Thread(target=fake.serve_forever, daemon=True).start()
+(T / "home" / "agents.toml").write_text(f'[agents.fake]\nkind = "openai-compatible"\nlabel = "Stand-in"\nbase_url = "http://127.0.0.1:{fake.server_address[1]}/v1"\n', encoding="utf-8")
+status, ask = run("screen", {"limit": 3})
+rows = sqlite3.connect(db).execute("SELECT openalex, answer FROM facet_qa WHERE model = 'fake-model' ORDER BY openalex").fetchall()
+check(ask.get("ok") is True and "model fake-model" in ask["log"] and "price set by the endpoint" in ask["log"] and len(rows) == 3
+      and all(json.loads(a) == {"type": "noul", "noul": 0.9} for _, a in rows), "the questions go to the model the seat names, and its answers are stored under that model's name"
+      + ("" if ask.get("ok") else f": {ask.get('log', ask)[-300:]}"))
+sent = SEEN[-1]["body"] if SEEN else {}
+paper = json.loads(sent["messages"][1]["content"])["paper"] if sent else {}
+check(len(SEEN) == 4 and "response_format" in SEEN[0]["body"] and sum("response_format" not in s["body"] for s in SEEN) == 1 and SEEN[0]["path"] == "/v1/chat/completions"
+      and SEEN[0]["auth"] is None,
+      "an endpoint that refuses the JSON mode is asked again without it; a local endpoint is sent no key")
+check(sent.get("model") == "fake-model" and set(paper) == {"title", "abstract", "journal", "publication_type"} and paper["journal"] == "Journal of Sleep",
+      "only the title, abstract, journal and publication type are sent")
+check(sqlite3.connect(db).execute("SELECT count(*) FROM facet_qa WHERE model = 'mock'").fetchone()[0] == 4, "the answers stored earlier under another model are untouched")
+status, again = run("screen", {"limit": 3})
+check(again.get("ok") is True and sqlite3.connect(db).execute("SELECT count(*) FROM facet_qa WHERE model = 'fake-model'").fetchone()[0] == 6 and len(SEEN) == 7,
+      "a second run asks only the papers that still lack an answer")
+from litwik import facets  # noqa: E402
+
+qs = {"a": {"type": "noul", "criteria": {"true": "", "false": ""}}, "b": {"type": "noul", "criteria": {}}, "c": {"type": "choice", "criteria": {"x": "", "y": "", "z": ""}},
+      "d": {"type": "choice", "criteria": {"x": "", "y": ""}}, "e": {"type": "noul", "criteria": {}}}
+got = facets.openai_answers('Here you go: {"answers": {"a": 0.25, "b": 1.7, "c": {"x": 2, "y": 6, "q": 9}, "d": "x", "e": true}}', qs)
+check(set(got) == {"a", "c"} and got["a"] == {"type": "noul", "noul": 0.25} and got["c"]["choice"] == "y" and got["c"]["probabilities"] == {"x": 0.25, "y": 0.75, "z": 0.0},
+      "a reply is checked: a probability outside 0-1, a choice with no probabilities or a bare true is dropped; a choice is made to sum to 1 over its own options")
+check(facets.PROVIDER == "typesafe" and facets.MODEL == "jev-1.14.0" and facets.cost(1e6) == "$0.04", "a wiki that names no seat keeps the default model, under the same name as before")
+fake.shutdown()
+
+print("\n== 9. The other sources, with the network stood in for")
+PAGES: list[str] = []
+
+
+def canned(url: str) -> bytes:
+    PAGES.append(url)
+    parts = urllib.parse.urlsplit(url)
+    q = dict(urllib.parse.parse_qsl(parts.query))
+    if "eutils" in parts.netloc:
+        ids = [str(1000 + i) for i in range(5)]
+        start = int(q["retstart"])
+        return json.dumps({"esearchresult": {"count": "5", "idlist": ids[start:start + int(q["retmax"])]}}).encode()
+    if "europepmc" in parts.path:
+        if q["cursorMark"] == "*":
+            return json.dumps({"hitCount": 3, "nextCursorMark": "next", "resultList": {"result": [{"doi": "https://doi.org/10.1/EPMC1", "pmid": "2001"}, {"pmid": "2002"}, {"id": "PPR9"}]}}).encode()
+        return json.dumps({"hitCount": 3, "nextCursorMark": "next", "resultList": {"result": []}}).encode()
+    if "crossref" in parts.netloc:
+        return json.dumps({"message": {"items": [{"DOI": "10.1/CR1"}, {"DOI": "10.1/cr2"}] if q["cursor"] == "*" else [], "next-cursor": "c2"}}).encode()
+    if "arxiv" in parts.netloc:
+        return ('<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom"><entry><id>http://arxiv.org/abs/2101.00001v2</id>'
+                "<arxiv:doi>10.1/Journal1</arxiv:doi></entry><entry><id>http://arxiv.org/abs/q-bio/0601001v1</id></entry></feed>").encode()
+    raise AssertionError(f"a request left the stand-in: {url}")
+
+
+check(sources.pubmed("sleep[tiab]", 4, canned) == [{"pmid": str(1000 + i)} for i in range(4)] and "tool=litwik" in PAGES[0] and "email" not in PAGES[0] and "api_key" not in PAGES[0],
+      "PubMed: PMIDs, up to the limit; the request names the tool and carries no contact details or key")
+check(sources.europepmc("sleep", 10, canned) == [{"doi": "10.1/epmc1", "pmid": "2001"}, {"pmid": "2002"}], "Europe PMC: DOIs in lower case and PMIDs, page after page; a hit with neither is left out")
+PAGES.clear()
+check(sources.biorxiv("sleep AND replay", 5, canned) == [{"doi": "10.1/epmc1", "pmid": "2001"}, {"pmid": "2002"}]
+      and "SRC:PPR" in urllib.parse.unquote_plus(PAGES[0]) and 'PUBLISHER:"bioRxiv"' in urllib.parse.unquote_plus(PAGES[0]), "bioRxiv and medRxiv: the same search, limited to those two preprint servers")
+check(sources.crossref("sleep replay", 10, canned) == [{"doi": "10.1/cr1"}, {"doi": "10.1/cr2"}], "Crossref: DOIs")
+check(sources.arxiv("all:sleep", 10, canned) == [{"doi": "10.48550/arxiv.2101.00001", "also": "10.1/journal1"}, {"doi": "10.48550/arxiv.q-bio/0601001"}],
+      "arXiv: its own DOI for each preprint, and the journal's when the authors gave one")
+check(sources.identifiers([{"doi": "10.1/a", "pmid": "1"}, {"pmid": "2"}, {"doi": "10.1/a"}, {"doi": "10.1/b", "also": "10.1/c"}, {"pmid": "2"}]) == (["10.1/a", "10.1/b", "10.1/c"], ["2"]),
+      "identifiers are counted once: DOIs, and the PMIDs of hits that came without one")
+check(set(sources.SEARCH) == set(builder.SOURCES) - {"openalex"} == set(sources.PAUSE) == set(sources.DEFAULT_LIMIT) and sources.PAUSE["arxiv"] >= 3, "every source offered in the app has its search, its wait and its limit")
+
+print("\n== 10. `discover query` with those sources (OpenAlex stood in for as well)")
+from litwik import discover  # noqa: E402  (bound to the seed wiki)
+
+builder.save_scope(seed, {"queries": {"openalex": {"own": '"sleep" AND replay'}, "pubmed": {"replay": "replay[tiab]"}, "europepmc": {"sws": "slow wave sleep"}, "arxiv": {"models": "all:sleep"}},
+                          "limits": {"pubmed": 3}})
+discover.scope.cache_clear()
+ASKED: list[str] = []
+
+
+def work(n: int, doi: str = "", pmid: str = "", kind: str = "article") -> dict:
+    return {"id": f"https://openalex.org/W{n}", "doi": f"https://doi.org/{doi}" if doi else None, "display_name": f"Work {n}", "publication_year": 2020, "type": kind,
+            "cited_by_count": n, "primary_location": {"source": {"display_name": "A Journal"}}, "ids": {"pmid": f"https://pubmed.ncbi.nlm.nih.gov/{pmid}"} if pmid else {},
+            "open_access": {"oa_status": "gold"}, "abstract_inverted_index": {"Sleep": [0], "replay": [1]}, "authorships": [{"author": {"display_name": "A. Author"}}]}
+
+
+KNOWN = {"doi:10.1/epmc1": work(11, "10.1/epmc1", "2001"), "pmid:2002": work(12, pmid="2002"), "pmid:1000": work(13, "10.1/p0", "1000"), "pmid:1001": work(14, pmid="1001"),
+         "pmid:1002": work(15, pmid="1002", kind="editorial"), "doi:10.48550/arxiv.2101.00001": work(16, "10.48550/arxiv.2101.00001", kind="preprint"), "doi:10.1/journal1": work(17, "10.1/journal1")}
+
+
+def openalex(path: str, params: dict) -> dict:
+    flt = params["filter"]
+    ASKED.append(flt)
+    if flt.startswith("title_and_abstract.search:"):
+        return {"results": [work(10, "10.1/own")], "meta": {"next_cursor": None}}
+    kind, _, values = flt.partition(":")
+    return {"results": [KNOWN[f"{kind}:{v}"] for v in values.split("|") if f"{kind}:{v}" in KNOWN]}
+
+
+discover.get = openalex
+discover.fetch_source = lambda url, pause=0.0: canned(url)
+seed_db = common.connect(seed.db_path)
+seed_db.executescript(common.CANDIDATES_DDL + discover.META_DDL)
+common.migrate_candidates(seed_db)
+PAGES.clear()
+discover.cmd_query(seed_db, None)
+found = {r["openalex"]: r["found_via"] for r in seed_db.execute("SELECT openalex, found_via FROM candidates")}
+check(found == {"W10": "query:own", "W13": "pubmed:replay", "W14": "pubmed:replay", "W11": "europepmc:sws", "W12": "europepmc:sws", "W16": "arxiv:models", "W17": "arxiv:models"},
+      f"each source's hits become candidates with OpenAlex's records, marked with the source and search that found them; an editorial is left out: {found}")
+check(any(f.startswith("pmid:1000|1001|1002") for f in ASKED) and any(f == "doi:10.1/epmc1" for f in ASKED) and any(f == "pmid:2002" for f in ASKED)
+      and any("retmax=3" in u for u in PAGES) and not any("crossref" in u for u in PAGES),
+      "identifiers are looked up in OpenAlex by DOI, or by PMID when there is no DOI; a source's limit is kept; a source with no searches is not asked")
+row = seed_db.execute("SELECT title, abstract, year, venue, status, pmid FROM candidates WHERE openalex = 'W11'").fetchone()
+check(tuple(row) == ("Work 11", "Sleep replay", 2020, "A Journal", "harvested", "2001"), "a candidate found by another source looks like any other")
+ASKED.clear()
+PAGES.clear()
+discover.cmd_query(seed_db, "arxiv")
+check(len(seed_db.execute("SELECT 1 FROM candidates").fetchall()) == 7 and all("arxiv" in u for u in PAGES) and not any(f.startswith("title_and_abstract") for f in ASKED),
+      "one source can be run alone; running a search again adds nothing")
+builder.save_scope(seed, {"queries": {"pubmed": {}, "europepmc": {}, "arxiv": {}}})
+discover.scope.cache_clear()
+ASKED.clear()
+PAGES.clear()
+discover.cmd_query(seed_db, None)
+check(PAGES == [] and len(ASKED) == 1 and ASKED[0].startswith("title_and_abstract.search:"), "with no other source in the scope, the step is the OpenAlex search it always was")
+seed_db.close()
+
+print("\n== 11. Nothing outside the temp folder was touched")
+check((REAL_REGISTRY.read_bytes() if REAL_REGISTRY.is_file() else None) == REAL_BEFORE, "this machine's own list of wikis is as it was")
+check(sorted(config.registry()) == ["seed", "sleep"] and all(T in p.parents for p in config.registry().values()), "the wikis made here are listed only in the temp folder")
+check(jobs.Jobs().listing("sleep") == [] and call(f"{W}/pipeline")[1]["running"] is None, "no step is left running")
+
+passed = sum(ok for ok, _ in RESULTS)
+print(f"\n{passed}/{len(RESULTS)} checks passed")
+server.should_exit = True
+time.sleep(0.6)
+if passed == len(RESULTS):
+    shutil.rmtree(T, ignore_errors=True)
+else:
+    print(f"temp folder kept for inspection: {T}")
+sys.exit(0 if passed == len(RESULTS) else 1)

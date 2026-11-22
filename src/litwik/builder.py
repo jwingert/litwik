@@ -15,6 +15,7 @@ A key for an outside service is never read here: only whether its file is there.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -102,8 +103,45 @@ def _write_json(path: Path, data: dict, indent: int) -> None:
 
 
 # ------------------------------------------------------------------------------------------ what a wiki holds
+_KEPT: dict[tuple[str, str], tuple] = {}  # (what, database) -> (the database's state when read, the value, when)
+KEEP_WHILE_CHANGING = 20.0  # seconds a value is reused while the database is being written (a step is running)
+
+
+def _db_state(wiki: Wiki) -> tuple:
+    out = []
+    for path in (wiki.db_path, wiki.db_path.with_name(wiki.db_path.name + "-wal")):
+        try:
+            st = path.stat()
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def _kept(what: str, wiki: Wiki, read):
+    """A value read from the knowledge base, read again only when the database has changed. On a large base the
+    counts take seconds, and the Pipeline screen asks for them every few seconds."""
+    key, state, now = (what, str(wiki.db_path)), _db_state(wiki), time.time()
+    hit = _KEPT.get(key)
+    if hit and (hit[0] == state or now - hit[2] < KEEP_WHILE_CHANGING):
+        return hit[1]
+    value = read()
+    _KEPT[key] = (state, value, now)
+    return value
+
+
+def forget_counts(db_path) -> None:
+    """Drop what is kept for one knowledge base: a step that wrote to it has ended."""
+    for key in [k for k in _KEPT if k[1] == str(db_path)]:
+        _KEPT.pop(key, None)
+
+
 def counts(wiki: Wiki) -> dict:
     """Sizes read straight from the knowledge base, without loading anything: {} when there is none yet."""
+    return copy.deepcopy(_kept("counts", wiki, lambda: _counts(wiki)))
+
+
+def _counts(wiki: Wiki) -> dict:
     if not wiki.db_path.is_file():
         return {}
     out: dict = {}
@@ -166,9 +204,10 @@ def overview(serving: dict[str, Wiki]) -> list[dict]:
         except SystemExit as exc:
             row["error"] = str(exc)
         rows.append(row)
+    listed = {row["name"] for row in rows}
     for name, wiki in serving.items():
-        if wiki.config_path not in seen:
-            rows.append(describe(wiki) | {"path": str(wiki.root), "registered": False, "served": True})
+        if wiki.config_path not in seen and name not in listed:  # served from the folder the service started in, not from the list
+            rows.append(describe(wiki) | {"name": name, "path": str(wiki.root), "registered": False, "served": True})
     return rows
 
 
@@ -235,7 +274,10 @@ def create(name: str, title: str, folder: str, topic: str, kb_dir: str = "") -> 
     if root.is_file() or (root.is_dir() and any(root.iterdir())):
         raise BuilderError(f"{root} already has files in it: choose a new or empty folder (to add a folder that is already a wiki, register it)", 409)
     title = title or name
-    kb = (kb_dir.strip() or f"~/.litwik/kb/{name}").replace("\\", "/")
+    given = kb_dir.strip().strip('"').replace("\\", "/")
+    if given and not Path(given).expanduser().is_absolute():
+        raise BuilderError("give the full path of the folder for the knowledge base, or leave it empty for the usual place")
+    kb = given or (config.home() / "kb" / name).as_posix()  # where it is kept; written to wiki.toml only when chosen
     today = time.strftime("%Y-%m-%d")
     for sub in ("raw/inbox", "raw/papers", "raw/notes", "raw/assets", "wiki/sources", "wiki/concepts", "wiki/methods", "wiki/debates",
                 "wiki/syntheses", "discovery", "config"):
@@ -245,7 +287,7 @@ name = {tomlfile.fmt(name)}
 title = {tomlfile.fmt(title)}
 
 [kb]                       # derived data: local, rebuildable from this folder with `litwik build`
-dir = {tomlfile.fmt(kb)}
+{"dir = " + tomlfile.fmt(kb) if given else "# dir = ...              (when left out: <litwik's own folder>/kb/" + name + ")"}
 db = {tomlfile.fmt(name + ".sqlite")}
 
 [models]
@@ -294,7 +336,9 @@ calibration = "config/calibration.json"
     _write_json(root / ".mcp.json", {"mcpServers": {f"{name}-kb": {"command": Path(sys.executable).as_posix(),
                                                                     "args": ["-m", "litwik", "--wiki", str(root), "server"]}}}, 2)
     _register(name, root)
-    return config.load(root / "wiki.toml")
+    wiki = config.load(root / "wiki.toml")
+    wiki.kb_dir.mkdir(parents=True, exist_ok=True)  # the tools open the database there
+    return wiki
 
 
 # ------------------------------------------------------------------------------------------ settings (wiki.toml)
@@ -419,12 +463,21 @@ def save_scope(wiki: Wiki, data: dict, note: str = "") -> dict:
 # ------------------------------------------------------------------------------------------ questions and tags
 def _asked(wiki: Wiki) -> dict[tuple[str, str], int]:
     """How many papers each question has an answer for, per wording."""
+    return _kept("asked", wiki, lambda: _read_asked(wiki))
+
+
+def _read_asked(wiki: Wiki) -> dict[tuple[str, str], int]:
     if not wiki.db_path.is_file():
         return {}
     try:
         conn = sqlite3.connect(f"file:{wiki.db_path.as_posix()}?mode=ro", uri=True, timeout=5)
         try:
-            return {(r[0], r[1]): r[2] for r in conn.execute("SELECT question, qhash, count(DISTINCT openalex) FROM facet_qa GROUP BY 1, 2")}
+            # counted per model from the index alone (quick on a large base); the papers answered are those of the
+            # model that answered most, which is all of them unless two models were asked the same wording
+            out: dict[tuple[str, str], int] = {}
+            for question, wording, _model, n in conn.execute("SELECT question, qhash, model, count(*) FROM facet_qa GROUP BY 1, 2, 3"):
+                out[(question, wording)] = max(n, out.get((question, wording), 0))
+            return out
         finally:
             conn.close()
     except sqlite3.Error:

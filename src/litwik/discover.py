@@ -3,7 +3,8 @@ them locally against the scope, hand them to screening, and snowball from what g
 
 Usage (each step is safe to rerun):
   litwik discover seed                corpus papers (included) + reading-queue DOIs
-  litwik discover query               topic searches from the wiki's scope file
+  litwik discover query [--source S]  the scope file's searches: OpenAlex's, and each other source's (PubMed,
+                                      Europe PMC, Crossref, arXiv, bioRxiv and medRxiv); S runs one source only
   litwik discover snowball            references + citing works of included, unexpanded papers
   litwik discover abstracts           backfill missing abstracts from Europe PMC (free)
   litwik discover prefilter           embedding score vs scope probes; low scorers parked
@@ -14,7 +15,9 @@ Usage (each step is safe to rerun):
 
 Statuses: harvested -> pending (scored above the cutoff, or an audit sample below it) or
 parked (below the cutoff) -> screened (decision include | exclude | borderline). Bibliographic
-data comes only from OpenAlex. Requests identify the tool honestly and back off on rate limits.
+data comes only from OpenAlex: another source says which works match a query (their DOIs and PMIDs,
+sources.py), and OpenAlex supplies each record, so a candidate looks the same whatever found it.
+Requests identify the tool honestly and back off on rate limits.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ import urllib.request
 from functools import lru_cache
 from pathlib import Path
 
+from . import sources
 from .common import (CANDIDATES_DDL, DISCOVERY, KB_DIR, LINKS_DDL, QUERY_STYLE, SOURCES, VAULT, WIKI, connect,
                      frontmatter, migrate_candidates)
 
@@ -42,6 +46,7 @@ FIELDS = ("id,doi,display_name,publication_year,type,cited_by_count,primary_loca
 TYPES = "article|review|preprint"
 BATCH_DIR = KB_DIR / "batches"
 KEY_FILE = WIKI.key_file("openalex")  # the user's own OpenAlex key ($1/day free tier); never printed
+META_DDL = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);"  # the same table build.py makes
 AUDIT_FRACTION = 0.03  # share of parked candidates still sent to screening, to measure what the prefilter loses
 _last = [0.0]
 
@@ -107,6 +112,33 @@ def by_doi(dois: list[str]) -> list[dict]:
         chunk = dois[i:i + 50]
         out += get("/works", {"filter": "doi:" + "|".join(chunk), "select": FIELDS, "per-page": 50})["results"]
     return out
+
+
+def by_pmid(pmids: list[str]) -> list[dict]:
+    out = []
+    for i in range(0, len(pmids), 50):
+        chunk = pmids[i:i + 50]
+        out += get("/works", {"filter": "pmid:" + "|".join(chunk), "select": FIELDS, "per-page": 50})["results"]
+    return out
+
+
+def fetch_source(url: str, pause: float = 0.3) -> bytes:
+    """One request to a source other than OpenAlex: the tool named honestly, no key, no contact details, a wait
+    after each request (each source's own terms set it) and a few retries when the source is busy."""
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+                data = r.read()
+            time.sleep(pause)
+            return data
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == 3:
+                raise RuntimeError(f"HTTP {exc.code} from {urllib.parse.urlsplit(url).netloc}") from None
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if attempt == 3:
+                raise RuntimeError(f"{urllib.parse.urlsplit(url).netloc} could not be reached ({exc})") from None
+        time.sleep(max(pause, 3 * (attempt + 1)))
+    raise RuntimeError("unreachable")
 
 
 def abstract(inv: dict | None) -> str:
@@ -238,11 +270,34 @@ def cmd_seed(conn) -> None:
     print(f"seed: {len(works)} corpus papers (included), {n} new from the reading queue ({len(dois)} DOIs)")
 
 
-def cmd_query(conn) -> None:
-    for name, q in scope()["queries"].items():
-        works = paged(f"title_and_abstract.search:{q},type:{TYPES}")
-        n = upsert(conn, works, f"query:{name}", 0)
-        print(f"query {name}: {len(works)} hits, {n} new")
+def cmd_query(conn, source: str | None = None) -> None:
+    """Run the scope file's searches: OpenAlex's own ('queries'), then each other source's ('source_queries').
+    Another source gives identifiers only; the records are OpenAlex's. `source` runs one source alone."""
+    sc = scope()
+    if source in (None, "", "openalex"):
+        for name, q in sc.get("queries", {}).items():
+            works = paged(f"title_and_abstract.search:{q},type:{TYPES}")
+            n = upsert(conn, works, f"query:{name}", 0)
+            print(f"query {name}: {len(works)} hits, {n} new")
+    limits = sc.get("source_limits", {})
+    for src, queries in sc.get("source_queries", {}).items():
+        if source not in (None, "", src):
+            continue
+        if src not in sources.SEARCH:
+            print(f"{src}: not a source this tool knows ({', '.join(sources.SEARCH)}); skipped")
+            continue
+        for name, q in queries.items():
+            limit = int(limits.get(src, sources.DEFAULT_LIMIT[src]))
+            try:
+                found = sources.SEARCH[src](q, limit, lambda url, pause=sources.PAUSE[src]: fetch_source(url, pause))
+            except Exception as exc:  # noqa: BLE001 - one source being down must not stop the others
+                print(f"{src} {name}: failed ({type(exc).__name__}: {str(exc)[:200]})")
+                continue
+            dois, pmids = sources.identifiers(found)
+            dois = [d for d in dois if not any(c in d for c in ",|")]  # OpenAlex's filter cannot carry these
+            works = {w["id"]: w for w in by_doi(dois) + by_pmid(pmids) if w.get("id")}
+            n = upsert(conn, list(works.values()), f"{src}:{name}", 0)
+            print(f"{src} {name}: {len(found)} hits, {len(works)} found in OpenAlex, {n} new")
 
 
 EPMC = "https://www.ebi.ac.uk/europepmc/webservices/rest"
@@ -610,14 +665,17 @@ def main() -> int:
     parser.add_argument("--size", type=int, default=80)
     parser.add_argument("--prefix", default="batch")
     parser.add_argument("--borderline", action="store_true", help="batch the borderline decisions for adjudication")
+    parser.add_argument("--source", choices=["openalex", *sources.SEARCH], help="query: run only this source's searches")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     conn = connect()
-    conn.executescript(CANDIDATES_DDL)
+    conn.executescript(CANDIDATES_DDL + META_DDL)  # a wiki that has never been built has no meta table yet
     migrate_candidates(conn)
-    {"seed": cmd_seed, "query": cmd_query, "snowball": cmd_snowball, "abstracts": cmd_abstracts,
+    {"seed": cmd_seed, "snowball": cmd_snowball, "abstracts": cmd_abstracts,
      "prefilter": cmd_prefilter,
      "report": cmd_report, "map": cmd_map}.get(args.step, lambda c: None)(conn)
+    if args.step == "query":
+        cmd_query(conn, args.source)
     if args.step == "batches":
         cmd_batches(conn, args.size, args.prefix, args.borderline)
     if args.step == "import":
