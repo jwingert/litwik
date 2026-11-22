@@ -82,7 +82,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"error": {"message": "rate limited for the test"}}')
         elif last["role"] == "user" and "search" in last["content"]:
-            call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "search_literature", "arguments": ""}}
+            call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "search_papers", "arguments": ""}}
             sse(self, [{"choices": [{"delta": {"role": "assistant", "tool_calls": [call]}}]},
                        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '{"query": "locomotion suppresses'}}]}}]},
                        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": ' tone responses", "k": 2}'}}]}}]},
@@ -95,6 +95,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
                        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}])
         elif last["role"] == "tool" and last.get("tool_call_id") == "call_edit":
             sse(self, [{"choices": [{"delta": {"content": "Changed." if '"applied"' in last["content"] else "Not changed."}}]}])
+        elif last["role"] == "tool" and not last["content"].startswith("["):  # the tool was refused: no passages to build on
+            sse(self, [{"choices": [{"delta": {"content": "That tool was not available."}}]}])
         elif last["role"] == "tool":
             pid = json.loads(last["content"])[0]["pid"]
             sse(self, [{"choices": [{"delta": {"content": "Locomotion suppresses tone-evoked responses "}}]},
@@ -137,9 +139,10 @@ def call(path: str, body: dict | None = None, method: str | None = None, headers
         return exc.code, json.loads(exc.read() or b"{}")
 
 
-def turn(session_id: str, text: str, on_event=None) -> list[dict]:
+def turn(session_id: str, text: str, on_event=None, knowledge: str | None = None) -> list[dict]:
     """Send a message and read the event stream to its end."""
-    req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn", data=json.dumps({"text": text}).encode(),
+    req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn",
+                                 data=json.dumps({"text": text} | ({"knowledge": knowledge} if knowledge else {})).encode(),
                                  headers={"Content-Type": "application/json"})
     events = []
     with urllib.request.urlopen(req, timeout=300) as r:
@@ -185,7 +188,7 @@ kinds = [e["type"] for e in events]
 check(kinds[0] == "start" and kinds[-1] == "done" and "error" not in kinds, f"the turn streams start ... done ({len(events)} events)")
 tool = next((e for e in events if e["type"] == "tool"), {})
 result = next((e for e in events if e["type"] == "tool_result"), {})
-check(tool.get("name") == "search_literature" and tool.get("input") == {"query": "locomotion suppresses tone responses", "k": 2},
+check(tool.get("name") == "search_papers" and tool.get("input") == {"query": "locomotion suppresses tone responses", "k": 2},
       "the tool call is put together from its streamed pieces")
 check(result.get("ok") and result.get("id") == tool.get("id") and '"pid"' in result.get("summary", ""), "the tool runs on the real knowledge base")
 text = "".join(e["delta"] for e in events if e["type"] == "text")
@@ -194,11 +197,94 @@ check(text == f"Locomotion suppresses tone-evoked responses ({pid})." and "#" in
 check(SEEN[0]["auth"] == f"Bearer {SECRET}" and SEEN[0]["body"]["model"] == "fake-1" and SEEN[0]["body"]["stream"] is True,
       "the endpoint received the key and the model")
 names = [t["function"]["name"] for t in SEEN[0]["body"]["tools"]]
-check(len(names) == 17 and {"search_literature", "check_draft", "read_wiki_page", "search_works", "read_document", "document_outline"} <= set(names)
-      and "get_figure" not in names and "edit_document" not in names, "it was offered the 17 read-only tools, and none that changes anything")
+check(len(names) == 18 and {"search_papers", "search_wiki", "check_draft", "read_wiki_page", "search_works", "read_document", "document_outline"} <= set(names)
+      and "get_figure" not in names and "search_literature" not in names and "edit_document" not in names,
+      "it was offered the 18 read-only tools, with one search for the papers and one for the wiki, and none that changes anything")
 check("cannot change anything" in SEEN[0]["body"]["messages"][0]["content"], "and told that this chat is read-only")
 check(SEEN[0]["body"]["messages"][0]["role"] == "system" and AC.title in SEEN[0]["body"]["messages"][0]["content"], "with a system prompt naming the wiki")
 check(events[-1].get("usage") == {"prompt_tokens": 11, "completion_tokens": 7}, "usage is reported at the end")
+
+print("\n== 2b. Which knowledge system a message is put to: the wiki, the papers, or the model's choice")
+import asyncio  # noqa: E402
+
+kt = agents.WikiTools(AC)
+wiki_set, paper_set = set(kt.offered("wiki")), set(kt.offered("papers"))
+check(wiki_set == {"search_wiki", "list_wiki_pages", "read_wiki_page", "corpus_stats", "list_documents", "read_document", "document_outline"}
+      and {"search_papers", "get_passage", "get_paper", "find_citations", "check_draft", "search_works", "corpus_stats", "read_document"} <= paper_set
+      and not paper_set & {"search_wiki", "read_wiki_page", "list_wiki_pages"} and set(kt.offered("auto")) == wiki_set | paper_set
+      and len(kt.offered("auto")) == 18, "each choice has its tools: the wiki's three, the papers' eleven, and four that belong to neither")
+described = {t["function"]["name"]: t["function"]["description"] for t in asyncio.run(kt.schemas(False, "auto"))}
+check(described["search_wiki"].startswith("THE WIKI.") and described["search_papers"].startswith("THE PAPERS.")
+      and all("Best for:" in described[n] for n in ("search_wiki", "search_papers", "read_wiki_page", "list_wiki_pages", "search_works")),
+      "with the model choosing, each system's tools say which system they are and what they are best for")
+ok_w, refused = kt.call("search_papers", {"query": "tone"}, knowledge="wiki")
+ok_p, found = kt.call("search_papers", {"query": "locomotion suppresses tone responses", "k": 3}, knowledge="papers")
+wiki_found = kt.search_wiki("locomotion and tone responses", k=3)
+check(not ok_w and "not offered in this turn" in refused and "the wiki's own pages only" in refused and ok_p
+      and all(h["layer"] == "paper" for h in json.loads(found)) and wiki_found and all("note" in h or h.get("layer") == "wiki" for h in wiki_found),
+      "a tool of the other system is refused with the reason; the papers' search returns passages, the wiki's search pages (or says they are not indexed)")
+status, chat_k = call("/api/wikis/ac/agent/sessions", {"agent": "fake"})
+at = len(SEEN)
+events = turn(chat_k["id"], "search the wiki for what locomotion does", knowledge="wiki")
+sent, result = SEEN[at]["body"], next(e for e in events if e["type"] == "tool_result")
+check(events[0]["knowledge"] == "wiki" and {t["function"]["name"] for t in sent["tools"]} == wiki_set
+      and "the wiki's own pages only" in sent["messages"][0]["content"] and result["ok"] is False and "not offered in this turn" in result["summary"],
+      "a message put to the wiki offers the model the wiki's tools only, tells it so, and refuses a paper tool it calls anyway")
+at = len(SEEN)
+events = turn(chat_k["id"], "search the papers for the same", knowledge="papers")
+sent, result = SEEN[at]["body"], next(e for e in events if e["type"] == "tool_result")
+check(events[0]["knowledge"] == "papers" and {t["function"]["name"] for t in sent["tools"]} == paper_set
+      and "the papers' own text only" in sent["messages"][0]["content"] and result["ok"] is True, "the same chat can put its next message to the papers")
+at = len(SEEN)
+events = turn(chat_k["id"], "and now you choose")
+sent = SEEN[at]["body"]
+bad = urllib.request.Request(f"{BASE}/api/agent/sessions/{chat_k['id']}/turn", data=json.dumps({"text": "x", "knowledge": "everything"}).encode(),
+                             headers={"Content-Type": "application/json"})
+try:
+    urllib.request.urlopen(bad, timeout=30)
+    bad_status = 200
+except urllib.error.HTTPError as exc:
+    bad_status = exc.code
+check(events[0]["knowledge"] == "auto" and len(sent["tools"]) == 18 and "Two knowledge systems" in sent["messages"][0]["content"] and bad_status == 400,
+      "with no choice the model gets every tool and is told what each system is best for; an unknown choice is refused")
+
+
+class _Chat:  # the little a runtime reads from its chat
+    wiki, wiki_name, mode, pending, service_url = AC, "ac", "read", {}, BASE
+
+
+guard = agents.ClaudeRuntime(_Chat())
+
+
+def held(choice: str, name: str, args: dict) -> tuple[str, dict | None]:
+    guard.knowledge = choice
+    out = asyncio.run(guard._guard({"tool_name": name, "tool_input": args}, None, None)).get("hookSpecificOutput", {})
+    return out.get("permissionDecision", "pass"), out.get("updatedInput")
+
+
+def why(choice: str, name: str, args: dict) -> str:
+    guard.knowledge = choice
+    return asyncio.run(guard._guard({"tool_name": name, "tool_input": args}, None, None))["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+KB = "mcp__ac-kb__"
+page, paper_file = str(AC.root / "wiki" / "overview.md"), str(AC.root / "raw" / "papers" / "x.xml")
+check(all(held("auto", n, a) == ("pass", None) for n, a in ((KB + "find_citations", {"statement": "s"}), ("Read", {"file_path": paper_file}), ("Grep", {"pattern": "x"})))
+      and held("wiki", KB + "search_literature", {"query": "q", "papers": ["a"]}) == ("allow", {"query": "q", "layer": "wiki"})
+      and held("wiki", KB + "search_literature", {"query": "q", "layer": "wiki"}) == ("pass", None)
+      and held("wiki", KB + "find_citations", {"statement": "s"})[0] == "deny" and held("wiki", KB + "get_passage", {"pid": "a-2014#p3"})[0] == "deny"
+      and held("wiki", KB + "get_passage", {"pid": "wiki:overview#top"}) == ("pass", None) and held("wiki", KB + "corpus_stats", {}) == ("pass", None)
+      and held("wiki", "Read", {"file_path": page}) == ("pass", None) and held("wiki", "Read", {"file_path": paper_file})[0] == "deny"
+      and held("wiki", "Grep", {"pattern": "x"}) == ("allow", {"pattern": "x", "path": str(AC.root.resolve() / "wiki")}),
+      "Claude Code, asked for the wiki only: its search is kept to the wiki's pages, paper tools and paper files are refused, pages are read freely")
+check(held("papers", KB + "search_literature", {"query": "q", "layer": "both", "page_types": ["hub"]}) == ("allow", {"query": "q", "layer": "paper", "page_types": None})
+      and held("papers", KB + "search_literature", {"query": "q", "layer": "paper"}) == ("pass", None)
+      and held("papers", KB + "find_citations", {"statement": "s"}) == ("pass", None) and held("papers", KB + "get_passage", {"pid": "wiki:overview#top"})[0] == "deny"
+      and held("papers", "Read", {"file_path": page})[0] == "deny" and held("papers", "Read", {"file_path": paper_file}) == ("pass", None)
+      and held("papers", "Glob", {"pattern": "*.md"}) == ("allow", {"pattern": "*.md", "path": str(AC.root.resolve() / "raw")})
+      and held("papers", "Write", {"file_path": page, "content": "x"}) == ("pass", None) and held("wiki", "Bash", {"command": "ls"}) == ("pass", None)
+      and "can be asked instead" in why("papers", "Read", {"file_path": page}),
+      "asked for the papers only: its search is kept to the papers, the wiki's pages are refused; the choice never grants what the chat's permissions would not")
 again = turn(chat["id"], "thanks")
 check("".join(e["delta"] for e in again if e["type"] == "text") == "You are welcome."
       and [m["role"] for m in SEEN[-1]["body"]["messages"]] == ["system", "user", "assistant", "tool", "assistant", "user"],
@@ -255,7 +341,7 @@ for answer in (False, True):
               and 'data-cite="schneider-2014-corollary-discharge#p7"' in now and now.startswith(before.rstrip("\n")),
               "allowed, the paragraph is added with its formatting and its citation")
 names = [t["function"]["name"] for t in SEEN[-1]["body"]["tools"]]
-check("edit_document" in names and len(names) == 18 and "edit_document" in SEEN[-1]["body"]["messages"][0]["content"],
+check("edit_document" in names and len(names) == 19 and "edit_document" in SEEN[-1]["body"]["messages"][0]["content"],
       "only a chat that may edit is offered the tool that changes documents, and told how to use it")
 versions = call(f"{DOC}/history")[1]
 refs = json.loads((Path(made["path"]) / "refs.json").read_text(encoding="utf-8"))
@@ -289,6 +375,7 @@ import claude_agent_sdk  # noqa: E402
 from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage  # noqa: E402
 
 OPTIONS: list = []
+PROMPTS: list[str] = []
 
 
 class StandIn:
@@ -303,6 +390,7 @@ class StandIn:
 
     async def query(self, prompt, session_id="default") -> None:
         self.prompt = prompt
+        PROMPTS.append(prompt)
 
     async def receive_response(self):
         def delta(text):
@@ -344,6 +432,11 @@ check([e["type"] for e in events] == ["start", "text", "tool", "tool_result", "t
 check("".join(e["delta"] for e in events if e["type"] == "text") == "Searching. Write was deny." and not any(e["type"] == "permission" for e in events),
       "streamed text is not repeated, and a read-only chat refuses a write without asking")
 check(events[-1]["cost_usd"] == 0.0 and events[-1]["turns"] == 2, "the result reports cost and turns")
+asked_wiki = turn(chat["id"], "what does the wiki conclude?", knowledge="wiki")
+check(PROMPTS[-2] == "what suppresses tone responses? then write a note" and PROMPTS[-1].startswith("[For this question, answer from the wiki's own pages only.")
+      and PROMPTS[-1].endswith("what does the wiki conclude?") and asked_wiki[0]["knowledge"] == "wiki" and list(o.hooks) == ["PreToolUse"]
+      and o.hooks["PreToolUse"][0].matcher is None and o.hooks["PreToolUse"][0].hooks[0].__name__ == "_guard",
+      "a message put to the wiki tells Claude Code so at its head, and every tool it runs passes the guard; a message with no choice is sent as typed")
 
 status, chat = call("/api/wikis/ac/agent/sessions", {"agent": "claude", "mode": "edit"})
 for answer in (True, False):

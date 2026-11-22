@@ -6,7 +6,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { agentApi, type AgentInfo } from '../agentApi';
 import { bridge, changesDocuments } from '../lib/bridge';
-import { answerPermission, applyEvent, type Block, toolName, toolSummary, viewContext } from '../lib/chat';
+import { answerPermission, applyEvent, type Block, KNOWLEDGE, knowledgeOf, toolName, toolSummary, viewContext } from '../lib/chat';
 import { linkPassageIds, renderPage } from '../lib/markdown';
 import { Spinner } from './common';
 
@@ -16,6 +16,8 @@ interface Choice {
   agent: string;
   model: string;
   mode: 'read' | 'edit';
+  /** which knowledge system the next message is put to; it can change from one message to the next */
+  knowledge: 'auto' | 'wiki' | 'papers';
 }
 
 function remembered(): Partial<Choice> {
@@ -31,7 +33,10 @@ export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; docum
   const location = useLocation();
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => agentApi.list(), staleTime: 20_000 });
   const pages = useQuery({ queryKey: ['pages', wiki], queryFn: ({ signal }) => api.pages(wiki, signal), staleTime: 60_000 });
-  const [choice, setChoice] = useState<Choice>(() => ({ agent: 'claude', model: '', mode: 'read', ...remembered() }));
+  const [choice, setChoice] = useState<Choice>(() => {
+    const kept = remembered();
+    return { agent: 'claude', model: '', mode: 'read', ...kept, knowledge: knowledgeOf(kept.knowledge) };
+  });
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [chat, setChat] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -75,7 +80,8 @@ export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; docum
     if (!text || busy || !agent?.available) return;
     setDraft('');
     setBusy(true);
-    setBlocks((b) => [...b, { kind: 'user', text }]);
+    const knowledge = choice.knowledge;
+    setBlocks((b) => [...b, knowledge === 'auto' ? { kind: 'user', text } : { kind: 'user', text, asked: knowledge }]);
     try {
       let id = chat;
       if (!id) {
@@ -86,11 +92,17 @@ export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; docum
       await bridge.flush(); // what is typed in an open document is saved before the agent reads or changes it
       const seen = withView ? [view, bridge.context()].filter(Boolean).join(' Also: ') : '';
       const tools = new Map<string, string>();
-      await agentApi.turn(id, seen ? `${text}\n\n[${seen}]` : text, (event) => {
-        if (event.type === 'tool') tools.set(event.id, event.name);
-        if ((event.type === 'tool_result' && changesDocuments(tools.get(event.id) ?? '')) || event.type === 'done') bridge.changed();
-        setBlocks((b) => applyEvent(b, event));
-      });
+      await agentApi.turn(
+        id,
+        seen ? `${text}\n\n[${seen}]` : text,
+        (event) => {
+          if (event.type === 'tool') tools.set(event.id, event.name);
+          if ((event.type === 'tool_result' && changesDocuments(tools.get(event.id) ?? '')) || event.type === 'done') bridge.changed();
+          setBlocks((b) => applyEvent(b, event));
+        },
+        undefined,
+        knowledge,
+      );
     } catch (error) {
       setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error) }]);
     } finally {
@@ -199,6 +211,23 @@ export function AgentPane({ wiki, documentsDir, onClose }: { wiki: string; docum
       </div>
 
       <footer className="agent__compose">
+        <div className="agent__ask" role="radiogroup" aria-label="Which knowledge to ask">
+          <span className="muted">Ask</span>
+          {KNOWLEDGE.map((k) => (
+            <button
+              key={k.id}
+              type="button"
+              role="radio"
+              aria-checked={choice.knowledge === k.id}
+              className={choice.knowledge === k.id ? 'on' : ''}
+              title={k.about}
+              onClick={() => setChoice({ ...choice, knowledge: k.id })}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+        <div className="agent__askhint muted">{KNOWLEDGE.find((k) => k.id === choice.knowledge)?.about}</div>
         <textarea
           className="input"
           rows={3}
@@ -252,7 +281,13 @@ function BlockView({
     } else if (anchor?.dataset.missing !== undefined) event.preventDefault();
   };
 
-  if (block.kind === 'user') return <div className="msg msg--user">{block.text}</div>;
+  if (block.kind === 'user')
+    return (
+      <div className="msg msg--user">
+        {block.asked ? <span className="badge accent msg__asked">{block.asked === 'wiki' ? 'asked the wiki' : 'asked the papers'}</span> : null}
+        {block.text}
+      </div>
+    );
   if (block.kind === 'text') {
     const html = renderPage(
       linkPassageIds(block.text, (citekey, pid) => `/${wiki}/paper/${citekey}?p=${pid}`),

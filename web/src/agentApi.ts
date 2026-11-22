@@ -23,8 +23,11 @@ export interface ChatInfo {
   mode: 'read' | 'edit';
 }
 
+/** Which knowledge system a message is put to: the wiki's pages, the papers' text, or the agent's own choice. */
+export type Knowledge = 'auto' | 'wiki' | 'papers';
+
 export type AgentEvent =
-  | { type: 'start'; session: string; agent: string; model: string; mode: string }
+  | { type: 'start'; session: string; agent: string; model: string; mode: string; knowledge?: Knowledge }
   | { type: 'text'; delta: string }
   | { type: 'tool'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'tool_result'; id: string; ok: boolean; summary: string }
@@ -74,11 +77,11 @@ export const agentApi = {
   close: (chat: string) => send<{ ok: boolean }>(`/api/agent/sessions/${chat}`, 'DELETE'),
 
   /** Send one message and call `onEvent` for each event of the answer, in order, until the turn ends. */
-  async turn(chat: string, text: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal): Promise<void> {
+  async turn(chat: string, text: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal, knowledge: Knowledge = 'auto'): Promise<void> {
     const response = await fetch(`/api/agent/sessions/${chat}/turn`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, knowledge }),
       signal: signal ?? null,
     });
     if (!response.ok || !response.body) {

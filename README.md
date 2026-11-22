@@ -78,8 +78,22 @@ one interface:
   sign-in (`claude auth login`); litwik never handles a login. A chat is read-only unless you choose "may edit",
   and then every edit or command asks first.
 - **OpenAI-compatible endpoints**: OpenRouter, Ollama, a llama-server such as the one Unsloth starts, or any
-  other. litwik runs the tool loop and offers 17 read-only tools (the knowledge base's lookups, the wiki's
+  other. litwik runs the tool loop and offers 18 read-only tools (the knowledge base's lookups, the wiki's
   pages, the works in scope, the documents you are writing). These agents never edit the wiki's files.
+
+**Which knowledge a message is put to.** The pane's "Ask" control chooses, for each message: *Auto*, *The wiki* or
+*The papers*. The wiki's pages are an agent's synthesis of the papers: best for getting oriented, for what is
+already concluded, for recorded contradictions and open questions. The papers' own text (retrieval over the full
+text) is best for exact findings, numbers, methods and anything to cite.
+- *Auto*: the agent gets both systems' tools. Each tool's description says which system it belongs to and what it
+  is best for (`search_wiki` and `search_papers` in place of one search with a `layer` argument), and the agent
+  is told to confirm in the papers what it takes from the wiki before citing it.
+- *The wiki* or *The papers*: the agent is told so and gets only that system's tools; a tool of the other system
+  is refused with the reason. For Claude Code, which also has its own file tools, a hook before every tool call
+  holds it to the choice: its search is kept to that layer, the other system's tools and files are refused.
+  The choice never grants anything the chat's permissions would not.
+- The choice can change from one message to the next in the same chat. "The wiki" needs the wiki's pages indexed
+  (Build, Pipeline, "Index the wiki's pages for search"); until then the agent lists and reads pages instead.
 
 Either kind can change the documents you write, in a chat you set to "may edit": `document_outline` gives a draft
 block by block with ids, and `edit_document` inserts, rewrites or deletes blocks, adds a citation after given
@@ -340,7 +354,7 @@ stand-in.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
-`tests/test_builder.py` covers the builder (101 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
+`tests/test_builder.py` covers the builder (102 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
 the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
 steps run as processes (a report, a practice run of the screening question), the decision seat against an
@@ -352,7 +366,7 @@ each parses and that the screening prompts name the wiki's topic. It makes no re
 litwik's Python:  python tests/test_builder.py
 ```
 
-`tests/test_agents.py` covers the chat agents (47 checks) with a fake model endpoint and a stand-in for the Claude
+`tests/test_agents.py` covers the chat agents (56 checks) with a fake model endpoint and a stand-in for the Claude
 client, so it spends nothing and needs no sign-in. `LITWIK_TEST_CLAUDE=1` adds one real, read-only message through
 your signed-in Claude Code.
 

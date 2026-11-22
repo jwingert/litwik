@@ -1,7 +1,7 @@
 """Wiki pages in the knowledge-base search, by section.
 
 Usage:
-  litwik wikiindex [PAGE ...] [--all] [--no-embed]
+  litwik wikiindex [PAGE ...] [--all] [--no-embed | --embed no]
   python -m litwik.wikiindex ...        (the same, where the tool is not registered in the CLI)
 
 Every page under wiki/ is split at its headings, and each section becomes one entry that search.py can find
@@ -225,9 +225,10 @@ def main() -> int:
     parser.add_argument("pages", nargs="*", help="page names (file names without .md); default: every page under wiki/")
     parser.add_argument("--all", action="store_true", help="index every page again, changed or not")
     parser.add_argument("--no-embed", action="store_true", help="full-text only, no embeddings (no model is loaded)")
+    parser.add_argument("--embed", choices=["yes", "no"], default="yes", help="the same choice with a value: 'no' is --no-embed")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    done = index(args.pages or None, force=args.all, embed=not args.no_embed)
+    done = index(args.pages or None, force=args.all, embed=not args.no_embed and args.embed == "yes")
     print(f"wikiindex: {done['indexed']} of {done['pages']} pages indexed ({done['unchanged']} unchanged, {done['removed']} removed); "
           f"{done['sections']} sections in the search{'' if done['embedded'] else ', full-text only'}")
     return 0

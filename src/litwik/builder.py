@@ -649,6 +649,22 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     add("Search", "kb", "This wiki's knowledge base", "ok" if wiki.db_path.is_file() else "optional",
         str(wiki.db_path) if wiki.db_path.is_file() else "Not built yet.", "search and the reader",
         "It is made by the first discovery step or by Build, Pipeline, Rebuild the knowledge base.")
+    on_disk = sum(1 for _ in (wiki.root / "wiki").rglob("*.md")) if (wiki.root / "wiki").is_dir() else 0
+    indexed = 0
+    if wiki.db_path.is_file():
+        try:
+            conn = sqlite3.connect(f"file:{wiki.db_path.as_posix()}?mode=ro", uri=True, timeout=5)
+            try:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wiki_pages'").fetchone():
+                    indexed = conn.execute("SELECT count(*) FROM wiki_pages").fetchone()[0]
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+    add("Search", "wiki-layer", "The wiki's own pages in the search", "ok" if on_disk and indexed >= on_disk else "optional",
+        f"{indexed} of {on_disk} pages indexed." if on_disk else "The wiki has no pages yet.",
+        "the chat's \"The wiki\" choice, and searches that cover the wiki beside the papers",
+        "Run Build, Pipeline, \"Index the wiki's pages for search\". Run it again after pages are added or changed.")
     # keys
     for slot in key_slots(wiki):
         have = slot["present"] or slot["in_environment"]

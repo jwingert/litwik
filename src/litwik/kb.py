@@ -90,6 +90,9 @@ class Kb:
         exactly and cite it as (cite, pid). A "wiki" hit is one section of a wiki page (ID wiki:<page>#<section>,
         with the page's `type` and `title`): the wiki's synthesis, the way to find the page on a topic. Read
         the page, and cite the papers it cites, never the page.
+        Best for, by layer: the wiki layer to get oriented, to see what is already concluded on a topic, its
+        recorded contradictions and open questions, and which papers matter; the paper layer for exact findings,
+        numbers, methods, wording to quote, and anything you state as a finding or cite.
         `layer` is "both" (default), "paper" or "wiki". `papers` limits to citekeys and `kinds` to any of
         abstract, body, figure, table, supplement (either makes it a search of the papers only); `page_types`
         limits wiki hits to page types such as concept, debate, hub, source.

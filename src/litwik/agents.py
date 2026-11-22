@@ -62,8 +62,13 @@ TOOL_RESULT_CHARS = 12_000                               # a tool result is cut 
 PERMISSION_WAIT_S = 600
 
 CLAUDE_APPEND = """You are running inside the litwik app, in a chat pane beside the user's library and reader. \
-The working folder is a literature wiki; its CLAUDE.md is the contract to follow. Use the knowledge-base tools \
-(search_literature, get_passage, find_citations, check_draft and the rest) for anything about the papers, quote \
+The working folder is a literature wiki; its CLAUDE.md is the contract to follow. Two knowledge systems answer \
+questions here. The wiki (the pages under wiki/, found with search_literature layer="wiki") is a synthesis an agent \
+wrote from the papers: best for orientation, what is already concluded on a topic, recorded contradictions and open \
+questions, and which papers matter. The papers (search_literature layer="paper", get_passage, find_citations, \
+check_draft and the rest) are the papers' own text: best for exact findings, numbers, methods, and anything you \
+state as a finding or cite. Unless a message says which to use, choose by the question, and confirm in the papers \
+what you take from the wiki before you cite it. Quote \
 passages verbatim with their passage IDs (for example schneider-2014-corollary-discharge#p12), and say so when the \
 corpus does not cover something. The app turns passage IDs and [[page-name]] links into links the user can click. \
 The documents the user writes in the app are not Markdown: read one with document_outline (blocks with ids) and change it \
@@ -76,8 +81,9 @@ Ground rules:
 - Quote passages verbatim and give their passage IDs (for example schneider-2014-corollary-discharge#p12). The app \
 turns those IDs into links.
 - The corpus is local. If the tools find nothing, say that this corpus does not cover it; do not invent a source.
-- search_literature and get_passage read the papers ingested in full text. search_works covers every work in scope \
+- search_papers and get_passage read the papers ingested in full text. search_works covers every work in scope \
 by title and abstract only.
+- {knowledge}
 - Keep findings and your own interpretation apart. Be concise and technical.
 - list_documents and read_document read the drafts the user is writing in the app. When asked for text to put in a \
 draft, write it with citations in the form [@citekey#p12], using a passage you have actually read.
@@ -87,6 +93,44 @@ EDIT_NOTE = ("In this chat you may change the user's drafts with edit_document: 
              "their ids, and keep each change as small as the request needs. The user is asked to allow every change. You "
              "cannot edit the wiki's own files.")
 DOCS_SERVER = "litwik-docs"  # the in-process tools a Claude Code chat gets for the user's documents
+
+# Which knowledge system a question is put to. The user chooses per message in the chat pane.
+KNOWLEDGE = ("auto", "wiki", "papers")
+KNOWLEDGE_NOTE = {
+    "auto": ("Two knowledge systems answer questions here, and each tool says which it belongs to and what it is best for. "
+             "The wiki (search_wiki, read_wiki_page) is a synthesis an agent wrote from the papers: best for orientation, what is "
+             "already concluded on a topic, recorded contradictions and open questions, and which papers matter. The papers "
+             "(search_papers, get_passage, find_citations) are the papers' own text: best for exact findings, numbers, methods, "
+             "and anything you state as a finding or cite. Choose by the question; confirm in the papers what you take from the "
+             "wiki before you cite it, and say which you used."),
+    "wiki": ("For this question the user asked for an answer from the wiki's own pages only. Use search_wiki, list_wiki_pages "
+             "and read_wiki_page; refer to pages as [[page-name]]. The papers' text is not offered in this turn: if the wiki has "
+             "no page on it, say so, and say that the papers can be asked instead."),
+    "papers": ("For this question the user asked for an answer from the papers' own text only. Use search_papers, get_passage "
+               "and the other paper tools, and quote passages with their IDs. The wiki's pages are not offered in this turn."),
+}
+# what a Claude Code chat is told at the head of a message when the user chose one system for it
+CLAUDE_TURN_NOTE = {
+    "wiki": ("[For this question, answer from the wiki's own pages only. search_literature is limited to the wiki's pages for "
+             "this turn, and you may read files under wiki/. Refer to pages as [[page-name]]. The papers' text is not available "
+             "in this turn: if the wiki has no page on it, say so, and say that the papers can be asked instead.]\n\n"),
+    "papers": ("[For this question, answer from the papers' own text only. search_literature is limited to the papers for this "
+               "turn; use get_passage, find_citations and the other paper tools, and quote passages with their IDs. The wiki's "
+               "pages are not available in this turn.]\n\n"),
+}
+# the tools of each system; a tool not listed (the corpus's size, the user's documents) is offered whatever the choice
+TOOL_SYSTEM = {
+    "search_wiki": "wiki", "list_wiki_pages": "wiki", "read_wiki_page": "wiki",
+    "search_papers": "papers", "get_passage": "papers", "get_paper": "papers", "get_figure_legend": "papers", "find_citations": "papers",
+    "check_draft": "papers", "related_papers": "papers", "list_papers": "papers", "search_works": "papers", "get_work": "papers",
+    "similar_works": "papers",
+}
+ONLY = {"wiki": "the wiki's own pages", "papers": "the papers' own text"}
+
+
+def knowledge_of(value: Any) -> str:
+    """The knowledge choice a request names, or "auto"."""
+    return value if value in KNOWLEDGE else "auto"
 
 
 # ---------------------------------------------------------------------------------------------- the agents on offer
@@ -221,12 +265,43 @@ class WikiTools:
         from .works import Works
 
         self.wiki, self.kb, self.works = wiki, Kb(wiki), Works(wiki)
-        self.calls: dict[str, Callable[..., Any]] = {t.__name__: t for t in self.kb.tools() if t.__name__ != "get_figure"}
+        # a chat gets one search tool per knowledge system, each saying what it is best for, in place of the
+        # knowledge base's single search_literature with its `layer` argument
+        self.calls: dict[str, Callable[..., Any]] = {"search_wiki": self.search_wiki, "search_papers": self.search_papers}
+        self.calls |= {t.__name__: t for t in self.kb.tools() if t.__name__ not in ("get_figure", "search_literature")}
         self.calls |= {f.__name__: f for f in (self.get_figure_legend, self.list_wiki_pages, self.read_wiki_page,
                                                self.search_works, self.get_work, self.similar_works,
                                                self.list_documents, self.read_document, self.document_outline)}
         self.writes: dict[str, Callable[..., Any]] = {"edit_document": self.edit_document}  # offered only in a chat that may edit
-        self._schemas: dict[bool, list[dict]] = {}
+        self._schemas: dict[tuple[bool, str], list[dict]] = {}
+
+    def offered(self, knowledge: str = "auto") -> list[str]:
+        """The read tools a turn gets: every tool when the model chooses, else one system's tools and the ones that
+        belong to neither."""
+        return [name for name in self.calls if knowledge == "auto" or TOOL_SYSTEM.get(name, knowledge) == knowledge]
+
+    def search_wiki(self, query: str, k: int = 8, page_types: list[str] | None = None) -> list[dict]:
+        """THE WIKI. Search the wiki's own pages (overview, concept, debate, hub, synthesis and source pages) by
+        section, by meaning and by words. Best for: getting oriented on a topic, what the wiki already concludes,
+        where contradictions and open questions are recorded, and which papers bear on a question. Each hit is one
+        section with its page name, page type, title and heading; read the whole page with read_wiki_page.
+        `page_types` narrows it (for example ['concept', 'debate']). A wiki page is a synthesis an agent wrote from
+        the papers, not a source: refer to it as [[page-name]] and cite the papers it cites, not the page."""
+        from .search import has_wiki_layer
+
+        if not has_wiki_layer(self.kb.conn()):
+            return [{"note": "This wiki's pages are not in the search index yet (Build, Pipeline, 'Index the wiki's pages'). "
+                             "Until then, find pages with list_wiki_pages and read them with read_wiki_page."}]
+        return self.kb.search_literature(query, k=max(1, min(k, 20)), layer="wiki", page_types=page_types)
+
+    def search_papers(self, query: str, k: int = 8, papers: list[str] | None = None, kinds: list[str] | None = None) -> list[dict]:
+        """THE PAPERS. Search the papers' own text: full text, figure legends, tables and supplements of the papers read
+        in full, by meaning and by words. Best for: exact findings, numbers, sample sizes, methods, a passage to
+        quote, checking a statement against its source, and finding what to cite. Each hit is a verbatim passage with
+        its passage ID, short citation, section, the references it cites and the figures it mentions. `papers` limits
+        it to citekeys; `kinds` to any of abstract, body, figure, table, supplement. Quote passages exactly and cite
+        them as (cite, pid). Nothing found here means absent from this corpus only."""
+        return self.kb.search_literature(query, k=max(1, min(k, 20)), papers=papers, kinds=kinds, layer="paper")
 
     def get_figure_legend(self, figure_id: str) -> dict:
         """A figure's legend by ID such as 'schneider-2014-corollary-discharge#fig2'. Returns the verbatim legend."""
@@ -235,7 +310,9 @@ class WikiTools:
         return dict(row) if row else {"error": f"no figure {figure_id}; get_paper lists a paper's figure IDs"}
 
     def list_wiki_pages(self) -> list[dict]:
-        """The wiki's own pages (overview, debates, concepts, circuits, methods, syntheses, sources): name, type, title."""
+        """THE WIKI. Every page of the wiki (overview, debates, concepts, circuits, methods, syntheses, hubs, sources):
+        name, type, title. Best for: seeing what the wiki covers, on a small wiki; on a large one search_wiki finds
+        the page faster."""
         from .common import frontmatter
 
         out = []
@@ -245,13 +322,17 @@ class WikiTools:
         return out
 
     def read_wiki_page(self, page: str) -> dict:
-        """One wiki page's Markdown by its name, as list_wiki_pages gives it. Pages cite source pages as [[citekey]]."""
+        """THE WIKI. One wiki page's Markdown by its name, as search_wiki or list_wiki_pages gives it. Best for: the
+        wiki's full account of a topic, with its evidence, contradictions and open questions. Pages cite source pages
+        as [[citekey]] and figure panels as Fig. 2c; those papers' own text is what search_papers and get_passage read."""
         path = next((p for p in (self.wiki.root / "wiki").rglob("*.md") if p.stem == page), None)
         return {"page": page, "markdown": path.read_text(encoding="utf-8")} if path else {"error": f"no page {page}"}
 
     def search_works(self, query: str, k: int = 10, tags: list[str] | None = None) -> list[dict]:
-        """Works in scope ranked by how close their title and abstract are to the query, including works not yet
-        ingested. `tags` narrows the list (for example ['species/mouse', 'state/arousal']). Returns titles, not passages."""
+        """THE PAPERS, by title and abstract. Works in scope ranked by how close their title and abstract are to the
+        query, including works not yet read in full. Best for: whether the literature in scope has work on something
+        the full-text search does not find, and what to read next. `tags` narrows the list (for example
+        ['species/mouse', 'state/arousal']). Returns titles, not passages."""
         return self.works.listing(q=query, tags=tags, limit=max(1, min(k, 30)))["items"]
 
     def get_work(self, work_id: str) -> dict:
@@ -322,22 +403,25 @@ class WikiTools:
 
         return Documents(self.wiki).describe_edit(str(arguments.get("document", "")), arguments.get("operations") or [])
 
-    async def schemas(self, may_edit: bool = False) -> list[dict]:
-        if may_edit not in self._schemas:
+    async def schemas(self, may_edit: bool = False, knowledge: str = "auto") -> list[dict]:
+        """The tools a turn is offered, as Chat Completions tool definitions."""
+        if (may_edit, knowledge) not in self._schemas:
             from mcp.server.mcpserver import MCPServer
 
             server = MCPServer("litwik-agent-tools")
-            for fn in (*self.calls.values(), *(self.writes.values() if may_edit else ())):
+            for fn in (*(self.calls[name] for name in self.offered(knowledge)), *(self.writes.values() if may_edit else ())):
                 server.add_tool(fn, description=" ".join((fn.__doc__ or "").split()))
-            self._schemas[may_edit] = [{"type": "function", "function": {"name": t.name, "description": t.description,
-                                                                         "parameters": t.input_schema}} for t in await server.list_tools()]
-        return self._schemas[may_edit]
+            self._schemas[may_edit, knowledge] = [{"type": "function", "function": {"name": t.name, "description": t.description,
+                                                                                    "parameters": t.input_schema}} for t in await server.list_tools()]
+        return self._schemas[may_edit, knowledge]
 
-    def call(self, name: str, arguments: dict, may_edit: bool = False) -> tuple[bool, str]:
+    def call(self, name: str, arguments: dict, may_edit: bool = False, knowledge: str = "auto") -> tuple[bool, str]:
         """Run one tool. Returns (ok, text for the model), cut to a sane length."""
         fn = self.calls.get(name) or (self.writes.get(name) if may_edit else None)
         if fn is None:
             return False, f"no tool named {name}" + (" in a read-only chat" if name in self.writes else "")
+        if name in self.calls and name not in self.offered(knowledge):
+            return False, f"{name} is not offered in this turn: the user asked for an answer from {ONLY[knowledge]} only"
         try:
             text = json.dumps(fn(**arguments), ensure_ascii=False, default=str)
         except TypeError as exc:  # the model passed arguments the tool does not take
@@ -360,9 +444,12 @@ class OpenAIRuntime:
         self.session = session
         self.tools = WikiTools(session.wiki)
         self.may_edit = session.mode == "edit"
-        self.messages: list[dict] = [{"role": "system", "content": OPENAI_SYSTEM.format(
-            title=session.wiki.title, editing=EDIT_NOTE if self.may_edit else READ_ONLY_NOTE)}]
+        self.messages: list[dict] = [{"role": "system", "content": self._system("auto")}]
         self.stop = threading.Event()
+
+    def _system(self, knowledge: str) -> str:
+        return OPENAI_SYSTEM.format(title=self.session.wiki.title, editing=EDIT_NOTE if self.may_edit else READ_ONLY_NOTE,
+                                    knowledge=KNOWLEDGE_NOTE[knowledge])
 
     async def _permit(self, name: str, arguments: dict, emit: Emit) -> bool:
         """Ask the user to allow one change to a document; wait for the answer in the pane."""
@@ -413,10 +500,11 @@ class OpenAIRuntime:
                         slot["arguments"] += fn.get("arguments") or ""
         return "".join(text), [calls[i] for i in sorted(calls)], usage
 
-    async def run(self, text: str, emit: Emit) -> None:
+    async def run(self, text: str, emit: Emit, knowledge: str = "auto") -> None:
         self.stop.clear()
+        self.messages[0] = {"role": "system", "content": self._system(knowledge)}  # the choice holds for this message
         self.messages.append({"role": "user", "content": text})
-        schemas = await self.tools.schemas(self.may_edit)
+        schemas = await self.tools.schemas(self.may_edit, knowledge)
         started, usage = time.perf_counter(), {}
         for _ in range(MAX_ROUNDS):
             try:
@@ -447,7 +535,7 @@ class OpenAIRuntime:
                 elif name in self.tools.writes and self.may_edit and not await self._permit(name, arguments, emit):
                     ok, result = False, "The user did not allow this change."
                 else:
-                    ok, result = await asyncio.to_thread(self.tools.call, name, arguments, self.may_edit)
+                    ok, result = await asyncio.to_thread(self.tools.call, name, arguments, self.may_edit, knowledge)
                 emit({"type": "tool_result", "id": call["id"], "ok": ok, "summary": result[:300]})
                 self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
         else:
@@ -471,6 +559,51 @@ class ClaudeRuntime:
         self.emit: Emit = lambda event: None
         self.streamed = False
         self.tools = WikiTools(session.wiki)
+        self.knowledge = "auto"
+
+    async def _guard(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+        """Before each tool Claude Code runs: hold it to the knowledge system the user chose for this message. With
+        "auto" nothing is held back. It never grants what the chat's permissions would not."""
+        def deny(why: str) -> dict:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}
+
+        def with_input(changed: dict) -> dict:  # only for tools this chat allows outright
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": changed}}
+
+        mode = self.knowledge
+        if mode == "auto":
+            return {}
+        name, args = str(input_data.get("tool_name", "")), dict(input_data.get("tool_input") or {})
+        other = "papers" if mode == "wiki" else "wiki"
+        refused = (f"Not in this turn: the user asked for an answer from {ONLY[mode]} only. If it cannot be answered from there, say so "
+                   f"and say that {ONLY[other]} can be asked instead.")
+        kb = f"mcp__{self._server_name()}__"
+        if name.startswith(kb):
+            tool = name[len(kb):]
+            if tool == "search_literature":
+                layer = "wiki" if mode == "wiki" else "paper"
+                if args.get("layer") == layer and not (mode == "wiki" and (args.get("papers") or args.get("kinds"))):
+                    return {}
+                keep = {k: v for k, v in args.items() if mode == "papers" or k not in ("papers", "kinds")}
+                return with_input(keep | {"layer": layer} | ({"page_types": None} if mode == "papers" else {}))
+            if tool == "get_passage":
+                return {} if str(args.get("pid", "")).startswith("wiki:") == (mode == "wiki") else deny(refused)
+            return {} if tool == "corpus_stats" or mode == "papers" else deny(refused)
+        if name in READ_TOOLS:
+            root = Path(self.session.wiki.root).resolve()
+            given = str(args.get("file_path") or args.get("path") or "")
+            path = (root / given).resolve() if given else root
+            whole = path == root
+            if not whole and root not in path.parents:
+                return {}  # the user's documents folder: neither system
+            top = "" if whole else path.relative_to(root).parts[0]
+            if whole and name != "Read":  # a search of the whole folder: keep it to the chosen system's files
+                return with_input(args | {"path": str(root / ("wiki" if mode == "wiki" else "raw"))})
+            if mode == "wiki":
+                return {} if top in ("wiki", "index.md", "CLAUDE.md", "log.md") else deny(refused)
+            if top in ("wiki", "index.md"):
+                return deny(refused)
+        return {}
 
     def _document_tools(self):
         """The document tools as an in-process MCP server for Claude Code: the outline is free to call, a change is not."""
@@ -521,7 +654,7 @@ class ClaudeRuntime:
         return PermissionResultAllow() if allowed else PermissionResultDeny(message="The user did not allow this.")
 
     async def _connect(self) -> None:
-        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, HookMatcher
 
         wiki, name = self.session.wiki, self._server_name()
         options = ClaudeAgentOptions(
@@ -535,17 +668,20 @@ class ClaudeRuntime:
             # may edit, change) them too
             add_dirs=[str(wiki.documents_dir)] if wiki.documents_dir.is_dir() else [],
             allowed_tools=[*READ_TOOLS, f"mcp__{name}", f"mcp__{DOCS_SERVER}__document_outline"], permission_mode="default",
-            can_use_tool=self._ask)
+            can_use_tool=self._ask,
+            # the user's choice of knowledge system for a message is enforced here, tool call by tool call
+            hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[self._guard])]})
         self.client = ClaudeSDKClient(options)
         await self.client.connect()
 
-    async def run(self, text: str, emit: Emit) -> None:
+    async def run(self, text: str, emit: Emit, knowledge: str = "auto") -> None:
         from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
 
         self.emit = emit
+        self.knowledge = knowledge
         if self.client is None:
             await self._connect()
-        await self.client.query(text)
+        await self.client.query(CLAUDE_TURN_NOTE.get(knowledge, "") + text)
         self.streamed = False
         async for message in self.client.receive_response():
             if isinstance(message, StreamEvent):
@@ -613,27 +749,30 @@ class Session:
 
     async def _serve(self) -> None:
         while True:
-            text = await self._inbox.get()
-            if text is None:
+            item = await self._inbox.get()
+            if item is None:
                 await self._runtime.close()
                 return
+            text, knowledge = item
             try:
-                await self._runtime.run(text, self._put)
+                await self._runtime.run(text, self._put, knowledge)
             except Exception as exc:  # noqa: BLE001 - the chat reports the failure and stays usable
                 self._put({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
             finally:
                 self._put(None)
 
-    async def turn(self, text: str) -> AsyncIterator[dict]:
-        """Send one message and yield the agent's events until its turn ends."""
+    async def turn(self, text: str, knowledge: str = "auto") -> AsyncIterator[dict]:
+        """Send one message and yield the agent's events until its turn ends. `knowledge` says which knowledge
+        system this message is put to: "wiki", "papers", or "auto" for the agent to choose."""
+        knowledge = knowledge_of(knowledge)
         if self.busy:
             yield {"type": "error", "message": "This chat is still answering the last message."}
             return
         self.busy = True
         while not self._events.empty():
             self._events.get_nowait()
-        yield {"type": "start", "session": self.id, "agent": self.agent, "model": self.model, "mode": self.mode}
-        await self._inbox.put(text)
+        yield {"type": "start", "session": self.id, "agent": self.agent, "model": self.model, "mode": self.mode, "knowledge": knowledge}
+        await self._inbox.put((text, knowledge))
         try:
             while True:
                 event = await self._events.get()

@@ -568,13 +568,17 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         session = chat_of(request)
         if session is None:
             return fail(404, "no such chat (chats end when the service restarts)")
-        text = str((await body_of(request)).get("text", "")).strip()
+        data = await body_of(request)
+        text = str(data.get("text", "")).strip()
         if not text:
             return fail(400, 'send JSON with "text"')
+        knowledge = data.get("knowledge", "auto")  # which knowledge system this message is put to
+        if knowledge not in agent_mod.KNOWLEDGE:
+            return fail(400, f"knowledge is one of {', '.join(agent_mod.KNOWLEDGE)}")
 
         async def stream():
             try:
-                async for event in session.turn(text):
+                async for event in session.turn(text, knowledge):
                     yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
             except asyncio.CancelledError:  # the reader went away: stop the agent too
                 await session.stop()

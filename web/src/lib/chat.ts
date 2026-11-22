@@ -3,7 +3,7 @@
 import type { AgentEvent } from '../agentApi';
 
 export type Block =
-  | { kind: 'user'; text: string }
+  | { kind: 'user'; text: string; asked?: 'wiki' | 'papers' }
   | { kind: 'text'; text: string }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown>; ok?: boolean; summary?: string }
   | { kind: 'permission'; requestId: string; tool: string; input: Record<string, unknown>; title?: string; description?: string; answer?: 'allow' | 'deny' }
@@ -84,4 +84,16 @@ export function viewContext(pathname: string, search: string, documentsDir = '')
     return q ? `The user is looking at search results for "${q}".` : '';
   }
   return '';
+}
+
+/** The three ways to put a message: what each is called in the pane and what it means, in a sentence. */
+export const KNOWLEDGE: { id: 'auto' | 'wiki' | 'papers'; label: string; about: string }[] = [
+  { id: 'auto', label: 'Auto', about: "The agent chooses: the wiki's pages to get oriented, the papers' own text for findings and citations." },
+  { id: 'wiki', label: 'The wiki', about: "Answered from the wiki's own pages only: its synthesis of the papers, with its contradictions and open questions." },
+  { id: 'papers', label: 'The papers', about: "Answered from the papers' own text only: passages retrieved from the full text, quoted with their IDs." },
+];
+
+/** A stored choice, or 'auto' when it is not one of the three. */
+export function knowledgeOf(value: unknown): 'auto' | 'wiki' | 'papers' {
+  return value === 'wiki' || value === 'papers' ? value : 'auto';
 }

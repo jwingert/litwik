@@ -194,12 +194,12 @@ function StageCard({
               {Object.entries(step.options ?? {}).map(([name, spec]) =>
                 spec.kind === 'choice' ? (
                   <select className="input" key={name} aria-label={spec.label} title={spec.label} value={chosen[name] ?? ''} onChange={(e) => onOption(step.id, name, e.target.value)}>
-                    <option value="">{name === 'backend' ? 'Real run' : name === 'source' ? 'Every source' : 'Default'}</option>
+                    <option value="">{name === 'backend' ? 'Real run' : name === 'source' ? 'Every source' : name === 'embed' ? 'With embeddings' : 'Default'}</option>
                     {(spec.choices ?? [])
                       .filter(Boolean)
                       .map((c) => (
                         <option key={c} value={c}>
-                          {name === 'backend' && c === 'mock' ? 'Practice run (made-up answers)' : c}
+                          {name === 'backend' && c === 'mock' ? 'Practice run (made-up answers)' : name === 'embed' && c === 'no' ? 'Full text only (no model)' : c}
                         </option>
                       ))}
                   </select>

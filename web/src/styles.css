@@ -3058,3 +3058,41 @@ mark {
   border-left: 2px solid var(--accent);
   padding-left: 10px;
 }
+
+/* Ask pane: which knowledge system the next message is put to */
+.agent__ask {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 12.5px;
+}
+
+.agent__ask > .muted {
+  margin-right: 4px;
+}
+
+.agent__ask button {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.agent__ask button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.agent__askhint {
+  margin: 3px 0 6px 0;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.msg__asked {
+  margin-right: 6px;
+}

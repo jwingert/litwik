@@ -633,6 +633,16 @@ check(KEY not in everything and "wrong-key" not in everything and {k["id"]: k["p
       and all(k["present"] for k in call(f"{W}/builder")[1]["settings"]["keys"]), "no screen's data carries a key; each only says that one is on file")
 builder.FETCH_TRIAL[0] = builder._fetch_trial
 
+status, indexed_job = run("wikiindex", {"embed": "no"})
+pipe_now = call(f"{W}/pipeline")[1]
+ingest_steps = {s["id"]: s for stage in pipe_now["stages"] if stage["id"] == "ingest" for s in stage["steps"]}
+layer = {i["id"]: i for i in call(f"{W}/builder/setup")[1]["items"]}["wiki-layer"]
+check(indexed_job["ok"] is True and "pages indexed" in indexed_job["log"] and "full-text only" in indexed_job["log"]
+      and indexed_job["command"] == "python -m litwik.wikiindex --embed no" and ingest_steps["wikiindex"]["command"].startswith("python -m litwik.wikiindex")
+      and "module" not in ingest_steps["wikiindex"] and layer["state"] == "ok" and " of " in layer["detail"]
+      and call(f"/api/wikis/sleep/search?q=sleep%20memory&layer=wiki&rerank=0")[0] == 200,
+      "the wiki's pages are indexed for search by a step of the pipeline, and the setup checklist then says so")
+
 print("\n== 11. Nothing outside the temp folder was touched")
 check((REAL_REGISTRY.read_bytes() if REAL_REGISTRY.is_file() else None) == REAL_BEFORE, "this machine's own list of wikis is as it was")
 check(sorted(config.registry()) == ["seed", "sleep"] and all(T in p.parents for p in config.registry().values()), "the wikis made here are listed only in the temp folder")

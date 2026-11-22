@@ -120,6 +120,10 @@ STEPS: list[dict] = [
      "about": "Turns the answers into tags (discovery/facet-tags.jsonl). An ingested paper keeps the tags of its source page."},
     {"id": "build", "stage": "ingest", "label": "Rebuild the knowledge base", "argv": ["build"], "calls": [],
      "about": "Parses every ingested paper again and rebuilds the search index. Run it after papers are added or the embedding model changes."},
+    {"id": "wikiindex", "stage": "ingest", "label": "Index the wiki's pages for search", "module": "litwik.wikiindex", "argv": [], "calls": [],
+     "about": "Puts every page under wiki/ into the search, section by section, beside the papers' passages. Only pages that changed are "
+              "done again. The chat's \"The wiki\" choice and searches of both layers read this.",
+     "options": {"embed": {"kind": "choice", "choices": ["", "no"], "label": "Embeddings, or full text only (no model is loaded)", "flag": "--embed"}}},
     {"id": "report", "stage": "checks", "label": "Write the discovery report", "argv": ["discover", "report"], "calls": [],
      "about": "Counts by status and decision, and the audit record discovery/candidates.jsonl."},
     {"id": "lint", "stage": "checks", "label": "Check the wiki's pages", "argv": ["lint"], "calls": [],
@@ -253,14 +257,18 @@ class Jobs:
             folder = wiki.kb_dir / "jobs"
             folder.mkdir(parents=True, exist_ok=True)
             log = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{step_id}-{job_id}.log"
-            command = [sys.executable, "-m", "litwik", "--wiki", str(wiki.config_path), *argv]
             env = {k: v for k, v in os.environ.items() if k != "LITWIK_WIKI"} | {"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+            if step.get("module"):  # a tool run as its own module, on the wiki the environment names
+                command, shown = [sys.executable, "-m", step["module"], *argv], f"python -m {step['module']} {' '.join(argv)}".strip()
+                env |= {"LITWIK_WIKI": str(wiki.config_path)}
+            else:
+                command, shown = [sys.executable, "-m", "litwik", "--wiki", str(wiki.config_path), *argv], f"litwik --wiki {name} {' '.join(argv)}"
             with log.open("wb") as out:
-                out.write(f"$ litwik --wiki {name} {' '.join(argv)}\n".encode())
+                out.write(f"$ {shown}\n".encode())
                 out.flush()
                 process = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=str(wiki.root), env=env,
                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            self._jobs[job_id] = {"id": job_id, "wiki": name, "step": step_id, "label": step["label"], "command": f"litwik --wiki {name} {' '.join(argv)}",
+            self._jobs[job_id] = {"id": job_id, "wiki": name, "step": step_id, "label": step["label"], "command": shown,
                                   "started": time.strftime("%Y-%m-%d %H:%M:%S"), "process": process, "log": log, "db": str(wiki.db_path)}
             for old in sorted(self._jobs.values(), key=lambda j: j["started"])[:-40]:  # keep the last 40
                 if old["process"].poll() is not None:
@@ -312,7 +320,8 @@ def pipeline(wiki: Wiki, jobs: Jobs, name: str) -> dict:
         "has_kb": wiki.db_path.is_file(), "counts": c, "by_source": c.get("by_source", {}),
         "decision_seat": seat, "keys": builder.settings(wiki)["keys"],
         "stages": [{"id": sid, "title": title, "about": about, "numbers": [{"label": k, "value": v} for k, v in numbers[sid]],
-                    "steps": [{k: v for k, v in s.items() if k != "argv"} | {"command": "litwik " + " ".join(s["argv"]), "paid": bool(s.get("paid"))}
+                    "steps": [{k: v for k, v in s.items() if k not in ("argv", "module")}
+                              | {"command": (f"python -m {s['module']} " if s.get("module") else "litwik ") + " ".join(s["argv"]), "paid": bool(s.get("paid"))}
                               for s in STEPS if s["stage"] == sid],
                     "agent_request": AGENT_REQUESTS.get(sid, "")} for sid, title, about in STAGES],
         "running": jobs.running(name), "recent": jobs.listing(name)}
