@@ -197,6 +197,9 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   which works match (DOIs and PMIDs); `litwik discover query [--source NAME]` then asks OpenAlex for each record,
   so a candidate looks the same whatever found it and is found once. Requests to the sources name the tool and
   carry no key and no contact details. A save keeps the file it replaces in `config/history/`.
+  OpenAlex gives a search's first page only (up to 200 records, most relevant first) to a request without a key;
+  the step then says how many records it left behind. With a key, a search is read in full. The key goes in the
+  file the wiki's `[keys]` names or, for every wiki on this machine, in `~/.litwik/keys/openalex_key.txt`.
 - **Tags and questions.** The questions a decision model answers about each candidate (yes/no with a probability,
   or one of several named options), the sets a run asks, and the tags the answers assign. Each question shows how
   many papers have an answer to its wording; answers are stored per name and wording, so the screen says how many
@@ -207,13 +210,25 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   decision seat takes TypeSafe Jev (the default) or any model behind an OpenAI-compatible endpoint named in
   `~/.litwik/agents.toml`; `litwik facets` reads it, asks that model for a JSON object of probabilities, checks
   the reply, and stores the answers under that model's name, so answers from another model are never mixed in.
-  Keys are shown as present or missing with the file each goes in; the app never takes or shows a key.
+  Keys are shown as present or missing with the file each goes in; the app never takes or shows a key. A wiki
+  with no key file of its own uses the shared one, `~/.litwik/keys/<service>_key.txt`. A new wiki points at a
+  model cache already on the machine, so the embedding and reranking models are not downloaded again.
 - **Pipeline.** The stages from finding candidates to checks, with the numbers that say how far each has come.
   A step is one litwik tool started as its own process on that wiki, with its output kept under
   `<kb dir>/jobs/` and shown while it runs; one step runs per wiki at a time, and only the steps listed in
   `jobs.py` can be started. A step that is billed needs a second click, and the screening steps have a practice
   run that makes answers up and sends nothing. The stages an agent does (the LLM check of the shortlist, ingest)
   put a prepared request into the Ask pane.
+  On a new wiki the steps adapt to what is not there yet:
+  - the prefilter scores every candidate against the probes and parks none until 20 papers are known to be in
+    scope, because its cutoff comes from those papers;
+  - the shortlist works from the cut you give it and says that, with no calibration sample, it cannot estimate
+    how much of the in-scope literature that cut keeps;
+  - "Import the screening decisions" (`litwik discover import` with no file) reads every decisions file in
+    `<kb dir>/decisions`;
+  - "Make the included works comparable" (`litwik discover embed`) stores the embeddings that the library's
+    similar-works lists and its ranking by a description read. On a wiki that has run the citation snowball they
+    exist already.
 
 ## Install
 
@@ -247,7 +262,7 @@ file for the PDF. The lookup by DOI is replaced by a stand-in.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, and a revision sent as tracked changes through Word's Compare.
 
-`tests/test_builder.py` covers the builder (75 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
+`tests/test_builder.py` covers the builder (82 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
 the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
 steps run as processes (a report, a practice run of the screening question), the decision seat against an
