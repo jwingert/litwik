@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import tomllib
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -119,9 +120,9 @@ server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_lev
 threading.Thread(target=server.run, daemon=True).start()
 
 
-def call(path: str, body: dict | None = None, method: str | None = None):
+def call(path: str, body: dict | None = None, method: str | None = None, headers: dict | None = None):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"} | (headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, json.loads(r.read() or b"{}")
@@ -632,6 +633,168 @@ everything = json.dumps([setup, call(f"{W}/builder")[1], call(f"{W}/pipeline")[1
 check(KEY not in everything and "wrong-key" not in everything and {k["id"]: k["present"] for k in setup["keys"]}["openalex"] is True
       and all(k["present"] for k in call(f"{W}/builder")[1]["settings"]["keys"]), "no screen's data carries a key; each only says that one is on file")
 builder.FETCH_TRIAL[0] = builder._fetch_trial
+
+print("\n== 10b. Connections: what this computer can reach, for every wiki")
+from litwik import agents as agents_mod  # noqa: E402
+from litwik import connections  # noqa: E402
+
+agents_mod.claude_cli = lambda: "C:/stand-in/claude.exe"
+agents_mod.claude_status = lambda: {"loggedIn": False, "authMethod": "none"}
+C = "/api/connections"
+status, conns = call(f"{C}?wiki=sleep")
+by = {c["id"]: c for c in conns["connections"]}
+check(status == 200 and list(by)[:5] == ["claude", "openrouter", "typesafe", "ollama", "llama-server"] and conns["file"] == str(T / "home" / "agents.toml")
+      and by["claude"]["state"] == "missing" and by["claude"]["installed"] and "auth login" in by["claude"]["sign_in_command"] and by["claude"]["key"] is None
+      and by["claude"]["used_for"] == ["chat", "reading"] and by["openrouter"]["state"] == "ok" and by["openrouter"]["key"]["id"] == "agent:openrouter"
+      and by["openrouter"]["group"] == "hosted" and by["typesafe"]["state"] == "ok" and by["typesafe"]["used_for"] == ["decision"] and by["typesafe"]["key"]["own_file"]
+      and by["ollama"]["group"] == "local" and by["ollama"]["local"] and (by["ollama"]["state"] == "ok" or by["ollama"]["steps"])
+      and by["fake"]["group"] == "custom" and not by["fake"]["builtin"] and by["fake"]["state"] == "off" and "Nothing is answering" in by["fake"]["detail"]
+      and all(c["label"] and c["detail"] and c["sends_to"] and (c["state"] != "ok" or c["fix"] == "") for c in conns["connections"]) and KEY not in json.dumps(conns),
+      "the list has Claude Code, the hosted services, the servers on this computer and the endpoints added here, each with its state and no key")
+OPENED: list[str] = []
+connections.TERMINAL[0] = OPENED.append
+status, started = call(f"{C}/claude/sign-in", {}, "POST")
+
+
+def no_terminal(cli):
+    raise OSError("no display")
+
+
+connections.TERMINAL[0] = no_terminal
+status2, not_started = call(f"{C}/claude/sign-in", {}, "POST")
+before = call(f"{C}/claude/check?wiki=sleep", {}, "POST")[1]
+agents_mod.claude_status = lambda: {"loggedIn": True, "authMethod": "claude.ai"}
+after = call(f"{C}/claude/check?wiki=sleep", {}, "POST")[1]
+check(status == 200 and started["started"] is True and OPENED == ["C:/stand-in/claude.exe"] and "auth login" in started["command"] and status2 == 200
+      and not_started["started"] is False and "Run the command yourself" in not_started["note"] and before["ok"] is False
+      and after == {"id": "claude", "ok": True, "detail": "Claude Code is signed in (claude.ai)."}
+      and call(f"{C}?wiki=sleep")[1]["connections"][0]["state"] == "ok",
+      "Sign in opens a terminal for Claude Code's own sign-in, or gives the command when it cannot; Check again asks Claude Code itself")
+connections.TERMINAL[0] = connections._open_terminal
+check(call(f"{C}/claude/sign-in", {}, "POST", headers={"Origin": "https://evil.example"})[0] == 403, "a page from another site cannot start it")
+
+status, added = call(f"{C}/lab-box?wiki=sleep", {"label": "Lab GPU box", "base_url": "http://127.0.0.1:9/v1/", "model": "qwen-test", "needs_key": True}, "PUT")
+toml_text = (T / "home" / "agents.toml").read_text(encoding="utf-8")
+lab = {c["id"]: c for c in added["connections"]}.get("lab-box", {})
+status_k, saved_k = call(f"{C}/lab-box/key?wiki=sleep", {"key": KEY + "4"}, "PUT")
+lab_key = T / "home" / "keys" / "lab-box_key.txt"
+check(status == 200 and "[agents.lab-box]" in toml_text and 'base_url = "http://127.0.0.1:9/v1"' in toml_text and 'key_file = "keys/lab-box_key.txt"' in toml_text
+      and "[agents.fake]" in toml_text and lab.get("label") == "Lab GPU box" and lab["state"] == "off" and lab["detail"] == "No key yet." and lab["key"]["id"] == "agent:lab-box"
+      and lab["model"] == "qwen-test" and lab["group"] == "custom" and status_k == 200 and lab_key.read_text(encoding="utf-8") == KEY + "4\n"
+      and saved_k["id"] == "lab-box" and KEY not in json.dumps(saved_k)
+      and {c["id"]: c for c in call(f"{C}?wiki=sleep")[1]["connections"]}["lab-box"]["state"] == "ok",
+      "an endpoint is added from the app, written to agents.toml beside the ones already there, and its key is pasted in like any other")
+check(call(f"{C}/Bad_Name?wiki=sleep", {"base_url": "http://127.0.0.1:9/v1"}, "PUT")[0] == 400 and call(f"{C}/claude?wiki=sleep", {"base_url": "http://127.0.0.1:9/v1"}, "PUT")[0] == 400
+      and call(f"{C}/new-one?wiki=sleep", {"label": "no address"}, "PUT")[0] == 400 and call(f"{C}/new-one?wiki=sleep", {"base_url": "ftp://x"}, "PUT")[0] == 400
+      and call(f"{C}/openrouter?wiki=sleep", {"base_url": "http://elsewhere.example/v1"}, "PUT")[0] == 400 and call(f"{C}/ollama/key?wiki=sleep", {"key": KEY}, "PUT")[0] == 404
+      and call(f"{C}/ollama?wiki=sleep", {"base_url": "http://127.0.0.1:11999/v1", "model": "m1"}, "PUT")[0] == 200
+      and 'base_url = "http://127.0.0.1:11999/v1"' in (T / "home" / "agents.toml").read_text(encoding="utf-8"),
+      "a bad name, a reserved one, a missing or odd address and a new address for a hosted service are refused; a local server's address can be changed")
+status, gone = call(f"{C}/lab-box?wiki=sleep", method="DELETE")
+status2, reset = call(f"{C}/ollama?wiki=sleep", method="DELETE")
+toml_text = (T / "home" / "agents.toml").read_text(encoding="utf-8")
+check(status == 200 and status2 == 200 and "lab-box" not in toml_text and "[agents.ollama]" not in toml_text and "[agents.fake]" in toml_text and tomllib.loads(toml_text)
+      and "lab-box" not in {c["id"] for c in gone["connections"]} and {c["id"]: c for c in reset["connections"]}["ollama"]["base_url"] == "http://127.0.0.1:11434/v1"
+      and lab_key.is_file() and call(f"{C}/lab-box?wiki=sleep", method="DELETE")[0] == 404,
+      "removing an endpoint takes it out of agents.toml and leaves the rest and its key file; a built-in one goes back to its own address")
+
+LISTS: list[tuple] = []
+
+
+def fake_models(url, *, headers=None, data=None, timeout=20.0):
+    LISTS.append((url, headers or {}))
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    if q.get("output_modalities") == "decisions":
+        rows = [{"id": "liquid/d1.2-ultra", "name": "LiquidAI: d1.2-ultra", "context_length": 65536, "pricing": {"prompt": "0.000000042", "completion": "0"},
+                 "benchmarks": {"artificial_analysis": {"decision_index": 74.8}}},
+                {"id": "perplexity/decider:free", "name": "Decider (free)", "pricing": {"prompt": "0", "completion": "0"},
+                 "benchmarks": {"artificial_analysis": {"decision_index": 70.4}}}]
+    else:
+        rows = [{"id": "anthropic/claude-opus-5.5", "name": "Anthropic: Claude Opus 5.5", "context_length": 1000000, "pricing": {"prompt": "0.000004", "completion": "0.00002"}},
+                {"id": "x/unpriced", "name": "Unpriced", "pricing": {}}]
+    return 200, json.dumps({"data": rows}).encode()
+
+
+builder.HTTP[0] = fake_models
+status, cat = call(f"{C}/openrouter/models?use=decision&wiki=sleep")
+offers = {m["id"]: m for m in cat.get("models", [])}
+check(status == 200 and list(offers) == ["liquid/d1.2-ultra", "perplexity/decider:free", "anthropic/claude-opus-5.5", "x/unpriced"]
+      and offers["liquid/d1.2-ultra"] | {"name": ""} == {"id": "liquid/d1.2-ultra", "name": "", "group": "Decision models", "route": "decisions", "in_per_m": 0.042,
+                                                         "out_per_m": 0.0, "context": 65536, "index": 74.8, "estimate_usd": 0.0378, "free": False, "price_note": ""}
+      and offers["perplexity/decider:free"]["free"] and offers["perplexity/decider:free"]["estimate_usd"] == 0
+      and offers["anthropic/claude-opus-5.5"]["route"] == "chat" and offers["anthropic/claude-opus-5.5"]["estimate_usd"] == 4.8 and offers["anthropic/claude-opus-5.5"]["index"] is None
+      and offers["x/unpriced"]["estimate_usd"] is None and offers["x/unpriced"]["price_note"] == "price not listed"
+      and cat["unit"] == "1,000 candidates" and "900 tokens" in cat["assumes"] and "alpha" in cat["note"],
+      "for the decision seat OpenRouter offers its decision models by their index, then language models, each with its price and what 1,000 candidates would cost")
+check(len(LISTS) == 2 and "output_modalities=decisions" in LISTS[0][0] and "sort=decision-high-to-low" in LISTS[0][0] and "supported_parameters=response_format" in LISTS[1][0]
+      and all("Authorization" not in h for _, h in LISTS) and KEY not in json.dumps(LISTS),
+      "the lists are OpenRouter's public ones, asked for without the key")
+status, chat_cat = call(f"{C}/openrouter/models?use=chat&wiki=sleep&q=opus")
+status2, read_cat = call(f"{C}/openrouter/models?use=reading&wiki=sleep&q=opus")
+asked_lists = len(LISTS)
+call(f"{C}/openrouter/models?use=chat&wiki=sleep&q=opus")
+check(status == 200 and "supported_parameters=tools" in LISTS[2][0] and "sort=top-weekly" in LISTS[2][0] and "q=opus" in LISTS[2][0]
+      and chat_cat["models"][0]["estimate_usd"] == 0.15 and chat_cat["unit"] == "a question with a few searches" and read_cat["models"][0]["estimate_usd"] == 2.8
+      and read_cat["unit"] == "a paper read in full" and asked_lists == 3 and len(LISTS) == 3,
+      "for the chat and the reading agent it offers the most used models that can use tools; a list is kept for a while, not fetched for every picker")
+builder.HTTP[0] = lambda url, **kw: (503, b"")
+status, down = call(f"{C}/openrouter/models?use=chat&wiki=sleep&q=another")
+builder.HTTP[0] = builder.http
+claude_cat = call(f"{C}/claude/models?use=chat&wiki=sleep")[1]
+jev = call(f"{C}/typesafe/models?use=decision&wiki=sleep")[1]
+check(status == 200 and down["models"] == [] and "HTTP 503" in down["note"] and [m["id"] for m in claude_cat["models"]] == ["", "opus", "sonnet", "haiku"]
+      and all(m["free"] and m["price_note"] == "your Claude plan" and m["estimate_usd"] is None for m in claude_cat["models"])
+      and call(f"{C}/claude/models?use=decision&wiki=sleep")[1]["models"] == [] and [m["id"] for m in jev["models"]] == ["jev-1.14.0"]
+      and jev["models"][0]["in_per_m"] == 0.042 and jev["models"][0]["estimate_usd"] == 0.0378 and call(f"{C}/typesafe/models?use=chat&wiki=sleep")[1]["models"] == []
+      and call(f"{C}/nothing/models?use=chat&wiki=sleep")[0] == 404 and call(f"{C}/claude/models?use=cook&wiki=sleep")[0] == 400,
+      "a list that cannot be fetched says so; Claude Code's models run on your plan; TypeSafe's own service lists its pinned model; odd requests are refused")
+check(all(w.get("chat") == {"agent": "claude"} for w in call("/api/wikis")[1]), "each wiki tells the app which agent its chat opens with")
+
+print("\n== 10c. The decision seat through an agent's decisions route (a stand-in for OpenRouter's)")
+DECIDED: list[dict] = []
+
+
+class Decider(BaseHTTPRequestHandler):
+    def log_message(self, *args):  # noqa: D102 - quiet
+        pass
+
+    def do_POST(self):  # noqa: N802 - the name http.server calls
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        DECIDED.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        answers = {name: {"type": "noul", "noul": 0.8} for name in body["questions"]}
+        data = json.dumps({"answers": answers, "id": "gen-dec-1", "model": "typesafe/jev-1.14-20261001", "provider": "TypeSafe",
+                           "usage": {"cost": 0.0000126, "input_tokens": 300, "output_tokens": 0}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+decider = ThreadingHTTPServer(("127.0.0.1", 0), Decider)
+threading.Thread(target=decider.serve_forever, daemon=True).start()
+port = decider.server_address[1]
+with (T / "home" / "agents.toml").open("a", encoding="utf-8") as f:
+    f.write(f'\n[agents.decider]\nkind = "openai-compatible"\nlabel = "Stand-in decisions"\nbase_url = "http://127.0.0.1:{port}/v1"\n'
+            f'decisions_url = "http://127.0.0.1:{port}/api/alpha/decisions"\nneeds_key = true\nkey_file = "keys/decider_key.txt"\n')
+call(f"{C}/decider/key?wiki=sleep", {"key": KEY + "5"}, "PUT")
+status, seated = call(f"{W}/builder/settings", {"seats": {"decision": {"provider": "decisions", "agent": "decider", "model": "typesafe/jev-1.14"}}}, "PUT")
+status2, asked_d = run("screen", {"limit": 2})
+rows = sqlite3.connect(db).execute("SELECT answer FROM facet_qa WHERE model = 'typesafe/jev-1.14'").fetchall()
+sent = DECIDED[-1] if DECIDED else {"body": {}}
+check(status == 200 and seated["seats"]["decision"] == {"provider": "decisions", "model": "typesafe/jev-1.14", "agent": "decider"} and asked_d.get("ok") is True
+      and len(DECIDED) == 2 and sent["path"] == "/api/alpha/decisions" and sent["auth"] == f"Bearer {KEY}5" and set(sent["body"]) == {"model", "state", "questions"}
+      and sent["body"]["model"] == "typesafe/jev-1.14" and set(sent["body"]["state"]) == {"title", "abstract", "journal", "publication_type"}
+      and len(rows) == 2 and all(json.loads(a) == {"type": "noul", "noul": 0.8} for (a,) in rows) and "answered with model typesafe/jev-1.14-20261001" in asked_d["log"],
+      "a decision model behind an agent's decisions route is asked the same typed questions, with that agent's key, and its answers are stored under the seat's model"
+      + ("" if asked_d.get("ok") else f": {asked_d.get('log', asked_d)[-300:]}"))
+check(call(f"{W}/builder/settings", {"seats": {"decision": {"provider": "oracle"}}}, "PUT")[0] == 400, "a provider that is none of the three is refused")
+needs = [k["id"] for k in call(f"{W}/pipeline")[1]["keys"]]
+call(f"{W}/builder/settings", {"seats": {"decision": {"provider": "typesafe", "agent": "", "model": "jev-1.14.0"}}}, "PUT")
+check(needs == ["openalex", "agent:decider"] and [k["id"] for k in call(f"{W}/pipeline")[1]["keys"]] == ["openalex", "typesafe"]
+      and KEY not in json.dumps(call(f"{W}/pipeline")[1]),
+      "the pipeline names the keys this wiki needs: the index's, and the one of the service its decision seat is given to")
+decider.shutdown()
 
 status, indexed_job = run("wikiindex", {"embed": "no"})
 pipe_now = call(f"{W}/pipeline")[1]

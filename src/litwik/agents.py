@@ -50,7 +50,9 @@ from . import config
 BUILT_IN: dict[str, dict] = {
     "claude": {"kind": "claude-code", "label": "Claude Code (your own sign-in)", "models": ["", "opus", "sonnet", "haiku"]},
     "openrouter": {"kind": "openai-compatible", "label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1",
-                   "key_env": "OPENROUTER_API_KEY", "key_file": "keys/openrouter_key.txt", "needs_key": True},
+                   "key_env": "OPENROUTER_API_KEY", "key_file": "keys/openrouter_key.txt", "needs_key": True,
+                   # where its decision models are asked (typed questions, answered with probabilities); alpha at OpenRouter
+                   "decisions_url": "https://openrouter.ai/api/alpha/decisions"},
     "ollama": {"kind": "openai-compatible", "label": "Ollama (local models)", "base_url": "http://127.0.0.1:11434/v1"},
     "llama-server": {"kind": "openai-compatible", "label": "llama-server (local, e.g. started by Unsloth)",
                      "base_url": "http://127.0.0.1:8001/v1"},
@@ -250,7 +252,7 @@ def describe() -> list[dict]:
             entry["models"] = entry["models"] or listed
             if spec.get("needs_key") and not has_key:
                 where = config.home() / spec.get("key_file", f"keys/{name}_key.txt")
-                note = (f"Needs an API key: paste it in under Build, Setup (it is kept in {where})"
+                note = (f"Needs an API key: paste it in under Agents (it is kept in {where})"
                         + (f", or set {spec['key_env']}" if spec.get("key_env") else "") + ".")
             elif local and not listed:
                 note = f"Nothing is answering at {spec.get('base_url')}. Start the model server first."

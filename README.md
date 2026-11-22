@@ -108,6 +108,18 @@ Agents are listed in `~/.litwik/agents.toml` on top of the built-in ones (`claud
 variable, is read when a request is sent, and is never returned by a route. What an agent reads goes to its
 provider, and the pane says which.
 
+`/api/connections` serves the app's Agents view (`connections.py`): everything a seat can be given to, as one list
+for the computer. It says what state each connection is in and what to do about it, takes a pasted key
+(`PUT .../<id>/key`) and checks it without billing anything (`POST .../<id>/check`), adds, changes and removes
+OpenAI-compatible endpoints in `agents.toml` (`PUT` and `DELETE .../<id>`), and lists the models a connection
+offers for a seat with their prices (`GET .../<id>/models?use=chat|reading|decision&q=`). OpenRouter's list is its
+public one, asked for without the key and kept for ten minutes: the most used tool-capable models for the chat
+and the reading agent, and for the decision seat its decision models by their Decision Index, then language
+models. Each offer carries a rough cost of one unit of work (1,000 candidates, a paper read in full, a question
+with a few searches) under an assumption the answer states. `POST /api/connections/claude/sign-in` opens a
+terminal window in which Claude Code runs its own `auth login`: the sign-in is Claude Code's, in its own window
+and your browser, and litwik sees no account, password or token.
+
 `/api/wikis/<wiki>/documents` serves the writer (`documents.py`). A document is a folder under the wiki's documents
 folder (`[writer] dir` in wiki.toml; by default `<Documents>/litwik/<wiki>`): `draft.html`, `document.json` (title,
 citation style, page setup with header, footer and page numbers), `refs.json` (the bibliography in CSL-JSON, each
@@ -248,6 +260,11 @@ What it has so far:
   the writer's side panel instead. It is one conversation: it goes on as you move between views, and closing the
   pane keeps it. Answers stream in, tool use is shown, and passage IDs and page names in an answer are links into
   the reader and the wiki.
+- **Agents**: the models and agents this computer can reach, connected once for every wiki. Claude Code with its
+  sign-in state, a Sign in button and the command behind it; OpenRouter and TypeSafe with a field to paste a key
+  into and a Check; Ollama and llama-server with whether they answer, how to start them, and their address; and
+  any other OpenAI-compatible endpoint, added, changed and removed here. Each connection shows which seats it can
+  fill, where what a model reads is sent, and its models with prices.
 - **Build**: the wikis on this machine and, for the open one, its scope and sources, its questions and tags, the
   model in each seat, and the pipeline (next section).
 
@@ -268,8 +285,8 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   the list. A wiki made or added while the service runs is served at once; agents get its knowledge-base tools
   (MCP) after a restart. A wiki with no knowledge base yet answers empty, not with an error.
 - **Setup.** What litwik uses on this computer and whether it is there, piece by piece: the graphics card and the
-  two search models, this wiki's knowledge base, the keys, each chat agent, Pandoc and Word for the writer, Poppler
-  for PDFs. Each line says what the piece is used for and what to do when it is missing; nothing on the screen
+  two search models, this wiki's knowledge base, the literature sources' key, Pandoc and Word for the writer,
+  Poppler for PDFs. Keys and sign-ins for models and agents are under Agents. Each line says what the piece is used for and what to do when it is missing; nothing on the screen
   installs or downloads anything. The app does not download a search model on its own: start it once with
   `litwik service --online` for that.
   Keys are pasted in here. A key goes from the field to its file on this computer (the shared
@@ -298,10 +315,14 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   `facets-<version>.json`.
 - **Models.** A seat is a job a model does for the wiki, set in `wiki.toml` (`[models]` and `[seats.*]`, edited
   with their comments kept): embeddings, reranker, the decision model, the reading agent, the chat agent. The
-  decision seat takes TypeSafe Jev (the default) or any model behind an OpenAI-compatible endpoint named in
-  `~/.litwik/agents.toml`; `litwik facets` reads it, asks that model for a JSON object of probabilities, checks
-  the reply, and stores the answers under that model's name, so answers from another model are never mixed in.
-  Keys are shown as present or missing with the file each goes in, and are added or replaced under Setup. A wiki
+  last three are pickers: a connection from the Agents view, then one of its models, listed with its price and a
+  rough cost of the work. The decision seat can be reached three ways (`provider`): TypeSafe's own service
+  (`typesafe`, the default); a decision model through an agent's decisions route (`decisions`: OpenRouter lists
+  Jev and other makers' decision models and takes the same typed questions; OpenRouter marks that route as
+  alpha); or any language model behind an OpenAI-compatible endpoint (`openai-compatible`), which is asked for a
+  JSON object of probabilities that `litwik facets` checks. Answers are stored under the model's name, so answers
+  from another model are never mixed in. The chat opens with the chat seat's agent and model until you choose
+  another in the pane. Keys are added or replaced under Agents. A wiki
   with no key file of its own uses the shared one, `~/.litwik/keys/<service>_key.txt`. A new wiki points at a
   model cache already on the machine, so the embedding and reranking models are not downloaded again.
 - **Pipeline.** The stages from finding candidates to checks, with the numbers that say how far each has come.
@@ -369,7 +390,7 @@ stand-in.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
-`tests/test_builder.py` covers the builder (102 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
+`tests/test_builder.py` covers the builder (116 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
 the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
 steps run as processes (a report, a practice run of the screening question), the decision seat against an

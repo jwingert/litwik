@@ -413,13 +413,13 @@ def cmd_score(conn, dry_run: bool, workers: int, limit: int | None) -> None:
           f"~{est / 1e6:.1f}M input tokens, ~${est / 1e6 * facets.PRICE_PER_MTOK:.2f}", flush=True)
     if dry_run or not todo:
         return
-    key = facets.api_key()
+    key, url = facets.service()
     tokens, failures, saved, stopped = 0, [], 0, False
     stop = threading.Event()  # set: queued pairs return unasked. (Cancelling queued futures instead would leave
     skipped = object()        # as_completed waiting forever: no worker ever reports a future drained from the queue.)
 
     def ask(p):
-        return skipped if stop.is_set() else facets.post(request(p), key)
+        return skipped if stop.is_set() else facets.post(request(p), key, url=url)
 
     ex = ThreadPoolExecutor(max_workers=workers)
     futures = {ex.submit(ask, p): p for p in todo}

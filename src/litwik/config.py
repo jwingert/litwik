@@ -31,12 +31,12 @@ a `wiki.toml`, normally at the top of that folder:
     dir = "D:/Manuscripts"            # default: <your Documents folder>/litwik/<name>
 
     [seats.decision]                  # the model that answers the screening and tagging questions (facets)
-    provider = "typesafe"             # typesafe, or openai-compatible
-    model = "jev-1.14.0"
-    # agent = "openrouter"            # openai-compatible: the agent in ~/.litwik/agents.toml that gives endpoint and key
+    provider = "typesafe"             # typesafe, decisions (a decision model through an agent's decisions route),
+    model = "jev-1.14.0"              # or openai-compatible (a language model asked for JSON)
+    # agent = "openrouter"            # decisions, openai-compatible: the agent in ~/.litwik/agents.toml that gives endpoint and key
     [seats.reading]                   # the agent that reads full text and maintains the wiki's pages
     agent = "claude"
-    [seats.chat]                      # the agent the app's Ask pane opens with
+    [seats.chat]                      # the agent the app's chat opens with (and, with `model`, its model)
     agent = "claude"
 
 Every table is optional; the values above are the defaults, except that `dir` defaults to ~/.litwik/kb/<name>

@@ -293,6 +293,15 @@ class Jobs:
                     job["process"].terminate()
 
 
+def needed_keys(wiki: Wiki) -> list[dict]:
+    """The keys this wiki's pipeline needs: the literature index's, and the one of whatever fills the decision seat (a
+    model on this computer needs none)."""
+    seat = wiki.seat("decision")
+    slots = {k["id"]: k for k in builder.key_slots(wiki)}
+    want = ["openalex", "typesafe" if (seat.get("provider") or "typesafe") == "typesafe" else f"agent:{seat.get('agent')}"]
+    return [slots[k] for k in want if k in slots]
+
+
 def pipeline(wiki: Wiki, jobs: Jobs, name: str) -> dict:
     """The stages, how far each has come, and what can be started."""
     c = builder.counts(wiki)
@@ -318,7 +327,7 @@ def pipeline(wiki: Wiki, jobs: Jobs, name: str) -> dict:
     }
     return {
         "has_kb": wiki.db_path.is_file(), "counts": c, "by_source": c.get("by_source", {}),
-        "decision_seat": seat, "keys": builder.settings(wiki)["keys"],
+        "decision_seat": seat, "keys": needed_keys(wiki),
         "stages": [{"id": sid, "title": title, "about": about, "numbers": [{"label": k, "value": v} for k, v in numbers[sid]],
                     "steps": [{k: v for k, v in s.items() if k not in ("argv", "module")}
                               | {"command": (f"python -m {s['module']} " if s.get("module") else "litwik ") + " ".join(s["argv"]), "paid": bool(s.get("paid"))}

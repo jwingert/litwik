@@ -7,7 +7,8 @@ import { api } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { answerPermission, applyEvent, type Block, knowledgeOf, lastAnswer, viewContext } from '../lib/chat';
 
-const REMEMBER = 'litwik.agent';
+const REMEMBER = 'litwik.chat'; // what was chosen in the pane, and only that
+const BEFORE = 'litwik.agent'; // earlier versions kept the whole choice here, chosen or not; its agent and model are not taken over
 
 export interface Choice {
   agent: string;
@@ -60,12 +61,18 @@ export function useChat(): Chat {
   return chat;
 }
 
-function remembered(): Partial<Choice> {
+function stored(key: string): Partial<Choice> {
   try {
-    return JSON.parse(localStorage.getItem(REMEMBER) ?? '{}') as Partial<Choice>;
+    return JSON.parse(localStorage.getItem(key) ?? '{}') as Partial<Choice>;
   } catch {
     return {};
   }
+}
+
+/** What was chosen in the pane before. An agent that was never chosen there is not in it: the wiki's chat seat decides then. */
+function remembered(): Partial<Choice> {
+  const before = stored(BEFORE);
+  return { ...(before.mode ? { mode: before.mode } : {}), ...(before.knowledge ? { knowledge: before.knowledge } : {}), ...stored(REMEMBER) };
 }
 
 /**
@@ -77,6 +84,8 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => agentApi.list(), staleTime: 20_000 });
   const wikis = useQuery({ queryKey: ['wikis'], queryFn: ({ signal }) => api.wikis(signal) });
   const documentsDir = wikis.data?.find((w) => w.name === wiki)?.documents_dir ?? '';
+  const seat = wikis.data?.find((w) => w.name === wiki)?.chat; // the agent and model this wiki gives its chat (Build, Models)
+  const unchosen = useRef(typeof remembered().agent !== 'string'); // no agent was chosen in the pane yet: the seat decides
   const [choice, setChoice] = useState<Choice>(() => {
     const kept = remembered();
     return { agent: 'claude', model: '', ...kept, mode: kept.mode === 'edit' ? 'edit' : 'read', knowledge: knowledgeOf(kept.knowledge) };
@@ -98,13 +107,12 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const view = viewContext(location.pathname, location.search, documentsDir);
   const writing = /\/write\/[^/]+$/.test(location.pathname);
 
+  // until an agent is chosen in the pane, a chat that has not begun starts with the wiki's chat seat
+  const begun = session !== null || blocks.length > 0;
   useEffect(() => {
-    try {
-      localStorage.setItem(REMEMBER, JSON.stringify(choice));
-    } catch {
-      /* remembering the choice is a convenience only */
-    }
-  }, [choice]);
+    if (!unchosen.current || begun || !seat?.agent) return;
+    setChoice((now) => ({ ...now, agent: seat.agent ?? now.agent, model: seat.model ?? '' }));
+  }, [seat?.agent, seat?.model, begun]);
   // a request prepared elsewhere in the app is put in the box, to be read and sent by hand; 'litwik:chat' only calls for the pane
   useEffect(() => {
     const onAsk = (event: Event): void => {
@@ -145,6 +153,12 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     const restart = (next.agent !== undefined && next.agent !== choice.agent) || (next.model !== undefined && next.model !== choice.model);
     if (restart) reset();
     setChoice({ ...choice, ...next });
+    if (next.agent !== undefined || next.model !== undefined) unchosen.current = false;
+    try {
+      localStorage.setItem(REMEMBER, JSON.stringify({ ...stored(REMEMBER), ...next })); // only what is chosen here is remembered
+    } catch {
+      /* remembering the choice is a convenience only */
+    }
   };
 
   const send = async (given?: string): Promise<void> => {

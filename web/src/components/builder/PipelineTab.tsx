@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type JSX, useEffect, useRef, useState } from 'react';
 
 import { builderApi, type Job, type Stage, type Step } from '../../builderApi';
+import { decisionSeatLabel } from '../../lib/connections';
 import { ErrorNote, Spinner } from '../common';
 
 /** The stages from finding candidates to checks: how far each has come, the steps that can be started, and their output. */
@@ -82,8 +83,8 @@ export function PipelineTab({ wiki }: { wiki: string }): JSX.Element {
       {error ? <ErrorNote error={error} /> : null}
       <p className="muted small">
         Each step is one of litwik's tools run on this wiki, exactly as from a terminal; the command is shown under it. One step runs at a time. Decision model:{' '}
-        <b>{seat.provider === 'openai-compatible' ? `${seat.model || '(no model named)'} at ${seat.agent || '(no endpoint chosen)'}` : `TypeSafe ${seat.model ?? ''}`}</b>.
-        {missing.length ? ` No key yet for: ${missing.map((k) => k.label).join(', ')} (paste one in under Setup).` : ''}
+        <b>{decisionSeatLabel(seat)}</b>.
+        {missing.length ? ` No key yet for: ${missing.map((k) => k.label).join(', ')} (a model's key is pasted in under Agents, a literature source's under Setup).` : ''}
       </p>
       {Object.keys(data.by_source).length ? (
         <p className="small">

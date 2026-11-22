@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, FileText, Home, Library, MessageSquare, PenLine, Search, Settings2 } from 'lucide-react';
+import { BookOpen, FileText, Home, Library, MessageSquare, PenLine, Plug, Search, Settings2 } from 'lucide-react';
 import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { NavLink, Outlet, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
@@ -73,6 +73,9 @@ export function Shell(): JSX.Element {
           </NavLink>
           <NavLink to={`/${wiki}/write`}>
             <PenLine size={16} /> Write
+          </NavLink>
+          <NavLink to={`/${wiki}/agents`}>
+            <Plug size={16} /> Agents
           </NavLink>
           <NavLink to={`/${wiki}/build`}>
             <Settings2 size={16} /> Build

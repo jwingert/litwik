@@ -6,6 +6,7 @@ import { api } from './api';
 import { WikiChat } from './components/ChatProvider';
 import { ErrorNote, Spinner } from './components/common';
 import { Shell } from './components/Shell';
+import { AgentsView } from './views/AgentsView';
 import { BuildView } from './views/BuildView';
 import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
@@ -15,7 +16,7 @@ import { WikiView } from './views/WikiView';
 import { WorkView } from './views/WorkView';
 import { WriteView } from './views/WriteView';
 
-/** Addresses: /<wiki> then library, search, paper/<citekey>, work/<id>, wiki/<page>, write/<document>, build. */
+/** Addresses: /<wiki> then library, search, paper/<citekey>, work/<id>, wiki/<page>, write/<document>, agents, build. */
 export function App(): JSX.Element {
   return (
     <Routes>
@@ -37,6 +38,7 @@ export function App(): JSX.Element {
         <Route path="wiki/:slug" element={<WikiView />} />
         <Route path="write" element={<WriteView />} />
         <Route path="write/:doc" element={<WriteView />} />
+        <Route path="agents" element={<AgentsView />} />
         <Route path="build" element={<BuildView />} />
       </Route>
     </Routes>

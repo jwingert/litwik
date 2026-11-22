@@ -3249,3 +3249,180 @@ mark {
   font: 10.5px/1.5 var(--font-ui);
   white-space: nowrap;
 }
+
+/* ------------------------------------------------------------------ Agents: the connections, and the seat pickers of Build */
+.agents > h1 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.connection {
+  margin: 10px 0;
+  padding: 14px 16px;
+}
+
+.connection p {
+  margin: 6px 0;
+  line-height: 1.45;
+}
+
+.connection__detail {
+  overflow-wrap: anywhere;
+}
+
+.connection__part,
+.connection .keyrow--bare,
+.connection__models {
+  margin: 12px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--border);
+}
+
+.connection__actions,
+.connection__command {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.connection__command code {
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.connection__steps {
+  margin: 4px 0 10px;
+  padding-left: 20px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.connection__form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 14px;
+  align-items: end;
+}
+
+.connection__form .field > span {
+  font-size: 12.5px;
+}
+
+.connection__form .connection__actions {
+  margin: 0;
+}
+
+.connection__add {
+  margin: 10px 0;
+}
+
+.connection__models > summary {
+  color: var(--accent-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.connection__uses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin: 10px 0 6px;
+  font-size: 12.5px;
+}
+
+.connection__uses > .muted {
+  margin-right: 4px;
+}
+
+.connection__uses button {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.connection__uses button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.connection__table {
+  max-height: 420px;
+  margin: 8px 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.build .connection__table table.grid th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+
+.build .connection__table table.grid tbody:not(:last-child) tr:last-child td {
+  border-bottom: 1px solid var(--border);
+}
+
+.build .connection__table .connection__group td {
+  padding: 5px 12px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.seat {
+  min-width: 0;
+}
+
+.seatpick {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.seatpick select.input {
+  width: 100%;
+  min-width: 0;
+}
+
+.seatpick p {
+  margin: 0;
+}
+
+.seatpick__search {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.seatpick__search .input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+/* a checkbox with its sentence beside it, in a form whose other fields stack a label over an input */
+.field.checkline {
+  flex-direction: row;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.field.checkline input {
+  flex: none;
+}

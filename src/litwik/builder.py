@@ -414,8 +414,8 @@ def save_settings(wiki: Wiki, changes: dict) -> Wiki:
                 for field, v in dict(fields).items():
                     if field not in ("provider", "model", "agent"):
                         raise BuilderError(f"a seat has a provider, a model and an agent, not '{field}'")
-                    if field == "provider" and str(v) not in ("typesafe", "openai-compatible", ""):
-                        raise BuilderError("the decision model's provider is typesafe or openai-compatible")
+                    if field == "provider" and str(v) not in ("typesafe", "decisions", "openai-compatible", ""):
+                        raise BuilderError("the decision model's provider is typesafe, decisions or openai-compatible")
                     edits.append((f"seats.{seat}", field, str(v).strip() or None))
         else:
             raise BuilderError(f"'{key}' is not a setting that can be changed here")
@@ -528,7 +528,7 @@ def key_slots(wiki: Wiki) -> list[dict]:
             continue
         file = config.home() / spec.get("key_file", f"keys/{name}_key.txt")
         env = spec.get("key_env") or ""
-        out.append({"id": f"agent:{name}", "service": name, "label": spec.get("label", name), "used_for": f"the chat agent '{spec.get('label', name)}'",
+        out.append({"id": f"agent:{name}", "service": name, "label": spec.get("label", name), "used_for": f"the models reached through {spec.get('label', name)}",
                     "file": str(file), "shared": str(file), "present": bool(read_key(file)), "in_environment": bool(env and os.environ.get(env)), "env": env,
                     "own_file": False, "can_be_shared": False, "check": "It asks the endpoint for its list of models. Nothing is billed."})
     return out
@@ -668,10 +668,14 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     # keys
     for slot in key_slots(wiki):
         have = slot["present"] or slot["in_environment"]
-        seat_needs_it = slot["id"] == "typesafe" and (wiki.seat("decision").get("provider") or "typesafe") == "typesafe"
-        fix = {"openalex": "Paste it in below. Without it a discovery search stops at its first 200 hits. A key is free at openalex.org.",
-               "typesafe": "Paste it in below. Without it the decision-model steps cannot run. A model behind an OpenAI-compatible endpoint can take "
-                           "this seat instead (Models)."}.get(slot["id"], "Paste it in below. It is only needed to chat through this agent.")
+        seat = wiki.seat("decision")
+        seat_needs_it = (slot["id"] == "typesafe" and (seat.get("provider") or "typesafe") == "typesafe"
+                         or slot["id"] == f"agent:{seat.get('agent')}" and seat.get("provider") in ("decisions", "openai-compatible"))
+        fix = {"openalex": "Paste it in above. Without it a discovery search stops at its first 200 hits. A key is free at openalex.org.",
+               "typesafe": "Paste it in under Agents. Without it the decision-model steps cannot run. The decision seat can also be given to a model "
+                           "reached through OpenRouter or another endpoint (Models)."}.get(
+            slot["id"], "Paste it in under Agents." + (" The decision seat is given to a model of this service." if seat_needs_it else
+                                                       " It is only needed to use this service."))
         add("Keys", f"key-{slot['id']}", f"Key: {slot['label']}", "ok" if have else ("missing" if seat_needs_it else "optional"),
             (f"Kept in {slot['file']}" if slot["present"] else f"Set in the environment ({slot['env']})") if have else "No key yet.",
             slot["used_for"], fix)
@@ -679,7 +683,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     for agent in agents.describe():
         add("Chat agents", f"agent-{agent['id']}", agent["label"], "ok" if agent["available"] else "optional",
             f"Ready. It sends to {agent['sends_to']}." if agent["available"] else "Not ready.",
-            "the chat pane and the stages an agent does (screening, ingest)", agent["note"])
+            "the chat pane and the stages an agent does (screening, ingest)", agent["note"] and agent["note"] + " See Agents.")
     # writing
     pandoc = documents.pandoc()
     add("Writing", "pandoc", "Pandoc", "ok" if pandoc else "optional", pandoc or "Not found.", "formatting citations and the reference list in an export",

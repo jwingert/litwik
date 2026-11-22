@@ -110,6 +110,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     from .search import embedder, reranker
     from . import agents as agent_mod
     from . import builder as builder_mod
+    from . import connections as connections_mod
     from . import jobs as jobs_mod
     from .documents import DocumentError, Documents
     from .server import make_server
@@ -171,7 +172,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
             row = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages")}
         return {"name": name, "title": wiki.title, "folder": str(wiki.root), "database": has,
                 "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/" if name in servers else None, **row,
-                "works": works[name].counts(), "documents_dir": str(wiki.documents_dir)}
+                "works": works[name].counts(), "documents_dir": str(wiki.documents_dir),
+                "chat": {k: v for k, v in wiki.seat("chat").items() if k in ("agent", "model")}}
 
     def health(request):
         return JSONResponse({"status": "ok", "version": __version__, "models": dict(MODELS), "wikis": list(wikis)})
@@ -693,6 +695,47 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     def builder_key_check(request, data, name, wiki):
         return builder_mod.check_key(wiki, request.path_params["slot"])
 
+    def connection_route(work, *, body: bool = False):
+        """A route on this computer's connections (connections.py). `work(request, data, wiki)` runs in a worker thread.
+        The wiki named by ?wiki= goes along for its own key files and numbers; without one, the first wiki served."""
+        async def endpoint(request):
+            from starlette.concurrency import run_in_threadpool
+
+            wiki = wikis.get(request.query_params.get("wiki", "")) or next(iter(wikis.values()))
+            data = await body_of(request) if body else {}
+            try:
+                return JSONResponse(await run_in_threadpool(work, request, data, wiki))
+            except builder_mod.BuilderError as exc:
+                return fail(exc.status, str(exc))
+        return endpoint
+
+    def connection_save(request, data, wiki):
+        connections_mod.save_endpoint(request.path_params["id"], {k: data[k] for k in ("label", "base_url", "model", "needs_key") if k in data})
+        return connections_mod.listing(wiki)
+
+    def connection_remove(request, data, wiki):
+        connections_mod.remove_endpoint(request.path_params["id"])
+        return connections_mod.listing(wiki)
+
+    def connection_key(request, data, wiki):
+        # the key arrives in the body and goes straight to its file: it is not logged, echoed or kept in memory
+        return connections_mod.save_key(wiki, request.path_params["id"], str(data.get("key", "")), str(data.get("where", "shared")))
+
+    def connection_models(request, data, wiki):
+        q = request.query_params
+        return connections_mod.catalogue(wiki, request.path_params["id"], q.get("use", "chat"), q.get("q", ""))
+
+    connection_routes = [
+        Route("/api/connections", connection_route(lambda request, data, wiki: connections_mod.listing(wiki))),
+        Route("/api/connections/claude/sign-in", connection_route(lambda request, data, wiki: connections_mod.sign_in()), methods=["POST"]),
+        Route("/api/connections/{id}", connection_route(connection_save, body=True), methods=["PUT"]),
+        Route("/api/connections/{id}", connection_route(connection_remove), methods=["DELETE"]),
+        Route("/api/connections/{id}/key", connection_route(connection_key, body=True), methods=["PUT"]),
+        Route("/api/connections/{id}/check", connection_route(lambda request, data, wiki: connections_mod.check(wiki, request.path_params["id"])),
+              methods=["POST"]),
+        Route("/api/connections/{id}/models", connection_route(connection_models)),
+    ]
+
     def job_route(work):
         def endpoint(request):
             try:
@@ -748,6 +791,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         Route(f"{base}/works/{{work}}/citations", work_citations),
         Route(f"{base}/asset", asset),
         *document_routes,
+        *connection_routes,
         *review_routes,
         *builder_routes,
         Route("/api/agents", agent_list),

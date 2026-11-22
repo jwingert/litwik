@@ -19,6 +19,8 @@ export interface WikiInfo {
   mcp: string;
   works: WorkCounts;
   documents_dir: string;
+  /** the wiki's chat seat: the agent and model the chat pane starts with when none was chosen there */
+  chat?: { agent?: string; model?: string };
 }
 
 export interface Health {

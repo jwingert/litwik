@@ -2,8 +2,10 @@
 
 A fast decision model answers atomic yes/no and pick-one questions about a candidate's title and abstract
 (the wiki's facets file), each with a probability. Which model is the wiki's choice, its "decision seat"
-([seats.decision] in wiki.toml): TypeSafe Jev (https://docs.typesafe.ai), the default, or any model behind an
-OpenAI-compatible endpoint (OpenRouter, Ollama, a llama-server), named by an agent of ~/.litwik/agents.toml.
+([seats.decision] in wiki.toml): TypeSafe Jev (https://docs.typesafe.ai), the default; a decision model reached
+through an agent's decisions route (provider "decisions": OpenRouter lists Jev and other makers' decision models,
+and takes the same questions); or any model behind an OpenAI-compatible endpoint (OpenRouter, Ollama, a
+llama-server), which is asked for JSON. The agent is one of ~/.litwik/agents.toml.
 Answers are kept per model, so changing the seat asks the questions again and loses nothing.
 Answers are stored per question and per exact wording (a hash), so adding or rewording a question
 costs only that question; nothing already answered is asked again. Named sets in facets.json pick
@@ -58,7 +60,7 @@ QSET_DIR = QSET_PATH.parent  # earlier versions of the question file sit beside 
 KEY_FILE = WIKI.key_file("typesafe")
 ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 SEAT = WIKI.seat("decision")  # which model answers: [seats.decision] in wiki.toml
-PROVIDER = SEAT.get("provider") or "typesafe"
+PROVIDER = SEAT.get("provider") or "typesafe"  # typesafe, decisions (an agent's decisions route) or openai-compatible
 # TypeSafe: pinned (not jev-latest) so answers stay comparable across runs. Another provider: the model the wiki names.
 MODEL = (SEAT.get("model") or "jev-1.14.0") if PROVIDER == "typesafe" else (WIKI.seats.get("decision", {}).get("model") or "")
 PRICE_PER_MTOK = 0.042  # Jev: USD per million input tokens, output free (docs.typesafe.ai/models, 2026-11-19)
@@ -156,6 +158,9 @@ def decision_endpoint() -> tuple[dict, str]:
 
     name = SEAT.get("agent") or ""
     spec = agent_mod.agents().get(name)
+    if PROVIDER == "decisions" and (spec is None or not spec.get("decisions_url")):
+        sys.exit(f"the decision seat names the agent '{name}', which has no decisions route: set [seats.decision] agent in "
+                 f"{WIKI.config_path} to openrouter, or give the agent a decisions_url in {agent_mod.config.home() / 'agents.toml'}")
     if spec is None or spec.get("kind") != "openai-compatible" or not spec.get("base_url"):
         sys.exit(f"the decision seat names the agent '{name}', which is not an OpenAI-compatible agent: set [seats.decision] agent in "
                  f"{WIKI.config_path} to one from {agent_mod.config.home() / 'agents.toml'} (or to openrouter, ollama, llama-server)")
@@ -238,11 +243,21 @@ def state_of(r) -> dict:
             "journal": r["venue"] or "", "publication_type": r["type"] or ""}
 
 
-def post(payload: dict, key: str, attempts: int = 7) -> dict:
-    """One System One request, retried with backoff on rate limits, overload and connection errors."""
+def service() -> tuple[str, str]:
+    """The key and the address for a request in the decision services' own shape (model, state, questions): TypeSafe's
+    service, or the decisions route of the agent in the seat."""
+    if PROVIDER == "decisions":
+        spec, key = decision_endpoint()
+        return key, spec["decisions_url"]
+    return api_key(), ENDPOINT
+
+
+def post(payload: dict, key: str, attempts: int = 7, url: str = ENDPOINT) -> dict:
+    """One request to a decision service, retried with backoff on rate limits, overload and connection errors.
+    TypeSafe's System One by default; an agent's decisions route (OpenRouter's takes the same envelope) by `url`."""
     body = json.dumps(payload).encode("utf-8")
     for i in range(attempts):
-        req = urllib.request.Request(ENDPOINT, data=body, method="POST", headers={
+        req = urllib.request.Request(url, data=body, method="POST", headers={
             "Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(req, timeout=90) as resp:
@@ -344,9 +359,11 @@ def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | No
             ids: set[str] | None = None) -> None:
     model = "mock" if backend == "mock" else MODEL
     qs = select(qset, set_name)
-    spec, key = ({}, "")
-    if backend == "api":
-        spec, key = decision_endpoint() if PROVIDER == "openai-compatible" else ({}, api_key())
+    spec, key, url = {}, "", ENDPOINT
+    if backend == "api" and PROVIDER == "openai-compatible":
+        spec, key = decision_endpoint()
+    elif backend == "api":
+        key, url = service()
     have = answered_names(conn, qs, model)
     todo = [(r, [n for n in qs if n not in have.get(r["openalex"], ())]) for r in sample_rows(conn, sample, ids)]
     todo = [(r, m) for r, m in todo if m]
@@ -365,7 +382,7 @@ def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | No
         elif PROVIDER == "openai-compatible":
             res = openai_response(r, sub, spec, key)
         else:
-            res = post({"model": model, "state": state_of(r), "questions": sub}, key)
+            res = post({"model": model, "state": state_of(r), "questions": sub}, key, url=url)
         return r["openalex"], sub, res
 
     tokens, failures, saved, t0, warned = 0, [], 0, time.time(), False

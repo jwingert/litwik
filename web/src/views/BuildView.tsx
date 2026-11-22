@@ -2,14 +2,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 
-import { agentApi } from '../agentApi';
 import type { WikiInfo } from '../api';
 import { type BuilderState, builderApi, type Seat, type Settings, type WikiRow } from '../builderApi';
 import { PipelineTab } from '../components/builder/PipelineTab';
 import { QuestionsTab } from '../components/builder/QuestionsTab';
 import { ScopeTab } from '../components/builder/ScopeTab';
+import { SeatPicker } from '../components/builder/SeatPicker';
 import { SetupTab } from '../components/builder/SetupTab';
 import { Empty, ErrorNote, Spinner } from '../components/common';
+import { connectionsApi, type Use } from '../connectionsApi';
 import { settingsChanges, slug, WIKI_NAME } from '../lib/build';
 
 const TABS = [
@@ -36,7 +37,8 @@ export function BuildView(): JSX.Element {
       <h1>Build</h1>
       <p className="sub">
         What goes into <b>{wiki.title}</b> and how: the topic's scope, where candidates are searched for, the questions a decision model answers about each one, the tags
-        those answers assign, and the model in each seat. Everything here is kept in plain files in the wiki's folder.
+        those answers assign, and the model in each seat. Everything here is kept in plain files in the wiki's folder. The models themselves are connected under{' '}
+        <Link to={`/${wiki.name}/agents`}>Agents</Link>.
       </p>
       <div className="tabs build__tabs" role="tablist">
         {TABS.map((t) => (
@@ -233,7 +235,7 @@ function WikisTab({ current }: { current: string }): JSX.Element {
 
 function ModelsTab({ wiki, state, onSaved }: { wiki: string; state: BuilderState; onSaved: () => void }): JSX.Element {
   const saved = state.settings;
-  const agents = useQuery({ queryKey: ['agents'], queryFn: () => agentApi.list(), staleTime: 20_000 });
+  const connections = useQuery({ queryKey: ['connections', wiki], queryFn: () => connectionsApi.list(wiki), staleTime: 20_000 });
   const [title, setTitle] = useState(saved.title);
   const [embed, setEmbed] = useState(saved.models.embed);
   const [rerank, setRerank] = useState(saved.models.rerank);
@@ -245,8 +247,7 @@ function ModelsTab({ wiki, state, onSaved }: { wiki: string; state: BuilderState
   useEffect(() => setNote(''), [title, embed, rerank, documents, seats]);
 
   const changes = settingsChanges(saved, { title, embed, rerank, documents_dir: documents, seats });
-  const seat = (name: keyof Settings['seats'], change: Partial<Seat>): void => setSeats({ ...seats, [name]: { ...seats[name], ...change } });
-  const endpoints = (agents.data ?? []).filter((a) => a.kind === 'openai-compatible');
+  const seat = (name: keyof Settings['seats'], change: Partial<Seat>): void => setSeats((now) => ({ ...now, [name]: { ...now[name], ...change } }));
   const save = async (): Promise<void> => {
     setBusy(true);
     setError(null);
@@ -260,24 +261,44 @@ function ModelsTab({ wiki, state, onSaved }: { wiki: string; state: BuilderState
       setBusy(false);
     }
   };
-  const agentSelect = (name: 'reading' | 'chat'): JSX.Element => (
-    <select className="input" aria-label={`${name} agent`} value={seats[name].agent ?? ''} onChange={(e) => seat(name, { agent: e.target.value })}>
-      {(agents.data ?? []).map((a) => (
-        <option key={a.id} value={a.id}>
-          {a.label}
-          {a.available ? '' : ' (not available now)'}
-        </option>
-      ))}
-      {seats[name].agent && !(agents.data ?? []).some((a) => a.id === seats[name].agent) ? <option value={seats[name].agent}>{seats[name].agent}</option> : null}
-    </select>
-  );
+  // a seat is given to one of the connections set up under Agents, and to one of its models
+  const picker = (use: Use): JSX.Element =>
+    connections.data ? (
+      <SeatPicker use={use} wiki={wiki} seat={seats[use]} connections={connections.data.connections} onChange={(next) => seat(use, next)} />
+    ) : connections.isError ? (
+      <ErrorNote error={connections.error} />
+    ) : (
+      <Spinner label="Asking which models are connected" />
+    );
 
   return (
     <div className="build__tab">
       {error ? <ErrorNote error={error} /> : null}
       <h2>Seats</h2>
-      <p className="muted small">A seat is a job a model does for this wiki. Each can be given to another model without changing anything else.</p>
+      <p className="muted small">
+        A seat is a job a model does for this wiki. Each can be given to another model without changing anything else. The models to choose from are the ones connected
+        on this computer under <Link to={`/${wiki}/agents`}>Agents</Link>; prices are per million tokens, and each estimate says what it assumes.
+      </p>
       <div className="card seats">
+        <div className="seat">
+          <h3>Decision model</h3>
+          <p className="muted small">{saved.seat_notes.decision}</p>
+          {picker('decision')}
+          <p className="muted small">
+            Titles, abstracts, journal names and publication types go to the model chosen. Answers are kept per model, so nothing already answered is lost when it changes.
+          </p>
+        </div>
+        <div className="seat">
+          <h3>Reading agent</h3>
+          <p className="muted small">{saved.seat_notes.reading}</p>
+          {picker('reading')}
+        </div>
+        <div className="seat">
+          <h3>Chat</h3>
+          <p className="muted small">{saved.seat_notes.chat}</p>
+          {picker('chat')}
+          <p className="muted small">The chat pane starts with this agent and model until you choose another one there.</p>
+        </div>
         <div className="seat">
           <h3>Embeddings</h3>
           <p className="muted small">{saved.seat_notes.embed}</p>
@@ -294,76 +315,13 @@ function ModelsTab({ wiki, state, onSaved }: { wiki: string; state: BuilderState
           <input className="input" aria-label="Reranking model" value={rerank} onChange={(e) => setRerank(e.target.value)} />
           <p className="muted small">A model from Hugging Face. It runs on this computer; a change takes effect when the service restarts.</p>
         </div>
-        <div className="seat">
-          <h3>Decision model</h3>
-          <p className="muted small">{saved.seat_notes.decision}</p>
-          <select className="input" aria-label="Decision model provider" value={seats.decision.provider ?? 'typesafe'} onChange={(e) => seat('decision', { provider: e.target.value })}>
-            <option value="typesafe">TypeSafe Jev</option>
-            <option value="openai-compatible">A model behind an OpenAI-compatible endpoint</option>
-          </select>
-          {seats.decision.provider === 'openai-compatible' ? (
-            <>
-              <select className="input" aria-label="Endpoint" value={seats.decision.agent ?? ''} onChange={(e) => seat('decision', { agent: e.target.value })}>
-                <option value="">Choose the endpoint…</option>
-                {endpoints.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                    {a.available ? '' : ' (not available now)'}
-                  </option>
-                ))}
-              </select>
-              <input className="input" aria-label="Decision model name" placeholder="The model's name at that endpoint" value={seats.decision.model ?? ''} onChange={(e) => seat('decision', { model: e.target.value })} />
-              <p className="muted small">Titles, abstracts, journal names and publication types go to that endpoint. Answers are kept per model, so nothing already answered is lost.</p>
-            </>
-          ) : (
-            <>
-              <input className="input" aria-label="Decision model name" value={seats.decision.model ?? ''} onChange={(e) => seat('decision', { model: e.target.value })} />
-              <p className="muted small">A pinned version keeps answers comparable across runs.</p>
-            </>
-          )}
-        </div>
-        <div className="seat">
-          <h3>Reading agent</h3>
-          <p className="muted small">{saved.seat_notes.reading}</p>
-          {agentSelect('reading')}
-        </div>
-        <div className="seat">
-          <h3>Chat</h3>
-          <p className="muted small">{saved.seat_notes.chat}</p>
-          {agentSelect('chat')}
-        </div>
       </div>
 
-      <h2>Keys</h2>
+      <h2>Keys and sign-ins</h2>
       <p className="muted small">
-        A key is read from its file when a request is sent. To add or replace one, paste it in under <Link to="?tab=setup">Setup</Link>; the app writes the file and never
-        shows the key again.
+        Keys for model services, Claude Code's sign-in and local model servers are set up once for this computer, under <Link to={`/${wiki}/agents`}>Agents</Link>. The key
+        of a literature source (OpenAlex) is under <Link to="?tab=setup">Setup</Link>.
       </p>
-      <div className="card">
-        <table className="grid">
-          <thead>
-            <tr>
-              <th>Service</th>
-              <th>Used for</th>
-              <th>Where the key goes</th>
-              <th>State</th>
-            </tr>
-          </thead>
-          <tbody>
-            {saved.keys.map((k) => (
-              <tr key={k.service}>
-                <td>{k.label}</td>
-                <td>{k.used_for}</td>
-                <td className="path">
-                  {k.file}
-                  <div className="muted small">or the environment variable {k.env}</div>
-                </td>
-                <td>{k.present ? <span className="badge ok">present</span> : k.in_environment ? <span className="badge ok">in the environment</span> : <span className="badge warn">missing</span>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
 
       <h2>This wiki</h2>
       <div className="card form-card">
