@@ -63,6 +63,9 @@ STEPS: list[dict] = [
     {"id": "import", "stage": "check", "label": "Import the screening decisions", "argv": ["discover", "import"], "calls": [],
      "about": "Reads every decisions file the screening agents wrote (the knowledge-base folder, under decisions/) into the candidates table. "
               "Safe to run again."},
+    {"id": "embed", "stage": "check", "label": "Make the included works comparable", "argv": ["discover", "embed"], "calls": [],
+     "about": "Stores an embedding of title and abstract for each included work that lacks one. The library's similar-works lists and its "
+              "ranking by a description read these."},
     {"id": "tags-cost", "stage": "tags", "label": "Estimate the cost", "argv": ["facets", "dry", "--set", "tags", "--sample", "included"], "calls": [],
      "about": "What asking the tag questions of every included work would send and cost. Sends nothing."},
     {"id": "tags-ask", "stage": "tags", "label": "Ask the tag questions", "argv": ["facets", "ask", "--set", "tags", "--sample", "included"],

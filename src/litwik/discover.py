@@ -11,6 +11,7 @@ Usage (each step is safe to rerun):
   litwik discover batches [--size 80] pending candidates -> <kb dir>/batches/*.jsonl
   litwik discover import [FILE...]    screening decisions (JSONL) into the candidates table; with no file,
                                       every file in <kb dir>/decisions
+  litwik discover embed               embeddings of the included works that lack one (for "similar works")
   litwik discover report              counts, and discovery/candidates.jsonl (audit record)
   litwik discover map                 wiki/field-map.md: themes, species, decades, reachability
 
@@ -505,6 +506,29 @@ def cmd_prefilter(conn) -> None:
           f"{passed} pending, {audit} audit samples, {parked} parked")
 
 
+def cmd_embed(conn) -> None:
+    """Store an embedding of title and abstract for every included work that lacks one (the same text and model
+    as the prefilter and the snowball ranking). The library's "similar works" and its ranking by a description
+    read these; on a wiki that has not run the snowball ranking, nothing else makes them."""
+    from .common import EMBED_MODEL
+    from .search import embedder
+
+    conn.execute("CREATE TABLE IF NOT EXISTS cand_emb (openalex TEXT PRIMARY KEY, model TEXT, vec BLOB)")
+    rows = conn.execute("SELECT c.openalex, c.title, c.abstract FROM candidates c LEFT JOIN cand_emb e ON e.openalex = c.openalex AND e.model = ? "
+                        "WHERE c.decision = 'include' AND e.openalex IS NULL", (EMBED_MODEL,)).fetchall()
+    if not rows:
+        print("embed: every included work already has its embedding")
+        return
+    model = embedder()
+    for i in range(0, len(rows), 512):
+        part = rows[i:i + 512]
+        vecs = model.encode([f"{r['title']}. {(r['abstract'] or '')[:3000]}" for r in part], batch_size=32, normalize_embeddings=True)
+        conn.executemany("INSERT OR REPLACE INTO cand_emb VALUES (?, ?, ?)", [(r["openalex"], EMBED_MODEL, v.astype("float32").tobytes()) for r, v in zip(part, vecs)])
+        conn.commit()
+        print(f"  embedded {min(i + 512, len(rows))}/{len(rows)}", flush=True)
+    print(f"embed: {len(rows)} included works embedded with {EMBED_MODEL}")
+
+
 def cmd_batches(conn, size: int, prefix: str = "batch", borderline: bool = False) -> None:
     BATCH_DIR.mkdir(parents=True, exist_ok=True)
     for old in BATCH_DIR.glob(f"{prefix}-*.jsonl"):
@@ -682,7 +706,7 @@ def cmd_map(conn) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Map the field via OpenAlex.")
-    parser.add_argument("step", choices=["seed", "query", "snowball", "abstracts", "prefilter", "batches", "import", "report", "map"])
+    parser.add_argument("step", choices=["seed", "query", "snowball", "abstracts", "prefilter", "batches", "import", "embed", "report", "map"])
     parser.add_argument("files", nargs="*")
     parser.add_argument("--size", type=int, default=80)
     parser.add_argument("--prefix", default="batch")
@@ -694,7 +718,7 @@ def main() -> int:
     conn.executescript(CANDIDATES_DDL + META_DDL)  # a wiki that has never been built has no meta table yet
     migrate_candidates(conn)
     {"seed": cmd_seed, "snowball": cmd_snowball, "abstracts": cmd_abstracts,
-     "prefilter": cmd_prefilter,
+     "prefilter": cmd_prefilter, "embed": cmd_embed,
      "report": cmd_report, "map": cmd_map}.get(args.step, lambda c: None)(conn)
     if args.step == "query":
         cmd_query(conn, args.source)
