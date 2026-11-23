@@ -186,11 +186,15 @@ def cmd_select(batch: str, n: int, kinds: list[str]) -> int:
            "paper_kind, type, decision, citekey, duplicate_of, found_via"
     cand = {r["openalex"]: dict(r) for r in conn.execute(f"SELECT {cols} FROM candidates")}
 
+    pages = {p.stem for p in SOURCES.glob("*.md")}
+
     def taken(r) -> bool:
+        """In the wiki: indexed, or with a source page. A citekey alone doesn't count: a paper removed from the wiki
+        keeps its citekey, and is picked again when it is included again (2026-11-23)."""
         ids = {(r["doi"] or "").lower(), (r["openalex"] or "").upper()}
         if r["pmcid"]:
             ids.add("PMC" + re.sub(r"\D", "", r["pmcid"]))
-        return bool(ids & done) or bool(r["citekey"])
+        return bool(ids & done) or (r["citekey"] or "") in pages
 
     year_now = int(time.strftime("%Y"))
     order, why, qstate = [], {}, {}
@@ -401,7 +405,13 @@ def cmd_keys(batch: str) -> int:
     b = bdir(batch)
     meta = load(b / "meta.json")
     used, lines = taken_keys(), []
+    own = {r[0]: r[1] for r in connect().execute("SELECT openalex, citekey FROM candidates WHERE citekey IS NOT NULL")}
     for m in meta:
+        pmcid = m["pmcid"] or m["pm_pmc"] or m["cand_pmcid"]
+        mine = own.get(m["openalex_candidate"])
+        if mine and not (SOURCES / f"{mine}.md").exists():  # removed from the wiki earlier: raw/ names are permanent
+            lines.append(f"{mine}\t{m['doi'] or m['doi_in']}\t{pmcid}")
+            continue
         year = int(m["pm_year"] or m["year"] or 0)
         words = title_words(m["pm_title"] or m["title"])
         stem = f"{surname(m)}-{year}"
@@ -413,7 +423,6 @@ def cmd_keys(batch: str) -> int:
             n += 1
             key = f"{base}-{chr(ord('a') + n)}"
         used.add(key)
-        pmcid = m["pmcid"] or m["pm_pmc"] or m["cand_pmcid"]
         lines.append(f"{key}\t{m['doi'] or m['doi_in']}\t{pmcid}")
     (b / "keys.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     print("\n".join(f"  {line.split(chr(9))[0]}" for line in lines))
