@@ -318,6 +318,16 @@ with conn:  # no paper index at all, as in a knowledge base that has not been bu
 check(found("calls preceded spiking by ten milliseconds", k=1) == ["dogwood-2021-bat-echo#p1"], "a search needs no paper index")
 with conn:
     conn.execute("ALTER TABLE paper_docs_away RENAME TO paper_docs")
+real_relevance, real_candidates, real_hydrate = search.relevance, search.paper_candidates, search.hydrate
+search.paper_candidates = lambda *a, **k: (list(range(8)), {i: 1 - i / 100 for i in range(8)})
+search.hydrate = lambda c, ids: [{"layer": "paper", "pid": f"{'one' if i < 6 else 'two'}#p{i}", "citekey": "one" if i < 6 else "two", "text": "t"} for i in ids]
+search.relevance = lambda q, hits, model=None: [0.9] * 6 + [0.85] * 2
+broad = [h["citekey"] for h in search.search("a topic", k=8, conn=conn)]
+check(broad.index("two") == 3 and set(broad) == {"one", "two"} and [h["relevance"] for h in search.search("a topic", k=1, conn=conn)] == [0.9],
+      f"passages of a second paper that are nearly as relevant come before the fourth of the first ({broad})")
+search.relevance = lambda q, hits, model=None: [0.9] * 6 + [0.2] * 2
+check([h["citekey"] for h in search.search("one study", k=8, conn=conn)] == ["one"] * 6 + ["two"] * 2, "and passages that are much less relevant do not")
+search.relevance, search.paper_candidates, search.hydrate = real_relevance, real_candidates, real_hydrate
 calls: list[set | None] = []
 real_bm25 = search.bm25
 search.bm25 = lambda c, q, n, papers=None, kind=None: (calls.append(papers), real_bm25(c, q, n, papers, kind))[1]

@@ -1,5 +1,6 @@
 /* Typed access to the litwik service (service.py). Every route is read-only. */
 
+import type { FilterChoices, SearchFilters } from './lib/searchFilters';
 import type { WorkPdf } from './pdfsApi';
 
 /** How far a work has come (status.py): known by title and abstract only, full text on disk, searchable, in the wiki. */
@@ -51,6 +52,8 @@ export interface Hit {
   relevance?: number;
   label?: string;
   figures_mentioned?: string[];
+  /** how much of what the search prefers (tags, years) the hit's paper has, 0 to 1 */
+  boosted?: number;
 }
 
 /** One section of one of the wiki's own pages: the wiki's synthesis, not a source. */
@@ -259,13 +262,15 @@ export const api = {
   search: (
     wiki: string,
     q: string,
-    options: { k?: number; rerank?: boolean; paper?: string[]; kind?: string[]; layer?: 'paper' | 'wiki' | 'both' },
+    options: { k?: number; rerank?: boolean; paper?: string[]; kind?: string[]; layer?: 'paper' | 'wiki' | 'both'; filters?: SearchFilters },
     signal?: AbortSignal,
   ) =>
     get<SearchResult>(
-      `${wikiBase(wiki)}/search${query({ q, k: options.k ?? 10, rerank: options.rerank === false ? 0 : 1, paper: options.paper, kind: options.kind, layer: options.layer })}`,
+      `${wikiBase(wiki)}/search${query({ q, k: options.k ?? 10, rerank: options.rerank === false ? 0 : 1, paper: options.paper, kind: options.kind, layer: options.layer, tag: options.filters?.only, prefer: options.filters?.prefer, year_from: options.filters?.from, year_to: options.filters?.to })}`,
       signal,
     ),
+  /** the tags and years a search can be limited to, or put forward */
+  searchFilters: (wiki: string, signal?: AbortSignal) => get<FilterChoices>(`${wikiBase(wiki)}/search/filters`, signal),
   papers: (wiki: string, signal?: AbortSignal) => get<PaperRow[]>(`${wikiBase(wiki)}/papers`, signal),
   paper: (wiki: string, citekey: string, signal?: AbortSignal) => get<Paper>(`${wikiBase(wiki)}/papers/${seg(citekey)}`, signal),
   passages: (wiki: string, citekey: string, signal?: AbortSignal) =>

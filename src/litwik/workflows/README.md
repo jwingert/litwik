@@ -249,7 +249,10 @@ Anything without tooling yet is listed in the digest, not improvised.
 3. `litwik batch keys <n>`, then `litwik batch fetch <n>`.
 4. `litwik batch read-args <n>`, then `read-scope.js` with `<kb>/ingest/<n>/read-args.json`. Save its results list as `<kb>/ingest/<n>/read-results.json`.
 5. `litwik batch drafts <n> <kb>/ingest/<n>/read-results.json`. It writes frontmatter, records exclusions and writes `keys-in.txt`.
-6. `litwik batch build <n>`.
+6. `litwik batch build <n>`, then `litwik eval --md`, its output saved as `<kb>/ingest/<n>/eval.md`.
+   - The gold set measures whether the search still finds what it found before the batch. `--md` prints the scores as a table with the change since the last run.
+   - The table goes in the digest. When hit@10 or paper@10 over all questions has fallen by more than 0.03, or the median query takes more than 2,000 ms, the digest opens with that, and with what `litwik eval --misses` lists.
+   - A `note:` line means part of the corpus is not indexed (passages without vectors, papers missing from the paper index). Run the command it names and measure again before reporting.
 7. The lean ingest:
    - `litwik claims prepare <keys-in>`;
    - `lean-ingest.js` with `<kb>/claims/args.json`;
@@ -270,7 +273,7 @@ Anything without tooling yet is listed in the digest, not improvised.
 12. `litwik batch cost <workflow transcript folders>` gives the list-price cost of each workflow run.
 
 **4. Wrap up.**
-- Write the digest, `discovery/digest-<date>-batch<n>.md`, using batch 2's as the model. It covers outcome, exclusions, links and conflicts, integration, decisions made, cost and allowance, and anything stopped or skipped.
+- Write the digest, `discovery/digest-<date>-batch<n>.md`, using batch 2's as the model. It covers outcome, exclusions, links and conflicts, integration, the search scores (`eval.md`, step 6), decisions made, cost and allowance, and anything stopped or skipped.
 - Add one `log.md` entry.
 - `litwik runs record <file> --final`.
 - Send a one-line PushNotification with what changed and anything needing the human.

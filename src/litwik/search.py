@@ -45,6 +45,7 @@ RRF_K = 60
 DEPTH = 50         # how far down each list of the first stage counts
 STAGE1_PAPERS = 50  # papers of the first stage whose passages join the candidates
 RERANK_WEIGHT = 3  # the cross-encoder's place in the order counts this much against the first stage's
+REPEAT = 0.95      # each further passage of a paper is worth this much of the one before it, so one paper does not fill a page
 BOOST = 0.25 / RRF_K  # what a paper that fits all of a boost gets: about a quarter of a first place in one list
 MAX_TOKENS = 1024  # the reranker's input is cut here: a 139,000-character legend once filled the GPU (2026-11-23)
 FTS_WEIGHTS = {"text": 1.0, "section": 0.3, "label": 0.5, "context": 0.6}  # columns of passages_fts, for bm25()
@@ -398,7 +399,12 @@ def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[st
         # passage that both find stays ahead of one the cross-encoder alone prefers (README, "Search at scale").
         for h, s in zip(hits, relevance(query, hits, rerank_model)):
             h["relevance"] = s  # cross-encoder relevance (0-1); used for coverage flags
-        rerank_rank = {id(h): r for r, h in enumerate(sorted(hits, key=lambda h: -h["relevance"]))}
+        worth, seen = {}, {}
+        for h in sorted(hits, key=lambda h: -h["relevance"]):
+            of = h["citekey"] or h.get("page")
+            worth[id(h)] = h["relevance"] * REPEAT ** seen.get(of, 0)
+            seen[of] = seen.get(of, 0) + 1
+        rerank_rank = {id(h): r for r, h in enumerate(sorted(hits, key=lambda h: -worth[id(h)]))}
         for first_rank, h in enumerate(hits):
             h["score"] = 1.0 / (RRF_K + first_rank + 1) + RERANK_WEIGHT / (RRF_K + rerank_rank[id(h)] + 1)
             if share and h["citekey"] in share:
