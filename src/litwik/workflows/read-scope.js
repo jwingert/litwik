@@ -5,7 +5,7 @@ export const meta = {
   phases: [{ title: 'Read', detail: 'one agent per paper: abstract, Methods, Results and legends; scope verdict and page fields' }],
 }
 
-// args: { vault, scratch, model?, effort?, papers: [{ citekey, title, year, journal, first_author, text, supp: [], reason, jev }] }
+// args: { vault, scratch, metaFile?, model?, effort?, papers: [{ citekey, title, year, journal, first_author, text, supp: [], reason, jev }] }
 //   text: the paper's text from `litwik jats_text <citekey> --out <dir>`; supp: supplement file names in raw/papers/;
 //   reason: the screeners' one-line inclusion reason; jev: Jev's provisional tags with probabilities, or "none".
 const MODEL = args.model || 'sonnet'
@@ -33,14 +33,25 @@ const FIELDS = {
     'methods', 'areas', 'state_variables', 'supplement_read', 'notes'],
 }
 
+// A paper may give only { citekey }: its details are then read from args.metaFile, a JSON object whose "papers"
+// list holds the full entries (title, year, journal, first_author, text, supp, reason, jev), which keeps large
+// batches' arguments short.
+function paperBlock(p) {
+  const supp = `Read a supplement only if the Methods send you there for something the fields below need (pdftotext for PDFs, antiword for .doc). Write any converted text to ${args.scratch}\\${p.citekey}-supp-<N>.txt, never to /tmp or another shared place: agents for other papers run at the same time.`
+  if (!p.title) {
+    return `Paper: ${p.citekey}. Its details are in ${args.metaFile}: find the entry with "citekey": "${p.citekey}" in its "papers" list. It gives the title, year, journal and first author; "text", the full text with every figure legend (made from the JATS XML by \`litwik jats_text\`; read it in parts if the Read tool stops early); "supp", the supplement files in raw/papers/, if any (${supp}); "reason", the screeners' one-line inclusion reason from the title and abstract; and "jev", Jev's provisional tags from the abstract, with probabilities.`
+  }
+  return `Paper: ${p.citekey}: "${p.title}" (${p.first_author} et al., ${p.year}, ${p.journal}).
+Full text with every figure legend: ${p.text}. It was made from the JATS XML by \`litwik jats_text\`; read it in parts if the Read tool stops early.
+${p.supp.length ? `Supplement files in raw/papers/: ${p.supp.join(', ')}. ${supp}` : 'No supplement files were fetched.'}
+The screeners included it from its title and abstract, with this reason: "${p.reason}".
+Jev's provisional tags from the abstract (probabilities): ${p.jev}.`
+}
+
 function prompt(p) {
   return `You are doing Ingest steps 4 and 5 (CLAUDE.md section 6) for one paper of the wiki in ${args.vault}: read the paper and check its screening decision against the full text. ${ONE_STEP} Write no files except the supplement text described below; return the fields.
 
-Paper: ${p.citekey}: "${p.title}" (${p.first_author} et al., ${p.year}, ${p.journal}).
-Full text with every figure legend: ${p.text}. It was made from the JATS XML by \`litwik jats_text\`; read it in parts if the Read tool stops early.
-${p.supp.length ? `Supplement files in raw/papers/: ${p.supp.join(', ')}. Read a supplement only if the Methods send you there for something the fields below need (pdftotext for PDFs, antiword for .doc). Write any converted text to ${args.scratch}\\${p.citekey}-supp-<N>.txt, never to /tmp or another shared place: agents for other papers run at the same time.` : 'No supplement files were fetched.'}
-The screeners included it from its title and abstract, with this reason: "${p.reason}".
-Jev's provisional tags from the abstract (probabilities): ${p.jev}.
+${paperBlock(p)}
 The scope rules are the "rules" string in config/scope.json; read them.
 
 1. Read the abstract, the whole Methods, and enough of the Results and figure legends to know what was recorded, manipulated and measured, in which species, preparation, areas, layers and cell types.
