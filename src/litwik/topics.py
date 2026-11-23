@@ -130,7 +130,7 @@ def _brief(conn, r: dict, evidence: bool = True) -> dict:
     return brief
 
 
-def cmd_route(conn, citekeys: list[str], only: list[str] | None = None) -> int:
+def cmd_route(conn, citekeys: list[str], only: list[str] | None = None, allow: set | None = None) -> int:
     """only: route to these topic pages alone, e.g. new pages filled from papers already in the wiki (the other
     pages would otherwise be offered again the candidates they rejected before)."""
     allp = pages()
@@ -156,6 +156,8 @@ def cmd_route(conn, citekeys: list[str], only: list[str] | None = None) -> int:
             print(f"  {key}: no source page (publish it first); skipped")
             continue
         mine = [f for (c, _), f in verified.items() if c == key]
+        if allow is not None:  # --findings: only these (e.g. newly verified ones; the rest were judged before)
+            mine = [f for f in mine if (f["citekey"], f["gid"]) in allow]
         hit = 0
         for name, page in topics.items():
             if not set(page["topic_tags"]) & set(paper_tags):
@@ -386,6 +388,7 @@ def main() -> int:
     p = sub.add_parser("route", help="affected topic pages' inputs and the integrate-topics workflow's args")
     p.add_argument("citekeys", nargs="+")
     p.add_argument("--pages", nargs="+", help="route to these topic pages only (for example, new pages)")
+    p.add_argument("--findings", help="JSON file with a list of [citekey, gid]: route these findings only")
     p = sub.add_parser("import", help="store membership decisions")
     p.add_argument("pages", nargs="*")
     p = sub.add_parser("publish", help="install rewritten pages in the wiki, then compile them")
@@ -402,7 +405,9 @@ def main() -> int:
     findings.migrate(conn)
     migrate(conn)
     if args.cmd == "route":
-        return cmd_route(conn, args.citekeys, args.pages)
+        allow = ({tuple(x) for x in json.loads(Path(args.findings).read_text(encoding="utf-8"))}
+                 if args.findings else None)
+        return cmd_route(conn, args.citekeys, args.pages, allow)
     if args.cmd == "import":
         return cmd_import(conn, args.pages)
     if args.cmd == "publish":
