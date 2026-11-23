@@ -540,6 +540,125 @@ if POPPLER and pdfs.poppler("pdftoppm") and pdfs.poppler("pdfimages"):
 else:
     print("  skipped: Poppler is not installed, so PDFs under names of their own were not tried")
 
+print("\n== 9. The Library's Missing PDFs filter, and PDFs that file themselves as they land")
+FOUR = wiki_folder("four")
+source(FOUR, "s-2024-sigma", "10.3000/sigma.1", "none", openalex="W41")
+source(FOUR, "t-2024-tau", "10.3000/tau.2", "none")  # no OpenAlex id on the page: known by its DOI
+source(FOUR, "u-2024-upsilon", "10.3000/upsilon.3", "none", openalex="https://openalex.org/W43")
+source(FOUR, "v-2024-phi", "10.3000/phi.4", "images", openalex="W44")
+source(FOUR, "x-2024-omega", "10.3000/omega.6", "none", openalex="W46")
+source(FOUR, "y-2024-psi", "10.3000/psi.7", "none", openalex="W47")
+(FOUR / "raw" / "papers" / "v-2024-phi.pdf").write_bytes(make_pdf("Phi et al.", "doi:10.3000/phi.4"))
+(FOUR / "wiki" / "concepts" / "topic.md").write_text("# Topic\n[[u-2024-upsilon]] and [[u-2024-upsilon]]; [[s-2024-sigma]].\n", encoding="utf-8")
+LOG4 = FOUR / "log.md"
+LOG4.write_text("# Log\n\n## [2026-01-01] setup | start\n- made\n", encoding="utf-8")
+W4 = config.load(config.find(str(FOUR)))
+db = sqlite3.connect(W4.db_path)
+db.executescript(CANDIDATES_DDL)
+db.executemany("INSERT INTO candidates (openalex, doi, title, year, cited_by, decision, duplicate_of, citekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+    ("W41", "10.3000/sigma.1", "Sigma", 2024, 5, "include", None, None),
+    ("W42", "10.3000/TAU.2", "Tau", 2024, 50, "include", None, None),
+    ("W43", "10.3000/upsilon.3", "Upsilon", 2024, 1, "include", None, None),
+    ("W44", "10.3000/phi.4", "Phi", 2024, 9, "include", None, "v-2024-phi"),
+    ("W45", "10.3000/chi.5", "Chi, not read", 2024, 99, "include", None, None),
+    ("W46", "10.3000/omega.6", "Omega", 2024, 2, "include", None, None),
+    ("W47", "10.3000/psi.7", "Psi", 2024, 3, "include", None, None)])
+db.commit()
+db.close()
+from litwik.works import Works  # noqa: E402
+
+lib = Works(W4)
+read = lib.listing(ingested=True)
+check(read["total"] == 6 and {w["citekey"] for w in read["items"]} == {"s-2024-sigma", "t-2024-tau", "u-2024-upsilon", "v-2024-phi", "x-2024-omega", "y-2024-psi"}
+      and lib.counts()["ingested"] == 6 and lib.listing(ingested=False)["total"] == 1,
+      "the Library knows a work is read from its source page (by OpenAlex id, or by DOI), not only from the database's record of it")
+miss = lib.listing(pdf="missing")
+check([w["citekey"] for w in miss["items"]][:2] == ["u-2024-upsilon", "s-2024-sigma"] and miss["total"] == 5 and miss["ranked_by"] == "use"
+      and all(w["pdf"]["links"].get("doi", "").startswith("https://doi.org/10.3000/") for w in miss["items"])
+      and miss["items"][0]["pdf"] | {"links": 0} == {"rank": 1, "figures": "none", "links": 0, "note": "", "citations": 2, "cited_on": 1},
+      "Missing PDFs keeps the papers read in full text without their PDF, the ones the topic pages cite most first, each with its links")
+check([w["citekey"] for w in lib.listing(pdf="missing", sort="cited")["items"]][0] == "t-2024-tau"
+      and lib.listing(pdf="missing", contains="sigma")["total"] == 1 and all("pdf" not in w for w in lib.listing()["items"]),
+      "the filter combines with the others and with another order; without it a work carries no PDF links")
+info = pdfs.needs(W4)["extension"]
+packed = pdfs.extension_zip()
+import zipfile  # noqa: E402
+from io import BytesIO  # noqa: E402
+
+check(info["id"] == pdfs.EXTENSION_ID and info["used"] is False and Path(info["folder"]).name == "extension" and packed is not None
+      and "litwik-extension/manifest.json" in zipfile.ZipFile(BytesIO(packed)).namelist(),
+      "the list says where the extension's folder is and that it has not been used here; the folder comes as a .zip")
+with urllib.request.urlopen(BASE + "/api/extension.zip", timeout=30) as r:
+    check(r.status == 200 and r.headers["Content-Type"] == "application/zip" and r.read()[:2] == b"PK", "the service serves that .zip")
+status, plain = call("/api/wikis/one/pdfs")
+check(status == 200 and plain["filing"] == {"on": False}, "an app made without the watcher (a test's, another program's) files nothing by itself and says so")
+
+if POPPLER:
+    inbox4, papers4 = FOUR / "raw" / "inbox", FOUR / "raw" / "papers"
+    today = time.strftime("%Y-%m-%d")
+    watch = pdfs.Watcher({"four": W4}, every=0.2)
+    (inbox4 / "s-2024-sigma.pdf").write_bytes(make_pdf("Sigma et al.", "doi:10.3000/sigma.1"))
+    first = watch.look("four")
+    check(first is None and (inbox4 / "s-2024-sigma.pdf").exists(), "a PDF first seen in the inbox is left for one more look: it may still be arriving")
+    second = watch.look("four")
+    log4 = LOG4.read_text(encoding="utf-8")
+    check(second is not None and [r["citekey"] for r in second["filed"]] == ["s-2024-sigma"] and (papers4 / "s-2024-sigma.pdf").is_file()
+          and not (inbox4 / "s-2024-sigma.pdf").exists(), "at the next look, unchanged, it is filed: nobody asked")
+    check(log4.count("## [") == 2 and f"## [{today}] ingest | {pdfs.AUTO_TITLE}" in log4 and "- [[s-2024-sigma]]" in log4 and "Report: `file-" in log4
+          and "Process inbox, step 2" in log4, "the filing is logged, with its report, under an entry for the day's arrivals")
+    (inbox4 / "download.pdf").write_bytes(make_pdf("Tau et al.", "doi:10.3000/tau.2"))
+    watch.look("four")
+    third = watch.look("four")
+    log4 = LOG4.read_text(encoding="utf-8")
+    check(third is not None and [r["citekey"] for r in third["filed"]] == ["t-2024-tau"] and (papers4 / "t-2024-tau.pdf").is_file()
+          and log4.count("## [") == 2 and log4.count(pdfs.AUTO_TITLE) == 1 and "- [[t-2024-tau]]" in log4 and log4.count("Filed by the litwik service") == 1,
+          "a PDF under a browser's own name is filed too, and the same day's second filing adds a line to that entry, not an entry")
+    (inbox4 / "stranger.pdf").write_bytes(make_pdf("Nobody 2020", "doi:10.9999/nobody"))
+    watch.look("four")
+    tried = watch.look("four")
+    reports = sorted(p.name for p in (W4.kb_dir / "pdfs").glob("file-*.json"))
+    again = [watch.look("four") for _ in range(3)]
+    state = watch.status("four")
+    check(tried is not None and not tried["filed"] and again == [None, None, None] and (inbox4 / "stranger.pdf").exists()
+          and sorted(p.name for p in (W4.kb_dir / "pdfs").glob("file-*.json")) == reports and len(reports) == 2 and LOG4.read_text(encoding="utf-8") == log4,
+          "a PDF for no paper stays in the inbox; it is tried once, not at every look, and leaves no report or log line")
+    check(state["on"] and not state["elsewhere"] and [r["citekey"] for r in state["recent"]] == ["t-2024-tau", "s-2024-sigma"]
+          and [u["file"] for u in pdfs.needs(W4)["inbox_unmatched"]] == ["stranger.pdf"],
+          "the app can show what was filed lately, newest first, and what lies in the inbox for no paper")
+    other = pdfs.Watcher({"four": W4})
+    check(other.look("four") is None and other.status("four") == other.status("four") | {"on": False, "elsewhere": True},
+          "a second service on the same wiki stands by: only one files an inbox")
+    with LOG4.open("a", encoding="utf-8") as f:
+        f.write(f"\n## [{today}] query | something else\n- asked\n")
+    (inbox4 / "u-2024-upsilon.pdf").write_bytes(make_pdf("Upsilon et al.", "doi:10.3000/upsilon.3"))
+    at_once = watch.look("four", whole=True)
+    log4 = LOG4.read_text(encoding="utf-8")
+    check(at_once is not None and [r["citekey"] for r in at_once["filed"]] == ["u-2024-upsilon"] and log4.count(pdfs.AUTO_TITLE) == 2,
+          "a PDF the service wrote itself is filed at the first look; once something else was logged, the filing starts a new entry")
+    left = Works(W4).listing(pdf="missing")
+    check({w["citekey"] for w in left["items"]} == {"x-2024-omega", "y-2024-psi"}, "the papers whose PDFs arrived have left the Missing PDFs list")
+    watch.every = 0.2
+    watch.start()
+    (inbox4 / "x-2024-omega.pdf").write_bytes(make_pdf("Omega et al.", "doi:10.3000/omega.6"))
+    deadline = time.time() + 20
+    while time.time() < deadline and not (papers4 / "x-2024-omega.pdf").is_file():
+        time.sleep(0.2)
+    check((papers4 / "x-2024-omega.pdf").is_file(), "started, the watcher looks by itself every few seconds and files what has landed")
+    watch.every = 600
+    time.sleep(0.6)  # (the thread is now in its long wait)
+    (inbox4 / "y-2024-psi.pdf").write_bytes(make_pdf("Psi et al.", "doi:10.3000/psi.7"))
+    watch.nudge(["four"])
+    deadline = time.time() + 20
+    while time.time() < deadline and not (papers4 / "y-2024-psi.pdf").is_file():
+        time.sleep(0.2)
+    check((papers4 / "y-2024-psi.pdf").is_file(), "told that the service has just saved a PDF, it files it at once, without waiting for its next look")
+    watch.stop()
+    check(other.look("four") is None and other.status("four")["on"] and not other.status("four")["elsewhere"],
+          "when the first watcher stops, the one standing by takes over")
+    other.stop()
+else:
+    print("  skipped: Poppler is not installed, so filing by itself was not tried")
+
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")
 server.should_exit = True

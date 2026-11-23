@@ -1,5 +1,7 @@
 /* Typed access to the litwik service (service.py). Every route is read-only. */
 
+import type { WorkPdf } from './pdfsApi';
+
 export interface WorkCounts {
   included: number;
   ingested: number;
@@ -129,6 +131,8 @@ export interface Work {
   tags: string[];
   status: string;
   score?: number;
+  /** With the "Missing PDFs" filter: where to get the paper's PDF. */
+  pdf?: WorkPdf;
 }
 
 export interface WorkDetail extends Work {
@@ -235,6 +239,8 @@ export interface WorkFilters {
   year_from?: number;
   year_to?: number;
   sort?: string;
+  /** 'missing': only the papers read in full text whose PDF the wiki does not have yet */
+  pdf?: string;
   limit?: number;
   offset?: number;
 }
@@ -262,7 +268,7 @@ export const api = {
     get<Reference[]>(`${wikiBase(wiki)}/papers/${seg(citekey)}/references`, signal),
   works: (wiki: string, f: WorkFilters, signal?: AbortSignal) =>
     get<WorkList>(
-      `${wikiBase(wiki)}/works${query({ q: f.q, contains: f.contains, tag: f.tags, kind: f.kind, ingested: f.ingested === undefined ? undefined : f.ingested ? 1 : 0, year_from: f.year_from, year_to: f.year_to, sort: f.sort, limit: f.limit ?? 50, offset: f.offset ?? 0 })}`,
+      `${wikiBase(wiki)}/works${query({ q: f.q, contains: f.contains, tag: f.tags, kind: f.kind, ingested: f.ingested === undefined ? undefined : f.ingested ? 1 : 0, year_from: f.year_from, year_to: f.year_to, sort: f.sort, pdf: f.pdf, limit: f.limit ?? 50, offset: f.offset ?? 0 })}`,
       signal,
     ),
   workTags: (wiki: string, signal?: AbortSignal) => get<{ counts: WorkCounts; tags: TagCount[] }>(`${wikiBase(wiki)}/works/tags`, signal),

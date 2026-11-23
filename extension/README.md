@@ -1,8 +1,8 @@
 # litwik: save PDF to wiki (Chrome extension)
 
 A button in Chrome that saves the PDF of the paper in the current tab into your wiki's `raw/inbox/`. It saves it under the
-paper's citekey, through the litwik service on this computer. It is for the papers the app lists under **PDFs to get**: the
-ones whose publishers refuse scripts, so the wiki has their text but not their figures.
+paper's citekey, through the litwik service on this computer. It is for the papers the app's Library lists with **Missing
+PDFs** on: the ones whose publishers refuse scripts, so the wiki has their text but not their figures.
 
 ## What it does, and what it never does
 
@@ -26,6 +26,9 @@ ones whose publishers refuse scripts, so the wiki has their text but not their f
 
 ## Install (once)
 
+The app shows these steps too, with this folder's path to copy and the folder as a .zip: Library, **Missing PDFs**,
+**Browser extension**.
+
 1. Open `chrome://extensions` in Chrome (or `edge://extensions` in Edge).
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked** and choose this folder: `C:\Users\jerem\Code\litwik\extension`.
@@ -40,24 +43,26 @@ started before the update that added them, restart it.
 
 ## Use
 
-1. In the app, open **PDFs to get**. The papers are listed most cited first. Click **Open source** (the publisher's page,
-   through doi.org), **Open access** or **PMC**.
+1. In the app, open the **Library** and turn on **Missing PDFs**. The papers the wiki's topic pages cite most come first.
+   Click **Open source** (the publisher's page, through doi.org), **Open access** or **PMC**.
 2. On the paper's page, click the extension's button. The popup names the paper and says whether the wiki still needs its
    PDF.
-3. Click **Save PDF to wiki**. The file lands in `raw/inbox/<citekey>.pdf`, the toolbar button shows a green ✓, and within
-   a few seconds the app lists the paper under **Waiting**.
+3. Click **Save PDF to wiki**. The file lands in `raw/inbox/<citekey>.pdf` and the toolbar button shows a green ✓. The
+   service files it at once: the PDF moves to `raw/papers/`, its figure images are made, and the paper leaves the
+   Missing PDFs list.
 4. When the popup says no PDF is accessible, open the PDF yourself with the publisher's PDF button, in that tab. Then click
    the extension again on the tab that shows the PDF: the wiki reads the paper's DOI from the file.
 5. **Supplements.** Open the supplement's PDF in a tab and click Save. It is saved as `raw/inbox/<citekey>-supp-<N>.pdf`,
    also when the paper's own PDF is already filed. The wiki recognises a supplement from its first words, and from the
    paper's title when the supplement prints no DOI.
-6. To file what is waiting, click **File** under Waiting in the app, or run `litwik pdfs file`. Filing moves the PDF to
-   `raw/papers/`, makes its figure images and raises the page's `figures:`. Then say **"process inbox"** in the wiki's
-   Claude session, which re-reads the paper against its figures.
+6. Nothing has to be filed by hand: the service does it as each PDF lands, and the wiki's `log.md` gets a line for it.
+   (`litwik pdfs file` does the same on demand, for a service started with `--no-filing`.) Then say **"process inbox"**
+   in the wiki's Claude session, which re-reads each paper against its figures.
 
 Some sites make a PDF link download the file instead of showing it. On Science and Wiley the extension tries the
-download address itself. Otherwise, drop the downloaded file in `raw/inbox/` under any name. The app works out which
-paper it is from the DOI or title it prints and lists it under Waiting; then click **File**.
+download address itself. Otherwise, drop the downloaded file in `raw/inbox/` under any name. The service works out which
+paper it is from the DOI or title it prints and files it. A file it cannot place stays in the inbox, and the Library says
+why.
 
 ## When something goes wrong
 

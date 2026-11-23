@@ -99,7 +99,7 @@ export function WorkMini({ wiki, work }: { wiki: string; work: Work }): JSX.Elem
 }
 
 /** A full-width work row for lists. */
-export function WorkRow({ wiki, work }: { wiki: string; work: Work }): JSX.Element {
+export function WorkRow({ wiki, work, extra }: { wiki: string; work: Work; extra?: ReactNode }): JSX.Element {
   return (
     <div className="row">
       <div>
@@ -114,6 +114,7 @@ export function WorkRow({ wiki, work }: { wiki: string; work: Work }): JSX.Eleme
         <div style={{ marginTop: 5 }}>
           <Tags tags={work.tags} max={9} />
         </div>
+        {extra ? <div style={{ marginTop: 7 }}>{extra}</div> : null}
       </div>
       <div className="side">
         <StatusBadge work={work} />

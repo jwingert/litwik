@@ -19,6 +19,7 @@ import numpy as np
 
 from .common import connect
 from .config import Wiki
+from . import pdfs
 from .search import embed_query
 
 KEPT = "decision = 'include' AND duplicate_of IS NULL"  # one record per included work (dedupe.py)
@@ -43,6 +44,8 @@ class Works:
         self.by_edge: dict[str, str] = {}     # cite_edges key -> candidate key
         self.by_doi: dict[str, str] = {}
         self.by_citekey: dict[str, str] = {}
+        self._db_keys: dict[str, str] = {}    # the citekeys the candidates table records
+        self._pages: tuple | None = None      # the source pages the citekeys were last read from
         self.cites: dict[str, list[str]] = {}
         self.cited_by: dict[str, list[str]] = {}
         self.ids: list[str] = []              # rows of the embedding matrix
@@ -54,16 +57,37 @@ class Works:
         return self.wiki.root / "discovery" / "facet-tags.jsonl"
 
     def _current(self) -> "Works":
-        """Reload when the database or the tags file has changed since the last look."""
+        """Reload when the database or the tags file has changed since the last look, and read the citekeys again
+        when the wiki's source pages have."""
         stamp = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in (self.wiki.db_path, self._tags_file()))
+        pages = pdfs.papers(self.wiki)
+        mark = tuple((p["citekey"], p["openalex"], p["doi"]) for p in pages)
         with self._lock:
             if stamp != self._stamp:
                 self._load()
-                self._stamp = stamp
+                self._stamp, self._pages = stamp, None
+            if mark != self._pages:
+                self._read_pages(pages)
+                self._pages = mark
         return self
 
+    def _read_pages(self, pages: list[dict]) -> None:
+        """Which works have been read in full text: those with a source page. The candidates table records a citekey
+        only when `discover seed` has run since the page was written, so the pages themselves are asked: a page names
+        its work by its OpenAlex id, or by its DOI."""
+        self.by_citekey = {}
+        for key, work in self.kept.items():
+            work["citekey"] = self._db_keys.get(key)
+            if work["citekey"]:
+                self.by_citekey[work["citekey"]] = key
+        for page in pages:
+            key = page["openalex"] if page["openalex"] in self.kept else self.by_doi.get(page["doi"].lower(), "")
+            if key in self.kept and page["citekey"] not in self.by_citekey:
+                self.kept[key]["citekey"] = page["citekey"]
+                self.by_citekey[page["citekey"]] = key
+
     def _load(self) -> None:
-        self.kept, self.known, self.by_edge, self.by_doi, self.by_citekey = {}, {}, {}, {}, {}
+        self.kept, self.known, self.by_edge, self.by_doi, self.by_citekey, self._db_keys = {}, {}, {}, {}, {}, {}
         self.cites, self.cited_by, self.ids, self.row = {}, {}, [], {}
         self.matrix = np.zeros((0, 0), dtype="float32")
         if not self.wiki.db_path.exists():
@@ -84,7 +108,7 @@ class Works:
                 if r["doi"]:
                     self.by_doi[r["doi"].lower()] = r["openalex"]
                 if r["citekey"]:
-                    self.by_citekey[r["citekey"]] = r["openalex"]
+                    self._db_keys[r["openalex"]] = r["citekey"]
         for r in conn.execute("SELECT openalex, doi FROM candidates WHERE doi != ''"):  # a kept record wins a shared DOI
             self.by_doi.setdefault(r["doi"].lower(), r["openalex"])
         if self._tags_file().exists():
@@ -136,26 +160,37 @@ class Works:
 
     def listing(self, q: str = "", contains: str = "", tags: list[str] | None = None, year_from: int = 0,
                 year_to: int = 9999, ingested: bool | None = None, kind: str = "", sort: str = "",
-                limit: int = 50, offset: int = 0) -> dict:
+                limit: int = 50, offset: int = 0, pdf: str = "") -> dict:
         """Included works, filtered. With `q` they are ranked by how close their title and abstract are to it
-        (embedding similarity); otherwise sorted by `sort`: cited (default), year or title."""
+        (embedding similarity); otherwise sorted by `sort`: cited (default), year or title.
+
+        `pdf="missing"` keeps the papers read in full text whose PDF the wiki does not have yet (pdfs.py). Each comes
+        with `pdf`: the links to get it and whether its figures are images already. Unless another order is asked
+        for, the papers the topic pages cite most come first: the PDFs the wiki would gain most from."""
         s = self._current()
         needle, want = contains.strip().lower(), set(tags or [])
+        need = pdfs.library(self.wiki) if pdf == "missing" else None
 
         def keep(w: dict) -> bool:
             return ((not want or want <= set(w["tags"])) and year_from <= (w["year"] or 0) <= year_to
                     and (ingested is None or bool(w["citekey"]) == ingested) and (not kind or w["type"] == kind)
+                    and (need is None or w["citekey"] in need)
                     and (not needle or needle in f"{w['title']} {w['first_author']} {w['venue']}".lower()))
+
+        def brief(w: dict, score: float | None = None) -> dict:
+            return self._brief(w, score) | ({} if need is None else {"pdf": need[w["citekey"]]})
 
         if q.strip() and len(s.ids):
             scores = s.matrix @ embed_query(q.strip(), self.wiki.embed_model).astype("float32")
             ranked = [(s.ids[i], scores[i]) for i in np.argsort(-scores)]
             hits = [(k, sc) for k, sc in ranked if keep(s.kept[k])]
             return {"total": len(hits), "ranked_by": "similarity",
-                    "items": [self._brief(s.kept[k], sc) for k, sc in hits[offset:offset + limit]]}
-        hits = sorted((w for w in s.kept.values() if keep(w)), key=SORTS.get(sort, SORTS["cited"]))
-        return {"total": len(hits), "ranked_by": sort if sort in SORTS else "cited",
-                "items": [self._brief(w) for w in hits[offset:offset + limit]]}
+                    "items": [brief(s.kept[k], sc) for k, sc in hits[offset:offset + limit]]}
+        by_use = need is not None and sort not in SORTS
+        order = (lambda w: need[w["citekey"]]["rank"]) if by_use else SORTS.get(sort, SORTS["cited"])
+        hits = sorted((w for w in s.kept.values() if keep(w)), key=order)
+        return {"total": len(hits), "ranked_by": "use" if by_use else sort if sort in SORTS else "cited",
+                "items": [brief(w) for w in hits[offset:offset + limit]]}
 
     def get(self, key: str) -> dict | None:
         """One work in full: abstract, how it was screened, tags and links. Any candidate can be read this way."""

@@ -1,10 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, FileDown, FileText, Home, Library, MessageSquare, PenLine, Plug, Search, Settings2 } from 'lucide-react';
+import { BookOpen, FileText, Home, Library, MessageSquare, PenLine, Plug, Search, Settings2 } from 'lucide-react';
 import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { api } from '../api';
-import { pdfsApi } from '../pdfsApi';
 import { AgentPane } from './AgentPane';
 import { ErrorNote, Spinner } from './common';
 import { Logo } from './Logo';
@@ -16,7 +15,6 @@ export function Shell(): JSX.Element {
   const [params] = useSearchParams();
   const wikis = useQuery({ queryKey: ['wikis'], queryFn: ({ signal }) => api.wikis(signal) });
   const health = useQuery({ queryKey: ['health'], queryFn: ({ signal }) => api.health(signal), refetchInterval: 15_000 });
-  const pdfs = useQuery({ queryKey: ['pdfs', wiki], queryFn: ({ signal }) => pdfsApi.needs(wiki, signal), enabled: wiki !== '', staleTime: 30_000 });
   const onSearch = useMatch('/:wiki/search') !== null; // the bar shows the query only on the search view
   const onDocument = useMatch('/:wiki/write/:doc') !== null; // the writer shows the chat in its own side panel
   const shownQuery = onSearch ? (params.get('q') ?? '') : '';
@@ -77,10 +75,6 @@ export function Shell(): JSX.Element {
           </NavLink>
           <NavLink to={`/${wiki}/write`}>
             <PenLine size={16} /> Write
-          </NavLink>
-          <NavLink to={`/${wiki}/pdfs`} title="Papers whose PDF the wiki still needs, and where to get them">
-            <FileDown size={16} /> PDFs to get
-            <span className="count">{pdfs.data?.counts.missing ? pdfs.data.counts.missing.toLocaleString('en-US') : ''}</span>
           </NavLink>
           <NavLink to={`/${wiki}/agents`}>
             <Plug size={16} /> Agents

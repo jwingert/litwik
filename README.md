@@ -287,7 +287,13 @@ What it has so far:
 - **Overview**: what the wiki holds, and its tags.
 - **Library**: every work in scope, filtered by tag, year and kind, or ranked by closeness to a description. A work
   not read in full yet has **Ingest first**, here, in Search's closest works and on its own page: it goes into the
-  weekly run's ingest queue (Build, Weekly run).
+  weekly run's ingest queue (Build, Weekly run). Which works are read in full text is asked of the wiki's source
+  pages (a page names its work by its OpenAlex id or its DOI), so it is right whether or not the database's own
+  record of it is up to date. **Missing PDFs** keeps the papers read in full text whose PDF the wiki does not have
+  yet, the ones the topic pages cite most first, each with links to its publisher's page (Open source, through
+  doi.org), an open-access copy and PMC. A PDF that arrives is filed by the service, and its paper leaves the list;
+  a line under the filters says what was filed lately and what lies in `raw/inbox/` that could not be. **Browser
+  extension** there gives the three steps to install it, its folder, and the folder as a .zip.
 - **Search**: verbatim passages and figure legends; first-stage hits show at once and the reranked order follows.
   A paper you already know is found by its identifier, typed or pasted into the search bar or the Library's box: a
   PMID ("36967108", "PMID 36967108", "PubMed 36967108"), a DOI, a PMC id, an OpenAlex id, or a link to PubMed,
@@ -327,10 +333,7 @@ What it has so far:
   shows each tracked change and comment to accept, reject or resolve; accepted changes are merged into the draft.
   The editor is built on Tiptap and ProseMirror (MIT); the document format and the Word reading and writing are
   litwik's own.
-- **PDFs to get**: the papers whose PDF the wiki still needs, most cited by the topic pages first, each with links to
-  its publisher's page (Open source, through doi.org), an open-access copy and PMC; and the PDFs saved since, waiting in
-  `raw/inbox/`, with a File button that files them. A paper's reader shows the same links when it has no PDF (next
-  section).
+- A paper's reader shows where to get its PDF when it has none (next section).
 - **Chat**: a chat pane beside every view, opened with the Chat button; while a document is open it is a tab of
   the writer's side panel instead. It is one conversation: it goes on as you move between views, and closing the
   pane keeps it. Answers stream in, tool use is shown, and passage IDs and page names in an answer are links into
@@ -352,7 +355,7 @@ Node.js is needed to build it, not to run it.
 Many publishers refuse scripts. A paper from one of them is ingested from its PMC text, with figure legends but no
 figure images (`figures: none`). `pdfs.py` lists the papers whose source page has no `raw/papers/<citekey>.pdf`, ranked
 by how often the topic pages cite them outside their generated regions. You see the list with `litwik pdfs`, or in the
-app as **PDFs to get**.
+app's Library with **Missing PDFs** on.
 
 The PDF itself comes through your own browser, one paper at a time, when you click:
 
@@ -372,11 +375,22 @@ The PDF itself comes through your own browser, one paper at a time, when you cli
   local.
 - Saves are logged in `<kb dir>/pdf-inbox.jsonl`, with the host the PDF came from (never its full address).
 
-A PDF dropped in `raw/inbox/` by hand, under any name (a browser's download), waits too. The DOI it gives as its own
-says which paper it is, or, when it gives none, a paper's title on its first page. Until then it is listed under "In
-raw/inbox for no paper", with the reason.
+A PDF dropped in `raw/inbox/` by hand, under any name (a browser's download), counts too. The DOI it gives as its own
+says which paper it is, or, when it gives none, a paper's title on its first page. One that is for no paper of the wiki
+stays in the inbox, and the Library says why.
 
-`litwik pdfs file` (or **File** in the app) files what waits, the mechanical half of the wiki's "process inbox" step:
+**Filing happens by itself.** Whoever puts a PDF in `raw/inbox/` means it for the wiki, so nobody has to ask:
+
+- `litwik service` looks at each served wiki's inbox every ten seconds (`pdfs.Watcher`), and at once when the
+  extension has just saved a file. `litwik service --no-filing` leaves the inbox alone.
+- A PDF is filed once two looks in a row find the inbox unchanged, so a file still being copied in is not touched.
+- A PDF the wiki cannot place stays where it is and is tried again only when the inbox changes.
+- Only one process files a wiki's inbox: a second service on the same wiki stands by (`<kb dir>/pdfs/watch.lock`).
+- The PDFs filed this way on one day share one `ingest` entry in the wiki's `log.md`, a line each with its report;
+  once anything else has been logged, the next filing starts a new entry.
+- An app made by a test or by another program (`service.create_app`) files nothing unless it asks to.
+
+Filing is the mechanical half of the wiki's "process inbox" step, and `litwik pdfs file` does the same on demand:
 
 - it checks each PDF again and moves it to `raw/papers/`, never over a file;
 - it makes an image for each figure the paper's XML labels whose legend it finds in the PDF's text, under the name the

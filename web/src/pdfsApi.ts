@@ -1,10 +1,10 @@
-/* The papers whose PDF a wiki still needs (pdfs.py): the "PDFs to get" view, and the links on a paper's page.
-   A PDF reaches the wiki through the browser extension in the repo's extension/ folder, which saves it as
-   raw/inbox/<citekey>.pdf; filing it into raw/papers/ is the wiki's "process inbox" step. */
+/* The papers whose PDF a wiki still needs (pdfs.py): the Library's "Missing PDFs" filter, and the links on a paper's
+   page. A PDF reaches the wiki through the browser extension in the repo's extension/ folder, or by being dropped in
+   raw/inbox/; the service files it from there by itself. */
 
 import { ApiError } from './api';
 
-/** missing: no PDF anywhere; waiting: in raw/inbox, to be filed; extract: filed, but its figures are not yet images. */
+/** missing: no PDF anywhere; waiting: in raw/inbox, about to be filed; extract: filed, but its figures are not yet images. */
 export type PdfStatus = 'missing' | 'waiting' | 'extract' | 'filed';
 
 export interface PdfLinks {
@@ -57,40 +57,39 @@ export interface PdfNeeds {
   /** Files in raw/inbox that are not PDFs. */
   inbox_other: string[];
   extension_id: string;
+  /** The browser extension: the folder to load it from (empty when litwik was installed without its repository),
+      and whether it has ever saved a PDF to this wiki. */
+  extension: { id: string; folder: string; used: boolean };
+  /** The service filing what lands in raw/inbox: whether it does, what it filed lately, what it had to leave. */
+  filing: InboxFiling;
 }
 
-/** What filing did with one waiting PDF (`litwik pdfs file`). */
-export interface FiledPdf {
-  citekey: string;
-  cite: string;
-  inbox: string;
-  kind: 'article' | 'supplement' | 'preprint' | 'published';
-  file?: string;
-  filed: boolean;
-  why?: string;
-  pages?: number;
-  doi?: string;
-  figures: { label: string; slug: string; page?: number; how?: string; made?: string; kept?: string; missing?: string }[];
-  figures_value?: string;
-  note?: string;
+export interface InboxFiling {
+  on: boolean;
+  /** another litwik service on this computer files this wiki's inbox */
+  elsewhere?: boolean;
+  every?: number;
+  looked?: string;
+  recent?: { at: string; citekey: string; cite: string; kind: string; file: string; figures: number; figures_value: string }[];
+  left?: { file: string; citekey: string; cite: string; why: string }[];
   error?: string;
 }
 
-export interface Filing {
-  wiki: string;
-  dry_run: boolean;
-  filed: FiledPdf[];
-  not_filed: FiledPdf[];
-  not_waiting: string[];
-  report?: string;
-  logged?: boolean;
+/** What the Library's "Missing PDFs" filter adds to a work: where to get its PDF, and how much the wiki uses it. */
+export interface WorkPdf {
+  rank: number;
+  figures: string;
+  links: PdfLinks;
+  note: string;
+  citations: number;
+  cited_on: number;
 }
 
-async function get<T>(path: string, signal?: AbortSignal, body?: unknown): Promise<T> {
-  const response = await fetch(path, {
-    signal: signal ?? null,
-    ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  });
+/** The extension's folder as a download (the service zips it). */
+export const EXTENSION_ZIP = '/api/extension.zip';
+
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { signal: signal ?? null });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };
   if (!response.ok) throw new ApiError(response.status, data.error ?? `${response.status} ${response.statusText}`);
   return data;
@@ -101,8 +100,6 @@ const of = (wiki: string): string => `/api/wikis/${encodeURIComponent(wiki)}`;
 export const pdfsApi = {
   needs: (wiki: string, signal?: AbortSignal) => get<PdfNeeds>(`${of(wiki)}/pdfs`, signal),
   one: (wiki: string, citekey: string, signal?: AbortSignal) => get<PdfNeed>(`${of(wiki)}/pdfs/${encodeURIComponent(citekey)}`, signal),
-  /** File the waiting PDFs: into raw/papers, figure images made from their pages, the page and checklist updated. */
-  file: (wiki: string, citekeys?: string[]) => get<Filing>(`${of(wiki)}/pdfs/file`, undefined, citekeys ? { citekeys } : {}),
 };
 
 /** The links in the order to try them: the publisher's page, then an open-access copy, then PMC. */

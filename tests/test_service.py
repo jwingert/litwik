@@ -297,7 +297,14 @@ check(call("/api/wikis/ac/citations", {"k": 3})[0] == 400, "a citation request w
 print("\n== 5b. Works in scope beyond the corpus, and related works")
 c = sqlite3.connect(f"file:{AC.db_path.as_posix()}?mode=ro", uri=True)
 kept = c.execute("SELECT count(*) FROM candidates WHERE decision = 'include' AND duplicate_of IS NULL").fetchone()[0]
-ingested = c.execute("SELECT count(*) FROM candidates WHERE decision = 'include' AND duplicate_of IS NULL AND citekey IS NOT NULL").fetchone()[0]
+# Which works are read in full text is asked of the wiki's source pages (a page names its work by its OpenAlex id or
+# its DOI), and of the candidates table, which records a citekey only once `discover seed` has run.
+from litwik import pdfs as pdfs_mod  # noqa: E402
+
+kept_doi = {(r[1] or "").lower(): r[0] for r in c.execute("SELECT openalex, doi FROM candidates WHERE decision = 'include' AND duplicate_of IS NULL")}
+kept_ids = set(kept_doi.values())
+on_pages = {p["openalex"] if p["openalex"] in kept_ids else kept_doi.get(p["doi"].lower(), "") for p in pdfs_mod.papers(AC) if p["openalex"] or p["doi"]} - {""}
+ingested = len(on_pages | {r[0] for r in c.execute("SELECT openalex FROM candidates WHERE decision = 'include' AND duplicate_of IS NULL AND citekey IS NOT NULL")})
 c.close()
 status, wl, _ = call("/api/wikis/ac/works?limit=5")
 cited = [w["cited_by"] or 0 for w in wl["items"]]
@@ -308,7 +315,12 @@ scores = [w["score"] for w in sem["items"]]
 check(status == 200 and sem["ranked_by"] == "similarity" and scores == sorted(scores, reverse=True) and 0 < sem["total"] < kept
       and all("species/mouse" in w["tags"] for w in sem["items"]), "a described query ranks works by closeness, within the tag filter")
 status, ing, _ = call("/api/wikis/ac/works?ingested=1&limit=200")
-check(ing["total"] == ingested and all(w["citekey"] for w in ing["items"]), f"the full-text filter gives the {ingested} ingested works")
+check(ing["total"] == ingested and all(w["citekey"] for w in ing["items"]), f"the full-text filter gives the {ingested} works that have a source page")
+status, need, _ = call("/api/wikis/ac/works?pdf=missing&limit=5")
+want = sum(p["status"] == "missing" for p in pdfs_mod.needs(AC)["items"])
+check(status == 200 and need["total"] == want and need["ranked_by"] == "use" and all(w["citekey"] and "links" in w["pdf"] for w in need["items"])
+      and [w["pdf"]["rank"] for w in need["items"]] == sorted(w["pdf"]["rank"] for w in need["items"]),
+      f"the Missing PDFs filter gives the {want} papers read in full text without their PDF, the most used by the wiki first")
 status, tg, _ = call("/api/wikis/ac/works/tags")
 check(tg["counts"]["included"] == kept and any(x["tag"] == "state/arousal" and x["count"] > 0 for x in tg["tags"]), "tag counts for the filters")
 status, paper, _ = call(f"/api/wikis/ac/papers/{key}")

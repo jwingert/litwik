@@ -101,7 +101,7 @@ class LocalOnly:
         await self.app(scope, receive, send)
 
 
-def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
+def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inbox: bool = False):
     """The ASGI app. Imports the query code here, after the process's first wiki is settled (common.py reads it)."""
     from starlette.applications import Starlette
     from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
@@ -125,6 +125,9 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     docs = {name: Documents(wiki) for name, wiki in wikis.items()}
     servers = {name: make_server(wiki) for name, wiki in wikis.items()}
     jobs = jobs_mod.Jobs()
+    # PDFs that land in a wiki's raw/inbox/ are filed as they arrive (pdfs.Watcher). Only the service started by
+    # `litwik service` does this: an app made for a test, or by another program, files nothing unless it asks to.
+    inbox = pdfs.Watcher(wikis) if file_inbox else None
 
     def adopt(name: str, wiki: config.Wiki) -> None:
         """Serve a wiki made or registered while the service runs, or one whose settings changed. Its MCP server
@@ -406,7 +409,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         return JSONResponse(w.listing(
             q=q.get("q", ""), contains=q.get("contains", ""), tags=q.getlist("tag"), kind=q.get("kind", ""),
             year_from=number(request, "year_from", 0, 0, 9999), year_to=number(request, "year_to", 9999, 0, 9999),
-            ingested=flag(request, "ingested"), sort=q.get("sort", ""),
+            ingested=flag(request, "ingested"), sort=q.get("sort", ""), pdf=q.get("pdf", ""),
             limit=number(request, "limit", 50, 1, 200), offset=number(request, "offset", 0, 0, 10_000_000)))
 
     @with_works
@@ -644,12 +647,16 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     @contextlib.asynccontextmanager
     async def lifespan(app):
         threading.Thread(target=warm, daemon=True).start()
+        if inbox is not None:
+            inbox.start()
         async with contextlib.AsyncExitStack() as stack:
             for server in servers.values():
                 await stack.enter_async_context(server.session_manager.run())
             try:
                 yield
             finally:
+                if inbox is not None:
+                    inbox.stop()
                 jobs.stop_all()
                 await chats.close_all()
 
@@ -836,7 +843,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     ]
     routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/"))
                for name, server in servers.items()]
-    routes += pdfs.routes(wikis)  # the PDFs a wiki needs, and the browser extension's hand-over (pdfs.py)
+    routes += pdfs.routes(wikis, inbox)  # the PDFs a wiki needs, and the browser extension's hand-over (pdfs.py)
     routes += runs.routes(wikis)  # the scheduled weekly run: its limits, its discovery schedule, what it did (runs.py)
     routes += lookup.routes(wikis)  # a work found by its PMID, DOI, PMC id or OpenAlex id, as typed in a search (lookup.py)
     routes += [Route("/api/{rest:path}", lambda request: fail(404, "no such route")),
@@ -850,13 +857,15 @@ def main() -> int:
     parser.add_argument("--only", action="append", metavar="NAME", help="serve only this wiki (repeatable)")
     parser.add_argument("--open", action="store_true", help="open the app in the default browser once the service is up")
     parser.add_argument("--online", action="store_true", help="allow downloading a model that is not in the cache")
+    parser.add_argument("--no-filing", action="store_true",
+                        help="leave PDFs that land in a wiki's raw/inbox/ where they are (default: file them as they arrive)")
     args = parser.parse_args()
     if not args.online:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
     wikis = served_wikis(args.only)
     import uvicorn
 
-    app = create_app(wikis, args.port)
+    app = create_app(wikis, args.port, file_inbox=not args.no_filing)
     print(f"litwik service {__version__} on http://127.0.0.1:{args.port}  (wikis: {', '.join(wikis)})", flush=True)
     for name in wikis:
         print(f"  MCP for {name}: http://127.0.0.1:{args.port}/mcp/{name}/", flush=True)

@@ -5,11 +5,15 @@ import { useOutletContext, useSearchParams } from 'react-router-dom';
 import { api, type WikiInfo } from '../api';
 import { Empty, ErrorNote, Spinner, Tag, WorkRow } from '../components/common';
 import { IdentifierHits } from '../components/IdentifierHits';
+import { MissingPdfs, PdfLinkButtons } from '../components/MissingPdfs';
 import { plural, splitTag } from '../lib/text';
+import { pdfsApi } from '../pdfsApi';
 
 const PAGE = 50;
 
-/** Every work in scope, ingested or not: filter by tag, year and kind, or rank by closeness to a description. */
+/** Every work in scope, ingested or not: filter by tag, year and kind, or rank by closeness to a description.
+    "Missing PDFs" keeps the papers read in full text whose PDF the wiki does not have yet, each with the links to
+    get it; a PDF that arrives is filed by the service, and its paper leaves the list. */
 export function LibraryView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
   const [params, setParams] = useSearchParams();
@@ -18,6 +22,7 @@ export function LibraryView(): JSX.Element {
   const kind = params.get('kind') ?? '';
   const sort = params.get('sort') ?? '';
   const only = params.get('only') ?? '';
+  const pdf = params.get('pdf') === 'missing';
   const yearFrom = Number(params.get('from') ?? '') || undefined;
   const yearTo = Number(params.get('to') ?? '') || undefined;
   const [shown, setShown] = useState(PAGE);
@@ -39,8 +44,17 @@ export function LibraryView(): JSX.Element {
   const toggleTag = (tag: string): void => set({ tag: tags.includes(tag) ? tags.filter((t) => t !== tag) : [...tags, tag] });
 
   const tagData = useQuery({ queryKey: ['tags', wiki.name], queryFn: ({ signal }) => api.workTags(wiki.name, signal) });
+  // which PDFs are missing, and what the service filed: asked again every few seconds while the filter is on, so a
+  // paper leaves the list when its PDF has arrived
+  const pdfs = useQuery({
+    queryKey: ['pdfs', wiki.name],
+    queryFn: ({ signal }) => pdfsApi.needs(wiki.name, signal),
+    staleTime: 30_000,
+    refetchInterval: pdf ? 8_000 : false,
+  });
+  const missing = pdfs.data?.counts.missing ?? 0;
   const list = useQuery({
-    queryKey: ['works', wiki.name, q, tags.join(','), kind, sort, only, yearFrom, yearTo, shown],
+    queryKey: ['works', wiki.name, q, tags.join(','), kind, sort, only, yearFrom, yearTo, shown, pdf ? missing : -1],
     queryFn: ({ signal }) =>
       api.works(
         wiki.name,
@@ -49,6 +63,7 @@ export function LibraryView(): JSX.Element {
           tags,
           kind,
           sort,
+          ...(pdf ? { pdf: 'missing' } : {}),
           ...(only ? { ingested: only === 'fulltext' } : {}),
           ...(yearFrom ? { year_from: yearFrom } : {}),
           ...(yearTo ? { year_to: yearTo } : {}),
@@ -128,7 +143,8 @@ export function LibraryView(): JSX.Element {
         />
         {!q ? (
           <select className="input" value={sort} onChange={(e) => set({ sort: e.target.value || undefined })} aria-label="Sort">
-            <option value="">Most cited first</option>
+            {pdf ? <option value="">Most cited in the wiki first</option> : null}
+            <option value={pdf ? 'cited' : ''}>Most cited first</option>
             <option value="year">Newest first</option>
             <option value="title">By title</option>
           </select>
@@ -136,7 +152,17 @@ export function LibraryView(): JSX.Element {
         <button className="btn" type="button" onClick={() => setShowTags(!showTags)} aria-expanded={showTags}>
           Tags{tags.length ? ` (${tags.length})` : ''}
         </button>
+        <button
+          className="btn toggle"
+          type="button"
+          aria-pressed={pdf}
+          onClick={() => set({ pdf: pdf ? undefined : 'missing', sort: undefined })}
+          title="Only the papers read in full text whose PDF the wiki does not have yet"
+        >
+          Missing PDFs{missing ? ` (${missing.toLocaleString('en-US')})` : ''}
+        </button>
       </div>
+      {pdf && pdfs.data ? <MissingPdfs wiki={wiki.name} needs={pdfs.data} /> : null}
       {showTags ? (
         <div className="taggroups card" style={{ padding: 12 }}>
           {[...groups.entries()].map(([group, items]) => (
@@ -170,11 +196,13 @@ export function LibraryView(): JSX.Element {
           <Spinner />
         )}
       </p>
-      {list.data && list.data.items.length === 0 ? <Empty>No work matches these filters.</Empty> : null}
+      {list.data && list.data.items.length === 0 ? (
+        <Empty>{pdf && !missing ? 'Every paper the wiki has read has its PDF.' : 'No work matches these filters.'}</Empty>
+      ) : null}
       {list.data && list.data.items.length > 0 ? (
         <div className="card rows">
           {list.data.items.map((w) => (
-            <WorkRow key={w.id} wiki={wiki.name} work={w} />
+            <WorkRow key={w.id} wiki={wiki.name} work={w} extra={w.pdf ? <PdfLinkButtons links={w.pdf.links} /> : undefined} />
           ))}
         </div>
       ) : null}

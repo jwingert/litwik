@@ -14,13 +14,22 @@ images, because their publishers refuse scripts (wiki/pdf-checklist.md). The lis
 pages (wiki/concepts, circuits, methods and debates) cite the paper outside their generated regions.
 
 The local service (service.py) serves:
-  GET  /api/wikis/<wiki>/pdfs             the list, for the app's "PDFs to get" view
+  GET  /api/wikis/<wiki>/pdfs             the list, what is in raw/inbox/, and what was filed lately
   GET  /api/wikis/<wiki>/pdfs/<citekey>   one paper: its state, and where to get it (doi.org, PMC, open access)
-  POST /api/wikis/<wiki>/pdfs/file        file the waiting PDFs (the app's button), as `litwik pdfs file`
+  POST /api/wikis/<wiki>/pdfs/file        file the waiting PDFs now, as `litwik pdfs file`
   GET  /api/pdfs/match?doi=<doi>          the papers of the served wikis a DOI belongs to
   POST /api/pdfs/inbox?doi=<doi>          a PDF, saved as raw/inbox/<citekey>.pdf in each wiki that needs it
+  GET  /api/extension.zip                 the browser extension's folder, zipped, for installing it
 
-The last two are for the Chrome extension in the repo's extension/ folder. It fetches a paper's PDF with your own
+In the app the list is a filter of the Library, "Missing PDFs" (works.py takes the papers from `library` below).
+
+Filing by itself. Whoever puts a PDF in raw/inbox/ means it for the wiki, so the service files it without being
+asked (Watcher below, started by `litwik service`): it looks at each served wiki's inbox every few seconds, and at
+once when the extension has saved a file. A PDF is filed when it has stopped changing between two looks. One the
+wiki cannot place stays in the inbox and is tried again only when the inbox changes. Only one process files a
+wiki's inbox at a time. The PDFs filed this way on one day share one entry in log.md.
+
+The match and inbox routes are for the Chrome extension in the repo's extension/ folder. It fetches a paper's PDF with your own
 browser session, only when you click its button, one paper at a time. The service lets that one extension's origin
 through on those two routes and nowhere else (LocalOnly in service.py). The citekey a PDF is saved under always
 comes from matching its DOI against the source pages, never from the request.
@@ -40,7 +49,7 @@ and changes nothing else. A preprint of the work, beside a page read from the pu
 <citekey>-preprint.pdf with <citekey>-preprint-... images (labels from <citekey>-preprint.xml), and leaves the page
 and the checklist alone; the published PDF of a page read from its preprint is left for the upgrade (CLAUDE.md).
 Each run that files or leaves anything writes a JSON report to <kb dir>/pdfs/file-<time>.json and one `ingest` entry
-to log.md, for the agent that then re-reads each paper (CLAUDE.md, Process inbox, step 2): re-reading the PDF,
+to log.md (a run of the watcher: only when it filed something), for the agent that then re-reads each paper (CLAUDE.md, Process inbox, step 2): re-reading the PDF,
 correcting the page and its Figures section, `raw:`, and rebuilding the paper stay with that agent.
 """
 
@@ -60,6 +69,8 @@ import time
 import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
+import zipfile
+from io import BytesIO
 from pathlib import Path
 
 from . import config
@@ -255,8 +266,9 @@ def _read_papers(wiki: config.Wiki) -> list[dict]:
         note = ""
         if version == "preprint" and want == f"{key}.pdf":
             note = "read from a preprint: the published PDF starts an upgrade (CLAUDE.md, Upgrade a preprint page)"
+        openalex = field(fm, "openalex").rsplit("/", 1)[-1]  # (W123..., as the candidates table has it)
         out.append({
-            "citekey": key, "title": field(fm, "title"), "cite": short_cite(field(fm, "authors"), field(fm, "year")),
+            "citekey": key, "openalex": openalex, "title": field(fm, "title"), "cite": short_cite(field(fm, "authors"), field(fm, "year")),
             "year": field(fm, "year"), "journal": field(fm, "journal"), "doi": doi, "pmid": field(fm, "pmid"),
             "pmcid": pmcid if pmcid.startswith("PMC") else (f"PMC{pmcid}" if pmcid.isdigit() else ""),
             "figures": figures, "version": version, "want": want, "status": status, "note": note,
@@ -364,7 +376,40 @@ def needs(wiki: config.Wiki) -> dict:
     named = {f["name"] for f in files} | {u["file"] for u in unmatched}
     other = sorted(n for n in _names(wiki.root / "raw" / "inbox") if n not in named and not n.startswith("."))
     return {"wiki": wiki.name, "counts": counts | {"sources": len(every)}, "items": items, "others_waiting": others,
-            "inbox_unmatched": unmatched, "inbox_other": other, "extension_id": EXTENSION_ID}
+            "inbox_unmatched": unmatched, "inbox_other": other, "extension_id": EXTENSION_ID, "extension": extension_info(wiki)}
+
+
+def library(wiki: config.Wiki) -> dict[str, dict]:
+    """For the Library's "Missing PDFs" filter: the papers whose PDF is neither filed nor waiting, by citekey, each with
+    its place in the ranking (the most cited by the topic pages first) and the links to get it."""
+    listed = [p for p in needs(wiki)["items"] if p["status"] == "missing"]
+    return {p["citekey"]: {"rank": i, "figures": p["figures"], "links": p["links"], "note": p["note"],
+                           "citations": p["citations"], "cited_on": len(p["cited_on"])} for i, p in enumerate(listed, 1)}
+
+
+def extension_folder() -> Path | None:
+    """The browser extension's folder: it comes with litwik's repository, beside src/ (an installed package has none)."""
+    folder = Path(__file__).resolve().parents[2] / "extension"
+    return folder if (folder / "manifest.json").is_file() else None
+
+
+def extension_info(wiki: config.Wiki) -> dict:
+    """What the app shows about the extension: where its folder is, and whether it has ever saved a PDF to this wiki
+    (then nobody needs telling how to install it)."""
+    folder = extension_folder()
+    return {"id": EXTENSION_ID, "folder": str(folder) if folder else "", "used": (wiki.kb_dir / "pdf-inbox.jsonl").is_file()}
+
+
+def extension_zip() -> bytes | None:
+    """The extension's folder as a .zip, to unpack and load in the browser."""
+    folder = extension_folder()
+    if folder is None:
+        return None
+    held = BytesIO()
+    with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(p for p in folder.rglob("*") if p.is_file() and not any(part.startswith(".") for part in p.relative_to(folder).parts)):
+            z.write(path, f"litwik-extension/{path.relative_to(folder).as_posix()}")
+    return held.getvalue()
 
 
 def one(wiki: config.Wiki, citekey: str) -> dict | None:
@@ -1192,13 +1237,25 @@ def _run_report(wiki: config.Wiki, result: dict) -> str:
     return str(path)
 
 
-def _log_run(wiki: config.Wiki, result: dict, report: str, today: str) -> bool:
-    """One `ingest` entry in the wiki's log.md for the run (CLAUDE.md section 7), appended. False with no log.md."""
+AUTO_TITLE = "PDFs filed from raw/inbox as they arrived"
+
+
+def _log_run(wiki: config.Wiki, result: dict, report: str, today: str, auto: bool = False) -> bool:
+    """One `ingest` entry in the wiki's log.md for the run (CLAUDE.md section 7), appended. False with no log.md.
+
+    The watcher files PDFs one at a time as they land, and a day of that should not be a page of entries: its runs of
+    one day share an entry. While that entry is still the last one in the log, a run adds its lines under it; once
+    anything else has been logged, the next run starts a new entry. Either way the log is only added to at its end."""
     path = wiki.root / "log.md"
     if not path.is_file():
         return False
     filed, left = result["filed"], result["not_filed"]
-    lines = [f"## [{today}] ingest | PDFs filed from raw/inbox: {len(filed)}" + (f", {len(left)} left there" if left else "")]
+    head = (f"## [{today}] ingest | {AUTO_TITLE}" if auto else
+            f"## [{today}] ingest | PDFs filed from raw/inbox: {len(filed)}" + (f", {len(left)} left there" if left else ""))
+    lines = [head]
+    if auto:
+        lines.append(f"- Filed by the litwik service when each PDF landed, one line each, with its report in `{wiki.kb_dir / 'pdfs'}`. "
+                     "Each paper's re-read against its figures is next (CLAUDE.md, Process inbox, step 2).")
     for r in filed:
         made, kept, skipped = (sum(k in f for f in r["figures"]) for k in ("made", "kept", "missing"))
         if r["kind"] == "supplement":
@@ -1211,20 +1268,29 @@ def _log_run(wiki: config.Wiki, result: dict, report: str, today: str) -> bool:
                          + (f", {kept} kept" if kept else "") + (f", {skipped} not found" if skipped else "") + f"; {r['figures_value']}.")
         if r.get("error"):
             lines.append(f"  - Stopped part way: {r['error']}.")
-    lines += [f"- Left in raw/inbox: `{r['inbox']}` ({r['why']})." for r in left]
-    lines.append(f"- Report: `{report}`. Each filed paper's re-read against its figures is next (CLAUDE.md, Process inbox, step 2).")
     text = _read(path)
     nl = "\r\n" if "\r\n" in text else "\n"
+    if auto:  # (what the watcher leaves in the inbox is in the app, and is tried again; it is not logged each time)
+        lines[2:] = [f"{line} Report: `{Path(report).name}`." if line.startswith("- ") else line for line in lines[2:]]
+        entries = [line.strip() for line in text.splitlines() if line.startswith("## [")]
+        if entries and entries[-1] == head:  # today's entry is still the last one: add to it
+            with path.open("a", encoding="utf-8", newline="") as f:
+                f.write(("" if text.endswith(nl) else nl) + nl.join(lines[2:]) + nl)
+            return True
+    else:
+        lines += [f"- Left in raw/inbox: `{r['inbox']}` ({r['why']})." for r in left]
+        lines.append(f"- Report: `{report}`. Each filed paper's re-read against its figures is next (CLAUDE.md, Process inbox, step 2).")
     lead = "" if not text else nl if text.endswith(nl) else nl * 2
     with path.open("a", encoding="utf-8", newline="") as f:  # appended, as the log is: other sessions write to it too
         f.write(lead + nl + nl.join(lines) + nl)
     return True
 
 
-def file_waiting(wiki: config.Wiki, only: list[str] | None = None, write: bool = True, today: str = "") -> dict:
+def file_waiting(wiki: config.Wiki, only: list[str] | None = None, write: bool = True, today: str = "", auto: bool = False) -> dict:
     """File the PDFs waiting in raw/inbox/ under their paper's name: all of them, or those of the citekeys in `only`.
     Gives what was done for each. A run that files or leaves anything writes a JSON report to <kb dir>/pdfs/ and
-    one `ingest` entry to log.md. With write=False nothing is moved or written."""
+    one `ingest` entry to log.md. With write=False nothing is moved or written. `auto` is the watcher's run: it
+    reports and logs only when it filed something, and its log lines join the day's entry (_log_run)."""
     today = today or time.strftime("%Y-%m-%d")
     with _FILING:
         every = papers(wiki)
@@ -1234,17 +1300,148 @@ def file_waiting(wiki: config.Wiki, only: list[str] | None = None, write: bool =
         result = {"wiki": wiki.name, "dry_run": not write, "filed": [d for d in done if d["filed"]],
                   "not_filed": [d for d in done if not d["filed"]],
                   "not_waiting": sorted(set(only or []) - {f["page"]["citekey"] for f in todo})}
-        if write and done:
+        if write and done and (result["filed"] or not auto):
             result["report"] = _run_report(wiki, result)
-            result["logged"] = _log_run(wiki, result, result["report"], today)
+            result["logged"] = _log_run(wiki, result, result["report"], today, auto)
     return result
 
 
+# ---------------------------------------------------------------- filing by itself, as PDFs land
+WATCH_EVERY = 10.0  # seconds between two looks at raw/inbox/
+
+
+def _inbox_pdfs(wiki: config.Wiki) -> tuple:
+    """The PDFs in raw/inbox/ with their sizes and times: what one look at the inbox is compared with the next by."""
+    try:
+        with os.scandir(wiki.root / "raw" / "inbox") as entries:
+            return tuple(sorted((e.name, e.stat().st_size, e.stat().st_mtime_ns) for e in entries
+                                if e.is_file() and e.name.lower().endswith(".pdf") and not e.name.startswith(".")))
+    except OSError:
+        return ()
+
+
+def _hold(path: Path):
+    """A hold on a file that no other process can take while this one lives; the system lets go of it when the process
+    ends, however it ends. None when another process has it."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+b")
+    except OSError:
+        return None
+    try:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+class Watcher:
+    """Files the PDFs that land in the served wikis' raw/inbox/ folders, without being asked.
+
+    `look` is one look at one wiki's inbox; `start` looks at every wiki every `every` seconds on a thread of its own;
+    `nudge` has it look now, taking what is there as whole (the service wrote it itself). A PDF is filed once two
+    looks in a row find the inbox the same, so a file still being copied in is left alone. After a filing, the inbox
+    as it then is (what could not be placed) is remembered and not tried again until it changes.
+
+    Two services on one wiki must not both file its inbox: each wiki's watcher holds <kb dir>/pdfs/watch.lock, and a
+    second one stands by."""
+
+    def __init__(self, wikis: dict[str, config.Wiki], every: float = WATCH_EVERY):
+        self.wikis, self.every = wikis, every
+        self._state: dict[str, dict] = {}
+        self._lock = threading.Lock()
+        self._whole: set[str] = set()
+        self._wake, self._stop = threading.Event(), threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _of(self, name: str) -> dict:
+        return self._state.setdefault(name, {"hold": None, "elsewhere": False, "seen": None, "tried": None, "looked": "",
+                                             "recent": [], "left": [], "error": ""})
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="litwik-inbox", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        for s in self._state.values():
+            if s["hold"] is not None:
+                s["hold"].close()
+                s["hold"] = None
+
+    def nudge(self, names) -> None:
+        """Look now at these wikis' inboxes: this service has just written a whole PDF into each."""
+        with self._lock:
+            self._whole |= set(names)
+        self._wake.set()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait(self.every)
+            self._wake.clear()
+            if self._stop.is_set():
+                break
+            with self._lock:
+                whole, self._whole = self._whole, set()
+            for name in list(self.wikis):
+                try:
+                    self.look(name, name in whole)
+                except Exception as exc:  # one look that fails must not end the watching
+                    self._of(name)["error"] = f"{type(exc).__name__}: {exc}"
+
+    def look(self, name: str, whole: bool = False) -> dict | None:
+        """One look at a wiki's inbox. Gives the filing's result when it filed or tried to, else None."""
+        wiki, s = self.wikis[name], self._of(name)
+        if s["hold"] is None:
+            s["hold"] = _hold(wiki.kb_dir / "pdfs" / "watch.lock")
+            s["elsewhere"] = s["hold"] is None
+            if s["hold"] is None:
+                return None
+        s["looked"], s["error"] = time.strftime("%Y-%m-%dT%H:%M:%S"), ""
+        now = _inbox_pdfs(wiki)
+        if now == s["tried"] or not now:  # nothing there, or nothing new since the last try
+            s["seen"] = s["tried"] = now
+            if not now:
+                s["left"] = []
+            return None
+        if now != s["seen"] and not whole:  # new, or still growing: look once more before touching it
+            s["seen"] = now
+            return None
+        result = file_waiting(wiki, auto=True)
+        s["seen"] = s["tried"] = _inbox_pdfs(wiki)
+        at = time.strftime("%Y-%m-%dT%H:%M:%S")
+        for r in result["filed"]:
+            s["recent"].insert(0, {"at": at, "citekey": r["citekey"], "cite": r["cite"], "kind": r["kind"], "file": r.get("file", ""),
+                                   "figures": sum("made" in f for f in r["figures"]), "figures_value": r.get("figures_value", "")})
+        del s["recent"][20:]
+        s["left"] = [{"file": r["inbox"], "citekey": r["citekey"], "cite": r["cite"], "why": r.get("why", "")} for r in result["not_filed"]]
+        return result
+
+    def status(self, name: str) -> dict:
+        """For the app: whether this service files the wiki's inbox, what it filed lately, and what it had to leave."""
+        s = self._of(name)
+        return {"on": s["hold"] is not None or not s["elsewhere"], "elsewhere": s["elsewhere"], "every": self.every,
+                "looked": s["looked"], "recent": s["recent"][:8], "left": s["left"], "error": s["error"]}
+
+
 # ---------------------------------------------------------------- the service's routes
-def routes(wikis: dict[str, config.Wiki]) -> list:
-    """The routes above, for service.py. `wikis` is the service's own dict, so wikis it adopts later are served too."""
+def routes(wikis: dict[str, config.Wiki], watcher: Watcher | None = None) -> list:
+    """The routes above, for service.py. `wikis` is the service's own dict, so wikis it adopts later are served too.
+    `watcher` is the service's inbox watcher, when it runs one: the list says what it did, and a PDF the extension
+    hands over is filed at once."""
     from starlette.concurrency import run_in_threadpool
-    from starlette.responses import JSONResponse
+    from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
     from . import __version__
@@ -1259,7 +1456,8 @@ def routes(wikis: dict[str, config.Wiki]) -> list:
         wiki = wiki_of(request)
         if wiki is None:
             return fail(404, f"no wiki '{request.path_params['wiki']}' (serving: {', '.join(wikis)})")
-        return JSONResponse(await run_in_threadpool(needs, wiki))
+        filing = watcher.status(wiki.name) if watcher is not None else {"on": False}
+        return JSONResponse(await run_in_threadpool(needs, wiki) | {"filing": filing})
 
     async def wiki_one(request):
         wiki, citekey = wiki_of(request), request.path_params["citekey"]
@@ -1303,7 +1501,15 @@ def routes(wikis: dict[str, config.Wiki]) -> list:
         if only and only not in wikis:
             return fail(404, f"no wiki '{only}' (serving: {', '.join(wikis)})")
         status, body = await run_in_threadpool(receive, wikis, bytes(data), q.get("doi", ""), only, q.get("source", ""))
+        if watcher is not None and body.get("saved"):
+            watcher.nudge(s["wiki"] for s in body["saved"])
         return JSONResponse(body, status_code=status)
+
+    async def extension_route(request):
+        data = await run_in_threadpool(extension_zip)
+        if data is None:
+            return fail(404, "the extension's folder is not on this computer: it comes with litwik's repository")
+        return Response(data, media_type="application/zip", headers={"Content-Disposition": 'attachment; filename="litwik-extension.zip"'})
 
     return [
         Route("/api/wikis/{wiki}/pdfs", wiki_list),
@@ -1311,6 +1517,7 @@ def routes(wikis: dict[str, config.Wiki]) -> list:
         Route("/api/wikis/{wiki}/pdfs/{citekey}", wiki_one),
         Route("/api/pdfs/match", match_route),
         Route("/api/pdfs/inbox", inbox_route, methods=["POST"]),
+        Route("/api/extension.zip", extension_route),
     ]
 
 

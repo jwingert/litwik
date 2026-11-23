@@ -136,7 +136,7 @@ function PaperHead({
   );
 }
 
-/** A paper without its PDF on disk: where to get it (its publisher first), or that it is waiting in raw/inbox. */
+/** A paper without its PDF on disk: where to get it (its publisher first), or that it is in raw/inbox, being filed. */
 function GetPdf({ wiki, citekey }: { wiki: string; citekey: string }): JSX.Element | null {
   const need = useQuery({ queryKey: ['pdf', wiki, citekey], queryFn: ({ signal }) => pdfsApi.one(wiki, citekey, signal), retry: false });
   const n = need.data;
@@ -144,7 +144,7 @@ function GetPdf({ wiki, citekey }: { wiki: string; citekey: string }): JSX.Eleme
   return (
     <div className="facts" style={{ marginTop: 6 }}>
       {n.status === 'waiting' ? (
-        <span className="badge ok">PDF waiting in raw/inbox/{n.want}: “process inbox” files it</span>
+        <span className="badge ok">PDF in raw/inbox/{n.want}, being filed</span>
       ) : n.status === 'extract' ? (
         <span className="badge accent">PDF filed; its figures are still to extract</span>
       ) : (
@@ -155,7 +155,7 @@ function GetPdf({ wiki, citekey }: { wiki: string; citekey: string }): JSX.Eleme
               {l.label} <ExternalLink size={12} />
             </a>
           ))}
-          <Link to={`/${wiki}/pdfs`} className="muted" title="The PDFs to get, and how the browser extension saves one">
+          <Link to={`/${wiki}/library?pdf=missing`} className="muted" title="Every paper whose PDF is missing, and the browser extension">
             then save it with the litwik extension
           </Link>
         </>
