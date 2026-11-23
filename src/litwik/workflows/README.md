@@ -186,7 +186,7 @@ Paths: `<kb>` is `C:\Users\jerem\.ac_kb`; run litwik as `C:\Users\jerem\.ac_kb\v
   - a proposal becomes a page when at least 8 verified findings from at least 3 papers have no adequate home; at most 5 a run;
   - make the page's skeleton (frontmatter with `topic_tags`, Summary, scope), then `litwik topics route <every citekey> --pages <new pages>`, `integrate-topics.js`, import and publish.
 - **Splits:** pages past about 10,000 words or 150 evidence rows. Use the split tooling if present (`litwik topics split`); otherwise list them in the digest.
-- **Borderline papers:** re-judge, with a second blind reader, the papers the full-text reader called borderline.
+- **Borderline papers:** re-judge, with a second blind reader, the papers the full-text reader called borderline. A paper already in the wiki can't be excluded with `litwik discover import`: it skips works that have a citekey, as every ingested work does since 2026-11-23. Until there is tooling to take a paper out, list such an exclusion in the digest and change nothing.
 Anything without tooling yet is listed in the digest, not improvised.
 
 **3. The batch**, sized to the budget left (about 0.37 points a paper with linking and integration; `runs show` gives the measured figure). The batch name is the next number after the folders in `<kb>/ingest/`.
@@ -200,11 +200,12 @@ Anything without tooling yet is listed in the digest, not improvised.
    - `litwik claims prepare <keys-in>`;
    - `lean-ingest.js` with `<kb>/claims/args.json`;
    - `litwik claims import <keys-in> --model claude-sonnet-5-5 --verifier claude-sonnet-5-5`;
-   - `litwik claims publish <keys-in>`.
+   - `litwik claims publish <keys-in>`;
+   - `litwik status sync`, which writes where every work stands to the database and fills in missing citekeys (it never moves or clears one).
 8. The repair round:
    - `litwik batch repair <n> --round r2`;
    - `lean-ingest.js` with the same args file, its `papers` replaced by `repair-r2.json`'s, plus `from: "repair"` and `round: "r2"`;
-   - `litwik batch merge <n> --round r2`, then `claims import` and `claims publish` for those papers.
+   - `litwik batch merge <n> --round r2`, then `claims import` and `claims publish` for those papers, and `litwik status sync` again.
 9. Linking: `litwik findings candidates <keys-in>`, then `link-findings.js`, then `litwik findings import <keys-in>`.
 10. Integration:
     - `litwik topics route <keys-in>`, then `integrate-topics.js`.
