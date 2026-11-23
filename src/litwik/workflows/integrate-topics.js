@@ -89,9 +89,13 @@ async function once(prompt, o, usable) {
   return second && usable(second) ? second : null
 }
 
-log(`${args.pages.length} topic pages; effort ${JSON.stringify(EFFORT)}`)
+// A page may give only { page, wikiPage, members, candidates }: its work files follow from topicsRoot.
+const PAGES = args.pages.map((p) => ({ input: `${args.topicsRoot}\\input\\${p.page}.json`,
+  outPage: `${args.topicsRoot}\\out\\${p.page}.md`, outMembers: `${args.topicsRoot}\\out\\${p.page}.members.jsonl`,
+  review: `${args.topicsRoot}\\out\\${p.page}.review.json`, ...p }))
+log(`${PAGES.length} topic pages; effort ${JSON.stringify(EFFORT)}`)
 const results = await pipeline(
-  args.pages,
+  PAGES,
   (p) => once(rewritePrompt(p), { label: `rewrite:${p.page}`, phase: 'Rewrite', schema: REWRITTEN, effort: EFFORT.rewrite },
     (r) => r.page_written),
   (written, p) => (written
@@ -105,6 +109,6 @@ const results = await pipeline(
   },
 )
 const proposals = results.filter(Boolean).flatMap((r) => (r.written && r.written.proposals) || [])
-const incomplete = args.pages.filter((p, i) => !results[i] || !results[i].written || !results[i].reviewed).map((p) => p.page)
+const incomplete = PAGES.filter((p, i) => !results[i] || !results[i].written || !results[i].reviewed).map((p) => p.page)
 if (incomplete.length) log(`Incomplete: ${incomplete.join(', ')}`)
 return { results: results.filter(Boolean), proposals, incomplete }

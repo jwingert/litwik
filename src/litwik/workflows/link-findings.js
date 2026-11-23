@@ -48,7 +48,10 @@ async function once(prompt, o, usable) {
   return second && usable(second) ? second : null
 }
 
-const todo = args.papers.filter((p) => p.pairs > 0)
+// A paper may give only { citekey, pairs }: its input and output paths follow from findingsRoot.
+const withPaths = (p) => ({ input: `${args.findingsRoot}\\input\\${p.citekey}.json`,
+  out: `${args.findingsRoot}\\out\\${p.citekey}.links.jsonl`, ...p })
+const todo = args.papers.map(withPaths).filter((p) => p.pairs > 0)
 log(`${todo.length} papers with candidate pairs (${args.papers.length - todo.length} without)`)
 const results = await parallel(todo.map((p) => () =>
   once(linkPrompt(p), { label: `link:${p.citekey}`, phase: 'Link', schema: LINKED, effort: EFFORT },
