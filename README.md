@@ -142,22 +142,30 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   12-point Times New Roman is 20.7 points, not 18), a paragraph is not divided so as to leave a single line alone
   at the foot or the head of a page, a heading stays with what follows it, a table is divided only between rows,
   a picture is not divided, and a forced page break ends its page. A footnote stands at the foot of the page its
-  number is on, under a short rule; a line whose note would not fit with it goes to the next page with its note, and
-  notes whose numbers share a line go together. The rules were set against Word's own layout of test documents,
-  line by line, in four fonts and at four line spacings:
-  - lines break at the same words: a space at the end of a line hangs past the margin and letters are not kerned,
-    as in Word (every one of 545 lines in three of the documents begins with the word Word begins it with);
-  - above a page's footnotes Word keeps one single-spaced line of the body font, for the short rule. The page's
-    last line stands above it whole, with its line spacing, and a paragraph that ends there keeps the space after
-    it too;
+  number is on, under a short rule. A note too long for the room there is divided as Word divides it: at least two
+  of its lines stay under its number, the rest stand first among the next page's notes under a rule as wide as the
+  text, and at least two lines go over. A line that cannot keep two lines of its note goes to the next page with
+  it; the lines Word keeps together (the first two of a paragraph, its last two) are taken as one with all their
+  notes. The rules were set against Word's own layout of test documents, line by line, in four fonts and at four
+  line spacings, from Word's positions and from the PDFs it saves:
+  - lines break at the same words: a space at the end of a line hangs past the margin, letters are not kerned, and
+    a note's number never begins a line or parts from the number beside it (every one of 545 lines in three of the
+    documents begins with the word Word begins it with, and 70 of 71 long footnotes break where Word breaks them);
+  - above a page's footnotes Word keeps one single-spaced line of the body font, for the rule. The page's last
+    line stands above it whole, with its line spacing, and a paragraph that ends there keeps the space after it
+    too;
   - on a page without footnotes the extra spacing of the last line may hang below the text area;
   - the space around a table cell's text and after a list, a picture's own line, and text that follows a wrapped
-    picture to the next page are as Word sets them.
+    picture to the next page are as Word sets them;
+  - sizes are added up as Word adds them. The browser sets each line a 64th of a pixel or so off its nominal
+    height, which over a page comes to a third of a point; the editor measures that and counts it out, and
+    measures each font's own line height to five decimals.
 
-  Six of the seven test documents now have Word's pages exactly: the same number of pages, the same first words
-  on every page and every footnote on the same page. What remains different: Word can continue a long note on the
-  next page, where here a note is kept whole and its line goes over with it, which moves the pages after it (the
-  seventh document); and a line that fits or fails by a fraction of a point can fall the other way.
+  All ten test documents now have Word's pages exactly: the same text on every one of 144 pages, every footnote
+  on the same page, and every divided note divided at the same line (14 of them). What
+  can still differ: a line that fits or fails by a few hundredths of a point can fall the other way, and what
+  follows it moves; a note longer than a whole page is not divided a second time; and a note whose number stands in
+  a table is kept with its row.
 - **Linked folders.** A document can link folders that lie elsewhere: a manuscript's working figures, the code of
   its analysis, notes (the Files tab beside the page; `folders` in `document.json`; `linked.py`). They are read where
   they are and never written to. The tab lists their files, puts a picture into the draft (a copy goes to the

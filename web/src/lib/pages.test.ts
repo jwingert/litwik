@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { type Block, type Closing, cutRow, EMPTY_PLAN, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, room, type Span, spaceStop, type Split, textEnd } from './pages';
+import { type Block, carriedOver, type Closing, cutRow, divide, EMPTY_PLAN, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, room, type Span, spaceStop, type Split, textEnd } from './pages';
 
 /* Pages 100 high with 20 between them: page 1's text is 0-100, the gap 100-120, page 2's text 120-220. The rule above a page's notes takes 6. */
 const GEO: Geometry = { text: 100, gap: 20, rule: 6 };
@@ -214,6 +214,76 @@ describe('footnotes at the foot of the page', () => {
     const back = revise({ ...ends(1, { reserve: 26 }), tail: 0 }, layout({ ...ends(1, { reserve: 26 }), tail: 0 }, para(60), { notes: [note(0, 30, 20)] }), GEO);
     expect(pageCount(back)).toBe(1);
     expect(back.tail).toBe(26);
+  });
+});
+
+describe('a footnote too long for the room under its number', () => {
+  // a note of `lines` lines of 10, its number on the line at `top` (10 tall)
+  const long = (index: number, top: number, lines: number, more: Partial<Note> = {}): Note => ({ index, top, bottom: top + 10, height: lines * 10, line: 10, block: 'b0', ...more });
+  const para = (bottom: number): Block[] => [block(0, 'text', 0, bottom)];
+
+  it('is divided between whole lines, with at least two on each side', () => {
+    const six = long(0, 0, 6);
+    expect(divide(six, 45)).toBe(40); // four lines fit, and two are left
+    expect(divide(six, 59)).toBe(40); // five would fit, but one line would go over alone
+    expect(divide(six, 25)).toBe(20);
+    expect(divide(six, 19)).toBeNull(); // one line alone under the number: not divided
+    expect(divide(long(0, 0, 3), 25)).toBeNull(); // three lines cannot leave two on each side
+    expect(divide({ ...six, line: undefined }, 45)).toBeNull(); // its lines are not known
+  });
+
+  it('keeps what fits under the number and gives the rest to the next page', () => {
+    const plan = ends(1);
+    // the number stands on the line at 50-60: the rule (6) and the whole note (60) would need 126 of the page's 100
+    const notes = [long(0, 50, 6)];
+    const next = revise(plan, layout(plan, para(95), { notes }), GEO);
+    expect(next.ends[0]).toMatchObject({ reserve: 6 + 30, carry: { index: 0, kept: 30 }, stop: null, note: null });
+    expect(carriedOver(next.ends[0], notes)).toBe(30);
+    // laid out again the text ends at 64, and the last page keeps room for the rule and the rest
+    const settled = revise(next, layout(next, para(60), { notes }), GEO);
+    expect(settled).toEqual({ ...next, tail: 36 });
+    // the page that holds only the rest of the note is not taken away as empty
+    expect(revise(settled, layout(settled, para(60), { notes }), GEO)).toBe(settled);
+    // the note is made short enough to stand whole: nothing is carried over
+    const whole = revise(settled, layout(settled, para(60), { notes: [long(0, 50, 3)] }), GEO);
+    expect(whole.ends[0]).toMatchObject({ reserve: 36, carry: null });
+  });
+
+  it('sends the line over with its note when two lines of it do not fit, and lets no later note stand under a divided one', () => {
+    const plan = ends(1);
+    const whole: Split = { id: 'b0', top: 0, lines: lines(0, 10), first: true };
+    // at 80-90 there is room for one line of the note only
+    const low = revise(plan, layout(plan, para(95), { notes: [long(0, 80, 6)], splits: { b0: whole } }), GEO);
+    expect(low.ends[0]).toMatchObject({ reserve: 0, carry: null, stop: 81.5, note: { index: 0, height: 60, before: 0 } });
+    // a first note is divided; the number two lines further down has no room left for its own
+    const two = [long(0, 50, 6), long(1, 70, 2)];
+    const next = revise(plan, layout(plan, para(95), { notes: two, splits: { b0: whole } }), GEO);
+    expect(next.ends[0]).toMatchObject({ reserve: 36, carry: { index: 0, kept: 30 }, stop: 71.5, note: { index: 1, height: 20, before: 30 } });
+  });
+
+  it('takes the lines that go together as one: their notes fit under the last of them or all go over', () => {
+    const plan = ends(1);
+    const whole: Split = { id: 'b0', top: 0, lines: lines(0, 10), first: true };
+    // a paragraph's last two lines, at 50-60 and 60-70, each with a number; 8 is kept after the paragraph
+    const pair = [long(0, 50, 2, { lead: 0, trail: 1, after: 8 }), long(1, 60, 2, { lead: 1, trail: 0, after: 8 })];
+    // under them: 70 + 8 + the rule 6 + 40 of notes = 124. The first note would stand whole and the second be divided,
+    // but only 16 - 20 is left for it: both lines go over, from the top of the first
+    const next = revise(plan, layout(plan, para(95), { notes: pair, splits: { b0: whole } }), GEO);
+    expect(next.ends[0]).toMatchObject({ reserve: 0, carry: null, stop: 51.5, note: { index: 0, height: 40, before: 0 } });
+    // with shorter text above there is room: the notes stand whole, and the room kept does not reach into the lines
+    const high = [long(0, 20, 2, { lead: 0, trail: 1, after: 8 }), long(1, 30, 2, { lead: 1, trail: 0, after: 8 })];
+    expect(revise(plan, layout(plan, para(95), { notes: high }), GEO).ends[0]).toMatchObject({ reserve: 46, carry: null, stop: null });
+  });
+
+  it('counts text as it is measured against the page at its nominal size', () => {
+    // the browser sets lines a little short (snap < 1): a line that ends at 79.9 as measured ends at 80.06 by the
+    // sizes Word adds up, and its note of 14 with the rule of 6 no longer fits in 100
+    const snug: Geometry = { ...GEO, snap: 0.998 };
+    const plan = ends(1);
+    const notes = [long(0, 69.9, 1, { height: 14, line: 14 })];
+    expect(revise(plan, layout(plan, para(95), { notes }), GEO).ends[0]).toMatchObject({ reserve: 20, stop: null });
+    expect(revise(plan, layout(plan, para(95), { notes, splits: { b0: { id: 'b0', top: 0, lines: lines(0, 10), first: true } } }), snug).ends[0]).toMatchObject({ reserve: 0, stop: 71.4 });
+    expect(room(20, snug)).toBeCloseTo(80 * 0.998, 6);
   });
 });
 

@@ -613,7 +613,7 @@ function PageBox({ page, onApply }: { page: PageSetup; onApply: (page: PageSetup
       </label>
       <div className="muted small">
         The pages on screen follow Word's rules: lines break at the same words, line spacing is in lines of the font, no single line of a paragraph is left alone, a heading is kept with what follows, and
-        footnotes stand at the foot of their page. Word can continue a long footnote on the next page, which this page does not, so after such a note a page can end a few lines apart from the export.
+        footnotes stand at the foot of their page, and a note too long for the room there runs on at the foot of the next. A line that only just fits can still fall the other way in Word, so now and then a page ends a line apart from the export.
       </div>
       <div className="form__foot">
         <button type="button" className="btn primary small" onClick={() => onApply(draft)}>

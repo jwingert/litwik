@@ -6,8 +6,9 @@
    page as it is laid out: how many pages there are, how much of a page a forced page break takes, where a table is
    cut between rows, how much room the footnotes of a page take at its foot, and when a page ends early, as Word
    ends it: so that a paragraph's single first or last line is not left alone, a heading stays with what follows it,
-   a line whose footnote would not fit with it goes to the next page with its note, and a paragraph that ends above
-   a page's footnotes keeps the space after it.
+   a footnote that does not fit whole under its number is divided between that page and the next, a line that
+   cannot keep even two lines of its note goes to the next page with it, and a paragraph that ends above a page's
+   footnotes keeps the space after it.
 
    `revise` looks at one layout and gives the plan one correction: the first one, top down, since a change on a page
    moves everything after it. The editor lays the page out again and asks again until nothing changes. All lengths
@@ -23,6 +24,10 @@ export interface Geometry {
   rule: number;
   /** how far a page's last line may hang below the text area: its extra line spacing, which Word lets hang (0: none) */
   hang?: number;
+  /** The share of its nominal height that the browser really gives a line of text (it counts in 64ths of a pixel),
+      1 when not known. Text as measured on the page is this much off the sizes Word adds up; the page, the rule
+      and the notes are counted at their nominal sizes. */
+  snap?: number;
 }
 
 /** A footnote: the line its number stands on, and how tall its text is at the foot of a page. */
@@ -31,7 +36,17 @@ export interface Note {
   index: number;
   top: number;
   bottom: number;
+  /** how tall its text is, all of it (also when the page shows it divided) */
   height: number;
+  /** how tall one line of its text is; without it the note is never divided */
+  line?: number;
+  /** The lines that go with the number's line from page to page, as Word keeps them together: how many stand
+      before it and how many after it. The first two lines of a paragraph go together, and its last two; a paragraph
+      of three lines or fewer is not divided. */
+  lead?: number;
+  trail?: number;
+  /** the space kept after those lines, when they end their paragraph */
+  after?: number;
   /** the id of the paragraph its number stands in */
   block: string;
 }
@@ -137,6 +152,9 @@ export interface PageEnd {
   split: { table: number; row: number; height: number } | null;
   /** this wrapped picture was let onto the page and did not fit: not tried again while nothing above it moved */
   held: { pos: number; top: number } | null;
+  /** the page's last note is divided: this much of it (whole lines) stands here, the rest at the head of the next
+      page's notes */
+  carry?: { index: number; kept: number } | null;
 }
 
 export interface Plan {
@@ -152,12 +170,12 @@ export interface Plan {
 
 export const EMPTY_PLAN: Plan = { ends: [], breaks: [], tables: [], tail: 0 };
 
-export const NEW_END: PageEnd = { anchor: 0, reserve: 0, stop: null, why: [], note: null, split: null, held: null };
+export const NEW_END: PageEnd = { anchor: 0, reserve: 0, stop: null, why: [], note: null, split: null, held: null, carry: null };
 
 /** How far down a page's text may run when nothing stops it early: to its notes, or, with none, to the foot of the
     text area and the little a last line may hang below it. */
 export function room(reserve: number, geo: Geometry): number {
-  return reserve > 0 ? geo.text - reserve : geo.text + (geo.hang ?? 0);
+  return (reserve > 0 ? geo.text - reserve : geo.text + (geo.hang ?? 0)) * (geo.snap ?? 1); // (as it is measured on the page)
 }
 
 /** How far down from its start a page's text runs: to its notes, or to where it stops early. */
@@ -168,6 +186,13 @@ export function textEnd(end: PageEnd | undefined, geo: Geometry, tail = 0): numb
 
 /** lengths this close are the same length: the browser places things to 1/64 of a pixel, and zoom rounds */
 const EPS = 0.75;
+/** What stands above a page's notes fits or does not to this fraction of a pixel. (Word's own sums come out a
+    tenth of a point over or under often enough that a looser fit sends lines to the wrong page.) */
+const FIT = 0.02;
+/** Word divides a footnote as it divides any paragraph, leaving no line alone: at least this many lines stay under
+    the note's number, and at least this many go over (read off Word's layout of test documents) */
+const KEPT_LINES = 2;
+const OVER_LINES = 2;
 /** a wrapped picture is let onto a page only with this much room to spare, so that an estimate a few pixels off
     does not move it back and forth */
 const SPARE = 4;
@@ -216,9 +241,27 @@ export function keepTogether(lines: Line[], above: number): number | null {
  */
 export function spaceStop(closing: Closing | null, start: number, limit: number): number | null {
   const last = closing?.lines[closing.lines.length - 1];
-  if (!closing || !last || last.bottom + closing.after <= limit + EPS) return null;
+  if (!closing || !last || last.bottom + closing.after <= limit + FIT) return null;
   const from = keepTogether(closing.lines, closing.lines.length - 1) ?? last.top;
   return from > start + EPS ? from : null;
+}
+
+/**
+ * How much of a note stands on its page when only `room` is left for it there: as many whole lines as fit, with
+ * enough of them and enough left over that no line is alone. Null when it cannot be divided so.
+ */
+export function divide(note: Note, room: number): number | null {
+  const line = note.line ?? 0;
+  if (!(line > 0)) return null;
+  const total = Math.round(note.height / line);
+  const fit = Math.min(Math.floor((room + 0.1) / line), total - OVER_LINES); // (no more than fits: a line a hair too low would be carried over)
+  return fit >= KEPT_LINES ? fit * line : null;
+}
+
+/** What a page's last note leaves for the next page: the part of it that did not stand under its number. */
+export function carriedOver(end: PageEnd | undefined, notes: Note[]): number {
+  const note = end?.carry ? notes[end.carry.index] : undefined;
+  return end?.carry && note ? Math.max(0, note.height - end.carry.kept) : 0;
 }
 
 export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
@@ -247,7 +290,8 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
     const end = plan.ends[k] as PageEnd;
     const gap = m.gaps[k] as Span;
     const start = (m.struts[k] as Span).top;
-    const foot = start + geo.text; // the foot of the page's text area: its notes stand above it
+    const snap = geo.snap ?? 1;
+    const foot = start + geo.text * snap; // the foot of the page's text area: its notes stand above it
     const want = start + textEnd(end, geo); // where the gap's top should stand
     const before = k > 0 ? (m.gaps[k - 1] as Span).bottom : -Infinity;
 
@@ -281,49 +325,75 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
     if (held && (anchor > held.pos || !m.floats.some((f) => f.pos === held?.pos))) held = null;
     if (anchor !== end.anchor || held !== end.held) return withEnd(k, { ...end, anchor, held });
 
-    // 3. the page's footnotes stand at its foot. A line stays on the page only if its note fits there with it;
-    //    the first line whose note does not fit goes to the next page, and the page's text stops before it.
+    // 3. the page's footnotes stand at its foot: first what the page before left of its last note, then the notes
+    //    whose numbers stand on this page. A line stays on the page only with its note. The line is taken with the
+    //    lines that go with it from page to page (the first two of a paragraph, the last two); when its note does
+    //    not fit whole under them, the note is divided and the rest goes to the next page; when not even that
+    //    fits, the lines go to the next page with the note, and the page's text stops before them.
     const on = m.notes.filter((n) => n.top >= start - EPS && n.bottom <= gap.top + EPS);
-    const sameLine = (a: Note, b: Note): boolean => Math.abs(a.top - b.top) <= EPS;
-    const lineNeed = (of: Note): number => m.notes.reduce((all, n) => all + (sameLine(n, of) ? n.height : 0), 0); // the notes of one line, together
-    let sum = 0;
+    // (the lines that go together are one place to end the page or not: their notes are taken together)
+    const unitTop = (n: Note): number => n.top - (n.lead ?? 0) * (n.bottom - n.top);
+    const unitBottom = (n: Note): number => n.bottom + (n.trail ?? 0) * (n.bottom - n.top);
+    const sameUnit = (a: Note, b: Note): boolean => a.block === b.block && Math.abs(unitTop(a) - unitTop(b)) <= EPS;
+    const unitNeed = (of: Note): number => m.notes.reduce((all, n) => all + (sameUnit(n, of) ? n.height : 0), 0);
+    const into = k > 0 ? carriedOver(plan.ends[k - 1], m.notes) : 0;
+    let sum = into;
     let lowest = start;
     let kept = 0;
     let fail: Note | null = null;
+    let carry: PageEnd['carry'] = null;
     for (let i = 0; i < on.length; ) {
       const first = on[i] as Note;
       let j = i;
-      while (j < on.length && sameLine(on[j] as Note, first)) j += 1;
-      const need = lineNeed(first);
-      // (a note on the page's first line stays whatever its length: there is no earlier place to end the page)
-      if (first.bottom - start + geo.rule + sum + need <= geo.text + EPS || first.top <= start + EPS) {
+      while (j < on.length && sameUnit(on[j] as Note, first)) j += 1;
+      j = Math.max(j, i + 1); // (always on to the next note, whatever was measured)
+      if (carry) {
+        fail = first; // nothing more stands under a divided note
+        break;
+      }
+      const need = unitNeed(first);
+      // what must stand above these lines' notes: the text down to the last of the lines, the space after them when
+      // they end their paragraph, the rule, and the notes before
+      const above = (unitBottom(first) - start + (first.after ?? 0)) / snap + geo.rule + sum;
+      const last = on[j - 1] as Note;
+      const part = above + need <= geo.text + FIT ? null : divide(last, geo.text - above - (need - last.height));
+      if (above + need <= geo.text + FIT) {
         sum += need;
-        lowest = Math.max(lowest, first.bottom);
-        kept += j - i;
+      } else if (part !== null) {
+        carry = { index: last.index, kept: part };
+        sum += need - last.height + part;
+      } else if (unitTop(first) <= start + EPS) {
+        sum += need; // (a note on the page's first lines stays whatever its length: there is no earlier place to end the page)
       } else {
         fail = first;
         break;
       }
+      lowest = Math.max(lowest, unitBottom(first)); // (the room kept never reaches up into these lines)
+      kept += j - i;
       i = j;
     }
-    const reserve = kept ? Math.max(0, Math.min(geo.rule + sum, geo.text - (lowest - start))) : 0;
+    const reserve = kept || into > 0 ? Math.max(0, Math.min(geo.rule + sum, geo.text - (lowest - start) / snap)) : 0;
+    const sameCarry = (a: PageEnd['carry'], b: PageEnd['carry']): boolean => (!a && !b) || (!!a && !!b && a.index === b.index && Math.abs(a.kept - b.kept) <= EPS);
+    // the room the notes take above a height on this page: what counts when a stop is measured against them
+    const notesAbove = (y: number): number => into + on.reduce((all, n) => all + (n.top < y - EPS ? (carry && carry.index === n.index ? carry.kept : n.height) : 0), 0);
     if (end.note) {
       const was = m.notes[end.note.index];
-      const holds = !fail && !!was && !on.includes(was) && Math.round(lineNeed(was)) === end.note.height && Math.round(sum) === end.note.before;
-      if (!holds) return withEnd(k, { ...end, ...freed, reserve });
+      const holds = !fail && !!was && !on.includes(was) && Math.round(unitNeed(was)) === end.note.height && Math.round(sum) === end.note.before;
+      if (!holds) return withEnd(k, { ...end, ...freed, reserve, carry });
     }
     if (fail) {
       const who = m.probe(fail.block);
       return withEnd(k, {
         ...end,
         reserve,
-        stop: fail.top - start + INSIDE,
-        note: { index: fail.index, height: Math.round(lineNeed(fail)), before: Math.round(sum) },
+        carry,
+        stop: unitTop(fail) - start + INSIDE, // the lines that go with it go over with it
+        note: { index: fail.index, height: Math.round(unitNeed(fail)), before: Math.round(sum) },
         why: who ? [{ id: fail.block, lines: who.lines, top: Math.round(who.top - start) }] : [],
       });
     }
-    if (Math.abs(reserve - end.reserve) > EPS) return withEnd(k, { ...end, reserve });
-    const limit = foot - end.reserve; // as far down as text may run on this page
+    if (Math.abs(reserve - end.reserve) > EPS || !sameCarry(carry, end.carry ?? null)) return withEnd(k, { ...end, reserve, carry });
+    const limit = start + (geo.text - end.reserve) * snap; // as far down as text may run on this page
 
     // 4. a table that crosses the page end is cut there: a space between two rows carries the rest to the next page
     const table = flow.find((b) => b.kind === 'table' && b.top < limit - EPS && b.bottom > limit + EPS);
@@ -396,28 +466,26 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
       const from = closing && (closing.lines[closing.lines.length - 1] as Line).bottom <= gap.top + EPS ? spaceStop(closing, start, limit) : null;
       if (closing && from !== null) {
         target = from;
-        const under = on.reduce((all, n) => all + (n.top < from - EPS ? n.height : 0), 0);
-        why = [...why.filter((t) => t.id !== closing.id), { ...trigger(closing.id, closing.top, closing.lines.length, start), notes: Math.round(under) }];
+        why = [...why.filter((t) => t.id !== closing.id), { ...trigger(closing.id, closing.top, closing.lines.length, start), notes: Math.round(notesAbove(from)) }];
       }
     }
     if (target !== null && target > start + EPS && target + INSIDE < want - EPS) {
       // (a note that stopped the page lower is still the reason no later line comes back: it now counts the notes above this stop)
-      const stopAt = target;
-      const before = Math.round(on.reduce((all, n) => all + (n.top < stopAt - EPS ? n.height : 0), 0));
-      return withEnd(k, { ...end, stop: target - start + INSIDE, why, note: end.note ? { ...end.note, before } : null });
+      return withEnd(k, { ...end, stop: target - start + INSIDE, why, note: end.note ? { ...end.note, before: Math.round(notesAbove(target)) } : null });
     }
   }
 
   // the last page: its notes stand at its foot too, and whatever does not fit above them asks for another page
   const lastStart = (m.struts[pages - 1] as Span).top;
   const onLast = m.notes.filter((n) => n.top >= lastStart - EPS);
-  const tail = onLast.length ? Math.min(geo.rule + onLast.reduce((all, n) => all + n.height, 0), geo.text) : 0;
+  const intoLast = carriedOver(plan.ends[pages - 2], m.notes);
+  const tail = onLast.length || intoLast > 0 ? Math.min(geo.rule + intoLast + onLast.reduce((all, n) => all + n.height, 0), geo.text) : 0;
   if (Math.abs(tail - plan.tail) > EPS) return { ...plan, tail };
   const lastFull = lastStart + room(plan.tail, geo);
   const prior = pages > 1 ? (m.gaps[pages - 2] as Span).bottom : -Infinity;
   const forced = breaks.find((b) => b.top >= prior - EPS);
   if (forced) {
-    const needed = Math.max(0, lastStart + geo.text - forced.top) + geo.gap;
+    const needed = Math.max(0, lastStart + geo.text * (geo.snap ?? 1) - forced.top) + geo.gap;
     if (Math.abs(needed - taken(forced.pos)) > EPS) return withBreak(forced.pos, needed);
   }
   if (plan.breaks.some((b) => !breaks.some((x) => x.pos === b.pos))) {
@@ -427,14 +495,15 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
   // as many pages as the content fills, and no more. On a last page with footnotes the last paragraph keeps the
   // space after it above them, as on any other page: when it does not, a page more takes its last lines.
   const over = m.bottom - lastFull;
-  const cramped = plan.tail > 0 && spaceStop(m.closing(null, Infinity), lastStart, lastStart + geo.text - plan.tail) !== null;
+  const cramped = plan.tail > 0 && spaceStop(m.closing(null, Infinity), lastStart, lastStart + (geo.text - plan.tail) * (geo.snap ?? 1)) !== null;
   if (over > EPS || cramped) {
-    const more = Math.max(1, Math.ceil(over / geo.text));
+    const more = Math.min(50, Math.max(1, Math.ceil(over / geo.text) || 1)); // (a page at a time is enough; never a runaway number)
     const anchor = plan.ends[pages - 2]?.anchor ?? 0;
     return { ...plan, tail: 0, ends: [...plan.ends, ...Array.from({ length: more }, () => ({ ...NEW_END, anchor }))] };
   }
   let keep = pages;
-  while (keep > 1 && m.bottom <= (m.gaps[keep - 2] as Span).top + EPS) keep -= 1;
+  // (a page that holds the rest of a divided note is not empty, though no text reaches it)
+  while (keep > 1 && m.bottom <= (m.gaps[keep - 2] as Span).top + EPS && !(plan.ends[keep - 2] as PageEnd).carry) keep -= 1;
   if (keep < pages) return { ...plan, tail: (plan.ends[keep - 1] as PageEnd).reserve, ends: plan.ends.slice(0, keep - 1) };
   return plan;
 }

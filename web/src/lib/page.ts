@@ -108,14 +108,17 @@ export function naturalLine(font: string): number {
   if (had) return had;
   let ratio = 0;
   if (typeof document !== 'undefined' && document.body) {
+    // Measured very large: the browser counts a font's ascent, descent and gap in whole pixels, so at 400 pixels
+    // Calibri's 1.2207 read 1.22, and a page of its lines came out a quarter of a point short of Word's.
     const probe = document.createElement('div');
-    probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font-size:400px;line-height:normal;font-family:'${font.replace(/['"\\]/g, '')}','Times New Roman',serif`;
+    probe.style.cssText = `position:fixed;left:0;top:0;width:0;overflow:hidden;visibility:hidden;white-space:nowrap;font-size:4000px;line-height:normal;font-family:'${font.replace(/['"\\]/g, '')}','Times New Roman',serif`;
     probe.textContent = 'Ag';
     document.body.appendChild(probe);
-    ratio = probe.getBoundingClientRect().height / 400;
+    const size = parseFloat(getComputedStyle(probe).fontSize) || 4000;
+    ratio = probe.getBoundingClientRect().height / size;
     probe.remove();
   }
-  const out = ratio > 0.8 && ratio < 2 ? Math.round(ratio * 10000) / 10000 : 1.15;
+  const out = ratio > 0.8 && ratio < 2 ? Math.round(ratio * 100000) / 100000 : 1.15;
   if (ratio > 0) LINES.set(font, out);
   return out;
 }

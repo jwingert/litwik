@@ -1957,6 +1957,9 @@ mark {
 
 .sheet p {
   margin: 0 0 var(--after, 8pt);
+  /* (to the nearest 64th of a pixel, which is what the browser can set: left to itself it cuts 8 points down to
+     the 64th below, and a page of paragraphs ends a little higher than its sizes add up to) */
+  margin-bottom: round(nearest, var(--after, 8pt), 0.015625px);
 }
 
 /* the paragraph styles. docxwrite.py defines the same ones for Word: change both together */
@@ -3102,10 +3105,22 @@ mark {
 .sheet .fnref {
   border-radius: 2px; /* (no padding: the number is as wide as Word sets it, so that lines break where Word's do) */
   color: #1f4e79;
-  font-size: 0.7em;
+  font-size: 0.66em; /* as wide as Word sets a raised number (measured in its PDF: two digits of 12-point Times are 8.1 points) */
   line-height: 0;
   cursor: pointer;
   user-select: none;
+}
+
+/* A note's number never begins a line and never parts from the number beside it, as in Word. Between two numbers
+   the editor keeps a hidden image for the cursor, and the browser may break a line at an image: that image is taken
+   out of the line. (The word joiners keep a number with what stands before and after it in any case.) */
+.sheet .fnref + img.ProseMirror-separator:has(+ .fnref) {
+  display: none !important;
+}
+
+.sheet .fnref::before,
+.sheet .fnref::after {
+  content: '\2060';
 }
 
 .sheet .fnref:hover,
@@ -3142,6 +3157,7 @@ mark {
 .sheet__rules {
   position: absolute;
   top: var(--page-top, 72pt);
+  right: var(--page-right, 72pt);
   left: var(--page-left, 72pt);
   z-index: 4;
   height: 0;
@@ -3155,24 +3171,61 @@ mark {
   border-top: 0.75pt solid #000;
 }
 
-.fnrow--on {
+/* above a note that runs on from the page before, Word's rule is as wide as the text */
+.sheet__rules > div.sheet__rule--long {
+  width: 100%;
+}
+
+/* (on the text, not the row: a divided note's row lies across the page between its two parts) */
+.fnrow--on > .fnrow__text {
   background: #fff6ea;
 }
 
-/* the note's number stands at the start of its first line, raised, with the text running on beside and under it */
+/* A note divided between two pages (editor/pages.ts sets the heights): a spacer of no width holds the lines that
+   stay under the note's number, and a gap as wide as the row carries the rest to the head of the next page's notes.
+   The row takes no clicks itself, and its text only where its two parts are (it is clipped to them). */
+.fnrow__strut {
+  float: left;
+  width: 0;
+}
+
+.fnrow__gap {
+  float: left;
+  clear: left;
+  width: 100%;
+}
+
+.fnrow[data-split] {
+  pointer-events: none;
+}
+
+.fnrow[data-split] > .fnrow__n,
+.fnrow[data-split] > .fnrow__text,
+.fnrow[data-split] > .fnrow__tools {
+  pointer-events: auto;
+}
+
+/* the note's number stands at the start of its first line, raised, with the text running on beside and under it.
+   As wide as Word sets it, so that the note's lines break where Word's do: the number at 0.65 of the note's size,
+   then one space of the note's own font. */
 .fnrow__n {
   float: left;
   height: 0.9em;
-  margin-right: 0.3em;
   padding: 0;
   border: 0;
   background: none;
   color: #1f4e79;
   font: inherit;
-  font-size: 0.75em;
+  font-size: 0.65em;
   line-height: 1;
   text-align: left;
   cursor: pointer;
+}
+
+.fnrow__n::after {
+  content: ' ';
+  font-size: calc(1em / 0.65);
+  white-space: pre;
 }
 
 .fnrow__text {

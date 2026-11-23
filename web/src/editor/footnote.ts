@@ -216,11 +216,10 @@ export class FootnoteView implements NodeView {
     this.inner.focus();
   }
 
-  /** put the cursor at the end of the note's text */
+  /** put the cursor at the end of the note's text, and bring it into view (a divided note ends on the next page) */
   focus(): void {
-    this.row.scrollIntoView?.({ block: 'nearest' });
     const state = this.inner.state;
-    this.inner.dispatch(state.tr.setSelection(TextSelection.create(state.doc, state.doc.content.size)));
+    this.inner.dispatch(state.tr.setSelection(TextSelection.create(state.doc, state.doc.content.size)).scrollIntoView());
     this.inner.focus();
   }
 
