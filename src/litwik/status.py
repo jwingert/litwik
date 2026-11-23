@@ -18,6 +18,13 @@ A wiki's knowledge is built in layers, and a work can be in some and not in othe
 passages are indexed, how many verified findings and claims were extracted, and whether its PDF is filed, waiting in
 raw/inbox/ or missing.
 
+Removed. A paper can be excluded on its full text after it was in the wiki (a second reader's verdict on a
+borderline paper). It is then taken out of the wiki, and its record is excluded last (`discover import` refuses the
+exclusion while its source page stands). Such a record keeps its citekey, because its files under raw/ keep their
+names, and it is listed as `removed`: no longer a work in scope, but known, with its files. While anything of it is
+left in the wiki or the tables (its page, its index entry, claims, findings, links, topic memberships) it is out of
+step instead, and the status says what is left.
+
 Nothing here is a second truth. Each layer is read where it lives: the candidates table, the files under raw/, the
 index's own tables, the source pages. `read` works that out afresh, and it is what the app shows. `sync` writes it
 down, so that a query, an agent or another tool can use it without reading files: it replaces the whole work_status
@@ -53,7 +60,8 @@ VERIFIED_FINDING = "verified_evidence = 1 AND verified_support = 1"  # as claims
 DDL = """CREATE TABLE IF NOT EXISTS work_status (
     openalex TEXT PRIMARY KEY,  -- the work's kept record in candidates
     citekey TEXT,               -- the name its files carry, when it has any
-    stage TEXT NOT NULL,        -- scope, fulltext, search or wiki: the furthest layer it has reached
+    stage TEXT NOT NULL,        -- scope, fulltext, search or wiki: the furthest layer it has reached; or removed:
+                                -- excluded on its full text after it was in the wiki, its files kept
     fulltext TEXT,              -- which files hold its text: 'xml', 'pdf', 'xml+pdf', or NULL
     version TEXT,               -- 'published' or 'preprint': the version on disk
     indexed INTEGER NOT NULL,   -- 1 when its passages are in the index
@@ -127,22 +135,36 @@ def read(wiki: config.Wiki) -> dict:
       works        {key: {citekey, stage, fulltext, version, indexed, passages, findings, claims, wiki, pdf, figures}}
       counts       how many works stand at each stage
       out_of_step  what does not fit, each as {what, citekey, detail}: for `discover seed` or `dedupe` to settle
-      to_record    {key: citekey}: the citekeys the candidates table does not have yet (sync writes them)"""
+      to_record    {key: citekey}: the citekeys the candidates table does not have yet (sync writes them)
+      removed      {key: {citekey, fulltext, version}}: excluded on their full text after being in the wiki"""
     conn = _open(wiki)
-    works, out, to_record = {}, [], {}
+    works, out, to_record, removed = {}, [], {}, {}
     if conn is None:
-        return {"wiki": wiki.name, "works": works, "counts": dict.fromkeys(STAGES, 0), "out_of_step": out, "to_record": to_record}
+        return {"wiki": wiki.name, "works": works, "counts": dict.fromkeys(STAGES, 0), "out_of_step": out, "to_record": to_record,
+                "removed": removed}
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     rows = conn.execute(f"SELECT openalex, doi, citekey FROM candidates WHERE {KEPT}").fetchall() if "candidates" in tables else []
     kept = {r["openalex"]: r for r in rows}
     held ={r["citekey"]: r["openalex"] for r in rows if r["citekey"]}  # the citekeys the table records, on kept works
-    elsewhere = ({r["citekey"]: r["openalex"] for r in conn.execute(
-        f"SELECT openalex, citekey FROM candidates WHERE citekey IS NOT NULL AND citekey != '' AND NOT ({KEPT})")}
-        if "candidates" in tables else {})
+    others = (conn.execute(f"SELECT openalex, citekey, decision, duplicate_of FROM candidates "
+                           f"WHERE citekey IS NOT NULL AND citekey != '' AND NOT ({KEPT})").fetchall() if "candidates" in tables else [])
+    elsewhere = {r["citekey"]: r["openalex"] for r in others}
+    # a record excluded in its own right (not another record of a kept work) that still carries a citekey: a paper
+    # taken out of the wiki, or one whose removal is not finished
+    excluded = {r["citekey"]: r["openalex"] for r in others if r["decision"] == "exclude" and r["duplicate_of"] is None}
     indexed = {r["citekey"]: r["version"] for r in conn.execute("SELECT citekey, version FROM papers")} if "papers" in tables else {}
     passages = _counts(conn, tables, "passages")
     findings = _counts(conn, tables, "general_findings", VERIFIED_FINDING)
     claims = _counts(conn, tables, "claims", VERIFIED_CLAIM)
+    left_of: dict[str, list[str]] = {}  # for each excluded citekey: what of it is still in the tables
+    for citekey in excluded:
+        for table, column, what in (("papers", "citekey", "its index entry"), ("passages", "citekey", "passages"), ("claims", "citekey", "claims"),
+                                    ("general_findings", "citekey", "general findings"), ("topic_members", "citekey", "topic memberships"),
+                                    ("finding_links", "citekey_a", "finding links"), ("finding_links", "citekey_b", "finding links")):
+            if table in tables and column in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+                n = conn.execute(f"SELECT count(*) FROM {table} WHERE {column} = ?", (citekey,)).fetchone()[0]
+                if n and what not in left_of.setdefault(citekey, []):
+                    left_of[citekey].append(what)
     conn.close()
 
     pages = pdfs.papers(wiki)
@@ -167,6 +189,8 @@ def read(wiki: config.Wiki) -> dict:
         out.append({"what": "DOI shared by two kept records", "citekey": citekey,
                     "detail": f"{page_of[citekey]['doi']} belongs to more than one kept record: `litwik dedupe` settles which"})
     for citekey in lost:
+        if citekey in excluded:  # (said once, below, with everything else that is left of it)
+            continue
         where = elsewhere.get(citekey)
         out.append({"what": "page of a work that is not kept", "citekey": citekey,
                     "detail": (f"its record {where} is excluded or another record of its work" if where
@@ -189,10 +213,18 @@ def read(wiki: config.Wiki) -> dict:
         if citekey and page is None and not fulltext and not is_indexed:
             out.append({"what": "citekey with nothing behind it", "citekey": citekey,
                         "detail": f"{key} carries it in the table, but there is no page, no file and no index entry"})
-    for citekey in sorted(set(indexed) - set(key_of)):
+    for citekey in sorted(set(indexed) - set(key_of) - set(excluded)):
         out.append({"what": "indexed, but of no kept work", "citekey": citekey, "detail": "the index holds it; no kept record carries its citekey"})
+    for citekey, key in sorted(excluded.items()):
+        left = (["its source page"] if citekey in page_of else []) + left_of.get(citekey, [])
+        if left:
+            out.append({"what": "excluded, but not out of the wiki", "citekey": citekey,
+                        "detail": f"{key} is excluded; still there: {', '.join(left)}. The removal is not finished (the weekly run's removal step)"})
+        else:
+            fulltext, version = files_of(names, citekey)
+            removed[key] = {"citekey": citekey, "fulltext": fulltext, "version": version}
     counts = {stage: sum(w["stage"] == stage for w in works.values()) for stage in STAGES}
-    return {"wiki": wiki.name, "works": works, "counts": counts, "out_of_step": out, "to_record": to_record}
+    return {"wiki": wiki.name, "works": works, "counts": counts, "out_of_step": out, "to_record": to_record, "removed": removed}
 
 
 def sync(wiki: config.Wiki, write: bool = True) -> dict:
@@ -200,6 +232,7 @@ def sync(wiki: config.Wiki, write: bool = True) -> dict:
     out of step, and the report's path when citekeys were recorded. With write=False nothing is written."""
     found = read(wiki)
     result = {"wiki": wiki.name, "dry_run": not write, "works": len(found["works"]), "counts": found["counts"],
+              "removed": len(found["removed"]),
               "citekeys_recorded": dict(sorted(found["to_record"].items(), key=lambda kv: kv[1])), "out_of_step": found["out_of_step"]}
     if not write or not wiki.db_path.is_file():
         return result
@@ -212,7 +245,9 @@ def sync(wiki: config.Wiki, write: bool = True) -> dict:
             conn.executemany(
                 "INSERT INTO work_status VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [(key, w["citekey"] or None, w["stage"], w["fulltext"] or None, w["version"] or None, int(w["indexed"]), w["passages"],
-                  w["findings"], w["claims"], int(w["wiki"]), w["pdf"] or None, w["figures"] or None, now) for key, w in found["works"].items()])
+                  w["findings"], w["claims"], int(w["wiki"]), w["pdf"] or None, w["figures"] or None, now) for key, w in found["works"].items()]
+                + [(key, r["citekey"], "removed", r["fulltext"] or None, r["version"] or None, 0, 0, 0, 0, 0, None, None, now)
+                   for key, r in found["removed"].items()])
             for key, citekey in found["to_record"].items():  # only where the table has none: never moved, never cleared
                 conn.execute(f"UPDATE candidates SET citekey = ?, updated = ? WHERE openalex = ? AND (citekey IS NULL OR citekey = '') AND {KEPT}",
                              (citekey, now, key))
@@ -245,10 +280,12 @@ def synced(wiki: config.Wiki) -> str:
     return row[0] if row else ""
 
 
-def _print(counts: dict, out: list[dict]) -> None:
+def _print(counts: dict, out: list[dict], removed: int = 0) -> None:
     width = max(len(str(n)) for n in counts.values())
     for stage in reversed(STAGES):
         print(f"  {str(counts[stage]).rjust(width)}  {STAGE_NAMES[stage]}")
+    if removed:
+        print(f"\n  {removed} removed from the wiki: excluded on the full text, no longer in scope; the files stay under raw/")
     if out:
         print(f"\nOut of step ({len(out)}):")
         for o in out:
@@ -269,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=1))
             return 0
         print(f"{wiki.name}: {result['works']} works in scope" + (" (dry run: nothing written)" if args.dry_run else ""))
-        _print(result["counts"], result["out_of_step"])
+        _print(result["counts"], result["out_of_step"], result["removed"])
         recorded = result["citekeys_recorded"]
         if recorded:
             print(f"\n{'Would record' if args.dry_run else 'Recorded'} {len(recorded)} citekey{'' if len(recorded) == 1 else 's'} "
@@ -279,10 +316,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     found = read(wiki)
     if args.json:
-        print(json.dumps({k: found[k] for k in ("wiki", "counts", "out_of_step", "to_record")} | {"synced": synced(wiki)}, ensure_ascii=False, indent=1))
+        print(json.dumps({k: found[k] for k in ("wiki", "counts", "out_of_step", "to_record", "removed")} | {"synced": synced(wiki)},
+                         ensure_ascii=False, indent=1))
         return 0
     print(f"{wiki.name}: {len(found['works'])} works in scope")
-    _print(found["counts"], found["out_of_step"])
+    _print(found["counts"], found["out_of_step"], len(found["removed"]))
     behind = len(found["to_record"])
     last = synced(wiki)
     print(f"\nThe database's own record: {'written ' + last if last else 'never written'}"

@@ -549,8 +549,19 @@ def cmd_batches(conn, size: int, prefix: str = "batch", borderline: bool = False
 
 
 def cmd_import(conn, files: list[str]) -> None:
-    """First-pass files first, then '-adjudicated' files, so second-pass decisions win."""
-    n = 0
+    """First-pass files first, then '-adjudicated' files, so second-pass decisions win.
+
+    A work that carries a citekey is in the corpus: its files, and usually its source page, bear that name. Screening
+    by title and abstract never changes such a work. A decision made on its full text (`screened_by` beginning
+    "fulltext") does:
+      include   is recorded, and the citekey stays. This is also how a removed paper comes back.
+      exclude   is recorded only once the paper is out of the wiki: once wiki/sources/<citekey>.md is gone (the
+                weekly run's removal step takes it out of the topic pages, the tables and the index first, and
+                archives the page last). Until then nothing changes, and the paper is named as still in the wiki.
+                The record keeps its citekey, because its files under raw/ keep their names.
+    Any other decision for such a work is skipped. What was skipped or held back is counted and named apart, never
+    as imported."""
+    n, unknown, skipped, held = 0, 0, [], []
     files = sorted(files, key=lambda f: ("-adjudicated" in f, f))
     for f in files:
         for line in Path(f).read_text(encoding="utf-8").splitlines():
@@ -559,17 +570,46 @@ def cmd_import(conn, files: list[str]) -> None:
             d = json.loads(line)
             if d.get("decision") not in ("include", "exclude", "borderline"):
                 continue
+            row = conn.execute("SELECT citekey FROM candidates WHERE openalex = ?", (d["openalex"],)).fetchone()
+            if row is None:
+                unknown += 1
+                continue
+            citekey, by = row[0], d.get("screened_by", "screen-1")
+            if citekey:
+                if not by.startswith("fulltext") or d["decision"] == "borderline":
+                    skipped.append(citekey)
+                    continue
+                if d["decision"] == "exclude" and (SOURCES / f"{citekey}.md").exists():
+                    held.append(citekey)
+                    continue
+            # What the reader noted about the work replaces what was noted before; what a decision leaves out stays as
+            # it was. (A full-text decision often gives the verdict alone, and a paper that comes back needs the
+            # paper_kind it had, or `batch select` passes it over.)
+            noted = {"themes": ";".join(d["themes"]) if "themes" in d else None, "species": ";".join(d["species"]) if "species" in d else None,
+                     "areas": ";".join(d["areas"]) if "areas" in d else None, "paper_kind": d.get("paper_kind")}
+            noted = {k: v for k, v in noted.items() if v is not None}
             conn.execute(
-                "UPDATE candidates SET status = 'screened', decision = ?, reason = ?, themes = ?, species = ?, "
-                "areas = ?, paper_kind = ?, screened_by = ?, updated = ? WHERE openalex = ? AND (citekey IS NULL)",
-                (d["decision"], d.get("reason", ""), ";".join(d.get("themes", [])), ";".join(d.get("species", [])),
-                 ";".join(d.get("areas", [])), d.get("paper_kind", ""), d.get("screened_by", "screen-1"), now(),
-                 d["openalex"]))
+                "UPDATE candidates SET status = 'screened', decision = ?, reason = ?, screened_by = ?, updated = ?"
+                + "".join(f", {k} = ?" for k in noted) + " WHERE openalex = ?",
+                (d["decision"], d.get("reason", ""), by, now(), *noted.values(), d["openalex"]))
             n += 1
     conn.commit()
     left = conn.execute("SELECT count(*) FROM candidates WHERE status = 'pending'").fetchone()[0]
     still = conn.execute("SELECT count(*) FROM candidates WHERE decision = 'borderline'").fetchone()[0]
     print(f"import: {n} decisions; {left} pending candidates still without a decision; {still} still borderline")
+
+    def names(keys: list[str]) -> str:
+        keys = sorted(set(keys))
+        return ", ".join(keys[:12]) + (f" and {len(keys) - 12} more" if len(keys) > 12 else "")
+    if held:
+        print(f"import: {len(set(held))} full-text exclusion{'' if len(set(held)) == 1 else 's'} NOT recorded, the paper is still in the "
+              f"wiki: {names(held)}. Take it out of the wiki first (the weekly run's removal step: topic pages, tables and "
+              "index, then the source page), then import the decision again.")
+    if skipped:
+        print(f"import: {len(skipped)} decision{'' if len(skipped) == 1 else 's'} skipped, the work is already in the corpus and the "
+              f"decision was not made on its full text: {names(skipped)}")
+    if unknown:
+        print(f"import: {unknown} decision{'' if unknown == 1 else 's'} for works the candidates table does not have")
 
 
 def surname(name: str | None) -> str:

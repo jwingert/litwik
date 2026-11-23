@@ -377,6 +377,26 @@ were extracted, and whether its PDF is filed, waiting or missing.
   Several tools read that column, and `discover seed` alone used to fill it. It only fills what is missing: it never
   moves or clears a citekey. What it recorded is listed in `<kb dir>/status/sync-<time>.json`.
 
+**Taking a paper out again.** A second reader can exclude, on its full text, a paper that is already in the wiki.
+The paper leaves the wiki first, and its record is excluded last, so that a run which stops half way leaves a paper
+that is still included and visibly incomplete, never an excluded one whose claims are still in the tables:
+
+1. the weekly run's removal step edits the topic pages that cite it, drops its topic memberships and finding links
+   and recompiles, drops its claims, findings and index rows, and archives its source page (`removal.py`);
+2. `litwik discover import` then records the exclusion. For a work that carries a citekey it applies only a decision
+   made on the full text (`screened_by: fulltext`), and an exclusion only once `wiki/sources/<citekey>.md` is gone.
+   Until then it names the paper as still in the wiki and changes nothing. A decision from title and abstract, and a
+   "borderline", never change a work of the corpus. What was held back or skipped is counted and named apart, not as
+   imported; a field a decision leaves out (themes, species, areas, paper_kind) keeps the value it had;
+3. the record keeps its citekey, because the files under `raw/` keep their names. `litwik status` lists the paper as
+   **removed** (a `work_status` row with the stage `removed`): no longer a work in scope, but known, with its files.
+   While anything of it is left (its page, its index entry, claims, findings, links, memberships) it is out of step
+   instead, with what is left;
+4. `discover seed` reads the source pages that exist, so it leaves a removed paper alone.
+
+A removed paper comes back by an inclusion decided on its full text: the record is included again under the same
+citekey, with its full text on disk, and `litwik batch select` and `batch keys` take it up under its own name.
+
 Today a paper is indexed only once it has a source page, so the search and the wiki cover the same papers. The
 status is the first step towards letting the search run ahead of the wiki.
 
