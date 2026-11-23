@@ -581,15 +581,9 @@ check([w["citekey"] for w in lib.listing(pdf="missing", sort="cited")["items"]][
       and lib.listing(pdf="missing", contains="sigma")["total"] == 1 and all("pdf" not in w for w in lib.listing()["items"]),
       "the filter combines with the others and with another order; without it a work carries no PDF links")
 info = pdfs.needs(W4)["extension"]
-packed = pdfs.extension_zip()
-import zipfile  # noqa: E402
-from io import BytesIO  # noqa: E402
-
-check(info["id"] == pdfs.EXTENSION_ID and info["used"] is False and Path(info["folder"]).name == "extension" and packed is not None
-      and "litwik-extension/manifest.json" in zipfile.ZipFile(BytesIO(packed)).namelist(),
-      "the list says where the extension's folder is and that it has not been used here; the folder comes as a .zip")
-with urllib.request.urlopen(BASE + "/api/extension.zip", timeout=30) as r:
-    check(r.status == 200 and r.headers["Content-Type"] == "application/zip" and r.read()[:2] == b"PK", "the service serves that .zip")
+check(info == {"id": pdfs.EXTENSION_ID, "url": pdfs.EXTENSION_URL, "folder": info["folder"]} and Path(info["folder"]).name == "extension"
+      and call("/api/extension.zip")[0] == 404,
+      "the list gives the app the extension's page and its folder on this computer; the service hands out no copy of it")
 status, plain = call("/api/wikis/one/pdfs")
 check(status == 200 and plain["filing"] == {"on": False}, "an app made without the watcher (a test's, another program's) files nothing by itself and says so")
 

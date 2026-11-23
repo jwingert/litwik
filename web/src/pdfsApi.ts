@@ -57,9 +57,9 @@ export interface PdfNeeds {
   /** Files in raw/inbox that are not PDFs. */
   inbox_other: string[];
   extension_id: string;
-  /** The browser extension: the folder to load it from (empty when litwik was installed without its repository),
-      and whether it has ever saved a PDF to this wiki. */
-  extension: { id: string; folder: string; used: boolean };
+  /** The browser extension: its page (empty while it has none), and the folder it can be loaded from on this
+      computer (empty when litwik was installed without it). */
+  extension: { id: string; url: string; folder: string };
   /** The service filing what lands in raw/inbox: whether it does, what it filed lately, what it had to leave. */
   filing: InboxFiling;
 }
@@ -84,9 +84,6 @@ export interface WorkPdf {
   citations: number;
   cited_on: number;
 }
-
-/** The extension's folder as a download (the service zips it). */
-export const EXTENSION_ZIP = '/api/extension.zip';
 
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, { signal: signal ?? null });

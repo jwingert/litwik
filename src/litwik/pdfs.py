@@ -19,7 +19,6 @@ The local service (service.py) serves:
   POST /api/wikis/<wiki>/pdfs/file        file the waiting PDFs now, as `litwik pdfs file`
   GET  /api/pdfs/match?doi=<doi>          the papers of the served wikis a DOI belongs to
   POST /api/pdfs/inbox?doi=<doi>          a PDF, saved as raw/inbox/<citekey>.pdf in each wiki that needs it
-  GET  /api/extension.zip                 the browser extension's folder, zipped, for installing it
 
 In the app the list is a filter of the Library, "Missing PDFs" (works.py takes the papers from `library` below).
 
@@ -69,8 +68,6 @@ import time
 import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
-import zipfile
-from io import BytesIO
 from pathlib import Path
 
 from . import config
@@ -79,6 +76,9 @@ from . import config
 # folder is loaded from. LocalOnly lets this exact origin through on EXTENSION_PATHS only.
 EXTENSION_ID = "njhaofimhealchhomadlbilkmijmgcfg"
 EXTENSION_ORIGIN = f"chrome-extension://{EXTENSION_ID}"
+# The extension's own page (its repository), where the app sends people to get and install it. Empty until it has one:
+# the app then gives the path of the folder beside src/ instead.
+EXTENSION_URL = ""
 EXTENSION_PATHS = frozenset({"/api/pdfs/match", "/api/pdfs/inbox"})
 
 MAX_BYTES = 150 * 2**20  # an article with its figures is rarely above 30 MB
@@ -394,22 +394,10 @@ def extension_folder() -> Path | None:
 
 
 def extension_info(wiki: config.Wiki) -> dict:
-    """What the app shows about the extension: where its folder is, and whether it has ever saved a PDF to this wiki
-    (then nobody needs telling how to install it)."""
+    """What the app's link to the extension needs: its page, and the folder it can be loaded from on this computer.
+    How to install it is written on that page, not in the app."""
     folder = extension_folder()
-    return {"id": EXTENSION_ID, "folder": str(folder) if folder else "", "used": (wiki.kb_dir / "pdf-inbox.jsonl").is_file()}
-
-
-def extension_zip() -> bytes | None:
-    """The extension's folder as a .zip, to unpack and load in the browser."""
-    folder = extension_folder()
-    if folder is None:
-        return None
-    held = BytesIO()
-    with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as z:
-        for path in sorted(p for p in folder.rglob("*") if p.is_file() and not any(part.startswith(".") for part in p.relative_to(folder).parts)):
-            z.write(path, f"litwik-extension/{path.relative_to(folder).as_posix()}")
-    return held.getvalue()
+    return {"id": EXTENSION_ID, "url": EXTENSION_URL, "folder": str(folder) if folder else ""}
 
 
 def one(wiki: config.Wiki, citekey: str) -> dict | None:
@@ -1441,7 +1429,7 @@ def routes(wikis: dict[str, config.Wiki], watcher: Watcher | None = None) -> lis
     `watcher` is the service's inbox watcher, when it runs one: the list says what it did, and a PDF the extension
     hands over is filed at once."""
     from starlette.concurrency import run_in_threadpool
-    from starlette.responses import JSONResponse, Response
+    from starlette.responses import JSONResponse
     from starlette.routing import Route
 
     from . import __version__
@@ -1505,19 +1493,12 @@ def routes(wikis: dict[str, config.Wiki], watcher: Watcher | None = None) -> lis
             watcher.nudge(s["wiki"] for s in body["saved"])
         return JSONResponse(body, status_code=status)
 
-    async def extension_route(request):
-        data = await run_in_threadpool(extension_zip)
-        if data is None:
-            return fail(404, "the extension's folder is not on this computer: it comes with litwik's repository")
-        return Response(data, media_type="application/zip", headers={"Content-Disposition": 'attachment; filename="litwik-extension.zip"'})
-
     return [
         Route("/api/wikis/{wiki}/pdfs", wiki_list),
         Route("/api/wikis/{wiki}/pdfs/file", wiki_file, methods=["POST"]),
         Route("/api/wikis/{wiki}/pdfs/{citekey}", wiki_one),
         Route("/api/pdfs/match", match_route),
         Route("/api/pdfs/inbox", inbox_route, methods=["POST"]),
-        Route("/api/extension.zip", extension_route),
     ]
 
 

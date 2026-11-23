@@ -292,8 +292,9 @@ What it has so far:
   record of it is up to date. **Missing PDFs** keeps the papers read in full text whose PDF the wiki does not have
   yet, the ones the topic pages cite most first, each with links to its publisher's page (Open source, through
   doi.org), an open-access copy and PMC. A PDF that arrives is filed by the service, and its paper leaves the list;
-  a line under the filters says what was filed lately and what lies in `raw/inbox/` that could not be. **Browser
-  extension** there gives the three steps to install it, its folder, and the folder as a .zip.
+  a line under the filters says what was filed lately and what lies in `raw/inbox/` that could not be. **Extension**
+  there leads to the browser extension's own page, where getting and installing it is described (while it has no
+  page, the button gives the path of its folder instead).
 - **Search**: verbatim passages and figure legends; first-stage hits show at once and the reranked order follows.
   A paper you already know is found by its identifier, typed or pasted into the search bar or the Library's box: a
   PMID ("36967108", "PMID 36967108", "PubMed 36967108"), a DOI, a PMC id, an OpenAlex id, or a link to PubMed,

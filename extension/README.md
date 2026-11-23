@@ -26,12 +26,10 @@ PDFs** on: the ones whose publishers refuse scripts, so the wiki has their text 
 
 ## Install (once)
 
-The app shows these steps too, with this folder's path to copy and the folder as a .zip: Library, **Missing PDFs**,
-**Browser extension**.
-
 1. Open `chrome://extensions` in Chrome (or `edge://extensions` in Edge).
 2. Turn on **Developer mode** (top right).
-3. Click **Load unpacked** and choose this folder: `C:\Users\jerem\Code\litwik\extension`.
+3. Click **Load unpacked** and choose this folder (`extension` in the litwik repository; the app's **Extension** button
+   under Library, Missing PDFs copies its path).
 4. Check that the card shows the ID **`njhaofimhealchhomadlbilkmijmgcfg`**. The service accepts requests from this ID
    only. The ID comes from the `key` in `manifest.json`, so it is the same wherever the folder is loaded from.
 5. Pin it: click the puzzle-piece icon in the toolbar and pin **litwik: save PDF to wiki**.

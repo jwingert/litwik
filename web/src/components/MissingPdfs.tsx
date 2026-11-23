@@ -1,9 +1,9 @@
-import { Check, Copy, Download, ExternalLink, Puzzle } from 'lucide-react';
+import { Check, ExternalLink, Puzzle } from 'lucide-react';
 import { type JSX, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { plural } from '../lib/text';
-import { EXTENSION_ZIP, LINK_ORDER, type PdfLinks, type PdfNeeds } from '../pdfsApi';
+import { LINK_ORDER, type PdfLinks, type PdfNeeds } from '../pdfsApi';
 
 /** Where to get one paper's PDF: its publisher first, then an open copy, then PMC. */
 export function PdfLinkButtons({ links }: { links: PdfLinks }): JSX.Element {
@@ -18,9 +18,18 @@ export function PdfLinkButtons({ links }: { links: PdfLinks }): JSX.Element {
   );
 }
 
-/** How to put the extension into the browser: three steps, the folder to choose, and the same folder as a download. */
-function ExtensionHelp({ folder, used }: { folder: string; used: boolean }): JSX.Element {
+/** The way to the browser extension: a link to its page, where getting and installing it is described. While it
+    has no page, a hint instead: the folder to load it from, copied with a click. */
+function ExtensionLink({ url, folder }: { url: string; folder: string }): JSX.Element | null {
   const [copied, setCopied] = useState(false);
+  if (url) {
+    return (
+      <a className="btn small" href={url} target="_blank" rel="noreferrer" title="The litwik browser extension: where to get it, and how to install it">
+        <Puzzle size={13} /> Extension <ExternalLink size={11} />
+      </a>
+    );
+  }
+  if (!folder) return null;
   const copy = (): void => {
     void navigator.clipboard.writeText(folder).then(() => {
       setCopied(true);
@@ -28,38 +37,14 @@ function ExtensionHelp({ folder, used }: { folder: string; used: boolean }): JSX
     });
   };
   return (
-    <details className="exthelp">
-      <summary className="btn small">
-        <Puzzle size={13} /> {used ? 'Browser extension' : 'Install the browser extension'}
-      </summary>
-      <div className="exthelp__body card">
-        <ol>
-          <li>
-            In Chrome, open <code>chrome://extensions</code> and turn on <b>Developer mode</b>.
-          </li>
-          <li>
-            Click <b>Load unpacked</b> and choose{' '}
-            {folder ? (
-              <>
-                <code>{folder}</code>{' '}
-                <button type="button" className="btn small" onClick={copy} title="Copy the folder's path">
-                  {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? 'Copied' : 'Copy'}
-                </button>
-              </>
-            ) : (
-              'the folder you unpacked the download into'
-            )}
-            .
-          </li>
-          <li>
-            Pin <b>litwik: save PDF to wiki</b> to the toolbar.
-          </li>
-        </ol>
-        <a className="btn small" href={EXTENSION_ZIP} download>
-          <Download size={12} /> Download it as a .zip
-        </a>
-      </div>
-    </details>
+    <button
+      type="button"
+      className="btn small"
+      onClick={copy}
+      title={`The litwik browser extension: at chrome://extensions, click Load unpacked and choose ${folder}. A click here copies that path.`}
+    >
+      {copied ? <Check size={13} /> : <Puzzle size={13} />} {copied ? 'Path copied' : 'Extension'}
+    </button>
   );
 }
 
@@ -80,12 +65,12 @@ export function MissingPdfs({ wiki, needs }: { wiki: string; needs: PdfNeeds }):
       <div className="pdfstrip__line">
         <span>
           {filing.on
-            ? 'Open a paper and click the litwik button in Chrome: its PDF is filed here by itself. A PDF dropped in raw/inbox is filed too.'
+            ? 'A PDF saved with the litwik button in Chrome, or dropped in raw/inbox, is filed by itself.'
             : filing.elsewhere
               ? "Another litwik service on this computer is filing this wiki's inbox."
               : 'PDFs in raw/inbox are not being filed: this service was started without filing.'}
         </span>
-        <ExtensionHelp folder={extension.folder} used={extension.used} />
+        <ExtensionLink url={extension.url} folder={extension.folder} />
       </div>
       {counts.waiting ? <div className="pdfstrip__line">Filing {plural(counts.waiting, 'PDF')}…</div> : null}
       {recent.length ? (
