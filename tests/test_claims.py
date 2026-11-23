@@ -565,6 +565,13 @@ bare = re.sub(r"\n*## Flagged by the reviewer\n<!-- litwik:generated start: flag
 check(code == 0 and bare.strip() == page.read_text(encoding="utf-8").strip(), "publish installs the page")
 check("- **c001**" in installed and "no verified evidence item" in installed,
       "and lists the paper's flagged items on it, from the knowledge base")
+dest.write_text(installed.replace("human_reviewed: false", "human_reviewed: false\nfigures: images"), encoding="utf-8")
+page.write_text(page.read_text(encoding="utf-8").replace("human_reviewed: false", "human_reviewed: false\nfigures: none"),
+                encoding="utf-8")
+os.utime(out_dir / f"{CK}.imported.json")  # imported again after the draft changed
+code, out = run(["litwik claims", "publish", CK])
+check(code == 0 and "\nfigures: images\n" in dest.read_text(encoding="utf-8") and "kept figures: images" in out,
+      "publish never downgrades figures: (images filed after the draft was written stay recorded)")
 dest.write_text(f"---\ncitekey: {CK}\nhuman_reviewed: true\n---\n\n# Reviewed\n", encoding="utf-8")
 code, out = run(["litwik claims", "publish", CK])
 check(code == 1 and "human-reviewed" in out and "Reviewed" in dest.read_text(encoding="utf-8"),

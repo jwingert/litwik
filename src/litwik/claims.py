@@ -1084,6 +1084,28 @@ def cmd_report(conn, citekeys: list[str], md: str | None) -> int:
     return 0
 
 
+FIGURES_RANK = {"none": 0, "pdf-only": 1, "images": 2}
+_FM = re.compile(r"(---[ \t]*\r?\n)(.*?)(\r?\n---[ \t]*\r?\n)", re.S)
+
+
+def _fm_field(text: str, name: str) -> str | None:
+    m = _FM.match(text)
+    f = re.search(rf"^{name}:[ \t]*([^\r\n]*?)[ \t]*$", m.group(2), re.M) if m else None
+    return f.group(1).strip().strip("'\"") if f else None
+
+
+def _set_fm_field(text: str, name: str, value: str) -> str:
+    m = _FM.match(text)
+    if not m:
+        return text
+    fm = m.group(2)
+    if re.search(rf"^{name}:", fm, re.M):
+        fm = re.sub(rf"^{name}:[^\r\n]*", f"{name}: {value}", fm, count=1, flags=re.M)
+    else:
+        fm += ("\r\n" if "\r\n" in fm else "\n") + f"{name}: {value}"
+    return text[:m.start(2)] + fm + text[m.end(2):]
+
+
 FLAGGED_HEADING = "## Flagged by the reviewer"
 
 
@@ -1196,13 +1218,23 @@ def cmd_publish(citekeys: list[str], out_dir: Path, force: bool) -> int:
             code = 1
             continue
         kept = ""
+        old = dest.read_text(encoding="utf-8-sig") if dest.exists() else ""
         if dest.exists():
             archive = WORK / "archive" / "pages" / stamp
             archive.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dest, archive / dest.name)
             kept = f"; the previous page is in {archive}"
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(page, dest)
+        new = page.read_text(encoding="utf-8-sig")
+        old_fig, new_fig = _fm_field(old, "figures"), _fm_field(new, "figures")
+        # never downgrade figures: a PDF or figure images filed after this draft was written (litwik pdfs file) stay
+        # recorded. Only for the same version: a page moving from a preprint to the version of record starts afresh.
+        if (FIGURES_RANK.get(old_fig or "", -1) > FIGURES_RANK.get(new_fig or "", -1)
+                and _fm_field(old, "raw") == _fm_field(new, "raw")):
+            dest.write_text(_set_fm_field(new, "figures", old_fig), encoding="utf-8")
+            kept += f"; kept figures: {old_fig} (the draft said {new_fig or 'nothing'})"
+        else:
+            shutil.copyfile(page, dest)
         published.append(key)
         print(f"  {key}: published to {dest}{kept}")
     if published:  # the flagged section is not in the workflow's page; write it from the knowledge base
