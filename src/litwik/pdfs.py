@@ -4,6 +4,8 @@ Usage:
   litwik pdfs            the papers whose PDF is still needed, the most cited by the topic pages first
   litwik pdfs --all      also the PDFs waiting in raw/inbox/, and filed PDFs whose figures are still to extract
   litwik pdfs --json     the same, as JSON
+  litwik pdfs file [CITEKEY ...] [--dry-run]
+                         file the PDFs waiting in raw/inbox/ (all of them, or these): see "Filing" below
 
 A paper needs its PDF when its source page has no raw/papers/<citekey>.pdf: the version of record or the accepted
 manuscript, as CLAUDE.md section 3 names them. A page read from a preprint that has no published version wants
@@ -14,14 +16,27 @@ pages (wiki/concepts, circuits, methods and debates) cite the paper outside thei
 The local service (service.py) serves:
   GET  /api/wikis/<wiki>/pdfs             the list, for the app's "PDFs to get" view
   GET  /api/wikis/<wiki>/pdfs/<citekey>   one paper: its state, and where to get it (doi.org, PMC, open access)
+  POST /api/wikis/<wiki>/pdfs/file        file the waiting PDFs (the app's button), as `litwik pdfs file`
   GET  /api/pdfs/match?doi=<doi>          the papers of the served wikis a DOI belongs to
   POST /api/pdfs/inbox?doi=<doi>          a PDF, saved as raw/inbox/<citekey>.pdf in each wiki that needs it
 
 The last two are for the Chrome extension in the repo's extension/ folder. It fetches a paper's PDF with your own
 browser session, only when you click its button, one paper at a time. The service lets that one extension's origin
 through on those two routes and nowhere else (LocalOnly in service.py). The citekey a PDF is saved under always
-comes from matching its DOI against the source pages, never from the request. Moving a PDF from raw/inbox/ into
-raw/papers/ is the vault's "process inbox" step.
+comes from matching its DOI against the source pages, never from the request.
+
+Filing is the mechanical half of the vault's "process inbox" step, for PDFs named after their paper. For each:
+  - the PDF is checked again (whole, opens, and does not give another paper's DOI as its own), then moved to
+    raw/papers/, never over a file;
+  - each figure the paper's XML labels (Figure N, Figure SN, Extended Data Figure N, eLife figure supplements) whose
+    legend is found in the PDF's text gets an image: the PDF page that holds it (or the image-only page beside a
+    text-only legend page), rendered at 150 dpi under the name the parser looks for (figures.py's rules). An image
+    already there is kept;
+  - the source page's `figures:` goes up to `images` when every main figure has an image, else to `pdf-only`; it is
+    never lowered, and nothing else on the page changes;
+  - the paper's row leaves wiki/pdf-checklist.md and a line goes under "Filed from the inbox";
+  - a report for the agent that re-reads the paper (CLAUDE.md, Process inbox, step 2) goes to <kb dir>/pdfs/.
+Re-reading the PDF, correcting the page and its Figures section, `raw:`, and rebuilding the paper stay with that agent.
 """
 
 from __future__ import annotations
@@ -35,8 +50,11 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import unicodedata
 import urllib.parse
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import config
@@ -551,6 +569,403 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
     return 200, body
 
 
+# ---------------------------------------------------------------- filing what waits in raw/inbox
+FIGURE_KINDS = re.compile(r"fig\d+|figS\d+|edfig\d+|fig\d+-supp\d+")
+FIGURE_RANK = {"none": 0, "pdf-only": 1, "images": 2}
+FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".gif": "GIF", ".tif": "TIFF", ".tiff": "TIFF"}
+DPI = 150
+_FILING = threading.Lock()  # one filing at a time: the app's button and the command line may meet
+
+
+def xml_figures(wiki: config.Wiki, citekey: str, preprint: bool = False) -> list[dict]:
+    """The figures the paper's XML labels, each with the image name the parser looks for: <stem>-<slug><ext>, slug by
+    figures.py's rules and ext that of the XML's graphic (.jpg when it has none), as figures.figures() names them."""
+    from .figures import slug, text_of  # the vault's naming rules for figure images
+
+    stem = f"{citekey}-preprint" if preprint else citekey
+    xml = wiki.root / "raw" / "papers" / f"{stem}.xml"
+    if not xml.is_file():
+        return []
+    xlink = "{http://www.w3.org/1999/xlink}href"
+    out, seen = [], set()
+    for fig in ET.parse(xml).getroot().iter("fig"):
+        label = text_of(fig.find("label")).rstrip(".")
+        name = slug(label) if label else ""
+        if not FIGURE_KINDS.fullmatch(name) or name in seen:
+            continue
+        seen.add(name)
+        graphic, caption = fig.find(".//graphic"), fig.find("caption")
+        href = graphic.get(xlink, "") if graphic is not None else ""
+        out.append({"label": label, "slug": name, "image": f"{stem}-{name}{Path(href).suffix.lower() or '.jpg'}",
+                    "title": text_of(caption.find("title")) if caption is not None else "",
+                    "caption": text_of(caption) if caption is not None else ""})
+    return out
+
+
+def _plain(text: str) -> str:
+    """Text as words only, to compare a legend's words in: ligatures undone, lower case, letters and digits."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", unicodedata.normalize("NFKC", text).lower()).split())
+
+
+def _plain_page(text: str) -> str:
+    """A page's text as words, with a word broken over two lines read both joined (a soft hyphen: 'loco-' 'motion')
+    and as two words (a real one: 'state-' 'dependent'), the two readings side by side."""
+    joined, spaced = _plain(re.sub(r"(\w)-[ \t]*\r?\n\s*(\w)", r"\1\2", text)), _plain(text)
+    return joined if joined == spaced else f"{joined} | {spaced}"
+
+
+def _label(slug_: str) -> re.Pattern:
+    """A figure's label in _plain text: 'figure 2' or 'fig 2' (not 'extended data figure 2', 'supplementary figure 2'
+    or eLife's 'figure 2 figure supplement 1'), 'figure s4', 'extended data fig 3', 'figure 1 figure supplement 2'."""
+    if m := re.fullmatch(r"fig(\d+)-supp(\d+)", slug_):
+        return re.compile(rf"\bfig(?:ure)? {m[1]} figure supplement {m[2]}\b")
+    if m := re.fullmatch(r"edfig(\d+)", slug_):
+        return re.compile(rf"\bextended data fig(?:ure)? {m[1]}\b")
+    if m := re.fullmatch(r"figS(\d+)", slug_):
+        return re.compile(rf"\b(?:(?:supplementary|supplemental) fig(?:ure)? s? ?{m[1]}|fig(?:ure)? s ?{m[1]})\b")
+    n = re.fullmatch(r"fig(\d+)", slug_)[1]
+    return re.compile(rf"(?<!data )(?<!supplementary )(?<!supplemental )\bfig(?:ure)? {n}\b(?! figure supplement)")
+
+
+def legend_pages(plain_pages: list[str], fig: dict) -> list[int]:
+    """The pages (0-based) whose text has this figure's label followed at once by the first words of its title (or of
+    its caption): where the legend is. The longest phrase found decides; [] when none is."""
+    label, words = _label(fig["slug"]), _plain(fig["title"] or fig["caption"]).split()
+    for n in (5, 4, 3, 2):
+        if len(words) < n:
+            continue
+        phrase = " ".join(words[:n])
+        found = [i for i, text in enumerate(plain_pages)
+                 if any(phrase in text[m.end(): m.end() + 25 + len(phrase)] for m in label.finditer(text))]
+        if found:
+            return found
+    return []
+
+
+def figure_page(plain_pages: list[str], pages: list[str], with_images: set[int], fig: dict, hits: list[int],
+                legends: set[int], claimed: set[int]) -> tuple[int, str] | None:
+    """The page to show for a figure, and why, given the pages that hold its legend (`hits`), those that hold any
+    figure's legend (`legends`) and the image pages other figures already took (`claimed`, added to here):
+      1. a legend page that has an image;
+      2. a page with an image, few words and the figure's bare label (an author manuscript's figure page);
+      3. an image-only page just after a text-only legend page, when no other legend is on it and no figure took it;
+      4. the legend page itself (a figure drawn as lines has no image).
+    None when the legend is not found."""
+    if not hits:
+        return None
+    for i in hits:
+        if i in with_images:
+            return i, f"legend and figure on page {i + 1}"
+    first, label = hits[0], _label(fig["slug"])
+    for j, text in enumerate(plain_pages):
+        if j not in legends and j not in claimed and j in with_images and len(pages[j].split()) < 40 and label.search(text):
+            claimed.add(j)
+            return j, f"figure alone on page {j + 1} under its label; its legend is on page {first + 1}"
+    j = first + 1
+    if j < len(pages) and j in with_images and j not in legends and j not in claimed and len(pages[j].split()) < 40:
+        claimed.add(j)
+        return j, f"figure on page {j + 1}, after its legend's page {first + 1}, which has no image"
+    return first, f"page {first + 1} holds the legend; no image was found on it or after it (a figure drawn as lines?)"
+
+
+def _run(*args: str, timeout: int = 180) -> subprocess.CompletedProcess:
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+
+
+def page_texts(pdf: Path) -> list[str]:
+    """The text of each page (pdftotext ends each page with a form feed)."""
+    pages = _run(poppler("pdftotext") or "pdftotext", "-enc", "UTF-8", str(pdf), "-").stdout.split("\f")
+    return pages[:-1] if pages and not pages[-1].strip() else pages
+
+
+def image_pages(pdf: Path) -> set[int]:
+    """The pages (0-based) that hold an image of at least 200 x 200 pixels: logos and icons are smaller."""
+    tool, out = poppler("pdfimages"), set()
+    if not tool:
+        return out
+    for line in _run(tool, "-list", str(pdf)).stdout.splitlines()[2:]:
+        cols = line.split()
+        if len(cols) > 4 and cols[0].isdigit() and cols[2] == "image" and cols[3].isdigit() and cols[4].isdigit() \
+                and int(cols[3]) * int(cols[4]) >= 200 * 200:
+            out.add(int(cols[0]) - 1)
+    return out
+
+
+def render(pdf: Path, index: int, folder: Path, name: str) -> str:
+    """Page `index` of the PDF as an image named `name` in `folder`, in the format its extension names (a name with
+    an extension no image has becomes .jpg). Never writes over a file. Gives the name written."""
+    import io
+
+    from PIL import Image
+
+    tool = poppler("pdftoppm")
+    if not tool:
+        raise RuntimeError("Poppler's pdftoppm was not found")
+    fmt = FORMATS.get(Path(name).suffix.lower())
+    if fmt is None:
+        name, fmt = f"{Path(name).stem}.jpg", "JPEG"
+    buf = io.BytesIO()
+    with tempfile.TemporaryDirectory(prefix="litwik-render-") as tmp:
+        base = Path(tmp) / "page"
+        done = _run(tool, "-f", str(index + 1), "-l", str(index + 1), "-r", str(DPI), "-png", "-singlefile", str(pdf), str(base))
+        if done.returncode != 0:
+            raise RuntimeError(f"pdftoppm failed: {done.stderr.strip()[:200]}")
+        with Image.open(base.with_suffix(".png")) as page:
+            image = page.convert("RGB")
+        if fmt == "JPEG":
+            image.save(buf, fmt, quality=88, optimize=True)
+        elif fmt == "TIFF":
+            image.save(buf, fmt, compression="tiff_lzw")
+        elif fmt == "GIF":
+            image.convert("P", palette=Image.Palette.ADAPTIVE).save(buf, fmt)
+        else:
+            image.save(buf, fmt, optimize=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / name, "xb") as f:
+        f.write(buf.getvalue())
+    return name
+
+
+def _move(src: Path, dest: Path) -> None:
+    """Move a file without ever replacing one: Windows' rename refuses an existing target; elsewhere a hard link
+    refuses one too, then the old name goes."""
+    if os.name == "nt":
+        os.rename(src, dest)
+        return
+    try:
+        os.link(src, dest)
+    except OSError:
+        if dest.exists():
+            raise
+        os.rename(src, dest)
+        return
+    os.unlink(src)
+
+
+def _read(path: Path) -> str:
+    with path.open(encoding="utf-8", newline="") as f:  # line endings kept as they are
+        return f.read()
+
+
+def _write(path: Path, text: str) -> None:
+    with path.open("w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def _field_set(head: str, key: str, value: str) -> str:
+    return re.sub(rf"(?m)^{key}:[^\r\n]*", lambda m: f"{key}: {value}", head, count=1)
+
+
+def raise_figures(page: Path, value: str, today: str) -> str | None:
+    """Raise the page's `figures:` to `value` (none < pdf-only < images; never lowered) and set `updated:`. Nothing
+    else on the page changes. Gives the old value, or None when the page stays as it was."""
+    text = _read(page)
+    end = text.find("\n---", 3) if text.startswith("---") else -1
+    if end < 0:
+        return None
+    head = text[:end]
+    m = re.search(r"(?m)^figures:[ \t]*([^\r\n]*)", head)
+    old = m.group(1).strip().strip("'\"") if m else ""
+    if not m or FIGURE_RANK.get(value, -1) <= FIGURE_RANK.get(old, -1):
+        return None
+    _write(page, _field_set(_field_set(head, "figures", value), "updated", today) + text[end:])
+    return old
+
+
+FILED_HEADING = "## Filed from the inbox"
+
+
+def update_checklist(wiki: config.Wiki, citekey: str, line: str, today: str) -> bool:
+    """Take the paper's row out of wiki/pdf-checklist.md, count the rows still needed again, and add `line` under
+    "Filed from the inbox". False when there is no checklist."""
+    path = wiki.root / "wiki" / "pdf-checklist.md"
+    if not path.is_file():
+        return False
+    text = _read(path)
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = [x for x in text.split(nl) if not (x.lstrip().startswith("|") and f"[[{citekey}]]" in x)]
+    for i, x in enumerate(lines):
+        if re.match(r"^## Still needed \(\d+\)\s*$", x):
+            j, n = i + 1, 0
+            while j < len(lines) and not lines[j].startswith("## "):
+                n += lines[j].lstrip().startswith("| [[")
+                j += 1
+            lines[i] = f"## Still needed ({n})"
+            break
+    if FILED_HEADING in lines:
+        k = lines.index(FILED_HEADING) + 1
+        while k < len(lines) and not lines[k].startswith("## "):
+            k += 1
+        while lines[k - 1].strip() == "":
+            k -= 1
+        lines.insert(k, line)
+    else:
+        at = next((i for i, x in enumerate(lines) if x.startswith("## Filed automatically")), len(lines))
+        lines[at:at] = [FILED_HEADING, "",
+                        "PDFs saved with the browser extension, or dropped in `raw/inbox/` under their citekey, and filed by "
+                        "`litwik pdfs file`. Each figure image is the PDF page that holds the figure, rendered at "
+                        f"{DPI} dpi and named by its label.", "", line, ""]
+    text = nl.join(lines)
+    end = text.find(f"{nl}---", 3) if text.startswith("---") else -1
+    if end > 0:
+        text = _field_set(text[:end], "updated", today) + text[end:]
+    _write(path, text)
+    return True
+
+
+def _saved_record(wiki: config.Wiki, citekey: str) -> dict | None:
+    """The extension's latest save of this paper, from <kb dir>/pdf-inbox.jsonl."""
+    path, last = wiki.kb_dir / "pdf-inbox.jsonl", None
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if record.get("citekey") == citekey:
+                last = record
+    return last
+
+
+def _report(wiki: config.Wiki, page: dict, result: dict, today: str) -> Path:
+    """<kb dir>/pdfs/<citekey>.md: what filing did, for the agent that re-reads the paper. A second filing of the same
+    paper gets <citekey>-2.md, and so on."""
+    folder = wiki.kb_dir / "pdfs"
+    folder.mkdir(parents=True, exist_ok=True)
+    path, n = folder / f"{page['citekey']}.md", 2
+    while path.exists():
+        path, n = folder / f"{page['citekey']}-{n}.md", n + 1
+    saved = _saved_record(wiki, page["citekey"])
+    lines = [f"# {page['citekey']}: PDF filed {today}", "",
+             f"- PDF: `{result['pdf']}` ({result['pages']} page{'' if result['pages'] == 1 else 's'}), moved from `raw/inbox/`."]
+    if saved:
+        lines.append(f"- Saved with the browser extension at {saved.get('at', '?')} from {saved.get('source') or 'an unrecorded host'}.")
+    lines.append(f"- DOI: {result['doi']}.")
+    lines.append(f"- Figures, by the labels in `raw/papers/{Path(page['want']).with_suffix('.xml').name}`; "
+                 f"each new image is a whole PDF page at {DPI} dpi:")
+    for f in result["figures"]:
+        if "made" in f:
+            lines.append(f"  - {f['label']}: `{f['made']}`, {f['how']}.")
+        elif "kept" in f:
+            lines.append(f"  - {f['label']}: `{f['kept']}` was there already and was kept.")
+        else:
+            lines.append(f"  - {f['label']}: no image ({f['missing']}).")
+    if not result["figures"]:
+        lines.append("  - none: the XML labels no figures.")
+    checklist = 'row removed; listed under "Filed from the inbox"' if result.get("checklist") else "no wiki/pdf-checklist.md"
+    lines += [f"- Source page: {result['figures_value']}; nothing else on it changed (`raw:` still names what it names).",
+              f"- Checklist: {checklist}."]
+    if result.get("error"):
+        lines.append(f"- Stopped part way: {result['error']}. The PDF is filed; finish what is missing above by hand.")
+    lines += ["", "## For the re-read (CLAUDE.md, Process inbox, step 2)",
+              "- Check each image against its legend and against the claims that cite the figure. An image is a whole page, "
+              "so it can show part of another figure or text; a page found by the fallbacks above is the likeliest to be wrong.",
+              "- Decide whether `raw:` should name the PDF: only when the PDF is the version the page was read from "
+              "(an author manuscript's XML and a publisher's PDF are different versions).",
+              "- Update the page's Figures section (`litwik figures <citekey> --list`) and what the figures add to its findings.",
+              f"- Rebuild the paper (`litwik build {page['citekey']}`) so the reader and search show the images."]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _file_one(wiki: config.Wiki, page: dict, books: Catalogue, write: bool, today: str) -> dict:
+    key, want = page["citekey"], page["want"]
+    src, dest = wiki.root / "raw" / "inbox" / want, wiki.root / "raw" / "papers" / want
+    out: dict = {"citekey": key, "cite": page["cite"], "pdf": f"raw/papers/{want}", "filed": False, "figures": []}
+    data = src.read_bytes()
+    problem = pdf_problem(data)
+    read = None if problem else pdf_read(data)
+    if problem or read is None or not read["readable"]:
+        out["why"] = problem or ("Poppler is not installed, so the PDF can be neither checked nor drawn from" if read is None
+                                 else f"the file does not open as a PDF ({read['why']})")
+        return out
+    out["pages"] = read["pages"]
+    mine = set(doi_forms(page["doi"])) if page["doi"] else set()
+    if mine & set(read["dois"]):
+        out["doi"] = f"the PDF gives the page's DOI, {page['doi']}"
+    else:
+        others = [m["matches"][0] for m in (match({wiki.name: wiki}, d, "", books, fill=False) for d in read["own"] if d not in mine)
+                  if m["matches"] and m["matches"][0]["citekey"] != key]
+        if others:
+            out["why"] = f"the PDF gives {others[0]['doi']} ({others[0]['cite']}) as its own: it looks like another paper's PDF"
+            return out
+        out["doi"] = "the PDF's first pages do not show the page's DOI: check that it is the article itself"
+    if dest.exists():
+        out["why"] = f"raw/papers/{want} is there already"
+        return out
+    if write:
+        _move(src, dest)
+    out["filed"] = True
+    try:
+        _figures_and_page(wiki, page, out, dest if write else src, write, today)
+    except Exception as exc:  # noqa: BLE001 - the PDF is filed: say what stopped, so the rest can be done by hand
+        out["error"] = f"{type(exc).__name__}: {exc}"
+        out.setdefault("figures_value", "figures: not changed (stopped before it)")
+        if write and "report" not in out:
+            out["report"] = str(_report(wiki, page, out, today))
+    return out
+
+
+def _figures_and_page(wiki: config.Wiki, page: dict, out: dict, pdf: Path, write: bool, today: str) -> None:
+    """After the move: the figure images, the page's `figures:`, the checklist and the report."""
+    key, want = page["citekey"], page["want"]
+    assets = wiki.root / "raw" / "assets" / key
+    have = {p.stem: p.name for p in assets.iterdir() if p.is_file() and p.suffix.lower() in FORMATS} if assets.is_dir() else {}
+    pages = page_texts(pdf)
+    plain, with_images = [_plain_page(t) for t in pages], image_pages(pdf)
+    figs = xml_figures(wiki, key, want.endswith("-preprint.pdf"))
+    hits = {fig["slug"]: legend_pages(plain, fig) for fig in figs}
+    legends, claimed = {i for found in hits.values() for i in found}, set()
+    for fig in figs:
+        entry = {"label": fig["label"], "slug": fig["slug"]}
+        if Path(fig["image"]).stem in have:
+            out["figures"].append(entry | {"kept": have[Path(fig["image"]).stem]})
+            continue
+        placed = figure_page(plain, pages, with_images, fig, hits[fig["slug"]], legends, claimed)
+        if placed is None:
+            out["figures"].append(entry | {"missing": "its legend was not found in the PDF's text"})
+            continue
+        entry |= {"page": placed[0] + 1, "how": placed[1]}
+        if write:
+            try:
+                entry["made"] = render(pdf, placed[0], assets, fig["image"])
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                entry["missing"] = f"the page could not be drawn: {exc}"
+        else:
+            entry["made"] = fig["image"]
+        out["figures"].append(entry)
+    main = [f for f in out["figures"] if re.fullmatch(r"fig\d+", f["slug"])]
+    value = "images" if main and all("made" in f or "kept" in f for f in main) else "pdf-only"
+    if write:
+        old = raise_figures(wiki.root / "wiki" / "sources" / f"{key}.md", value, today)
+        if old is not None:
+            out["figures_value"] = f"figures: {old} -> {value}"
+        elif value == "images":
+            out["figures_value"] = "figures: already images"
+        else:
+            out["figures_value"] = f"figures: left as it was (not lowered to {value})"
+        made = [f["label"] for f in out["figures"] if "made" in f]
+        line = (f"- [[{key}]] ({today}): `{want}` filed; " + (f"{len(made)} figure images made from its pages" if made else "no new figure images")
+                + f"; `figures: {value if old is not None else 'unchanged'}`.")
+        out["checklist"] = update_checklist(wiki, key, line, today)
+        out["report"] = str(_report(wiki, page, out, today))
+    else:
+        out["figures_value"] = f"figures: would become {value} (if that raises it)"
+
+
+def file_waiting(wiki: config.Wiki, only: list[str] | None = None, write: bool = True, today: str = "") -> dict:
+    """File the PDFs waiting in raw/inbox/ under their paper's name: all of them, or those of the citekeys in `only`.
+    Gives what was done for each, for the batch digest. With write=False nothing is moved or written."""
+    today = today or time.strftime("%Y-%m-%d")
+    with _FILING:
+        every = papers(wiki)
+        waiting = [p for p in every if p["status"] == "waiting" and (not only or p["citekey"] in only)]
+        books: Catalogue = {wiki.name: (wiki, {p["doi"]: p for p in every if p["doi"]})}
+        done = [_file_one(wiki, p, books, write, today) for p in waiting]
+    return {"wiki": wiki.name, "dry_run": not write, "filed": [d for d in done if d["filed"]],
+            "not_filed": [d for d in done if not d["filed"]], "not_waiting": sorted(set(only or []) - {p["citekey"] for p in waiting})}
+
+
 # ---------------------------------------------------------------- the service's routes
 def routes(wikis: dict[str, config.Wiki]) -> list:
     """The routes above, for service.py. `wikis` is the service's own dict, so wikis it adopts later are served too."""
@@ -579,6 +994,20 @@ def routes(wikis: dict[str, config.Wiki]) -> list:
         found = await run_in_threadpool(one, wiki, citekey) if CITEKEY.match(citekey) else None
         return JSONResponse(found) if found else fail(404, f"no source page {citekey}")
 
+    async def wiki_file(request):
+        """File the waiting PDFs: the app's button. JSON body, optional: {"citekeys": [...], "dry_run": true}."""
+        wiki = wiki_of(request)
+        if wiki is None:
+            return fail(404, f"no wiki '{request.path_params['wiki']}' (serving: {', '.join(wikis)})")
+        try:
+            data = json.loads(await request.body() or b"{}")
+        except ValueError:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        keys = data.get("citekeys")
+        only = [k for k in keys if isinstance(k, str) and CITEKEY.match(k)] if isinstance(keys, list) else None
+        return JSONResponse(await run_in_threadpool(file_waiting, wiki, only or None, not data.get("dry_run")))
+
     async def match_route(request):
         q = request.query_params
         only = q.get("wiki", "")
@@ -604,6 +1033,7 @@ def routes(wikis: dict[str, config.Wiki]) -> list:
 
     return [
         Route("/api/wikis/{wiki}/pdfs", wiki_list),
+        Route("/api/wikis/{wiki}/pdfs/file", wiki_file, methods=["POST"]),
         Route("/api/wikis/{wiki}/pdfs/{citekey}", wiki_one),
         Route("/api/pdfs/match", match_route),
         Route("/api/pdfs/inbox", inbox_route, methods=["POST"]),
@@ -611,13 +1041,46 @@ def routes(wikis: dict[str, config.Wiki]) -> list:
 
 
 # ---------------------------------------------------------------- command line
+def file_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="litwik pdfs file", description="File the PDFs waiting in raw/inbox/ under their paper's name.")
+    parser.add_argument("citekeys", nargs="*", help="only these papers (default: every waiting PDF)")
+    parser.add_argument("--dry-run", action="store_true", help="say what would be done; move and write nothing")
+    parser.add_argument("--json", action="store_true", help="print JSON")
+    args = parser.parse_args(argv)
+    result = file_waiting(config.active(), args.citekeys or None, write=not args.dry_run)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=1))
+        return 0 if not result["not_filed"] else 1
+    verb = "would file" if args.dry_run else "filed"
+    for r in result["filed"]:
+        made, kept = sum("made" in f for f in r["figures"]), sum("kept" in f for f in r["figures"])
+        missing = [f for f in r["figures"] if "missing" in f]
+        print(f"{verb}  {r['citekey']}: {r['pages']} pages; {made} figure images {'to make' if args.dry_run else 'made'}, {kept} kept, "
+              f"{len(missing)} without; {r['figures_value']}" + (f"; report {r['report']}" if r.get("report") else ""))
+        for f in r["figures"]:
+            if "page" in f or "missing" in f:
+                print(f"    {f['label']}: {f.get('how') or f.get('missing')}")
+        if r.get("error"):
+            print(f"    stopped part way: {r['error']}")
+    for r in result["not_filed"]:
+        print(f"left   {r['citekey']}: {r['why']}")
+    for key in result["not_waiting"]:
+        print(f"none   {key}: no PDF named for it is waiting in raw/inbox/")
+    if not (result["filed"] or result["not_filed"] or result["not_waiting"]):
+        print("Nothing is waiting in raw/inbox/ under a paper's name.")
+    return 0 if not result["not_filed"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    if argv[:1] == ["file"]:
+        return file_main(argv[1:])
     parser = argparse.ArgumentParser(prog="litwik pdfs", description="The papers whose PDF the wiki still needs, most cited first.")
     parser.add_argument("--all", action="store_true", help="also PDFs waiting in raw/inbox/ and filed PDFs whose figures are still to extract")
     parser.add_argument("--json", action="store_true", help="print JSON")
     args = parser.parse_args(argv)
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")
     result = needs(config.active())
     items = result["items"] if args.all else [p for p in result["items"] if p["status"] == "missing"]
     if args.json:

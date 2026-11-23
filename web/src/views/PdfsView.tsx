@@ -1,24 +1,42 @@
-import { useQuery } from '@tanstack/react-query';
-import { ExternalLink, FileDown, Inbox } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ExternalLink, FileDown, FolderInput, Inbox } from 'lucide-react';
 import { type JSX, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 
 import type { WikiInfo } from '../api';
 import { Empty, ErrorNote, Spinner } from '../components/common';
 import { plural } from '../lib/text';
-import { LINK_ORDER, type PdfNeed, pdfsApi } from '../pdfsApi';
+import { type Filing, LINK_ORDER, type PdfNeed, pdfsApi } from '../pdfsApi';
 
 /** The papers whose PDF the wiki still needs, most cited by the topic pages first, each with links to get it. */
 export function PdfsView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
+  const queryClient = useQueryClient();
   const [noFigures, setNoFigures] = useState(false);
+  const [filing, setFiling] = useState<'idle' | 'running'>('idle');
+  const [filed, setFiled] = useState<Filing | null>(null);
+  const [fileError, setFileError] = useState<unknown>(null);
+  const fileWaiting = async (): Promise<void> => {
+    setFiling('running');
+    setFileError(null);
+    try {
+      setFiled(await pdfsApi.file(wiki.name));
+    } catch (error) {
+      setFileError(error);
+    } finally {
+      setFiling('idle');
+      await queryClient.invalidateQueries({ queryKey: ['pdfs', wiki.name] });
+      await queryClient.invalidateQueries({ queryKey: ['pdf', wiki.name] });
+    }
+  };
   // a PDF saved with the extension shows up here as waiting: look again every few seconds while the view is open
   const needs = useQuery({ queryKey: ['pdfs', wiki.name], queryFn: ({ signal }) => pdfsApi.needs(wiki.name, signal), refetchInterval: 8_000 });
 
   if (needs.isLoading) return <div className="page"><Spinner /></div>;
   if (needs.isError || !needs.data) return <div className="page"><ErrorNote error={needs.error ?? 'No answer'} /></div>;
   const { counts, items, inbox_other: other } = needs.data;
-  const missing = items.filter((p) => p.status === 'missing' && (!noFigures || p.figures !== 'images'));
+  const toGet = items.filter((p) => p.status === 'missing'); // ranked: their number stays when the filter hides some
+  const missing = toGet.filter((p) => !noFigures || p.figures !== 'images');
   const waiting = items.filter((p) => p.status === 'waiting');
   const extract = items.filter((p) => p.status === 'extract');
 
@@ -36,15 +54,27 @@ export function PdfsView(): JSX.Element {
           <b>Save PDF to wiki</b>. It saves the PDF as <code>raw/inbox/&lt;citekey&gt;.pdf</code>, and the paper moves to “Waiting”
           below. If the page has no PDF you can reach, open the PDF itself in the tab and click Save there. The extension is in
           the litwik repo’s <code>extension/</code> folder (its README says how to load it); you can also drop a PDF in{' '}
-          <code>raw/inbox/</code> by hand. To file waiting PDFs and extract their figures, say “process inbox”.
+          <code>raw/inbox/</code> by hand. <b>File</b> then moves waiting PDFs to <code>raw/papers/</code> and makes their figure
+          images; the paper’s re-read against its figures is the wiki session’s “process inbox”.
         </p>
       </div>
 
       {waiting.length ? (
         <>
-          <h2 style={{ fontSize: 16, marginTop: 22 }}>
-            <Inbox size={15} /> Waiting in raw/inbox ({waiting.length})
-          </h2>
+          <div className="filters" style={{ marginTop: 22, alignItems: 'center' }}>
+            <h2 style={{ fontSize: 16, margin: 0, flex: 1 }}>
+              <Inbox size={15} /> Waiting in raw/inbox ({waiting.length})
+            </h2>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={filing === 'running'}
+              onClick={() => void fileWaiting()}
+              title="Move each waiting PDF to raw/papers, make its figure images from the pages that hold them, raise its page's figures: value and update the checklist. Nothing is overwritten; the agent's re-read of each paper comes after."
+            >
+              <FolderInput size={15} /> {filing === 'running' ? 'Filing…' : `File ${waiting.length === 1 ? 'it' : `these ${waiting.length}`}`}
+            </button>
+          </div>
           <div className="card rows">
             {waiting.map((p) => (
               <NeedRow key={p.citekey} wiki={wiki.name} paper={p} />
@@ -52,6 +82,8 @@ export function PdfsView(): JSX.Element {
           </div>
         </>
       ) : null}
+      {fileError ? <ErrorNote error={fileError} /> : null}
+      {filed ? <FilingResult result={filed} onClose={() => setFiled(null)} /> : null}
 
       <div className="filters" style={{ marginTop: 22, alignItems: 'center' }}>
         <h2 style={{ fontSize: 16, margin: 0, flex: 1 }}>
@@ -65,7 +97,7 @@ export function PdfsView(): JSX.Element {
       {missing.length ? (
         <div className="card rows">
           {missing.map((p) => (
-            <NeedRow key={p.citekey} wiki={wiki.name} paper={p} rank={items.indexOf(p) + 1} />
+            <NeedRow key={p.citekey} wiki={wiki.name} paper={p} rank={toGet.indexOf(p) + 1} />
           ))}
         </div>
       ) : (
@@ -87,6 +119,45 @@ export function PdfsView(): JSX.Element {
       {other.length ? (
         <p className="muted" style={{ marginTop: 18 }}>
           Other files in raw/inbox, not named after a paper: {other.join(', ')}. “process inbox” matches them by their first page.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** What the last filing did: each PDF filed with its figures, and each left in the inbox with the reason. */
+function FilingResult({ result, onClose }: { result: Filing; onClose: () => void }): JSX.Element {
+  return (
+    <div className="callout callout--note" style={{ marginTop: 12 }}>
+      <div className="callout__title" style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <span>
+          Filed {plural(result.filed.length, 'PDF')}
+          {result.not_filed.length ? `; ${plural(result.not_filed.length, 'PDF')} left in raw/inbox` : ''}
+        </span>
+        <button type="button" className="btn small" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      {result.filed.map((r) => {
+        const made = r.figures.filter((f) => f.made).length;
+        const missing = r.figures.filter((f) => f.missing);
+        return (
+          <p key={r.citekey} style={{ margin: '6px 0' }}>
+            <b>{r.cite}</b>: {r.pdf}, {made ? plural(made, 'figure image') : 'no new figure images'} made
+            {missing.length ? `, ${missing.length} not found (${missing.map((f) => f.label).join(', ')})` : ''}; {r.figures_value}.
+            {r.error ? ` Stopped part way: ${r.error}.` : ''}
+          </p>
+        );
+      })}
+      {result.not_filed.map((r) => (
+        <p key={r.citekey} style={{ margin: '6px 0' }}>
+          <b>{r.cite}</b> stays in raw/inbox: {r.why}.
+        </p>
+      ))}
+      {result.filed.length ? (
+        <p className="muted" style={{ margin: '6px 0 0' }}>
+          Each paper still needs its re-read against the figures (“process inbox”); a report for it is in the knowledge base’s pdfs
+          folder.
         </p>
       ) : null}
     </div>

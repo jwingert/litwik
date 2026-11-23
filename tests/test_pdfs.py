@@ -14,6 +14,7 @@ import os
 import shutil
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -38,7 +39,8 @@ def check(cond, msg: str) -> None:
 
 # ---------------------------------------------------------------- two small wikis
 def source(folder: Path, key: str, doi: str, figures: str, raw: str = "", **more: str) -> None:
-    fields = {"type": "source", "title": f"The {key} paper", "citekey": key, "authors": "[Alpha A, Beta B, Gamma C]",
+    fields = {"type": "source", "title": f"The {key} paper", "created": "2026-11-22", "updated": "2026-11-22",
+              "citekey": key, "authors": "[Alpha A, Beta B, Gamma C]",
               "year": key.split("-")[1], "journal": "Test Journal", "doi": doi, "pmid": "null", "pmcid": "null",
               "raw": raw or f"raw/papers/{key}.xml", "evidence_basis": "full-text", "figures": figures, "human_reviewed": "false"} | more
     (folder / "wiki" / "sources" / f"{key}.md").write_text(
@@ -97,14 +99,25 @@ from litwik import pdfs, service  # noqa: E402
 
 def make_pdf(*lines: str, pages: int = 2) -> bytes:
     """A small valid PDF whose first page shows these lines."""
+    return make_doc([(lines, False)] + [((f"Page {p + 1} of a test PDF",), False) for p in range(1, pages)])
+
+
+def make_doc(specs: list[tuple[tuple[str, ...], bool]]) -> bytes:
+    """A small valid PDF, one page per (lines, with an image) pair; the image is 300 x 300 pixels of grey."""
+    import zlib
+
     def esc(s: str) -> str:
         return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-    objects = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}
-    kids, n = [], 4
-    for p in range(pages):
-        text = lines if p == 0 else (f"Page {p + 1} of a test PDF",)
-        data = ("BT /F1 11 Tf 72 720 Td 14 TL " + " ".join(f"({esc(t)}) Tj T*" for t in text) + " ET").encode("latin-1")
-        objects[n] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % (n + 1)
+    pixels = zlib.compress(bytes(i % 256 for i in range(300 * 300)))
+    objects = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+               4: b"<< /Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8 "
+                  b"/Filter /FlateDecode /Length %d >>\nstream\n" % len(pixels) + pixels + b"\nendstream"}
+    kids, n = [], 5
+    for text, image in specs:
+        data = (("q 300 0 0 300 150 330 cm /Im1 Do Q " if image else "") + "BT /F1 11 Tf 72 720 Td 14 TL "
+                + " ".join(f"({esc(t)}) Tj T*" for t in text) + " ET").encode("latin-1")
+        objects[n] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> "
+                      b"/XObject << /Im1 4 0 R >> >> /Contents %d 0 R >>" % (n + 1))
         objects[n + 1] = b"<< /Length %d >>\nstream\n" % len(data) + data + b"\nendstream"
         kids.append(n)
         n += 2
@@ -292,6 +305,130 @@ check(call("/api/pdfs/match", headers=OTHER)[0] == 403 and call("/api/pdfs/inbox
       "another extension, a longer ID and another site are refused on the two routes too")
 check(call("/api/pdfs/match", headers={"Origin": "http://127.0.0.1:5173"})[0] == 200 and call("/api/pdfs/match")[0] == 200,
       "the app's own local origin, and a request with no origin, are served as before")
+
+print("\n== 7. Filing what waits in raw/inbox (`litwik pdfs file`)")
+TODAY = time.strftime("%Y-%m-%d")
+THREE = wiki_folder("three")
+W3 = config.load(config.find(str(THREE)))
+WIKIS["three"] = W3  # served from here on: the routes read the service's own dict
+
+
+def fig_xml(fid: str, label: str, title: str, href: str) -> str:
+    return f'<fig id="{fid}"><label>{label}</label><caption><title>{title}</title><p>(A) Panel text.</p></caption><graphic xlink:href="{href}"/></fig>'
+
+
+def article(*figs: str) -> str:
+    return f'<?xml version="1.0" encoding="UTF-8"?><article xmlns:xlink="http://www.w3.org/1999/xlink"><body>{"".join(figs)}</body></article>'
+
+
+source(THREE, "k-2018-kappa", "10.2000/kappa.1", "none")
+(THREE / "raw" / "papers" / "k-2018-kappa.xml").write_text(article(
+    fig_xml("F1", "Figure 1", "Running raises visual gain in layer 2/3", "nihms1f1"),
+    fig_xml("F2", "Figure 2", "Pupil dilation tracks arousal across sessions", "nihms1f2.tif"),
+    fig_xml("F3", "Figure 3", "A model of state-dependent gain in cortex", "nihms1f3"),
+    fig_xml("F4", "Figure 4", "A legend the PDF never prints", "nihms1f4"),
+    fig_xml("F5", "Figure 5", "Locomotion and whisking share a code", "nihms1f5"),
+    fig_xml("E1", "Extended Data Fig. 1", "Histology of the recording sites", "nihms1e1")), encoding="utf-8")
+KAPPA = make_doc([
+    (("Kappa et al. 2018", "https://doi.org/10.2000/kappa.1", "As Figure 2 shows, pupil dilation was large."), False),
+    (("Figure 1. Running raises visual gain in layer 2/3.", "(A) Panel text."), True),
+    (("Figure 2. Pupil dilation tracks arousal across sessions.", "(A) Panel text."), False),
+    ((), True),  # Figure 2's image, alone on the page after its legend
+    (("Figure 3. A model of state-", "dependent gain in cortex.", "(A) Panel text."), False),  # drawn as lines: no image
+    (("Figure 5. Loco-", "motion and whisking share a code.", "(A) Panel text."), False),  # a word broken at a soft hyphen
+    (tuple("Discussion of the results in some words here and there." for _ in range(8)), False),
+    (("Extended Data Fig. 1 | Histology of the recording sites.",), True)])
+source(THREE, "m-2019-mu", "10.2000/mu.2", "none")
+page_m = THREE / "wiki" / "sources" / "m-2019-mu.md"
+page_m.write_bytes(page_m.read_bytes().replace(b"\n", b"\r\n"))  # a page with Windows line endings
+(THREE / "raw" / "papers" / "m-2019-mu.xml").write_text(article(fig_xml("F1", "Figure 1", "Licking suppresses auditory responses", "f1")), encoding="utf-8")
+MU = make_doc([(("Mu et al. 2019", "doi:10.2000/mu.2", "Figure 1. Licking suppresses auditory responses in A1."), True)])
+source(THREE, "n-2020-nu", "10.2000/nu.3", "images")
+(THREE / "raw" / "papers" / "n-2020-nu.xml").write_text(article(fig_xml("F1", "Figure 1", "Whisking opens a window", "f1")), encoding="utf-8")
+(THREE / "raw" / "assets" / "n-2020-nu").mkdir(parents=True)
+OLD_IMAGE = b"\xff\xd8\xff\xe0 an image from PMC"
+(THREE / "raw" / "assets" / "n-2020-nu" / "n-2020-nu-fig1.jpg").write_bytes(OLD_IMAGE)
+NU = make_doc([(("Nu et al. 2020", "doi:10.2000/nu.3"), False), (("Figure 1. Whisking opens a window.",), True)])
+source(THREE, "p-2021-pi", "10.2000/pi.4", "none")
+PI = make_pdf("Mu et al. 2019", "doi:10.2000/mu.2")  # Mu's PDF, saved under Pi's name
+inbox3 = THREE / "raw" / "inbox"
+for key, data in (("k-2018-kappa", KAPPA), ("m-2019-mu", MU), ("n-2020-nu", NU), ("p-2021-pi", PI)):
+    (inbox3 / f"{key}.pdf").write_bytes(data)
+CHECKLIST = THREE / "wiki" / "pdf-checklist.md"
+CHECKLIST.write_bytes("\r\n".join([
+    "---", "type: meta", "title: PDF checklist", "created: 2026-10-28", "updated: 2026-11-01", "tags: []", "---", "",
+    "# PDF checklist", "", "## Still needed (4)", "", "| Citekey | Filed | Missing |", "|---|---|---|",
+    "| [[k-2018-kappa]] | XML | PDF |", "| [[m-2019-mu]] | XML | PDF |", "| [[p-2021-pi]] | XML | PDF |", "",
+    "### Figures present, published PDF missing", "", "| Citekey | Filed | Missing |", "|---|---|---|", "| [[n-2020-nu]] | XML, images | PDF |", "",
+    "## Filed automatically (2026-11-03)", "- [[old-2001-paper]]: earlier.", ""]).encode("utf-8"))
+checklist_before, page_m_before = CHECKLIST.read_bytes(), page_m.read_bytes()
+
+if POPPLER and pdfs.poppler("pdftoppm") and pdfs.poppler("pdfimages"):
+    plan = pdfs.file_waiting(W3, write=False)
+    k = next(r for r in plan["filed"] if r["citekey"] == "k-2018-kappa")
+    check(plan["dry_run"] and sorted(r["citekey"] for r in plan["filed"]) == ["k-2018-kappa", "m-2019-mu", "n-2020-nu"]
+          and [r["citekey"] for r in plan["not_filed"]] == ["p-2021-pi"] and len(list(inbox3.iterdir())) == 4
+          and not (THREE / "raw" / "assets" / "k-2018-kappa").exists() and CHECKLIST.read_bytes() == checklist_before
+          and page_m.read_bytes() == page_m_before and not (W3.kb_dir / "pdfs").exists(),
+          "a dry run says what it would file and moves, draws and writes nothing")
+    check({f["label"]: f.get("page") for f in k["figures"]}
+          == {"Figure 1": 2, "Figure 2": 4, "Figure 3": 5, "Figure 4": None, "Figure 5": 6, "Extended Data Fig. 1": 8},
+          f"each figure is found by its legend: on its page, on the image page after a text-only legend, drawn as lines, "
+          f"across a word broken at a line end, or not at all: {[(f['label'], f.get('page')) for f in k['figures']]}")
+    only = pdfs.file_waiting(W3, ["m-2019-mu", "zzz-2000-none"], write=False)
+    check([r["citekey"] for r in only["filed"]] == ["m-2019-mu"] and only["not_waiting"] == ["zzz-2000-none"],
+          "named papers only; a name with nothing waiting is said")
+    check(call("/api/wikis/three/pdfs/file", b"{}", EXT)[0] == 403, "the extension's origin may not file")
+    status, done = call("/api/wikis/three/pdfs/file", b"{}", {"Content-Type": "application/json"})
+    by = {r["citekey"]: r for r in done.get("filed", [])}
+    check(status == 200 and sorted(by) == ["k-2018-kappa", "m-2019-mu", "n-2020-nu"] and [r["citekey"] for r in done["not_filed"]] == ["p-2021-pi"]
+          and "another paper" in done["not_filed"][0]["why"], "POST /api/wikis/<wiki>/pdfs/file files what waits, and leaves another paper's PDF")
+    papers3, assets_k = THREE / "raw" / "papers", THREE / "raw" / "assets" / "k-2018-kappa"
+    check((papers3 / "k-2018-kappa.pdf").read_bytes() == KAPPA and (papers3 / "m-2019-mu.pdf").read_bytes() == MU
+          and sorted(p.name for p in inbox3.iterdir()) == ["p-2021-pi.pdf"], "filed PDFs moved to raw/papers byte for byte; the refused one stays in the inbox")
+    made = sorted(p.name for p in assets_k.iterdir())
+    check(made == ["k-2018-kappa-edfig1.jpg", "k-2018-kappa-fig1.jpg", "k-2018-kappa-fig2.tif", "k-2018-kappa-fig3.jpg", "k-2018-kappa-fig5.jpg"]
+          and (assets_k / "k-2018-kappa-fig1.jpg").read_bytes()[:3] == b"\xff\xd8\xff"
+          and (assets_k / "k-2018-kappa-fig2.tif").read_bytes()[:4] in (b"II*\x00", b"MM\x00*"),
+          f"images named as the parser looks for them, in the format the name says: {made}")
+    from PIL import Image  # noqa: E402
+
+    with Image.open(assets_k / "k-2018-kappa-fig1.jpg") as im:
+        check(im.size == (1275, 1650), f"a figure image is its whole page at 150 dpi: {im.size}")
+    fm_k = pdfs.head_fields(THREE / "wiki" / "sources" / "k-2018-kappa.md")
+    fm_m = pdfs.head_fields(page_m)
+    check(fm_k["figures"] == "pdf-only" and fm_m["figures"] == "images" and fm_m["updated"] == TODAY
+          and pdfs.head_fields(THREE / "wiki" / "sources" / "n-2020-nu.md")["figures"] == "images",
+          "figures: images when every main figure has an image, pdf-only when one is missing (Figure 4)")
+    raw_m = page_m.read_bytes()
+    check(raw_m.count(b"\r\n") == page_m_before.count(b"\r\n") and b"\n" not in raw_m.replace(b"\r\n", b"")
+          and raw_m.replace(b"figures: images", b"figures: none").replace(f"updated: {TODAY}".encode(), b"updated: 2026-11-22") == page_m_before,
+          "only figures: and updated: change on the page, and its Windows line endings stay")
+    check((THREE / "raw" / "assets" / "n-2020-nu" / "n-2020-nu-fig1.jpg").read_bytes() == OLD_IMAGE
+          and by["n-2020-nu"]["figures"][0].get("kept") == "n-2020-nu-fig1.jpg" and by["n-2020-nu"]["figures_value"] == "figures: already images",
+          "an image already there is kept, never drawn over")
+    check(pdfs.raise_figures(page_m, "pdf-only", TODAY) is None and pdfs.head_fields(page_m)["figures"] == "images",
+          "figures: is never lowered")
+    text = CHECKLIST.read_bytes().decode("utf-8")
+    filed_at = text.index("## Filed from the inbox")
+    check("## Still needed (1)" in text and "| [[p-2021-pi]]" in text and "| [[k-2018-kappa]]" not in text and "| [[n-2020-nu]]" not in text
+          and filed_at < text.index("## Filed automatically") and text.index("[[k-2018-kappa]]", filed_at) < text.index("[[n-2020-nu]]", filed_at)
+          and f"updated: {TODAY}" in text and "\n" not in text.replace("\r\n", ""),
+          "the checklist loses the filed rows, counts what is still needed again, lists them as filed, and keeps its line endings")
+    report = Path(by["k-2018-kappa"]["report"]).read_text(encoding="utf-8")
+    check(Path(by["k-2018-kappa"]["report"]).parent == W3.kb_dir / "pdfs" and "Figure 4: no image" in report
+          and "page 4, after its legend's page 3" in report and "litwik build k-2018-kappa" in report,
+          "a report for the re-read goes to <kb dir>/pdfs/, with each figure's page and what is missing")
+    status, after = call("/api/wikis/three/pdfs")
+    states = {p["citekey"]: p["status"] for p in after["items"]}
+    check(states == {"k-2018-kappa": "extract", "p-2021-pi": "waiting"}, f"afterwards Kappa has a figure still to get and Pi still waits: {states}")
+    env3 = {k: v for k, v in os.environ.items() if not k.startswith("LITWIK_")} | {"PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
+    cli = subprocess.run([sys.executable, "-m", "litwik", "--wiki", str(THREE), "pdfs", "file", "--dry-run"],
+                         capture_output=True, text=True, encoding="utf-8", env=env3, cwd=str(T))
+    check(cli.returncode == 1 and "left   p-2021-pi: the PDF gives 10.2000/mu.2" in cli.stdout,
+          f"`litwik pdfs file` says what it leaves, and why: {cli.stdout.strip()[:160]}")
+else:
+    print("  skipped: Poppler (pdftotext, pdfimages, pdftoppm) is not installed, so filing was not tried")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

@@ -292,7 +292,8 @@ What it has so far:
   litwik's own.
 - **PDFs to get**: the papers whose PDF the wiki still needs, most cited by the topic pages first, each with links to
   its publisher's page (Open source, through doi.org), an open-access copy and PMC; and the PDFs saved since, waiting in
-  `raw/inbox/` to be filed. A paper's reader shows the same links when it has no PDF (next section).
+  `raw/inbox/`, with a File button that files them. A paper's reader shows the same links when it has no PDF (next
+  section).
 - **Chat**: a chat pane beside every view, opened with the Chat button; while a document is open it is a tab of
   the writer's side panel instead. It is one conversation: it goes on as you move between views, and closing the
   pane keeps it. Answers stream in, tool use is shown, and passage IDs and page names in an answer are links into
@@ -334,7 +335,19 @@ The PDF itself comes through your own browser, one paper at a time, when you cli
   local.
 - Saves are logged in `<kb dir>/pdf-inbox.jsonl`, with the host the PDF came from (never its full address).
 
-Moving a waiting PDF into `raw/papers/` and extracting its figures is the wiki's "process inbox" step.
+`litwik pdfs file` (or **File** in the app) files what waits, the mechanical half of the wiki's "process inbox" step:
+
+- it checks each PDF again and moves it to `raw/papers/`, never over a file;
+- it makes an image for each figure the paper's XML labels whose legend it finds in the PDF's text, under the name the
+  parser looks for: the PDF page that holds the legend, or the image-only page after a text-only legend, rendered at
+  150 dpi. An image already there is kept;
+- it raises the page's `figures:` to `images` when every main figure has one, else to `pdf-only`, and changes nothing else
+  on the page;
+- it moves the paper on `wiki/pdf-checklist.md` from the needed rows to "Filed from the inbox";
+- it writes a report to `<kb dir>/pdfs/<citekey>.md` for the agent that re-reads the paper against its figures.
+
+`--dry-run` says what it would do. Re-reading the PDF, correcting the page, `raw:` and the rebuild stay with that agent.
+On the AC wiki's 95 filed PDFs, the legend search placed 574 of 581 main figures, every one in 94 papers.
 
 ## Build: making and shaping a wiki
 
@@ -466,15 +479,17 @@ each parses and that the screening prompts name the wiki's topic. It makes no re
 litwik's Python:  python tests/test_builder.py
 ```
 
-`tests/test_pdfs.py` covers the PDFs a wiki needs and the extension's hand-over (42 checks), in two small wikis in a
-temp folder, so it reads and writes no real wiki and needs no GPU:
+`tests/test_pdfs.py` covers the PDFs a wiki needs, the extension's hand-over and filing (58 checks), in three small wikis
+in a temp folder, so it reads and writes no real wiki and needs no GPU:
 - DOIs read from links and addresses;
 - the ranked list and each paper's links;
 - which paper a DOI is (a preprint or a correction is not);
 - the inbox's refusals, its saves byte for byte, and that it never overwrites;
 - DOIs read from generated PDFs with the real Poppler;
 - the routes through the real service app;
-- the rule that lets only the pinned extension origin through, and only on its two routes.
+- the rule that lets only the pinned extension origin through, and only on its two routes;
+- filing: a dry run, figure pages found by their legends, images in the format their names ask for, kept images,
+  `figures:` raised and never lowered, Windows line endings kept, the checklist, the report and the command.
 
 ```
 litwik's Python:  python tests/test_pdfs.py

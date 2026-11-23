@@ -48,8 +48,9 @@ started before the update that added them, restart it.
    a few seconds the app lists the paper under **Waiting**.
 4. When the popup says no PDF is accessible, open the PDF yourself with the publisher's PDF button, in that tab. Then click
    the extension again on the tab that shows the PDF: the wiki reads the paper's DOI from the file.
-5. To file what is waiting (moved to `raw/papers/`, figures extracted, the page upgraded), say **"process inbox"** in the
-   wiki's Claude session.
+5. To file what is waiting, click **File** under Waiting in the app, or run `litwik pdfs file`. Filing moves the PDF to
+   `raw/papers/`, makes its figure images and raises the page's `figures:`. Then say **"process inbox"** in the wiki's
+   Claude session, which re-reads the paper against its figures.
 
 Some sites, Wiley for one, make a PDF link download the file instead of showing it. Drop such a file in `raw/inbox/`
 under any name and say "process inbox".

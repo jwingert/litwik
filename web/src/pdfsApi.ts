@@ -42,8 +42,34 @@ export interface PdfNeeds {
   extension_id: string;
 }
 
-async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, { signal: signal ?? null });
+/** What filing did with one waiting PDF (`litwik pdfs file`). */
+export interface FiledPdf {
+  citekey: string;
+  cite: string;
+  pdf: string;
+  filed: boolean;
+  why?: string;
+  pages?: number;
+  doi?: string;
+  figures: { label: string; slug: string; page?: number; how?: string; made?: string; kept?: string; missing?: string }[];
+  figures_value?: string;
+  report?: string;
+  error?: string;
+}
+
+export interface Filing {
+  wiki: string;
+  dry_run: boolean;
+  filed: FiledPdf[];
+  not_filed: FiledPdf[];
+  not_waiting: string[];
+}
+
+async function get<T>(path: string, signal?: AbortSignal, body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    signal: signal ?? null,
+    ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };
   if (!response.ok) throw new ApiError(response.status, data.error ?? `${response.status} ${response.statusText}`);
   return data;
@@ -54,6 +80,8 @@ const of = (wiki: string): string => `/api/wikis/${encodeURIComponent(wiki)}`;
 export const pdfsApi = {
   needs: (wiki: string, signal?: AbortSignal) => get<PdfNeeds>(`${of(wiki)}/pdfs`, signal),
   one: (wiki: string, citekey: string, signal?: AbortSignal) => get<PdfNeed>(`${of(wiki)}/pdfs/${encodeURIComponent(citekey)}`, signal),
+  /** File the waiting PDFs: into raw/papers, figure images made from their pages, the page and checklist updated. */
+  file: (wiki: string, citekeys?: string[]) => get<Filing>(`${of(wiki)}/pdfs/file`, undefined, citekeys ? { citekeys } : {}),
 };
 
 /** The links in the order to try them: the publisher's page, then an open-access copy, then PMC. */
