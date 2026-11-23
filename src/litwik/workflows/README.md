@@ -141,6 +141,71 @@ The screening workflows (`screen.js`, `dual-screen.js`, `adjudicate.js`, `screen
   - **Agent, per paper:** reads the abstract, Methods, and enough of the Results and legends. It checks the screening decision against the full text under the wiki's scope rules, quoting the sentence that settles it. For an in-scope paper it returns the source page's full-text fields: tags, species, preparation, methods, areas, state variables, source kind and notes for the writer. It writes no files except converted supplement text.
   - **Afterwards:** source pages for the in-scope papers get frontmatter from these fields plus bibliographic lookups (OpenAlex, PubMed); out-of-scope papers are recorded with `screened_by: fulltext`. Then `litwik build`, `claims prepare` and `lean-ingest.js`.
 
+## Weekly run (scheduled, since 2026-11-22)
+
+A Claude desktop scheduled task, `ac-wiki-weekly-run`, runs this every Sunday at 06:00 Pacific, an hour after the weekly allowance resets, in a fresh session working in the vault. The human can also start it by hand ("Run now", or by asking for the weekly run). It follows the vault's `CLAUDE.md`, above all section 6:
+- Ingest;
+- Decisions agents make;
+- the spending limit.
+
+Paths: `<kb>` is `C:\Users\jerem\.ac_kb`; run litwik as `C:\Users\jerem\.ac_kb\venv\Scripts\python.exe -X utf8 -m litwik <tool>` from inside the vault. Workflow scripts are passed inline as `script` (read the file from this folder), never by a path from another session.
+
+**0. Limits and status.**
+1. `litwik runs show --json` gives:
+   - the limits (`weekly_cap_percent`, `total_ceiling_percent`, `weekly_cost_cap_usd`, `paused`);
+   - the wiki's spending so far this week, and measured points and dollars per paper;
+   - whether discovery is due, and the last status.
+   If the command is missing, read `[runs]` and `[discovery]` in `wiki.toml`, with defaults 50, 90, 0, false and every 4 weeks.
+2. If `paused`, record the run as paused and stop.
+3. Read the plan's usage (the `get_usage` tool): the week's total percent.
+   - **Budget in points** = the smaller of (cap − the wiki's use this week) and (ceiling − the total).
+   - Below 5 points, record the run as stopped and stop.
+4. Record the run as running (`litwik runs record <file>`; fields in `runs.py`).
+5. Read `get_usage` again after every workflow. Never start a step whose estimate would cross the budget. Stop and say so in the digest; the human is asked before the wiki goes past its cap.
+
+**1. Discovery, when due.** Not yet automated: until it is, record "discovery due" in the digest and skip it.
+
+**2. Backlog**, under "Decisions agents make" (CLAUDE.md section 6), each decision checked by a blind second agent:
+- **Page proposals** waiting in `<kb>/topics/proposals.jsonl`:
+  - a proposal becomes a page when at least 8 verified findings from at least 3 papers have no adequate home; at most 5 a run;
+  - make the page's skeleton (frontmatter with `topic_tags`, Summary, scope), then `litwik topics route <every citekey> --pages <new pages>`, `integrate-topics.js`, import and publish.
+- **Splits:** pages past about 10,000 words or 150 evidence rows. Use the split tooling if present (`litwik topics split`); otherwise list them in the digest.
+- **Borderline papers:** re-judge, with a second blind reader, the papers the full-text reader called borderline.
+Anything without tooling yet is listed in the digest, not improvised.
+
+**3. The batch**, sized to the budget left (about 0.37 points a paper with linking and integration; `runs show` gives the measured figure). The batch name is the next number after the folders in `<kb>/ingest/`.
+1. `litwik batch select <n> --n <papers>`: the user's queue first, then priority order.
+2. `litwik batch meta <n>`, then check the lines it flags; an eLife version DOI is expected.
+3. `litwik batch keys <n>`, then `litwik batch fetch <n>`.
+4. `litwik batch read-args <n>`, then `read-scope.js` with `<kb>/ingest/<n>/read-args.json`. Save its results list as `<kb>/ingest/<n>/read-results.json`.
+5. `litwik batch drafts <n> <kb>/ingest/<n>/read-results.json`. It writes frontmatter, records exclusions and writes `keys-in.txt`.
+6. `litwik batch build <n>`.
+7. The lean ingest:
+   - `litwik claims prepare <keys-in>`;
+   - `lean-ingest.js` with `<kb>/claims/args.json`;
+   - `litwik claims import <keys-in> --model claude-sonnet-5-5 --verifier claude-sonnet-5-5`;
+   - `litwik claims publish <keys-in>`.
+8. The repair round:
+   - `litwik batch repair <n> --round r2`;
+   - `lean-ingest.js` with the same args file, its `papers` replaced by `repair-r2.json`'s, plus `from: "repair"` and `round: "r2"`;
+   - `litwik batch merge <n> --round r2`, then `claims import` and `claims publish` for those papers.
+9. Linking: `litwik findings candidates <keys-in>`, then `link-findings.js`, then `litwik findings import <keys-in>`.
+10. Integration:
+    - `litwik topics route <keys-in>`, then `integrate-topics.js`.
+    - Check each rewritten page against the current one: no fewer words, Contradiction callouts or open questions, no lost heading, same `type`. Fix or leave out a page that fails, and say so.
+    - `litwik topics import <pages>`, `litwik topics publish <pages>`, then `litwik topics compile`, `litwik topics index` and `litwik lint`.
+    - Append the integration's page proposals to `<kb>/topics/proposals.jsonl`.
+11. `litwik batch checklist <n>` adds the text-only papers to the PDF checklist. If `raw/inbox/` holds PDFs, run `litwik pdfs file`.
+12. `litwik batch cost <workflow transcript folders>` gives the list-price cost of each workflow run.
+
+**4. Wrap up.**
+- Write the digest, `discovery/digest-<date>-batch<n>.md`, using batch 2's as the model. It covers outcome, exclusions, links and conflicts, integration, decisions made, cost and allowance, and anything stopped or skipped.
+- Add one `log.md` entry.
+- `litwik runs record <file> --final`.
+- Send a one-line PushNotification with what changed and anything needing the human.
+
+**Failures.** A step that fails twice stops the run: record `failed` with the step and its error, write what was done in the digest, and notify. Unverified claims never reach topic pages, whatever fails.
+
 **Calibration sequence** (snowball rounds):
 1. `snowball.py rank`
 2. `snowball.py sample --prefix calib`, which writes the batches `calib-NNN`.
