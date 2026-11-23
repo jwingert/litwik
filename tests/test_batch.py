@@ -269,6 +269,63 @@ check(set(batch._jsonl(OUT / f"{K}.fig-recheck-verdicts.jsonl", "id")) == {"c002
 quiet(batch.cmd_reread_done, "p1")
 check(K not in batch.pending_rereads() and len(batch.pending_rereads()) == 3, "a paper recorded as re-read no longer waits")
 
+print("\n== 6c. corrections carried to the pages that cite the paper")
+topic = VAULT / "wiki" / "concepts" / "a1-movement.md"
+topic.parent.mkdir(parents=True, exist_ok=True)
+TOPIC = f"""---
+type: concept
+title: Movement in A1
+updated: 2026-11-01
+sources: [{K}]
+---
+
+# Movement in A1
+
+**Summary:** Running lowers responses ([[{K}|Alpha 2020]], Fig. 2b; [[other-2019-x|Other 2019]]).
+
+## Evidence
+- Responses fell by 20% ([[{K}|Alpha 2020]], Fig. 2b).
+- Another paper's result ([[other-2019-x|Other 2019]]).
+
+> [!warning] Contradiction
+> All cells were suppressed ([[{K}|Alpha 2020]]), against [[other-2019-x|Other 2019]].
+
+## Evidence table
+<!-- litwik:generated start: findings -->
+| [[{K}]] | Responses fell by 20% |
+<!-- litwik:generated end -->
+"""
+topic.write_bytes(TOPIC.replace("\n", "\r\n").encode("utf-8"))  # a page with Windows line ends keeps them
+batch.save(B / "reread-changes.json", [{"citekey": K, "corrections": ["Fig. 2b -> Fig. 2c"], "findings": [], "cited_on": ["a1-movement"]}])
+quiet(batch.cmd_reread_cites, "p1")
+cites = batch.load(B / "cites-args.json")["papers"]
+seen = batch.load(Path(cites[0]["input"]))["lines"]
+check(len(cites) == 1 and [x["page"] for x in seen] == ["a1-movement"] * 3 and not any(x["text"].startswith("|") for x in seen),
+      f"the three citing lines outside the generated table are listed ({len(seen)})")
+check(seen[0]["text"].startswith("**Summary:**") and TOPIC.split("\n")[seen[0]["line"] - 1] == seen[0]["text"], "with their line numbers")
+edits = [{"page": "a1-movement", "line": 13, "old": f"- Responses fell by 20% ([[{K}|Alpha 2020]], Fig. 2b).", "new": f"- Responses fell by 20% ([[{K}|Alpha 2020]], Fig. 2c).", "why": "panel"},
+         {"page": "a1-movement", "line": 17, "old": "> All cells were suppressed", "new": "> Most cells were suppressed", "why": "overstated"},
+         {"page": "a1-movement", "line": 10, "old": "; [[other-2019-x|Other 2019]]).", "new": ").", "why": "would drop another paper"},
+         {"page": "a1-movement", "line": 10, "old": "Running lowers", "new": "Running raises", "why": "not accepted by the checker"},
+         {"page": "a1-movement", "line": 22, "old": "| Responses fell by 20% |", "new": "| Responses rose |", "why": "a generated row"}]
+batch.save(Path(cites[0]["edits"]), edits)
+batch.save(Path(cites[0]["checked"]), [{"n": i, "ok": i != 3, "note": ""} for i in range(5)])
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    batch.cmd_reread_apply("p1", "2026-11-23", True)
+check(topic.read_bytes() == TOPIC.replace("\n", "\r\n").encode("utf-8") and "2 edits to make" in said.getvalue(), "a dry run changes nothing and shows the edits")
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    batch.cmd_reread_apply("p1", "2026-11-23", False)
+after = topic.read_bytes().decode("utf-8")
+check("- Responses fell by 20% ([[one-2020-running|Alpha 2020]], Fig. 2c)." in after and "> Most cells were suppressed" in after and "updated: 2026-11-23" in after,
+      "accepted edits are made and the page's date moves")
+check("Running lowers" in after and "[[other-2019-x|Other 2019]])." in after.split("## Evidence")[0] and "| [[one-2020-running]] | Responses fell by 20% |" in after,
+      "an edit the checker refused, one that drops another paper's link and one inside a generated region are not made")
+check(all(x in said.getvalue() for x in ("not accepted", "would drop the link", "stands 0 times")), "each of them is named with its reason")
+check("\r\n" in after and after.count("\n") == after.count("\r\n"), "the page keeps its line ends")
+check(len(list((T / "kb" / "topics" / "archive").glob("reread-*/a1-movement.md"))) == 1, "the page replaced is archived")
+
 print("\n== 7. zooming into a page")
 scratch = T / "kb" / "claims" / "scratch"
 check(quiet(batch.cmd_zoom, K, 1, [0, 0, 1, 1], str(VAULT / "raw" / "x.png")) == 1, "an output outside the agents' scratch folder is refused")

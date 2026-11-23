@@ -31,6 +31,9 @@ Usage, from inside the wiki:
   litwik batch reread-join <batch>         that round's corrections and verdicts merged into the first round's files
   litwik batch reread-check <batch>        after the workflow: nothing lost on the pages, every flag accounted for
   litwik batch reread-changes <batch>      what changed, and the topic pages that hold or cite it
+  litwik batch reread-cites <batch>        every line of a topic page that cites a corrected paper, with the corrections,
+                                           for the propagate-corrections workflow (cites-args.json)
+  litwik batch reread-apply <batch>        that workflow's checked edits put into the topic pages (--dry-run to see them)
   litwik batch reread-done <batch>         record those papers as re-read (so --pending leaves them out)
   litwik batch zoom <citekey> <page> <left> <top> <right> <bottom> <out.png>   part of a PDF page at 300 dpi
   litwik batch cost <workflow dir> ...     list-price cost of workflow runs, by stage and model
@@ -1030,6 +1033,110 @@ def cmd_reread_changes(batch: str) -> int:
     return 0
 
 
+GENERATED = re.compile(r"<!-- litwik:generated start[^>]*-->.*?<!-- litwik:generated end -->", re.S)
+CITING = ("concepts", "circuits", "methods", "debates", "syntheses")
+
+
+def citing_lines(citekey: str) -> list[dict]:
+    """Every line (paragraph, bullet, table row) outside generated regions that links to a paper, on the topic pages and
+    the overview."""
+    wiki = SOURCES.parent
+    files = [f for d in CITING for f in sorted((wiki / d).glob("*.md"))] + [f for f in [wiki / "overview.md"] if f.exists()]
+    found = []
+    for f in files:
+        text = f.read_text(encoding="utf-8").replace("\r\n", "\n")
+        head = text.split("---", 2)[1].count("\n") if text.startswith("---") else 0
+        plain = GENERATED.sub(lambda m: "\n" * m.group().count("\n"), text)
+        for n, line in enumerate(plain.split("\n")):
+            if n > head and re.search(rf"\[\[{re.escape(citekey)}[\]|#]", line):
+                found.append({"page": f.stem, "line": n + 1, "text": line})
+    return found
+
+
+def cmd_reread_cites(batch: str) -> int:
+    """Inputs for the propagate-corrections workflow: per corrected paper, what changed and every line that cites it."""
+    from .claims import WORK as CLAIMS
+    b = bdir(batch)
+    changes = {c["citekey"]: c for c in load(b / "reread-changes.json")}
+    (b / "cites").mkdir(exist_ok=True)
+    papers = []
+    for k, c in changes.items():
+        before, after = _jsonl(b / "before" / f"{k}.claims.jsonl", "id"), _jsonl(CLAIMS_OUT / f"{k}.claims.jsonl", "id")
+        items = [{"id": i, "before": (before.get(i) or {}).get("claim"), "after": (after.get(i) or {}).get("claim"),
+                  "figure_before": (before.get(i) or {}).get("figure"), "figure_after": (after.get(i) or {}).get("figure")}
+                 for i in sorted(set(before) | set(after)) if before.get(i) != after.get(i)]
+        findings = [{"gid": f["gid"], "before": f["before"], "after": f["after"]} for f in c["findings"]]
+        lines = citing_lines(k)
+        if not (items or findings or c["corrections"]) or not lines:
+            continue
+        path = b / "cites" / f"{k}.json"
+        save(path, {"citekey": k, "corrections": c["corrections"], "findings": findings, "items": items, "lines": lines})
+        papers.append({"citekey": k, "input": str(path), "lines": len(lines), "page": str(CLAIMS_OUT / f"{k}.page.md"),
+                       "text": str(CLAIMS / "input" / f"{k}.txt"), "edits": str(b / "cites" / f"{k}.edits.json"),
+                       "checked": str(b / "cites" / f"{k}.checked.json")})
+        print(f"  {k}: {len(items)} items and {len(findings)} general findings changed; {len(lines)} citing lines")
+    save(b / "cites-args.json", {"wiki": str(SOURCES.parent), "root": str(b / "cites"), "papers": papers})
+    print(f"{len(papers)} papers; workflow args in {b / 'cites-args.json'}")
+    return 0
+
+
+def cmd_reread_apply(batch: str, date: str, dry_run: bool) -> int:
+    """Put the checked edits into the pages. An edit is applied only when the checker accepted it and its old text stands
+    exactly once on the page, outside the generated regions; the pages replaced are archived."""
+    b, wiki = bdir(batch), SOURCES.parent
+    by_name = {f.stem: f for d in CITING for f in (wiki / d).glob("*.md")} | {"overview": wiki / "overview.md"}
+    edits: dict[str, list[dict]] = {}
+    refused = []
+    for p in load(b / "cites-args.json")["papers"]:
+        if not Path(p["edits"]).exists():
+            print(f"  {p['citekey']}: no edits file")
+            continue
+        verdicts = {v["n"]: v for v in load(Path(p["checked"]))} if Path(p["checked"]).exists() else {}
+        for n, e in enumerate(load(Path(p["edits"]))):
+            v = verdicts.get(n)
+            if not v or not v.get("ok"):
+                refused.append(f"{p['citekey']} on {e.get('page')}: not accepted ({(v or {}).get('note', 'not judged')})")
+            elif e.get("page") not in by_name:
+                refused.append(f"{p['citekey']}: no page {e.get('page')}")
+            else:
+                edits.setdefault(e["page"], []).append(e | {"citekey": p["citekey"]})
+    stamp, changed, n_done = time.strftime("%Y%m%d-%H%M%S"), [], 0
+    for page, todo in sorted(edits.items()):
+        f = by_name[page]
+        raw = f.read_bytes().decode("utf-8")
+        text = new = raw.replace("\r\n", "\n")
+        for e in todo:
+            spans = [m.span() for m in GENERATED.finditer(new)]
+            at = [m.start() for m in re.finditer(re.escape(e["old"]), new)]
+            at = [i for i in at if not any(a <= i < z for a, z in spans)]
+            links = set(LINK.findall(e["old"])) - set(LINK.findall(e["new"]))
+            if len(at) != 1:
+                refused.append(f"{e['citekey']} on {page}: its old text stands {len(at)} times")
+            elif links - {e["citekey"]}:
+                refused.append(f"{e['citekey']} on {page}: it would drop the link to {sorted(links - {e['citekey']})}")
+            elif e["old"].count("> [!") != e["new"].count("> [!"):
+                refused.append(f"{e['citekey']} on {page}: it would change a callout's marker")
+            else:
+                new = new[:at[0]] + e["new"] + new[at[0] + len(e["old"]):]
+                n_done += 1
+                if dry_run:
+                    print(f"  {page} ({e['citekey']}): {e.get('why', '')}\n     - {e['old']}\n     + {e['new']}")
+        if new != text and not dry_run:
+            archive = KB_DIR / "topics" / "archive" / f"reread-{stamp}"
+            archive.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, archive / f.name)
+            new = re.sub(r"^updated: .*$", f"updated: {date}", new, count=1, flags=re.M)
+            f.write_bytes((new.replace("\n", "\r\n") if "\r\n" in raw else new).encode("utf-8"))
+            changed.append(page)
+    print(f"{n_done} edits {'to make' if dry_run else 'made'} on {len(edits)} pages")
+    for x in refused:
+        print(f"  not made: {x}")
+    if changed:
+        from .topics import reindex
+        reindex(changed)
+    return 0
+
+
 def cmd_reread_done(batch: str) -> int:
     PDFS.mkdir(parents=True, exist_ok=True)
     keys = [p["citekey"] for p in load(bdir(batch) / f"repair-{RND}.json")]
@@ -1201,8 +1308,12 @@ def main() -> int:
     p.add_argument("--pending", action="store_true", help="only list the papers that wait")
     p.add_argument("--reviewers", default="sonnet", help="models that check the figures, comma-separated")
     p.add_argument("--date", default=time.strftime("%Y-%m-%d"))
-    for name in ("reread-again", "reread-join", "reread-check", "reread-changes", "reread-done"):
+    for name in ("reread-again", "reread-join", "reread-check", "reread-changes", "reread-cites", "reread-done"):
         sub.add_parser(name).add_argument("batch")
+    p = sub.add_parser("reread-apply", help="the checked edits to topic pages")
+    p.add_argument("batch")
+    p.add_argument("--date", default=time.strftime("%Y-%m-%d"))
+    p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("zoom", help="part of a PDF page at 300 dpi")
     p.add_argument("citekey")
     p.add_argument("page", type=int)
@@ -1244,6 +1355,10 @@ def main() -> int:
         return cmd_reread_check(a.batch)
     if a.cmd == "reread-changes":
         return cmd_reread_changes(a.batch)
+    if a.cmd == "reread-cites":
+        return cmd_reread_cites(a.batch)
+    if a.cmd == "reread-apply":
+        return cmd_reread_apply(a.batch, a.date, a.dry_run)
     if a.cmd == "reread-done":
         return cmd_reread_done(a.batch)
     if a.cmd == "zoom":
