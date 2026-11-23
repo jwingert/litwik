@@ -1,11 +1,33 @@
 import type { JSX } from 'react';
 
-/** How high the scroll's upper edge stands in the drawing (its lower edge is at 270; the letters stand on 236). */
-const TOP = 40;
+/** How high the scroll's upper edge stands in the drawing (its lower edge is at 270; the letters stand on 236, the t
+    reaches up to 120). At 104 the edge is just above the letters: the L, the t and the K's arm are one height. */
+const TOP = 104;
+
+/** Where the L begins, a little under the upper edge. */
+const L_TOP = TOP + 14;
+
+/** Where the upper edge ends and rolls up. The roll stands as near the L (at 118) as the lower roll stands to the
+    K's foot: 18 units between the roll's inner turn and the letter. */
+const ROLL = 92;
+
+/** The radius of a flame's round part. The flame stands on the height 160, above its i, and is three radii tall. */
+const FLAME = 9.5;
 
 /** The drawing's box: from just left of the upper roll to just right of the lower one, and a little above the upper
     edge and below the lower one. */
-const BOX = { x: 58, y: TOP - 5, width: 404, height: 280 - TOP };
+const BOX = { x: 69, y: TOP - 5, width: 396, height: 280 - TOP };
+
+/** The outline of the flame over the i that stands at `x`: a point above, a round part below. */
+function flame(x: number): string {
+  const k = FLAME / 8; // (drawn first with a radius of 8: these are that drawing's measures)
+  const y = 160 - FLAME;
+  const n = (value: number): number => Math.round(value * 100) / 100;
+  return (
+    `M${x} ${n(y - 16 * k)} C${n(x + 1.5 * k)} ${n(y - 10 * k)} ${n(x + 8 * k)} ${n(y - 7 * k)} ${n(x + 8 * k)} ${y} ` +
+    `A${FLAME} ${FLAME} 0 0 1 ${n(x - 8 * k)} ${y} C${n(x - 8 * k)} ${n(y - 7 * k)} ${n(x - 1.5 * k)} ${n(y - 10 * k)} ${x} ${n(y - 16 * k)} Z`
+  );
+}
 
 /**
  * The litwik mark: the name drawn as a scroll, in one line weight. The capital L is the scroll's left side and its
@@ -38,16 +60,16 @@ export function Logo({ weight = 6, label = 'litwik' }: { weight?: number; label?
       strokeLinejoin="round"
     >
       <g transform="translate(16 0) skewX(-8)">
-        <path d={`M392 236 V${TOP} H70 a16 16 0 0 0 0 32 a8 8 0 0 0 0 -16`} />
+        <path d={`M392 236 V${TOP} H${ROLL} a16 16 0 0 0 0 32 a8 8 0 0 0 0 -16`} />
         <path d="M436 118 L392 178 L436 236" />
-        <path d={`M118 ${TOP + 18} V270 H462 a16 16 0 0 0 0 -32 a8 8 0 0 0 0 16`} />
+        <path d={`M118 ${L_TOP} V270 H462 a16 16 0 0 0 0 -32 a8 8 0 0 0 0 16`} />
         <path d="M170 176 V236" />
         <path d="M214 120 V236 M196 176 H234" />
         <path d="M250 176 L268 236 L286 190 L304 236 L322 176" />
         <path d="M354 176 V236" />
         <g stroke="var(--flame, #ffab1a)" strokeWidth={weight - 1}>
-          <path d="M170 136 C171.5 142 178 145 178 152 A8 8 0 0 1 162 152 C162 145 168.5 142 170 136 Z" />
-          <path d="M354 136 C355.5 142 362 145 362 152 A8 8 0 0 1 346 152 C346 145 352.5 142 354 136 Z" />
+          <path d={flame(170)} />
+          <path d={flame(354)} />
         </g>
       </g>
     </svg>

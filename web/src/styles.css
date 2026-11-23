@@ -164,7 +164,7 @@ h4 {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  padding: 0 1px 10px; /* (leaves the mark the 202 px of its natural size) */
+  padding: 0 0 10px;
   color: var(--rail-brand);
 }
 
@@ -177,6 +177,7 @@ h4 {
    was soft. It is made smaller only where the rail is narrower than the mark. */
 .brand .logo {
   display: block;
+  align-self: center; /* (198 px in the rail's 204: a whole number of pixels on each side) */
   max-width: 100%;
   height: auto;
 }
