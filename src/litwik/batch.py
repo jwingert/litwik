@@ -25,6 +25,12 @@ Usage, from inside the wiki:
   litwik batch repair <batch> --round r2   repair-round inputs for papers with flagged items (repair-r2.json)
   litwik batch merge <batch> --round r2    the round's recheck verdicts over the earlier ones, by id
   litwik batch checklist <batch>           text-only papers onto wiki/pdf-checklist.md
+  litwik batch reread <batch> [--keys K ...] [--pending]  papers read without figures whose PDF has been filed: inputs
+                                           for the reread-figures workflow (reread-args.json, repair-fig.json)
+  litwik batch reread-check <batch>        after that workflow: nothing lost on the pages, every flag accounted for
+  litwik batch reread-changes <batch>      what changed, and the topic pages that hold or cite it
+  litwik batch reread-done <batch>         record those papers as re-read (so --pending leaves them out)
+  litwik batch zoom <citekey> <page> <left> <top> <right> <bottom> <out.png>   part of a PDF page at 300 dpi
   litwik batch cost <workflow dir> ...     list-price cost of workflow runs, by stage and model
 """
 from __future__ import annotations
@@ -35,6 +41,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -589,6 +596,34 @@ def _problems(s) -> list[str]:
     return json.loads(s) if s.strip().startswith("[") else [p for p in re.split(r"[;,]\s*", s) if p]
 
 
+def write_flags(conn, k: str, rnd: str) -> tuple[int, int]:
+    """A paper's still-flagged claims and general findings as a round's verdict files (<key>.<round>-verdicts.jsonl,
+    -gverdicts.jsonl and an empty -page-review.json in <kb dir>/claims/out). Returns how many of each."""
+    cl = conn.execute("SELECT * FROM claims WHERE citekey = ? AND NOT (verified_span = 1 AND verified_support = 1)",
+                      (k,)).fetchall()
+    gf = conn.execute("SELECT * FROM general_findings WHERE citekey = ? AND NOT (verified_evidence = 1 AND "
+                      "verified_support = 1)", (k,)).fetchall()
+    with open(CLAIMS_OUT / f"{k}.{rnd}-verdicts.jsonl", "w", encoding="utf-8", newline="\n") as f:
+        for r in cl:
+            f.write(json.dumps({"id": r["cid"], "claim_start": " ".join((r["claim"] or "").split()[:8]),
+                                "verdict": r["support_verdict"] or "partly", "problems": _problems(r["support_problems"]),
+                                "note": r["support_note"] or r["span_note"] or ""}, ensure_ascii=False) + "\n")
+    with open(CLAIMS_OUT / f"{k}.{rnd}-gverdicts.jsonl", "w", encoding="utf-8", newline="\n") as f:
+        for r in gf:
+            note = r["support_note"] or ""
+            if not r["verified_evidence"]:
+                note = (note + " " if note else "") + "No verified evidence item: fix or replace its evidence items."
+            f.write(json.dumps({"gid": r["gid"], "statement_start": " ".join((r["statement"] or "").split()[:8]),
+                                "verdict": r["support_verdict"] if r["support_verdict"] not in (None, "", "supported")
+                                else "partly",
+                                "problems": _problems(r["support_problems"])
+                                or (["no-verified-evidence"] if not r["verified_evidence"] else []),
+                                "note": note}, ensure_ascii=False) + "\n")
+    (CLAIMS_OUT / f"{k}.{rnd}-page-review.json").write_text(
+        json.dumps({"page_problems": [], "missing_results": [], "missing_controls": []}), encoding="utf-8")
+    return len(cl), len(gf)
+
+
 def cmd_repair(batch: str, rnd: str, keys: list[str] | None = None) -> int:
     """Inputs for a repair round (the lean-ingest workflow started from its repair step, with `round`): for each paper
     that still has flagged claims or general findings, <key>.<round>-verdicts.jsonl, -gverdicts.jsonl and
@@ -600,33 +635,15 @@ def cmd_repair(batch: str, rnd: str, keys: list[str] | None = None) -> int:
     for k in keys:
         if not (CLAIMS_OUT / f"{k}.claims.jsonl").exists():
             continue
-        cl = conn.execute("SELECT * FROM claims WHERE citekey = ? AND NOT (verified_span = 1 AND verified_support = 1)",
-                          (k,)).fetchall()
-        gf = conn.execute("SELECT * FROM general_findings WHERE citekey = ? AND NOT (verified_evidence = 1 AND "
-                          "verified_support = 1)", (k,)).fetchall()
-        if not cl and not gf:
+        flagged = conn.execute("SELECT (SELECT count(*) FROM claims WHERE citekey = ?1 AND NOT (verified_span = 1 AND "
+                               "verified_support = 1)) + (SELECT count(*) FROM general_findings WHERE citekey = ?1 AND "
+                               "NOT (verified_evidence = 1 AND verified_support = 1))", (k,)).fetchone()[0]
+        if not flagged:
             continue
-        with open(CLAIMS_OUT / f"{k}.{rnd}-verdicts.jsonl", "w", encoding="utf-8", newline="\n") as f:
-            for r in cl:
-                f.write(json.dumps({"id": r["cid"], "claim_start": " ".join((r["claim"] or "").split()[:8]),
-                                    "verdict": r["support_verdict"] or "partly", "problems": _problems(r["support_problems"]),
-                                    "note": r["support_note"] or r["span_note"] or ""}, ensure_ascii=False) + "\n")
-        with open(CLAIMS_OUT / f"{k}.{rnd}-gverdicts.jsonl", "w", encoding="utf-8", newline="\n") as f:
-            for r in gf:
-                note = r["support_note"] or ""
-                if not r["verified_evidence"]:
-                    note = (note + " " if note else "") + "No verified evidence item: fix or replace its evidence items."
-                f.write(json.dumps({"gid": r["gid"], "statement_start": " ".join((r["statement"] or "").split()[:8]),
-                                    "verdict": r["support_verdict"] if r["support_verdict"] not in (None, "", "supported")
-                                    else "partly",
-                                    "problems": _problems(r["support_problems"])
-                                    or (["no-verified-evidence"] if not r["verified_evidence"] else []),
-                                    "note": note}, ensure_ascii=False) + "\n")
-        (CLAIMS_OUT / f"{k}.{rnd}-page-review.json").write_text(
-            json.dumps({"page_problems": [], "missing_results": [], "missing_controls": []}), encoding="utf-8")
+        c, g = write_flags(conn, k, rnd)
         papers.append({"citekey": k})
-        nc += len(cl)
-        ng += len(gf)
+        nc += c
+        ng += g
     save(b / f"repair-{rnd}.json", papers)
     print(f"{len(papers)} papers; {nc} claims and {ng} general findings flagged; written {b / f'repair-{rnd}.json'}")
     return 0
@@ -653,6 +670,335 @@ def cmd_merge(batch: str, rnd: str) -> int:
                 fh.write("\n".join(rows.values()) + "\n")
             n += 1
     print(f"merged {n} files")
+    return 0
+
+
+# ------------------------------------------------------------------------------- re-reading papers against their figures
+# CLAUDE.md, Process inbox, step 2: a paper read from its text alone is re-read once its PDF is filed. `litwik pdfs`
+# files the PDF, makes the page images and reports in <kb dir>/pdfs/file-*.json; these commands prepare the
+# reread-figures workflow for such papers and check what it leaves.
+PDFS = KB_DIR / "pdfs"
+RND = "fig"
+FLAG_REGION = re.compile(r"\n*## Flagged by the reviewer\n<!-- litwik:generated start[^>]*-->.*?<!-- litwik:generated end -->\n*", re.S)
+LINK = re.compile(r"!?\[\[([^\]|#]+)")
+
+
+def filed_reports() -> dict[str, dict]:
+    """citekey -> its latest filing that placed figure images (label, image, PDF page, how it was found)."""
+    found: dict[str, dict] = {}
+    for f in sorted(PDFS.glob("file-*.json")):
+        try:
+            items = load(f).get("filed", [])
+        except (ValueError, OSError):
+            continue
+        for item in items:
+            if item.get("kind") == "article" and item.get("figures_placed"):
+                found[item["citekey"]] = item | {"report": f.name}
+    return found
+
+
+def reread_done() -> set[str]:
+    f = PDFS / "reread.jsonl"
+    if not f.exists():
+        return set()
+    return {json.loads(line)["citekey"] for line in f.read_text(encoding="utf-8").splitlines() if line.strip()}
+
+
+def pending_rereads() -> list[str]:
+    """Papers whose filed PDF gave them figure images after their page was written, not re-read yet, in filing order."""
+    done = reread_done()
+    return [k for k, item in filed_reports().items()
+            if k not in done and item.get("figures_value") and (SOURCES / f"{k}.md").exists()]
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKC", text).lower())
+
+
+def _numbers(text: str) -> set[str]:
+    """Numbers as compared between two copies of a text: '.05' and '0.05', '1,200' and '1200' are the same."""
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", unicodedata.normalize("NFKC", text))
+    return set(re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<![\d.])\.(?=\d)", "0.", text)))
+
+
+def spans_not_in_pdf(claims: list[dict], pdf_text: str) -> list[dict]:
+    """Claims whose span's wording or numbers the PDF's text does not have. The items were read from the PMC text, often
+    the author manuscript: the published version may differ. Hyphenation and columns make it approximate, so this is a
+    list for a reader to look at, not a verdict."""
+    text = re.sub(r"(?<=\w)-\s*\n\s*(?=[a-z])", "", unicodedata.normalize("NFKC", pdf_text))
+    words = _words(text)
+    grams = {tuple(words[i:i + 4]) for i in range(len(words) - 3)}
+    numbers = _numbers(text)
+    out = []
+    for c in claims:
+        span = c.get("span") or ""
+        ws = _words(span)
+        gs = [tuple(ws[i:i + 4]) for i in range(len(ws) - 3)]
+        share = sum(g in grams for g in gs) / len(gs) if gs else 1.0
+        missing = sorted(_numbers(span) - numbers)
+        if share < 0.6 or missing:
+            out.append({"id": c.get("id"), "pid": c.get("pid"), "share_of_wording_found": round(share, 2),
+                        "numbers_not_found": missing, "span": span})
+    return out
+
+
+def strip_flagged(text: str) -> str:
+    """A page without its generated "Flagged by the reviewer" section (a tool writes it after the page is published)."""
+    return FLAG_REGION.sub("\n\n", text)
+
+
+def cmd_reread(batch: str, keys: list[str] | None, pending: bool, date: str, reviewers: list[str]) -> int:
+    """Inputs for the reread-figures workflow: for each paper, its published page as the page to correct, what is still
+    flagged, its figure images with their PDF pages, and the spans the PDF does not have. Earlier output is archived."""
+    from . import pdfs
+    from .claims import CONFIG, WORK as CLAIMS, load_jsonl
+    from .common import ASSETS, WIKI
+    if pending:
+        print("\n".join(pending_rereads()) or "no paper waits for a re-read")
+        return 0
+    reports = filed_reports()
+    keys = keys or pending_rereads()
+    b = bdir(batch)
+    conn = connect()
+    papers, left, stamp = [], [], time.strftime("%Y%m%d-%H%M%S")
+    (b / "before").mkdir(exist_ok=True)
+    for k in keys:
+        page, pdf, report = SOURCES / f"{k}.md", VAULT / "raw" / "papers" / f"{k}.pdf", reports.get(k)
+        why = [w for w, bad in (("no source page", not page.exists()), ("no PDF in raw/papers", not pdf.exists()),
+                                ("no filing report with figure images", not report),
+                                ("no claims file: ingest it first", not (CLAIMS_OUT / f"{k}.claims.jsonl").exists()),
+                                ("no input text (litwik claims prepare)", not (CLAIMS / "input" / f"{k}.txt").exists()),
+                                ("already prepared in this batch", (b / "before" / f"{k}.page.md").exists())) if bad]
+        text = page.read_text(encoding="utf-8-sig").replace("\r\n", "\n") if page.exists() else ""
+        if re.search(r"^human_reviewed:\s*true\s*$", text, re.M):
+            why.append("its page is human-reviewed: ask first")
+        if why:
+            left.append(f"{k}: {'; '.join(why)}")
+            continue
+        archive = CLAIMS / "archive" / f"reread-{stamp}"  # everything in out/ as it was, before the page is replaced
+        archive.mkdir(parents=True, exist_ok=True)
+        for old in sorted(CLAIMS_OUT.glob(f"{k}.*")):
+            shutil.copy2(old, archive / old.name)
+        base = strip_flagged(text)
+        for name in (f"{k}.claims.jsonl", f"{k}.findings.jsonl"):
+            shutil.copy2(CLAIMS_OUT / name, b / "before" / name)
+        (b / "before" / f"{k}.page.md").write_text(base, encoding="utf-8", newline="\n")
+        (CLAIMS_OUT / f"{k}.page.md").write_text(base, encoding="utf-8", newline="\n")
+        c, g = write_flags(conn, k, RND)
+        claims, _ = load_jsonl(CLAIMS_OUT / f"{k}.claims.jsonl")
+        missing = spans_not_in_pdf(claims, "\n".join(pdfs.page_texts(pdf)))
+        save(b / f"{k}.not-in-pdf.json", missing)
+        figures = [{"label": f["label"], "image": str(ASSETS / k / f["image"]), "page": f["page"],
+                    "note": "" if f["how"].startswith("legend and figure on page") else f["how"]}
+                   for f in report["figures_placed"] if (ASSETS / k / f["image"]).exists()]
+        papers.append({"citekey": k, "words": len((CLAIMS / "input" / f"{k}.txt").read_text(encoding="utf-8").split()),
+                       "pdf": str(pdf), "pageBefore": str(b / "before" / f"{k}.page.md"),
+                       "notInPdf": str(b / f"{k}.not-in-pdf.json"), "figures": figures})
+        print(f"  {k}: {len(figures)} figures; {c} claims and {g} general findings still flagged; "
+              f"{len(missing)} spans to compare with the published PDF")
+    tool = f'"{Path(sys.executable).as_posix()}" -X utf8 -m litwik --wiki "{WIKI.config_path.as_posix()}"'
+    save(b / "reread-args.json", {
+        "configFile": str(CONFIG), "checker": f"{tool} claims check", "zoom": f"{tool} batch zoom",
+        "claimsRoot": str(CLAIMS), "date": date, "round": RND,
+        "dirs": {"out": str(CLAIMS_OUT), "input": str(CLAIMS / "input"), "assets": str(ASSETS)},
+        "reviewers": [{"name": m, "model": m} for m in reviewers], "papers": papers})
+    save(b / f"repair-{RND}.json", [{"citekey": p["citekey"]} for p in papers])
+    print(f"{len(papers)} papers; workflow args in {b / 'reread-args.json'}")
+    for line in left:
+        print(f"  left out: {line}")
+    return 0
+
+
+def _jsonl(path: Path, key: str) -> dict[str, dict]:
+    if not path.exists():
+        return {}
+    return {str(d.get(key)): d for d in map(json.loads, filter(str.strip, path.read_text(encoding="utf-8").splitlines()))}
+
+
+def _side(text: str) -> dict:
+    parts = text.split("---", 2) if text.startswith("---") else ["", "", text]
+    head, body = parts[1], parts[2]
+    return {"words": len(re.findall(r"\w+", body)), "links": {m.strip() for m in LINK.findall(body)},
+            "heads": re.findall(r"^#{1,3} (.+)$", body, re.M),
+            "embeds": [m.strip() for m in re.findall(r"!\[\[([^\]|#]+)", body)],
+            "front": {f: (re.search(rf"^{f}:\s*(.*)$", head, re.M) or [None, None])[1]
+                      for f in ("type", "citekey", "doi", "raw", "source_kind", "human_reviewed", "figures", "updated")}}
+
+
+def reread_problems(b: Path, k: str) -> tuple[list[str], list[str], dict]:
+    """(problems that stop publishing, notes, counts) for one re-read paper."""
+    from .claims import load_jsonl
+    from .common import ASSETS
+    bad, notes = [], []
+    repair = CLAIMS_OUT / f"{k}.{RND}-repair.json"
+    if not repair.exists():
+        return ["no repair file: the workflow did not finish this paper"], [], {}
+    r = load(repair)
+    old = (b / "before" / f"{k}.page.md").read_text(encoding="utf-8")
+    new = (CLAIMS_OUT / f"{k}.page.md").read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+    a, z = _side(old), _side(new)
+    for f in ("type", "citekey", "doi", "raw", "source_kind", "human_reviewed"):
+        if a["front"][f] != z["front"][f]:
+            bad.append(f"frontmatter {f}: {a['front'][f]} -> {z['front'][f]}")
+    if z["front"]["figures"] != "images":
+        bad.append(f"figures: {z['front']['figures']}")
+    lost = sorted(h for h in a["heads"] if h not in z["heads"])
+    if lost:
+        bad.append(f"headings lost: {lost}")
+    gone = sorted(x for x in a["links"] - z["links"] if x != "pdf-checklist")
+    if gone:
+        bad.append(f"links lost: {gone}")
+    if z["words"] < 0.95 * a["words"]:
+        bad.append(f"page shrank: {a['words']} -> {z['words']} words")
+    missing = [e for e in z["embeds"] if not (ASSETS / k / e).exists()]
+    if missing:
+        bad.append(f"embeds with no file: {missing}")
+    if not z["embeds"]:
+        notes.append("no figure embedded")
+    if "## Flagged by the reviewer" in new:
+        bad.append("the page still carries a flagged section")
+    if re.search(r"[Ff]igure images? (?:are |is )?not in", new):
+        notes.append("the page still says figure images are missing")
+    # every flag, old or new, is accounted for: changed, kept or deleted; and what was changed or kept was judged again
+    listed: dict[str, set] = {"id": set(), "gid": set()}
+    for field, key in (("items_changed", "id"), ("items_added", "id"), ("items_deleted", "id"), ("items_kept", "id"),
+                       ("findings_changed", "gid"), ("findings_kept", "gid"), ("findings_deleted", "gid")):
+        listed[key] |= {str(x) for x in r.get(field, [])}
+    flags = {"id": set(_jsonl(CLAIMS_OUT / f"{k}.{RND}-verdicts.jsonl", "id")),
+             "gid": set(_jsonl(CLAIMS_OUT / f"{k}.{RND}-gverdicts.jsonl", "gid"))}
+    for f in sorted(CLAIMS_OUT.glob(f"{k}.{RND}-figures-*.json")):
+        try:
+            review = load(f)
+        except ValueError:
+            notes.append(f"{f.name} does not parse")
+            continue
+        for field, key in (("items", "id"), ("findings", "gid")):
+            flags[key] |= {str(x.get(key)) for x in review.get(field, []) if x.get("verdict") != "supported"}
+    for key, what in (("id", "items"), ("gid", "findings")):
+        loose = sorted(flags[key] - listed[key])
+        if loose:
+            notes.append(f"flagged {what} the repair does not mention: {loose}")
+    judged = {"id": _jsonl(CLAIMS_OUT / f"{k}.{RND}-recheck-verdicts.jsonl", "id"),
+              "gid": _jsonl(CLAIMS_OUT / f"{k}.{RND}-recheck-gverdicts.jsonl", "gid")}
+    before = {"id": _jsonl(b / "before" / f"{k}.claims.jsonl", "id"), "gid": _jsonl(b / "before" / f"{k}.findings.jsonl", "gid")}
+    after = {"id": _jsonl(CLAIMS_OUT / f"{k}.claims.jsonl", "id"), "gid": _jsonl(CLAIMS_OUT / f"{k}.findings.jsonl", "gid")}
+    counts: dict = {}
+    for key, what in (("id", "claims"), ("gid", "findings")):
+        changed = {x for x in after[key] if after[key][x] != before[key].get(x)}
+        need = (changed | listed[key]) & set(after[key])
+        unjudged = sorted(need - set(judged[key]))
+        if unjudged:
+            bad.append(f"{what} changed or kept but not rechecked: {unjudged}")
+        counts[what] = {"changed": len(changed & set(before[key])), "added": len(set(after[key]) - set(before[key])),
+                        "deleted": len(set(before[key]) - set(after[key])), "rechecked": len(judged[key]),
+                        "supported": sum(v.get("verdict") == "supported" for v in judged[key].values())}
+    page = CLAIMS_OUT / f"{k}.{RND}-recheck-page.json"
+    counts["page_problems_found"] = len(load(page).get("page_problems", [])) if page.exists() else None
+    counts["words"] = [a["words"], z["words"]]
+    counts["corrections"] = len(r.get("corrections", []))
+    counts["additions"] = len(r.get("figure_additions_made", []))
+    claims, errors = load_jsonl(CLAIMS_OUT / f"{k}.claims.jsonl")
+    if errors or not claims:
+        bad.append(f"claims file: {'; '.join(errors[:2]) or 'no claims'}")
+    return bad, notes, counts
+
+
+def cmd_reread_check(batch: str) -> int:
+    b, code = bdir(batch), 0
+    for p in load(b / f"repair-{RND}.json"):
+        bad, notes, counts = reread_problems(b, p["citekey"])
+        code = 1 if bad else code
+        print(f"{p['citekey']}: {'STOP' if bad else 'ok'} {json.dumps(counts)}")
+        for x in bad:
+            print(f"   ! {x}")
+        for x in notes:
+            print(f"   - {x}")
+    return code
+
+
+def cmd_reread_changes(batch: str) -> int:
+    """Per paper: the corrections, the general findings whose text or fields changed (before and after), and the topic
+    pages that hold each or cite the paper."""
+    b = bdir(batch)
+    conn = connect()
+    out = []
+    for p in load(b / f"repair-{RND}.json"):
+        k = p["citekey"]
+        before = _jsonl(b / "before" / f"{k}.findings.jsonl", "gid")
+        after = _jsonl(CLAIMS_OUT / f"{k}.findings.jsonl", "gid")
+        repair = CLAIMS_OUT / f"{k}.{RND}-repair.json"
+        r = load(repair) if repair.exists() else {}
+        print(f"== {k}")
+        for line in r.get("corrections", []):
+            print(f"   correction: {line}")
+        cites = sorted(f.stem for d in ("concepts", "circuits", "methods", "debates")
+                       for f in (SOURCES.parent / d).glob("*.md") if f"[[{k}" in f.read_text(encoding="utf-8"))
+        changed = []
+        for gid in sorted(set(before) | set(after)):
+            x, y = before.get(gid), after.get(gid)
+            if x == y:
+                continue
+            pages = [row[0] for row in conn.execute("SELECT page FROM topic_members WHERE citekey = ? AND gid = ? "
+                                                    "ORDER BY page", (k, gid))]
+            fields = [f for f in ("statement", "direction", "area", "layer", "cell_type", "state_variable", "species")
+                      if (x or {}).get(f) != (y or {}).get(f)]
+            changed.append({"gid": gid, "fields": fields, "before": x, "after": y, "pages": pages})
+            print(f"   {gid} ({', '.join(fields) or 'other fields'}) on {len(pages)} pages: {', '.join(pages)}")
+            if "statement" in fields:
+                print(f"      was: {(x or {}).get('statement', '(new)')}")
+                print(f"      now: {(y or {}).get('statement', '(deleted)')}")
+        out.append({"citekey": k, "corrections": r.get("corrections", []), "findings": changed, "cited_on": cites})
+        print(f"   cited on: {', '.join(cites)}")
+    save(b / "reread-changes.json", out)
+    print(f"written {b / 'reread-changes.json'}")
+    return 0
+
+
+def cmd_reread_done(batch: str) -> int:
+    PDFS.mkdir(parents=True, exist_ok=True)
+    keys = [p["citekey"] for p in load(bdir(batch) / f"repair-{RND}.json")]
+    with open(PDFS / "reread.jsonl", "a", encoding="utf-8", newline="\n") as f:
+        for k in keys:
+            f.write(json.dumps({"citekey": k, "batch": batch, "when": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+    print(f"{len(keys)} papers recorded as re-read; {len(pending_rereads())} wait")
+    return 0
+
+
+def cmd_zoom(citekey: str, page: int, box: list[float], out: str) -> int:
+    """Part of one page of a paper's PDF at 300 dpi, as a PNG in the agents' scratch folder. Reads raw/, never writes there."""
+    import tempfile
+
+    from PIL import Image
+
+    from . import pdfs
+    pdf, dest, scratch = VAULT / "raw" / "papers" / f"{citekey}.pdf", Path(out), KB_DIR / "claims" / "scratch"
+    if not pdf.exists():
+        print(f"no {pdf}")
+        return 1
+    if dest.suffix.lower() != ".png" or not dest.resolve().is_relative_to(scratch.resolve()):
+        print(f"the output is a .png file under {scratch}")
+        return 1
+    left, top, right, bottom = box
+    if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+        print("corners are fractions of the page, 0 to 1: left < right, top < bottom")
+        return 1
+    tool = pdfs.poppler("pdftoppm")
+    if not tool:
+        print("Poppler's pdftoppm was not found")
+        return 1
+    with tempfile.TemporaryDirectory(prefix="litwik-zoom-") as tmp:
+        base = Path(tmp) / "page"
+        done = subprocess.run([tool, "-f", str(page), "-l", str(page), "-r", "300", "-png", "-singlefile", str(pdf),
+                               str(base)], capture_output=True, text=True, timeout=180)
+        if done.returncode != 0 or not base.with_suffix(".png").exists():
+            print(f"page {page} could not be rendered: {done.stderr.strip()[:200]}")
+            return 1
+        with Image.open(base.with_suffix(".png")) as image:
+            w, h = image.size
+            crop = image.convert("RGB").crop((int(left * w), int(top * h), int(right * w), int(bottom * h)))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    crop.save(dest)
+    print(f"{dest} ({crop.size[0]} x {crop.size[1]})")
     return 0
 
 
@@ -773,6 +1119,19 @@ def main() -> int:
         p.add_argument("--round", required=True, help="e.g. r2")
         if name == "repair":
             p.add_argument("--keys", nargs="*", help="papers (default: the batch's papers in scope)")
+    p = sub.add_parser("reread", help="inputs for re-reading papers against the figures of their newly filed PDF")
+    p.add_argument("batch")
+    p.add_argument("--keys", nargs="*", help="papers (default: every paper that waits for a re-read)")
+    p.add_argument("--pending", action="store_true", help="only list the papers that wait")
+    p.add_argument("--reviewers", default="sonnet", help="models that check the figures, comma-separated")
+    p.add_argument("--date", default=time.strftime("%Y-%m-%d"))
+    for name in ("reread-check", "reread-changes", "reread-done"):
+        sub.add_parser(name).add_argument("batch")
+    p = sub.add_parser("zoom", help="part of a PDF page at 300 dpi")
+    p.add_argument("citekey")
+    p.add_argument("page", type=int)
+    p.add_argument("box", nargs=4, type=float, metavar=("left", "top", "right", "bottom"))
+    p.add_argument("out")
     p = sub.add_parser("checklist")
     p.add_argument("batch")
     p.add_argument("--date", default=time.strftime("%Y-%m-%d"))
@@ -799,6 +1158,16 @@ def main() -> int:
         return cmd_repair(a.batch, a.round, a.keys)
     if a.cmd == "merge":
         return cmd_merge(a.batch, a.round)
+    if a.cmd == "reread":
+        return cmd_reread(a.batch, a.keys, a.pending, a.date, [m.strip() for m in a.reviewers.split(",") if m.strip()])
+    if a.cmd == "reread-check":
+        return cmd_reread_check(a.batch)
+    if a.cmd == "reread-changes":
+        return cmd_reread_changes(a.batch)
+    if a.cmd == "reread-done":
+        return cmd_reread_done(a.batch)
+    if a.cmd == "zoom":
+        return cmd_zoom(a.citekey, a.page, a.box, a.out)
     if a.cmd == "checklist":
         return cmd_checklist(a.batch, a.date)
     return cmd_cost(a.dirs)

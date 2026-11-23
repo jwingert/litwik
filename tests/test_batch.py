@@ -1,4 +1,5 @@
-"""Tests for ingest batches (litwik batch): which papers are picked, and the citekeys they get.
+"""Tests for ingest batches (litwik batch): which papers are picked, the citekeys they get, and re-reading a paper
+against the figures of its newly filed PDF.
 
 Run:  litwik's Python, with LITWIK_WIKI naming the AC wiki:  python tests/test_batch.py
 Everything happens in a temp folder, with no network: the knowledge base, the wiki's source pages and raw/papers. Nothing
@@ -108,6 +109,162 @@ check((VAULT / "raw" / "papers" / "beta-2020-running.xml").read_text(encoding="u
 print("\n== 4. names")
 for name, want in (("Aydın Ç", "aydin"), ("de Hoz L", "de-hoz"), ("Batista-Brito R", "batista-brito"), ("Łuczak A", "luczak")):
     check(batch.surname({"pm_authors": [name], "oa_authors": []}) == want, f"{name} -> {want}")
+
+print("\n== 5. re-reading a paper against its figures: what is prepared")
+from litwik import claims as claims_mod  # noqa: E402
+from litwik import pdfs  # noqa: E402
+
+common.ASSETS = VAULT / "raw" / "assets"
+OUT = T / "kb" / "claims" / "out"
+for d in (OUT, T / "kb" / "claims" / "input", T / "kb" / "pdfs"):
+    d.mkdir(parents=True, exist_ok=True)
+check(str(batch.CLAIMS_OUT).startswith(str(T)) and str(claims_mod.WORK).startswith(str(T)) and str(batch.PDFS).startswith(str(T)),
+      "the claim and PDF folders are the test's own")
+PAGE = """---
+type: source
+title: Running and tones
+citekey: {k}
+doi: 10.1/{k}
+raw: raw/papers/{k}.xml
+source_kind: primary
+figures: images
+human_reviewed: {reviewed}
+updated: 2026-11-01
+---
+
+# Running and tones (Alpha, 2020)
+
+## Key findings
+1. Running lowered tone responses by 20% (Fig. 2b) ([[a1-movement]]).
+
+## Flagged by the reviewer
+<!-- litwik:generated start: flagged -->
+- **c002** (overstated): something.
+<!-- litwik:generated end -->
+
+## Figures
+Figure images not in raw/; see [[pdf-checklist]].
+
+## Connections
+- Concepts: [[a1-movement]]
+"""
+CLAIMS = [{"id": "c001", "kind": "finding", "claim": "Running lowered tone-evoked rates by 20% in eight mice.",
+           "span": "Running lowered tone-evoked firing rates by 20% (p < .05) in eight mice.", "pid": "{k}#p1"},
+          {"id": "c002", "kind": "finding", "claim": "All cells were suppressed by running in every layer.",
+           "span": "Cells in every layer were suppressed while the mouse was running on the wheel.", "pid": "{k}#p2"}]
+FINDINGS = [{"gid": "G1", "statement": "Running lowers tone responses in A1.", "evidence": ["c001"]},
+            {"gid": "G2", "statement": "Suppression by running spans the layers.", "evidence": ["c002"]}]
+
+
+def paper(k, reviewed="false", pdf=True, with_claims=True, report=True):
+    (SOURCES / f"{k}.md").write_text(PAGE.format(k=k, reviewed=reviewed), encoding="utf-8", newline="\n")
+    if pdf:
+        (VAULT / "raw" / "papers" / f"{k}.pdf").write_bytes(b"%PDF-1.4 stand-in")
+    folder = common.ASSETS / k
+    folder.mkdir(parents=True, exist_ok=True)
+    for n in (1, 2):
+        (folder / f"{k}-fig{n}.jpg").write_bytes(b"jpg")
+    (T / "kb" / "claims" / "input" / f"{k}.txt").write_text("the paper text " * 20, encoding="utf-8")
+    if with_claims:
+        (OUT / f"{k}.claims.jsonl").write_text("".join(json.dumps({**c, "pid": c["pid"].format(k=k)}) + "\n" for c in CLAIMS), encoding="utf-8")
+        (OUT / f"{k}.findings.jsonl").write_text("".join(json.dumps(f) + "\n" for f in FINDINGS), encoding="utf-8")
+        (OUT / f"{k}.page.md").write_text("an older draft", encoding="utf-8")
+        conn.execute("INSERT INTO claims (citekey, cid, claim, verified_span, verified_support, support_verdict, support_problems, "
+                     "support_note) VALUES (?, 'c002', ?, 1, 0, 'partly', '[\"overstated\"]', 'not all cells')", (k, CLAIMS[1]["claim"]))
+        conn.execute("INSERT INTO claims (citekey, cid, claim, verified_span, verified_support, support_verdict) "
+                     "VALUES (?, 'c001', ?, 1, 1, 'supported')", (k, CLAIMS[0]["claim"]))
+    if not report:
+        return None
+    return {"citekey": k, "kind": "article", "figures_value": "figures: none -> images",
+            "figures_placed": [{"label": "Figure 1", "image": f"{k}-fig1.jpg", "page": 2, "how": "legend and figure on page 2"},
+                               {"label": "Figure 2", "image": f"{k}-fig2.jpg", "page": 3, "how": "page 3 holds the legend; no image was found"},
+                               {"label": "Figure 3", "image": f"{k}-fig3.jpg", "page": 4, "how": "legend and figure on page 4"}]}
+
+
+conn.executescript(claims_mod.FINDINGS_TABLE)
+claims_mod.migrate(conn) if hasattr(claims_mod, "migrate") else None
+filed = [paper("one-2020-running"), paper("two-2020-running", reviewed="true"), paper("three-2020-running", pdf=False),
+         paper("four-2020-running", with_claims=False),
+         {"citekey": "supp-2020-running", "kind": "supplement", "figures_placed": []}]
+paper("five-2020-running", report=False)
+conn.commit()
+(T / "kb" / "pdfs" / "file-20261122-000001.json").write_text(json.dumps({"filed": filed}), encoding="utf-8")
+(T / "kb" / "pdfs" / "file-20261122-000002.json").write_text("{not json", encoding="utf-8")
+check(batch.pending_rereads() == ["one-2020-running", "two-2020-running", "three-2020-running", "four-2020-running"],
+      "papers whose filed PDF gave them figures wait, in filing order; a supplement and an unreadable report do not count")
+pdfs.page_texts = lambda pdf: ["Running lowered tone-evoked firing rates by 20% (p < 0.05) in eight mice.", "Cells in some layers were\nexcited."]
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    batch.cmd_reread("p1", None, False, "2026-11-23", ["sonnet", "opus"])
+args = batch.load(T / "kb" / "ingest" / "p1" / "reread-args.json")
+check([p["citekey"] for p in args["papers"]] == ["one-2020-running"], "only a paper that can be re-read is prepared")
+check(all(x in said.getvalue() for x in ("two-2020-running: its page is human-reviewed", "three-2020-running: no PDF", "four-2020-running: no claims file")),
+      "the others are named, each with its reason (human-reviewed page, no PDF, not ingested)")
+one = args["papers"][0]
+check([(f["label"], f["page"], bool(f["note"])) for f in one["figures"]] == [("Figure 1", 2, False), ("Figure 2", 3, True)],
+      "each figure comes with its PDF page and any filing note; one whose image is missing is left out")
+check([r["model"] for r in args["reviewers"]] == ["sonnet", "opus"] and args["round"] == "fig", "the reviewers' models and the round are in the args")
+flags = [json.loads(x) for x in (OUT / "one-2020-running.fig-verdicts.jsonl").read_text(encoding="utf-8").splitlines()]
+check([(f["id"], f["problems"], f["note"]) for f in flags] == [("c002", ["overstated"], "not all cells")], "what is still flagged is written for the round")
+base = (OUT / "one-2020-running.page.md").read_text(encoding="utf-8")
+check("Flagged by the reviewer" not in base and "## Figures\nFigure images not in raw/" in base and "Running lowered" in base,
+      "the page to correct is the published one without its generated flagged section")
+archived = list((T / "kb" / "claims" / "archive").glob("reread-*/one-2020-running.page.md"))
+check(len(archived) == 1 and archived[0].read_text(encoding="utf-8") == "an older draft", "the earlier draft is archived, not lost")
+check((SOURCES / "one-2020-running.md").read_text(encoding="utf-8") == PAGE.format(k="one-2020-running", reviewed="false"), "the published page is untouched")
+missing = batch.load(T / "kb" / "ingest" / "p1" / "one-2020-running.not-in-pdf.json")
+check([m["id"] for m in missing] == ["c002"], "a span the PDF does not have is listed; '.05' in the manuscript and '0.05' in the PDF are the same number")
+with contextlib.redirect_stdout(io.StringIO()) as again:
+    batch.cmd_reread("p1", ["one-2020-running"], False, "2026-11-23", ["sonnet"])
+check("already prepared" in again.getvalue(), "preparing it again in the same batch is refused, so the 'before' copies stay")
+
+print("\n== 6. re-reading: what is checked before publishing")
+K = "one-2020-running"
+B = T / "kb" / "ingest" / "p1"
+batch.save(B / "repair-fig.json", [{"citekey": K}])
+good = base.replace("by 20% (Fig. 2b)", "by 20% (Fig. 2c), in most cells (read from Fig. 2c)").replace(
+    "Figure images not in raw/; see [[pdf-checklist]].", f"- **Figure 1**: setup. `{K}-fig1.jpg`\n- **Figure 2**: rates. ![[{K}-fig2.jpg]]").replace("updated: 2026-11-01", "updated: 2026-11-23")
+(OUT / f"{K}.page.md").write_text(good, encoding="utf-8", newline="\n")
+new_claims = [{**CLAIMS[0], "pid": f"{K}#p1"}, {**CLAIMS[1], "pid": f"{K}#p2", "claim": "Cells in every layer were suppressed during running."}]
+(OUT / f"{K}.claims.jsonl").write_text("".join(json.dumps(c) + "\n" for c in new_claims), encoding="utf-8")
+batch.save(OUT / f"{K}.fig-repair.json", {"items_changed": ["c002"], "items_kept": [], "findings_changed": [], "findings_kept": [],
+                                          "corrections": ["Fig. 2b -> Fig. 2c"], "figure_additions_made": ["most cells"]})
+(OUT / f"{K}.fig-figures-sonnet.json").write_text(json.dumps({"items": [{"id": "c001", "verdict": "partly", "note": "panel"}], "findings": []}), encoding="utf-8")
+bad, notes, counts = batch.reread_problems(B, K)
+check(any("not rechecked: ['c002']" in x for x in bad), "a changed claim the recheck did not judge stops publishing")
+check(any("does not mention: ['c001']" in x for x in notes), "a flag the repair does not account for is named")
+(OUT / f"{K}.fig-recheck-verdicts.jsonl").write_text(json.dumps({"id": "c002", "claim_start": "Cells in every layer were suppressed during", "verdict": "supported", "problems": []}) + "\n", encoding="utf-8")
+bad, notes, counts = batch.reread_problems(B, K)
+check(bad == [] and counts["claims"] == {"changed": 1, "added": 0, "deleted": 0, "rechecked": 1, "supported": 1}, f"a clean correction passes ({bad})")
+for label, text, want in (
+        ("a lost link", good.replace("[[a1-movement]]", "a1 movement"), "links lost"),
+        ("a lost heading", good.replace("## Connections\n", ""), "headings lost"),
+        ("a page cut short", good.replace("Running lowered tone responses by 20% (Fig. 2c), in most cells (read from Fig. 2c) ", "")
+         .replace(f"- **Figure 1**: setup. `{K}-fig1.jpg`\n- **Figure 2**: rates. ", ""), "page shrank"),
+        ("an embed with no file", good.replace(f"![[{K}-fig2.jpg]]", f"![[{K}-fig9.jpg]]"), "embeds with no file"),
+        ("a changed DOI", good.replace(f"doi: 10.1/{K}", "doi: 10.1/other"), "frontmatter doi"),
+        ("a flagged section written by hand", good + "\n## Flagged by the reviewer\nx\n", "flagged section")):
+    (OUT / f"{K}.page.md").write_text(text, encoding="utf-8", newline="\n")
+    bad, _, _ = batch.reread_problems(B, K)
+    check(any(want in x for x in bad), f"{label} stops publishing ({want})")
+(OUT / f"{K}.page.md").write_text(good, encoding="utf-8", newline="\n")
+quiet(batch.cmd_reread_done, "p1")
+check(K not in batch.pending_rereads() and len(batch.pending_rereads()) == 3, "a paper recorded as re-read no longer waits")
+
+print("\n== 7. zooming into a page")
+scratch = T / "kb" / "claims" / "scratch"
+check(quiet(batch.cmd_zoom, K, 1, [0, 0, 1, 1], str(VAULT / "raw" / "x.png")) == 1, "an output outside the agents' scratch folder is refused")
+check(quiet(batch.cmd_zoom, K, 1, [0.5, 0, 0.2, 1], str(scratch / "x.png")) == 1, "corners out of order are refused")
+check(quiet(batch.cmd_zoom, "none-2020-x", 1, [0, 0, 1, 1], str(scratch / "x.png")) == 1, "a paper without a PDF is refused")
+if pdfs.poppler("pdftoppm"):
+    from PIL import Image
+    Image.new("RGB", (600, 800), "white").save(VAULT / "raw" / "papers" / "zoom-2020-x.pdf", "PDF", resolution=100)
+    code = quiet(batch.cmd_zoom, "zoom-2020-x", 1, [0, 0, 0.5, 0.5], str(scratch / "zoom-2020-x-a.png"))
+    with Image.open(scratch / "zoom-2020-x-a.png") as im:
+        check(code == 0 and abs(im.size[0] - 900) <= 4 and abs(im.size[1] - 1200) <= 4, f"a quarter of a 6 x 8 inch page at 300 dpi ({im.size})")
+else:
+    print("  skip  Poppler's pdftoppm was not found")
+
 
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
