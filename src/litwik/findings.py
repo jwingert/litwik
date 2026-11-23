@@ -41,10 +41,16 @@ TABLE = ("CREATE TABLE IF NOT EXISTS finding_links (id INTEGER PRIMARY KEY, cite
 # Coarse area families, so that 'A1' and 'primary auditory cortex' count as the same place. A bonus in the ranking,
 # never a filter: the statements' similarity carries the ranking.
 AREA_FAMILIES = {
-    "auditory-cortex": r"\b(a1|aaf|a2|auditory cortex|ac|aud|secondary auditory|belt|core auditory)\b",
-    "auditory-thalamus": r"\b(mgb|mgv|mgd|mgm|medial geniculate|auditory thalamus)\b",
+    # human and ferret auditory cortex, Allen AUD labels and MEG/MMN sources added 2026-11-22: "superior temporal
+    # gyrus", "ACtx" and the like had left auditory findings unmatched
+    "auditory-cortex": r"\b(a1|aaf|a2|auditory cortex|ac|actx|acx|aud|audp|audd|audv|secondary auditory|belt|"
+                       r"core auditory|superior temporal gyrus|stg|heschl\w*|planum temporale|peg|dpeg|m100|"
+                       r"mismatch negativity|mmn)\b",
+    "auditory-thalamus": r"\b(mgb|mgbv|mgbd|mgbm|mgv|mgd|mgm|medial geniculate|auditory thalamus)\b",
     "inferior-colliculus": r"\b(ic|inferior colliculus|central nucleus of the inferior colliculus|icc)\b",
-    "auditory-brainstem": r"\b(cochlear nucleus|dcn|vcn|superior olive|brainstem)\b",
+    # auditory structures only: the bare word "brainstem" also named locomotor and arousal nuclei
+    "auditory-brainstem": r"\b(cochlear nucleus|dcn|vcn|superior olive\w*|auditory brainstem|auditory nerve|"
+                          r"lateral lemniscus)\b",
     "visual": r"\b(v1|visual cortex|lgn|dlgn|lateral geniculate|higher visual|lm|al|pm)\b",
     "somatosensory": r"\b(s1|barrel|somatosensory|vpm|pom|ws1)\b",
     "olfactory": r"\b(olfactory|piriform|mitral|glomerul)\w*",

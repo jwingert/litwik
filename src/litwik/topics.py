@@ -43,7 +43,9 @@ MEMBERS = ("CREATE TABLE IF NOT EXISTS topic_members (page TEXT, citekey TEXT, g
 START = "<!-- litwik:generated start: {} -->"
 END = "<!-- litwik:generated end -->"
 AREA_TAG_FAMILIES = {
-    "a1": "auditory-cortex", "aud-secondary": "auditory-cortex", "mgb": "auditory-thalamus", "ic": "inferior-colliculus",
+    # the vocabulary has no auditory-brainstem tag; area/ic carries the subcortical auditory pathway below the MGB
+    "a1": "auditory-cortex", "aud-secondary": "auditory-cortex", "mgb": "auditory-thalamus",
+    "ic": ("inferior-colliculus", "auditory-brainstem"),
     "v1": "visual", "visual-higher": "visual", "lgn": "visual", "s1": "somatosensory",
     "somatosensory-thalamus": "somatosensory", "olfactory": "olfactory", "m2": "motor", "prefrontal": "prefrontal",
     "basal-forebrain": "neuromodulatory", "lc": "neuromodulatory", "brainwide": "brainwide"}
@@ -102,7 +104,8 @@ def matches(tag: str, finding: dict, paper_tags: list[str]) -> bool:
         return value in [v.strip() for v in re.split(r"[;,]", finding["state_variable"] or "")]
     if kind == "area":
         fam = AREA_TAG_FAMILIES.get(value)
-        return bool(fam and fam in families(finding["area"] or ""))
+        fams = {fam} if isinstance(fam, str) else set(fam or ())
+        return bool(fams & families(finding["area"] or ""))
     if tag in TEXT_TAGS:
         text = " ".join(str(finding.get(k) or "") for k in ("statement", "cell_type", "area", "other_states")).lower()
         return bool(re.search(TEXT_TAGS[tag], text))
