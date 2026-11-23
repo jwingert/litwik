@@ -243,6 +243,351 @@ code, out = run(topics, ["litwik topics", "route", B, "--pages", "auditory-circu
 par = json.loads((topics.WORK / "input" / "auditory-circuit.json").read_text(encoding="utf-8"))
 check(sorted(c["gid"] for c in par["candidates"]) == ["G1", "G3"], "without the parent field both pages are offered them")
 
+print("\n== 6. split: an oversized page into child pages")
+topics.FACETS = T / "vault" / "config" / "facets.json"
+topics.FACETS.parent.mkdir(parents=True, exist_ok=True)
+topics.FACETS.write_text(json.dumps({"tag_map": {t: [] for t in (
+    "state/locomotion", "state/movement", "state/arousal", "state/learning", "state/sleep-anesthesia", "area/a1",
+    "area/ic", "area/v1", "species/mouse")}}), encoding="utf-8")
+K1, K2, K3, K4 = "kappa-2018-tones", "lambda-2019-motor", "mu-2020-pupil", "nu-2021-training"
+K5, K6, K7, K8 = "xi-2022-sleep", "omicron-2017-midbrain", "pi-2016-visual-gain", "rho-2023-running"
+K9 = "sigma-2024-running-arousal"  # cited in both children's blocks; its finding fits both
+for key, gid, area, sv, d in ((K1, "G1", "A1", "locomotion", "decrease"), (K1, "G2", "A1", "locomotion", "decrease"),
+                              (K2, "G1", "A1", "movement", "decrease"), (K3, "G1", "A1", "arousal", "mixed"),
+                              (K3, "G2", "A1", "sleep-anesthesia", "decrease"),  # cited by a child, fits none
+                              (K4, "G1", "A1", "learning", "increase"), (K5, "G1", "A1", "sleep-anesthesia", "decrease"),
+                              (K6, "G1", "IC", "locomotion", "decrease"), (K7, "G1", "V1", "locomotion", "increase"),
+                              (K8, "G1", "A1", "locomotion", "decrease"), (K9, "G1", "A1", "locomotion; arousal", "mixed")):
+    conn.execute("INSERT INTO general_findings (citekey, gid, statement, species, area, layer, cell_type, state_variable,"
+                 " direction, figure, other_states, evidence, check_note, verified_evidence, verified_support) VALUES "
+                 "(?,?,?,'mouse',?,'','',?,?,'','pupil not measured','c001','',1,1)",
+                 (key, gid, f"{sv} changes responses in {area} ({key} {gid}).", area, sv, d))
+for key in (K1, K2, K3, K4, K5, K6, K7, K8, K9):
+    area = {K6: "ic", K7: "v1"}.get(key, "a1")
+    page(WIKI / "sources" / f"{key}.md",
+         {"type": "source", "title": key, "created": "2026-11-22", "updated": "2026-11-22", "citekey": key,
+          "authors": f"[{key.split('-')[0].capitalize()} A, Other B, Third C]", "year": key.split("-")[1],
+          "tags": f"[state/locomotion, state/movement, area/{area}, species/mouse]"}, f"# {key}\n")
+CORTEX = WIKI / "circuits" / "test-cortex.md"
+CORTEX.write_text(f"""---
+type: circuit
+title: Test cortex and state
+created: 2026-11-01
+updated: 2026-11-01
+tags: [area/a1, species/mouse]
+topic_tags: [area/a1]
+sources: [{K1}, {K2}, {K3}, {K4}, {K5}]
+---
+
+# Test cortex and state
+
+**Summary:** Running lowers tone responses in this cortex ([[{K1}|Kappa 2018]]).
+
+## Definition / scope
+
+Everything about a test A1.
+
+## Evidence
+
+### State effects by layer
+
+| Layer | Finding | Source |
+|---|---|---|
+| L2/3 | Lower responses during running | [[{K1}\\|Kappa 2018]] |
+
+### Locomotion suppresses tone responses in L2/3
+
+Running reduced tone-evoked responses ([[{K1}|Kappa 2018]], Fig. 2c). Motor input carried part of it ([[{K2}|Lambda 2019]]). Running and arousal changed responses together ([[{K9}|Sigma 2024]]).
+
+> [!question] Open question
+> Does motor input explain all of it?
+
+### Pupil-linked arousal
+
+Arousal changed gain non-monotonically ([[{K3}|Mu 2020]]). Arousal rose with running ([[{K9}|Sigma 2024]]).
+
+> [!warning] Contradiction
+> Mu 2020 found a mixed effect where the running studies found a decrease ([[{K3}|Mu 2020]]).
+
+### Learning adds non-sensory signals
+
+Training added choice signals ([[{K4}|Nu 2021]]).
+
+#### Within learning
+
+More on training ([[{K4}|Nu 2021]]).
+
+## Evidence table
+<!-- litwik:generated start: findings -->
+| old row | [[{K1}\\|Kappa 2018]] |
+**Bold line inside the table region**
+<!-- litwik:generated end -->
+
+## Contradictions and open questions
+
+> [!warning] Contradiction
+> Sleep and running differ ([[{K1}|Kappa 2018]]; [[{K5}|Xi 2022]]).
+
+> [!question] Open question
+> Does sleep matter here?
+
+## Related
+
+- [[locomotion-suppression]]
+""", encoding="utf-8", newline="\r\n")
+MODAL = WIKI / "concepts" / "test-modalities.md"
+MODAL.write_text(f"""---
+type: concept
+title: Locomotion across test modalities
+created: 2026-11-01
+updated: 2026-11-01
+tags: [state/locomotion, area/a1, area/v1, area/ic]
+topic_tags: [state/locomotion]
+sources: [{K1}, {K6}, {K7}]
+---
+
+# Locomotion across test modalities
+
+**Summary:** Running lowers auditory responses and raises visual ones ([[{K1}|Kappa 2018]]; [[{K7}|Pi 2016]]).
+
+## Definition / scope
+
+Running in several senses.
+
+## Evidence
+
+**Auditory cortex: evoked responses fall.**
+
+Running lowers A1 responses ([[{K1}|Kappa 2018]]).
+
+A second paragraph on A1.
+
+**Auditory midbrain (IC).** IC responses fall during running ([[{K6}|Omicron 2017]]).
+
+**Visual cortex: gain rises.** V1 responses rise ([[{K7}|Pi 2016]]).
+
+> [!note] Confound
+> Arousal was not measured.
+
+**Behaviour: detection.** Detection falls for tones ([[{K1}|Kappa 2018]]).
+
+## Evidence table
+<!-- litwik:generated start: findings -->
+<!-- litwik:generated end -->
+
+## Mechanisms
+
+**Noradrenaline route.** Blocking noradrenaline abolished the V1 gain ([[{K7}|Pi 2016]]).
+
+## Contradictions and open questions
+
+> [!warning] Contradiction
+> Auditory and visual signs differ ([[{K1}|Kappa 2018]]; [[{K7}|Pi 2016]]).
+
+## Related
+
+- [[test-cortex]]
+""", encoding="utf-8", newline="\n")
+conn.executemany("INSERT INTO topic_members (page, citekey, gid, note, created) VALUES (?, ?, ?, ?, '2026-11-01 10:00')",
+                 [("test-cortex", K1, "G1", "layers"), ("test-cortex", K1, "G2", "movement"),
+                  ("test-cortex", K2, "G1", "movement"), ("test-cortex", K3, "G1", "arousal"),
+                  ("test-cortex", K3, "G2", "sleep, in the arousal paper"), ("test-cortex", K4, "G1", "learning"),
+                  ("test-cortex", K5, "G1", "sleep"), ("test-cortex", K9, "G1", "running and arousal"),
+                  ("test-modalities", K1, "G1", "auditory"), ("test-modalities", K6, "G1", "midbrain"),
+                  ("test-modalities", K7, "G1", "visual")])
+conn.commit()
+PLANS = T / "plans"
+PLANS.mkdir()
+PLAN1 = {"page": "test-cortex", "date": "2026-11-22", "children": [
+    {"name": "test-cortex-movement", "type": "concept", "title": "Movement suppression in test cortex",
+     "topic_tags": ["state/locomotion", "state/movement", "area/a1"],
+     "tags": ["state/locomotion", "state/movement", "area/a1", "species/mouse"],
+     "blocks": ["### Locomotion suppresses tone responses in L2/3"],
+     "summary": f"Running lowers L2/3 tone responses ([[{K1}|Kappa 2018]]), partly through motor input "
+                f"([[{K2}|Lambda 2019]]).",
+     "scope": "Locomotion and other movement in test A1.",
+     "parent_summary": f"Running suppresses L2/3 tone responses ([[{K1}|Kappa 2018]])."},
+    {"name": "test-cortex-arousal-learning", "type": "circuit", "title": "Arousal and learning in test cortex",
+     "topic_tags": ["state/arousal", "state/learning", "area/a1"], "tags": ["state/arousal", "state/learning", "area/a1"],
+     "blocks": ["### Pupil-linked arousal", "### Learning adds non-sensory signals"],
+     "summary": f"Arousal sets gain ([[{K3}|Mu 2020]]) and training adds choice signals ([[{K4}|Nu 2021]]).",
+     "scope": "Arousal and learning in test A1.", "parent_summary": "Arousal and training change test A1 responses."}]}
+
+
+def plan_file(plan: dict, label: str) -> str:
+    path = PLANS / f"{label}.json"
+    path.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+    return str(path)
+
+
+def variant(base: dict, child: int, **change) -> dict:
+    plan = json.loads(json.dumps(base))
+    plan["children"][child].update(change)
+    return plan
+
+
+def snapshot():
+    files = {p.relative_to(T).as_posix(): p.read_bytes() for p in (T / "vault").rglob("*.md")}
+    members = sorted(tuple(r) for r in conn.execute("SELECT page, citekey, gid, note, created FROM topic_members"))
+    arch = sorted(p.name for p in (topics.WORK / "archive").iterdir()) if (topics.WORK / "archive").exists() else []
+    return files, members, arch
+
+
+code, out = run(topics, ["litwik topics", "blocks", "test-cortex"])
+check(code == 0 and '"### Locomotion suppresses tone responses in L2/3"' in out and '"#### Within learning"' in out
+      and f"{K1}, {K2}" in out, "blocks lists each block's exact text and the papers it cites")
+check("## Contradictions and open questions" in out.split("Protected")[1] and "Bold line inside" not in out,
+      "blocks names the protected sections and leaves out the generated region")
+code, out = run(topics, ["litwik topics", "blocks", "test-modalities"])
+check('"**Auditory cortex: evoked responses fall.**"' in out and '"**Noradrenaline route.**"' in out,
+      "blocks gives a bold-lead block by its bold words")
+
+(T / "vault" / "raw" / "notes").mkdir(parents=True, exist_ok=True)
+(T / "vault" / "raw" / "notes" / "Lab-Meeting.md").write_text("# Lab meeting\n", encoding="utf-8")
+before = snapshot()
+refusals = [
+    ("missing", variant(PLAN1, 0, blocks=["### Not on this page"]), "is not on the page"),
+    ("protected", variant(PLAN1, 0, blocks=["## Contradictions and open questions"]), "protected section"),
+    ("lead", variant(PLAN1, 0, blocks=["**Summary:**"]), "page's head"),
+    ("whole", variant(PLAN1, 0, blocks=["## Evidence"]), "whole evidence section"),
+    ("region", variant(PLAN1, 0, blocks=["**Bold line inside the table region"]), "inside the generated region"),
+    ("summary", variant(PLAN1, 1, summary=f"Arousal and sleep interact ([[{K5}|Xi 2022]])."),
+     f"its summary cites {K5}, which its blocks do not"),
+    ("claimed", variant(PLAN1, 1, blocks=["### Pupil-linked arousal", "### Locomotion suppresses tone responses in L2/3"]),
+     "also claimed by child 'test-cortex-movement'"),
+    ("nested", variant(PLAN1, 1, blocks=["### Learning adds non-sensory signals", "#### Within learning"]), "lies inside block"),
+    ("existing", variant(PLAN1, 0, name="locomotion-suppression"), "already exists in the vault"),
+    ("vault-wide, any case", variant(PLAN1, 0, name="lab-meeting"), "already exists in the vault"),
+    ("debate", variant(PLAN1, 0, type="debate"), "a debate page's tags include status/contested"),
+    ("vocabulary", variant(PLAN1, 0, topic_tags=["state/locomotor"]), "not in the controlled vocabulary"),
+]
+for label, plan, expect in refusals:
+    code, out = run(topics, ["litwik topics", "split", plan_file(plan, label)])
+    said = next((line.strip() for line in out.splitlines() if expect in line), out.strip()[-100:])
+    check(code == 1 and expect in out and "nothing written" in out and snapshot() == before,
+          f"refused, nothing written: {label} ({said[:110]})")
+real_child_page = topics._child_page
+topics._child_page = lambda *a: real_child_page(*a).replace("> [!warning] Contradiction", "> [!note] Contradiction")
+code, out = run(topics, ["litwik topics", "split", plan_file(PLAN1, "plan1")])
+topics._child_page = real_child_page
+check(code == 1 and "Contradiction callouts would fall from 2 to 1" in out and snapshot() == before,
+      "a callout lost on the way is caught by the counts check, and nothing is written")
+code, out = run(topics, ["litwik topics", "split", plan_file(PLAN1, "plan1"), "--dry-run"])
+check(code == 0 and "The plan passes" in out and snapshot() == before, "--dry-run passes the plan and writes nothing")
+check("Contradiction callouts 2 -> 2; open questions 2 -> 2; cited papers 6 -> 6" in out
+      and "members: 8 -> 2" in out and "new wiki/concepts/test-cortex-movement.md" in out,
+      "--dry-run prints the counts and what would be written")
+
+(topics.WORK / "out" / "test-cortex.members.jsonl").write_text("{}\n", encoding="utf-8")  # an earlier integration's
+code, out = run(topics, ["litwik topics", "split", plan_file(PLAN1, "plan1")])
+MOVE = WIKI / "concepts" / "test-cortex-movement.md"
+AL = WIKI / "circuits" / "test-cortex-arousal-learning.md"
+par, mov, al = (p.read_text(encoding="utf-8") for p in (CORTEX, MOVE, AL))
+check(code == 0 and "Split done: 2 child pages written, 3 blocks moved" in out, f"the split is applied ({code})")
+check(par.count("### Locomotion suppresses") == 0 and "#### Within learning" not in par
+      and "### State effects by layer" in par and "Does sleep matter here?" in par,
+      "the moved blocks leave the parent; the rest of it stays")
+check("### Movement suppression in test cortex\n\nRunning suppresses L2/3 tone responses "
+      f"([[{K1}|Kappa 2018]]). See [[test-cortex-movement]].\n\n### Arousal and learning in test cortex\n\nArousal and "
+      "training change test A1 responses. See [[test-cortex-arousal-learning]].\n\n## Evidence table" in par,
+      "each child's summary and link take its first block's place, as a heading of that block's level")
+check("updated: 2026-11-22" in par and f"sources: [{K1}, {K5}]" in par and "created: 2026-11-01" in par,
+      "the parent's updated date and sources are recomputed")
+check(mov.startswith("---\ntype: concept\ntitle: Movement suppression in test cortex\ncreated: 2026-11-22\nupdated: "
+                     "2026-11-22\ntags: [state/locomotion, state/movement, area/a1, species/mouse]\n"
+                     f"sources: [{K1}, {K2}, {K9}]\ntopic_tags: [state/locomotion, state/movement, area/a1]\n"
+                     "parent: test-cortex\n---\n\n# Movement suppression in test cortex\n\n**Summary:** Running lowers"),
+      "the child's frontmatter: type, title, dates, tags, sources from its blocks, topic_tags, parent")
+check("## Definition / scope\n\nLocomotion and other movement in test A1.\n\nSplit from [[test-cortex]] on 2026-11-22."
+      in mov and "## Evidence\n\n### Locomotion suppresses tone responses in L2/3\n\nRunning reduced tone-evoked "
+      f"responses ([[{K1}|Kappa 2018]], Fig. 2c)." in mov and "> Does motor input explain all of it?\n\n## Evidence table"
+      in mov, "the child's scope, then its blocks verbatim under ## Evidence, a ### block still ###")
+check("[[test-cortex#Contradictions and open questions]]" in mov and "- [[test-cortex]]: the page this one was split "
+      "from\n- [[test-cortex-arousal-learning]]: also split from it" in mov,
+      "the child points to the parent's contradictions and links the parent and its sibling")
+check("type: circuit" in al and "### Pupil-linked arousal" in al and "#### Within learning" in al
+      and "> [!warning] Contradiction" in al, "the second child takes both its blocks, with what lies under them")
+mem = lambda p: sorted((r[0], r[1], r[2]) for r in conn.execute(  # noqa: E731
+    "SELECT citekey, gid, note FROM topic_members WHERE page = ?", (p,)))
+BOTH = (K9, "G1", "running and arousal")
+check(mem("test-cortex-movement") == [(K1, "G1", "layers"), (K1, "G2", "movement"), (K2, "G1", "movement"), BOTH]
+      and mem("test-cortex-arousal-learning") == [(K3, "G1", "arousal"), (K4, "G1", "learning"), BOTH]
+      and not {(K1, "G1"), (K2, "G1"), (K3, "G1"), (K4, "G1")} & {r[:2] for r in mem("test-cortex")},
+      "a finding that fits a child moves to it with its note, and leaves the parent")
+check((K3, "G2", "sleep, in the arousal paper") in mem("test-cortex")
+      and (K3, "G2") not in {r[:2] for r in mem("test-cortex-arousal-learning")},
+      "a finding whose paper a child's blocks cite, but which fits none of its topic_tags, stays on the parent")
+check(BOTH in mem("test-cortex-movement") and BOTH in mem("test-cortex-arousal-learning")
+      and (K9, "G1") not in {r[:2] for r in mem("test-cortex")},
+      "a finding that fits two children joins both and leaves the parent")
+check(mem("test-cortex") == [(K3, "G2", "sleep, in the arousal paper"), (K5, "G1", "sleep")]
+      and f"([[{K1}|Kappa 2018]])" in par,
+      "the parent keeps only what joined no child: Kappa 2018's findings left, though the parent still cites it")
+check(par.count("| mouse |") == 2 and mov.count("| mouse |") == 4 and al.count("| mouse |") == 3,
+      "the evidence tables of the parent and both children are compiled")
+data = CORTEX.read_bytes() + MOVE.read_bytes()
+check(data.count(b"\r\n") == data.count(b"\n"), "a CRLF page and its children are written with CRLF")
+arch = [p for p in (topics.WORK / "archive").iterdir() if (p / "test-cortex.md").exists()]
+check(len(arch) == 1 and (arch[0] / "test-cortex.split-plan.json").exists()
+      and (arch[0] / "test-cortex.md").read_bytes() == before[0]["vault/wiki/circuits/test-cortex.md"]
+      and len((arch[0] / "test-cortex.members.jsonl").read_text(encoding="utf-8").splitlines()) == 8,
+      "the old parent, the plan and the parent's membership are archived")
+check(not (topics.WORK / "out" / "test-cortex.members.jsonl").exists() and (arch[0] / "out" / "test-cortex.members.jsonl").exists(),
+      "the parent's earlier integration output moves to the archive, so it can't undo the split")
+code, out = run(topics, ["litwik topics", "split", plan_file(PLAN1, "plan1")])
+check(code == 1 and "already exists in the vault" in out, "the same plan can't run twice")
+
+print("\n== 7. split by bold-lead paragraphs, and routing after a split")
+PLAN2 = {"page": "test-modalities", "date": "2026-11-22", "children": [
+    {"name": "test-locomotion-auditory", "type": "concept", "title": "Locomotion in the test auditory system",
+     "topic_tags": ["state/locomotion", "area/a1", "area/ic"], "tags": ["state/locomotion", "area/a1", "area/ic"],
+     "blocks": ["**Auditory cortex: evoked", "**Auditory midbrain (IC).**"],
+     "summary": f"Running lowers responses in A1 ([[{K1}|Kappa 2018]]) and IC ([[{K6}|Omicron 2017]]).",
+     "scope": "Running in the auditory system.", "parent_summary": f"Running lowers IC responses ([[{K6}|Omicron 2017]])."},
+    {"name": "test-locomotion-visual", "type": "concept", "title": "Locomotion in test V1",
+     "topic_tags": ["state/locomotion", "area/v1"], "tags": ["state/locomotion", "area/v1"],
+     "blocks": ["**Visual cortex: gain rises.**", "**Noradrenaline route.**"],
+     "summary": f"Running raises V1 responses through noradrenaline ([[{K7}|Pi 2016]]).",
+     "scope": "Running in V1.", "parent_summary": "Running raises V1 responses."}]}
+before = snapshot()
+code, out = run(topics, ["litwik topics", "split", plan_file(variant(PLAN2, 0, blocks=["**Auditory"]), "twice")])
+check(code == 1 and "'**Auditory' matches 2 bold-lead paragraphs" in out and snapshot() == before,
+      "refused, nothing written: a block found twice")
+code, out = run(topics, ["litwik topics", "split", plan_file(PLAN2, "plan2")])
+par = MODAL.read_text(encoding="utf-8")
+vis = (WIKI / "concepts" / "test-locomotion-visual.md").read_text(encoding="utf-8")
+aud = (WIKI / "concepts" / "test-locomotion-auditory.md").read_text(encoding="utf-8")
+check(code == 0 and "Contradiction callouts 1 -> 1; open questions 0 -> 0; cited papers 3 -> 3" in out,
+      f"a page with LF line endings splits by bold-lead blocks ({code})")
+check("## Evidence\n\n**Locomotion in the test auditory system.** Running lowers IC responses "
+      f"([[{K6}|Omicron 2017]]). See [[test-locomotion-auditory]].\n\n**Locomotion in test V1.** Running raises V1 "
+      "responses. See [[test-locomotion-visual]].\n\n**Behaviour: detection.**" in par,
+      "for bold-lead blocks the summary is a bold-lead paragraph")
+check("## Mechanisms" not in par and "emptied headings dropped: '## Mechanisms'" in out and "Arousal was not" not in par,
+      "a heading the split leaves empty is dropped from the parent")
+check("## Evidence\n\n**Auditory cortex: evoked responses fall.**\n\nRunning lowers A1 responses" in aud
+      and "A second paragraph on A1.\n\n**Auditory midbrain (IC).**" in aud,
+      "a bold-lead block runs to the next bold lead, with its following paragraphs")
+check(vis.index("## Evidence\n\n**Visual cortex: gain rises.**") < vis.index("> Arousal was not measured.")
+      < vis.index("## Evidence table") < vis.index("## Mechanisms\n\n**Noradrenaline route.**")
+      < vis.index("## Contradictions and open questions"),
+      "blocks keep their section: Evidence before the table, Mechanisms after it")
+check(mem("test-locomotion-auditory") == [(K1, "G1", "auditory"), (K6, "G1", "midbrain")]
+      and mem("test-locomotion-visual") == [(K7, "G1", "visual")] and mem("test-modalities") == [],
+      "on a bold-lead split each finding goes to the child it fits, and the parent keeps none of them")
+for f_ in (topics.WORK / "input").glob("*.json"):
+    f_.unlink()
+SPLIT_PAGES = ["--pages", "test-cortex", "test-cortex-movement", "test-cortex-arousal-learning"]
+code, out = run(topics, ["litwik topics", "route", K2, *SPLIT_PAGES])
+check((K2, "G1") not in [(r[0], r[1]) for r in mem("test-cortex")]
+      and not (topics.WORK / "input" / "test-cortex.json").exists(),
+      "the parent is not offered again a finding that moved to a child page")
+code, out = run(topics, ["litwik topics", "route", K8, *SPLIT_PAGES])
+kid = json.loads((topics.WORK / "input" / "test-cortex-movement.json").read_text(encoding="utf-8"))
+check([(c["citekey"], c["gid"]) for c in kid["candidates"]] == [(K8, "G1")]
+      and not (topics.WORK / "input" / "test-cortex.json").exists(),
+      "a new A1 running finding goes to the movement child, not to the parent")
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

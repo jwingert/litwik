@@ -11,6 +11,11 @@ theirs in `hub_tags`. This module writes only between `<!-- litwik:generated sta
 - `compile` regenerates each topic page's evidence table from its verified members: one row per general finding.
 - `index` regenerates each hub's topic list and paper table, and index.md as the root index (overview, hubs, debates,
   concepts, circuits, methods, syntheses), keeping the one-line summaries already written there.
+- `split` carries out a plan that splits an oversized topic page into child pages (CLAUDE.md section 6, "Decisions
+  agents make": page splits; the plan comes from the split-plan workflow). Blocks move verbatim, the parent keeps a
+  summary and a link for each child, a member moves to each child whose text cites its paper and whose topic_tags its
+  finding fits, and nothing is written when a Contradiction callout, an open question or a cited paper would be lost.
+  `blocks` lists what a plan may move.
 
 Usage, from inside the wiki:
   litwik topics route <citekey> ...   affected pages' inputs and the integrate-topics workflow's args
@@ -18,6 +23,8 @@ Usage, from inside the wiki:
   litwik topics publish <page> ...    install <kb dir>/topics/out/<page>.md in the wiki, then compile it
   litwik topics compile [<page> ...]  regenerate evidence tables (default: every topic page with members)
   litwik topics index                 regenerate the hubs' lists and the root index.md
+  litwik topics blocks <page>         the blocks a split plan may move: exact text, words, cited papers
+  litwik topics split <plan.json> [--dry-run]   split a topic page into child pages as the plan says
 """
 from __future__ import annotations
 
@@ -29,7 +36,7 @@ import sys
 import time
 from pathlib import Path
 
-from .common import KB_DIR, SOURCES, VAULT, connect, frontmatter, short_cite
+from .common import KB_DIR, SOURCES, VAULT, WIKI, connect, frontmatter, short_cite
 from .findings import families
 
 WORK = KB_DIR / "topics"
@@ -316,7 +323,8 @@ def evidence_table(conn, name: str, allp: dict) -> tuple[str, int]:
     return "\n".join(lines), len(rows)
 
 
-def cmd_compile(conn, names: list[str]) -> int:
+def cmd_compile(conn, names: list[str], index: bool = True) -> int:
+    """index=False leaves re-indexing the pages for search to the caller (split re-indexes every page it wrote)."""
     allp = pages()
     names = names or sorted({r[0] for r in conn.execute("SELECT DISTINCT page FROM topic_members")})
     changed: list[str] = []
@@ -333,7 +341,8 @@ def cmd_compile(conn, names: list[str]) -> int:
             page["path"].write_text(new, encoding="utf-8")
             changed.append(name)
         print(f"  {name}: evidence table with {n} rows" + ("" if new != text else " (unchanged)"))
-    reindex(changed)
+    if index:
+        reindex(changed)
     return 0
 
 
@@ -421,6 +430,616 @@ def cmd_index(conn) -> int:
     return 0
 
 
+# --- Page splits ------------------------------------------------------------------------------------------------------
+# A wiki's CLAUDE.md, section 6, "Decisions agents make" (adopted 2026-11-22): a topic page past about 10,000 words of
+# prose or 150 evidence-table rows is split along its own sections into child pages, and the parent keeps a summary of
+# each and a link. An agent writes the plan and a blind agent checks it (workflows/split-plan.js); `split` carries it
+# out exactly, all or nothing.
+FOLDERS = {"concept": "concepts", "circuit": "circuits", "method": "methods", "debate": "debates"}
+FACETS = WIKI.file("facets")  # its tag_map holds the controlled tags of CLAUDE.md section 4, all but status/
+STATUS_TAGS = {"status/stub", "status/needs-sources", "status/contested"}
+VERDICTS = ("supported", "partially supported", "contradicted", "mixed", "insufficient evidence")
+# Sections a split never moves; the page's head (title, Summary or Current verdict) is protected too.
+PROTECTED = re.compile(r"(?i)^(summary|definitions?\s*(/|and)\s*scope|evidence tables?|contradictions and open "
+                       r"questions|related)\b")
+MAIN_EVIDENCE = re.compile(r"(?i)^evidence(\s+by\s+sub-?claims?)?$")  # blocks from it go under the child's ## Evidence
+TABLE_HEADING = re.compile(r"(?i)^evidence tables?\b")
+HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*?)[ \t]*$")
+BOLD_LEAD = re.compile(r"^\*\*[^\s*]")
+FENCE = re.compile(r"^[ \t]*(```|~~~)")
+REGION = re.compile(r"<!-- litwik:generated start: (\S+) -->")
+WIKILINK = re.compile(r"\[\[([^\]|#\\]+)\\?(?:#[^\]|]*)?(?:\\?\|[^\]]*)?\]\]")  # lint.py's: [[key\|alias]] in tables
+CITEKEY = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*-\d{4}-[a-z0-9]+(?:-[a-z0-9]+)*$")
+CONTRADICTION = re.compile(r"(?im)^[ \t]*>[ \t>]*\[!warning\][+-]?[ \t]*contradiction\b")
+QUESTION = re.compile(r"(?im)^[ \t]*>[ \t>]*\[!question\]")
+NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+class _Doc:
+    """A page as a split sees it: its frontmatter and body lines (newlines normalized to LF; `nl` keeps the file's own),
+    the body's headings, bold-lead paragraphs and generated regions, and its blocks. A heading block runs to the next
+    heading of its level or higher; a bold-lead block (a paragraph that starts with **) runs to the next bold-lead
+    paragraph or heading. Neither runs into a generated region. Lines in code fences are neither."""
+
+    def __init__(self, raw: str):
+        self.nl = "\r\n" if "\r\n" in raw else "\n"
+        text = raw.replace("\r\n", "\n")
+        m = re.match(r"---[ \t]*\n(.*?\n)---[ \t]*(?:\n|$)", text, re.S)
+        self.fm, body = (m.group(1), text[m.end():]) if m else ("", text)
+        self.offset = text[:m.end()].count("\n") if m else 0  # body line i is line offset + i + 1 of the file
+        self.lines = lines = body.split("\n")
+        self.heads: list[tuple[int, int, str]] = []  # (line, level, text)
+        self.bolds: list[int] = []
+        self.regions: list[tuple[int, int, str]] = []  # [start, end) and the region's name
+        fence, opened = False, None
+        for i, line in enumerate(lines):
+            if opened is not None:
+                if END in line:
+                    self.regions.append((opened[0], i + 1, opened[1]))
+                    opened = None
+                continue
+            r = REGION.search(line)
+            if r and not fence:
+                if END in line[r.end():]:
+                    self.regions.append((i, i + 1, r.group(1)))
+                else:
+                    opened = (i, r.group(1))
+                continue
+            if FENCE.match(line):
+                fence = not fence
+                continue
+            if fence:
+                continue
+            h = HEADING.match(line)
+            if h:
+                self.heads.append((i, len(h.group(1)), h.group(2)))
+            elif BOLD_LEAD.match(line) and (i == 0 or not lines[i - 1].strip() or HEADING.match(lines[i - 1])):
+                self.bolds.append(i)
+        if opened is not None:
+            self.regions.append((opened[0], len(lines), opened[1]))
+        n = len(lines)
+        starts = [a for a, _, _ in self.regions]
+        after = lambda seq, i: next((j for j in seq if j > i), n)  # noqa: E731
+        self.blocks: list[dict] = []
+        for i, level, _ in self.heads:
+            end = min(next((j for j, lv, _ in self.heads if j > i and lv <= level), n), after(starts, i))
+            self.blocks.append({"kind": "heading", "start": i, "end": end, "level": level})
+        for i in self.bolds:
+            end = min(after([j for j, _, _ in self.heads], i), after(self.bolds, i), after(starts, i))
+            self.blocks.append({"kind": "bold", "start": i, "end": end, "level": 0})
+        self.blocks.sort(key=lambda b: b["start"])
+        for b in self.blocks:
+            above = [(lv, t) for j, lv, t in self.heads if j <= b["start"] and lv <= 2]
+            lv, t = above[-1] if above else (1, "")
+            b["line"] = lines[b["start"]].strip()
+            b["section"] = t if lv == 2 else ""  # the ## section it sits in ("" for the page's head)
+            b["protected"] = lv != 2 or bool(PROTECTED.match(t))
+        table = [i for i, lv, t in self.heads if lv == 2 and TABLE_HEADING.match(t)]
+        self.table = table[0] if table else next((a for a, _, nm in self.regions if nm == "findings"), None)
+
+    def in_region(self, i: int) -> bool:
+        return any(a <= i < e for a, e, _ in self.regions)
+
+    def prose(self) -> str:
+        """The body without its generated regions: what the counts and word totals are taken over."""
+        return "\n".join(line for i, line in enumerate(self.lines) if not self.in_region(i))
+
+    def text(self, b: dict) -> str:
+        lines = self.lines[b["start"]:b["end"]]
+        while lines and not lines[-1].strip():
+            lines.pop()
+        return "\n".join(lines)
+
+    def find(self, spec: str) -> tuple[dict | None, str]:
+        """The block a plan names: an exact heading line, or the first words of a bold-lead paragraph."""
+        s = spec.strip()
+        if s.startswith("#"):
+            hit = lambda line: line.strip() == s  # noqa: E731
+            kind = "heading"
+        elif s.startswith("**"):
+            hit = lambda line: line.startswith(s)  # noqa: E731
+            kind = "bold"
+        else:
+            return None, "is neither a heading line ('### ...') nor the first words of a bold-lead paragraph ('**...')"
+        found = [b for b in self.blocks if b["kind"] == kind and hit(self.lines[b["start"]])]
+        if not found:
+            inside = [nm for a, e, nm in self.regions if any(hit(self.lines[i]) for i in range(a, e))]
+            if inside:
+                return None, f"is inside the generated region '{inside[0]}', which a split never moves"
+            return None, "is not on the page" + (" as a heading line" if kind == "heading" else
+                                                  " as the start of a bold-lead paragraph")
+        if len(found) > 1:
+            where = ", ".join(f"L{self.offset + b['start'] + 1}" for b in found[:6])
+            if kind == "heading":
+                return None, f"is the line of {len(found)} identical headings ({where}), which a plan can't tell apart"
+            return None, f"matches {len(found)} bold-lead paragraphs ({where}): give more of the line"
+        b = found[0]
+        if b["protected"]:
+            where = f"the protected section '## {b['section']}'" if b["section"] else "the page's head (title and lead)"
+            return None, f"is in {where}, which stays on the parent"
+        if self.whole_evidence(b):
+            return None, "is the page's whole evidence section; claim the blocks in it instead"
+        return b, ""
+
+    @staticmethod
+    def whole_evidence(b: dict) -> bool:
+        return b["kind"] == "heading" and b["level"] == 2 and bool(MAIN_EVIDENCE.match(b["section"]))
+
+
+def vocabulary(allp: dict) -> set[str] | None:
+    """The controlled tags (CLAUDE.md section 4): the facets file's tag map (every tag but status/), the status tags,
+    and any tag a wiki page already carries. None, and so no check, when the tag map can't be read."""
+    try:
+        tag_map = json.loads(Path(FACETS).read_text(encoding="utf-8")).get("tag_map")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(tag_map, dict) or not tag_map:
+        return None
+    known = set(tag_map) | STATUS_TAGS
+    for p in allp.values():
+        known.update(p["tags"], p["topic_tags"], p["hub_tags"])
+    return known
+
+
+def cited(text: str, sources: set[str]) -> list[str]:
+    """The distinct papers a text cites, in order: wikilinks to source pages, or to names shaped like a citekey."""
+    out: dict[str, None] = {}
+    for m in WIKILINK.finditer(text):
+        t = m.group(1).strip()
+        if t in sources or CITEKEY.match(t):
+            out.setdefault(t)
+    return list(out)
+
+
+def _tally(texts: list[str], sources: set[str]) -> dict[str, int]:
+    keys: set[str] = set()
+    for t in texts:
+        keys.update(cited(t, sources))
+    return {"Contradiction callouts": sum(len(CONTRADICTION.findall(t)) for t in texts),
+            "open questions": sum(len(QUESTION.findall(t)) for t in texts), "cited papers": len(keys)}
+
+
+def _words(text: str) -> int:
+    return len(text.split())
+
+
+def _n(count: int, word: str) -> str:
+    return f"{count:,} {word}{'' if count == 1 else 's'}"
+
+
+def _short(text: str, n: int = 70) -> str:
+    text = " ".join(str(text).split())
+    return "'" + (text if len(text) <= n else text[:n - 1] + "…") + "'"
+
+
+def _yaml(value: str) -> str:
+    """A frontmatter value, quoted when YAML would misread it plain."""
+    if re.search(r"^[\s\-?:,\[\]{}#&*!|>'\"%@`]|:(\s|$)|\s#|\s$", value) or value.lower() in (
+            "true", "false", "null", "yes", "no", "on", "off", "~"):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return value
+
+
+def _set_field(fm: str, key: str, value: str) -> str:
+    """Frontmatter text (LF) with one top-level field set; a block list under the old line is replaced too."""
+    lines, out, done, i = fm.rstrip("\n").split("\n"), [], False, 0
+    while i < len(lines):
+        if re.match(rf"{re.escape(key)}:", lines[i]):
+            out.append(f"{key}: {value}")
+            done, i = True, i + 1
+            while i < len(lines) and re.match(r"\s+-\s", lines[i]):
+                i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    if not done:
+        out.append(f"{key}: {value}")
+    return "\n".join(out) + "\n"
+
+
+def _strings(value) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+
+
+def _placeholder(b: dict, ch: dict) -> list[str]:
+    """What the parent gets where a child's first block was: a heading of the block's level, or a bold-lead paragraph,
+    with the child's parent_summary and a link."""
+    see = f"{ch['parent_summary']} See [[{ch['name']}]]."
+    if b["kind"] == "heading":
+        return ["#" * b["level"] + " " + ch["title"], "", see]
+    title = ch["title"].rstrip()
+    return [f"**{title}{'' if title[-1] in '.?!:' else '.'}** {see}"]
+
+
+def _groups(doc: _Doc, blocks: list[dict]) -> tuple[list, list]:
+    """A child's blocks under its headings, as (heading or None, text) for the sections before its evidence table and
+    after it, where they sat on the parent. Blocks from the parent's Evidence (or Evidence by sub-claim) section go under
+    '## Evidence'; blocks from another section under that section's heading; a ## block brings its own heading."""
+    before: dict[str, list[str]] = {}
+    after: dict[str, list[str]] = {}
+    for k, b in enumerate(blocks):
+        side = after if doc.table is not None and b["start"] > doc.table else before
+        if b["kind"] == "heading" and b["level"] == 2:
+            side[f"\0{k}"] = [doc.text(b)]
+        else:
+            head = "## Evidence" if MAIN_EVIDENCE.match(b["section"]) else f"## {b['section']}"
+            side.setdefault(head, []).append(doc.text(b))
+    out = lambda d: [(None if h.startswith("\0") else h, "\n\n".join(ts)) for h, ts in d.items()]  # noqa: E731
+    return out(before), out(after)
+
+
+def _child_page(ch: dict, parent: str, siblings: list[str], date: str, before: list, after: list) -> str:
+    lead = "Current verdict" if ch["type"] == "debate" else "Summary"
+    out = ["---", f"type: {ch['type']}", f"title: {_yaml(ch['title'])}", f"created: {date}", f"updated: {date}",
+           f"tags: [{', '.join(ch['tags'])}]", f"sources: [{', '.join(ch['sources'])}]",
+           f"topic_tags: [{', '.join(ch['topic_tags'])}]", f"parent: {parent}", "---", "",
+           f"# {ch['title']}", "", f"**{lead}:** {ch['summary']}", "", "## Definition / scope", "", ch["scope"], "",
+           f"Split from [[{parent}]] on {date}.", ""]
+    for head, text in before:
+        out += ([head, ""] if head else []) + [text, ""]
+    out += ["## Evidence table", START.format("findings"), END, ""]
+    for head, text in after:
+        out += ([head, ""] if head else []) + [text, ""]
+    out += ["## Contradictions and open questions", "",
+            f"Contradictions and open questions recorded before the split are on the parent page, under "
+            f"[[{parent}#Contradictions and open questions]].", "", "## Related", "",
+            f"- [[{parent}]]: the page this one was split from"]
+    out += [f"- [[{s}]]: also split from it" for s in siblings]
+    return "\n".join(out) + "\n"
+
+
+def _drop_emptied(new: list[tuple[str, int | None, str]], doc: _Doc) -> tuple[list, list[str]]:
+    """Drop the headings the split leaves with nothing under them: all their content went to child pages whose summary
+    landed elsewhere. Headings empty before the split, protected ones and headings with links stay."""
+    level = {i: lv for i, lv, _ in doc.heads}
+    had = {}
+    for i, lv, _ in doc.heads:
+        end = next((j for j, l2, _ in doc.heads if j > i and l2 <= lv), len(doc.lines))
+        had[i] = any(doc.lines[x].strip() for x in range(i + 1, end))
+    dropped: list[str] = []
+    while True:
+        heads = [(k, level[o] if kind == "orig" else len(HEADING.match(t).group(1)))
+                 for k, (t, o, kind) in enumerate(new)
+                 if (kind == "orig" and o in level) or (kind == "summary" and HEADING.match(t))]
+        hit = None
+        for x, (k, lv) in enumerate(heads):
+            t, o, kind = new[k]
+            if kind != "orig" or lv < 2 or not had[o] or "[[" in t or PROTECTED.match(HEADING.match(t).group(2)):
+                continue
+            end = next((k2 for k2, l2 in heads[x + 1:] if l2 <= lv), len(new))
+            if not any(new[y][0].strip() for y in range(k + 1, end)):
+                hit = k
+                break
+        if hit is None:
+            return new, dropped
+        dropped.append(new[hit][0])
+        del new[hit]
+        if hit < len(new) and not new[hit][0].strip() and (hit == 0 or not new[hit - 1][0].strip()):
+            del new[hit]
+
+
+def _plan_split(conn, plan: dict) -> tuple[list[str], dict]:
+    """Check a split plan against its page and work out every page and membership change it makes. Returns the problems
+    (the plan is refused when there are any) and the result."""
+    problems: list[str] = []
+    allp = pages()
+    name = Path(str(plan.get("page") or "")).stem
+    page = allp.get(name)
+    if page is None or page["type"] not in TOPIC_TYPES:
+        return [f"'{name}' is a {page['type'] or 'untyped'} page, not a topic page" if page else
+                f"no wiki page '{name}'"], {}
+    date = str(plan.get("date") or "")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        problems.append(f"date '{date}' is not YYYY-MM-DD")
+    kids = plan.get("children")
+    if not isinstance(kids, list) or not kids or not all(isinstance(c, dict) for c in kids):
+        return problems + ["children must be a non-empty list of objects"], {}
+    doc = _Doc(page["path"].read_bytes().decode("utf-8"))
+    sources = {n for n, p in allp.items() if p["type"] == "source"}
+    vocab = vocabulary(allp)
+    # names are unique across the whole vault, and Windows and Obsidian ignore case
+    taken = {p.stem.lower() for p in WIKI_DIR.parent.rglob("*.md")} | {n.lower() for n in allp}
+    names = [str(c.get("name") or "") for c in kids]
+    owner: dict[int, str] = {}
+    children: list[dict] = []
+    seen: set[str] = set()
+    for c, cname in zip(kids, names):
+        label = f"child '{cname}'"
+        if not NAME.match(cname):
+            problems.append(f"{label}: a name is lowercase kebab-case (a-z, 0-9, single hyphens)")
+        elif cname in seen:
+            problems.append(f"{label}: named twice in the plan")
+        elif cname == name or cname in taken:
+            problems.append(f"{label}: {cname}.md already exists in the vault, and a child page is new")
+        elif conn.execute("SELECT 1 FROM topic_members WHERE page = ? LIMIT 1", (cname,)).fetchone():
+            problems.append(f"{label}: the knowledge base already holds topic members for '{cname}' (a page deleted "
+                            f"earlier?); clear them or choose another name")
+        seen.add(cname)
+        ctype = str(c.get("type") or "")
+        if ctype not in FOLDERS:
+            problems.append(f"{label}: type '{ctype}' is not one of {', '.join(FOLDERS)}")
+        title = str(c.get("title") or "").strip()
+        if not title or "\n" in title or "[[" in title or "]]" in title:
+            problems.append(f"{label}: the title is one line of text, without links")
+        tags, ttags = c.get("tags"), c.get("topic_tags")
+        if not _strings(tags):
+            problems.append(f"{label}: tags must be a list of tags")
+            tags = []
+        if not _strings(ttags) or not ttags:
+            problems.append(f"{label}: topic_tags must list at least one tag (a page without them is routed nothing)")
+            ttags = ttags if _strings(ttags) else []
+        tags, ttags = [t.strip() for t in tags], [t.strip() for t in ttags]
+        unknown = list(dict.fromkeys(t for t in tags + ttags if vocab is not None and t not in vocab))
+        if unknown:
+            problems.append(f"{label}: not in the controlled vocabulary (CLAUDE.md section 4): {', '.join(unknown)}")
+        if any(t.startswith("status/") for t in ttags):
+            problems.append(f"{label}: status/ tags route nothing; they go in tags, not topic_tags")
+        texts = {}
+        for field in ("summary", "scope", "parent_summary"):
+            v = c.get(field)
+            if not isinstance(v, str) or not v.strip():
+                problems.append(f"{label}: {field} is missing")
+                v = ""
+            elif field != "scope" and "\n" in v.strip():
+                problems.append(f"{label}: {field} is one paragraph, without line breaks")
+            texts[field] = v.strip()
+        if ctype == "debate":
+            if "status/contested" not in tags:
+                problems.append(f"{label}: a debate page's tags include status/contested")
+            if not texts["summary"].lower().startswith(VERDICTS):
+                problems.append(f"{label}: a debate's summary is its current verdict and starts with one of: "
+                                f"{', '.join(VERDICTS)}")
+        specs = c.get("blocks")
+        if not _strings(specs) or not specs:
+            problems.append(f"{label}: blocks must list at least one block")
+            specs = []
+        mine, complete = [], bool(specs)
+        for s in specs:
+            b, why = doc.find(s)
+            if b is None:
+                problems.append(f"{label}: block {_short(s)} {why}")
+                complete = False
+                continue
+            if b["start"] in owner:
+                other = owner[b["start"]]
+                problems.append(f"{label}: block {_short(s)} is " + ("listed twice" if other == cname else
+                                                                      f"also claimed by child '{other}'"))
+                complete = False
+                continue
+            owner[b["start"]] = cname
+            mine.append(b)
+        children.append({"name": cname, "type": ctype, "title": title, "tags": tags, "topic_tags": ttags, **texts,
+                         "blocks": sorted(mine, key=lambda b: b["start"]), "complete": complete})
+    claimed = sorted((b for ch in children for b in ch["blocks"]), key=lambda b: b["start"])
+    reach = None
+    for b in claimed:
+        if reach is not None and b["start"] < reach["end"]:
+            problems.append(f"block {_short(b['line'])} (child '{owner[b['start']]}') lies inside block "
+                            f"{_short(reach['line'])} (child '{owner[reach['start']]}'); claim one or the other")
+        if reach is None or b["end"] > reach["end"]:
+            reach = b
+    for ch in children:
+        ch["text"] = "\n\n".join(doc.text(b) for b in ch["blocks"])
+        ch["sources"] = cited(ch["text"], sources)
+        ch["words"] = _words(ch["text"])
+        for field in ("summary", "scope", "parent_summary"):
+            extra = [k for k in cited(ch[field], sources) if k not in ch["sources"]]
+            if extra and ch["complete"]:  # with a block missing, its papers are unknown: fix the blocks first
+                problems.append(f"child '{ch['name']}': its {field} cites {', '.join(extra)}, which its blocks do not")
+            for m in WIKILINK.finditer(ch[field]):
+                t = m.group(1).strip()
+                if not (t in allp or t in names or t in sources or CITEKEY.match(t)):
+                    problems.append(f"child '{ch['name']}': its {field} links [[{t}]], which is no page")
+    if problems:
+        return problems, {}
+
+    # The parent: each child's blocks leave; its summary and link go where its first block was.
+    first = {ch["blocks"][0]["start"]: ch for ch in children}
+    starts = {b["start"]: b for b in claimed}
+    new: list[tuple[str, int | None, str]] = []  # (line, line of the old body or None, "orig" or "summary")
+    i = 0
+    while i < len(doc.lines):
+        b = starts.get(i)
+        if b is None:
+            new.append((doc.lines[i], i, "orig"))
+            i += 1
+            continue
+        if i in first:
+            lines = _placeholder(b, first[i])
+            first[i]["at"] = (doc.offset + i + 1, lines[0])
+            new += [(t, None, "summary") for t in lines] + [("", None, "summary")]
+        i = b["end"]
+    new, dropped = _drop_emptied(new, doc)
+    body = re.sub(r"\s+\Z", "", "\n".join(t for t, _, _ in new)) + "\n"
+    after_prose = "\n".join(t for t, o, kind in new if kind == "summary" or not doc.in_region(o))
+    now_cited = cited(after_prose, sources)
+    old_sources = listfield(page["fm"].get("sources", ""))
+    new_sources = [k for k in old_sources if k in now_cited] + [k for k in now_cited if k not in old_sources]
+    fm = _set_field(_set_field(doc.fm, "updated", date), "sources", f"[{', '.join(new_sources)}]")
+    earlier = sorted(n for n, p in allp.items() if str(p["fm"].get("parent", "") or "").strip() == name)
+    for ch in children:
+        siblings = [x["name"] for x in children if x is not ch] + [n for n in earlier if n not in names]
+        ch["page"] = _child_page(ch, name, siblings, date, *_groups(doc, ch["blocks"]))
+        ch["path"] = WIKI_DIR / FOLDERS[ch["type"]] / f"{ch['name']}.md"
+    # Members (adopted 2026-11-22): one joins each child whose moved text cites its paper and whose topic_tags its
+    # finding fits, as routing would judge it (offered(), with the paper's tags); it may join several. Once it has
+    # joined any child it leaves the parent; a member that fits no child stays. (Moving members by paper alone left the
+    # A1 page with 364 of its 375 rows, since its Contradictions section cites most papers, and one child at 185.)
+    rows = [(r[0], r[1], r[2] or "") for r in conn.execute(
+        "SELECT citekey, gid, note FROM topic_members WHERE page = ? ORDER BY citekey, gid", (name,))]
+    finding = {}  # a verified version of a finding wins over an unverified one
+    for r in conn.execute("SELECT * FROM general_findings WHERE citekey IN (SELECT citekey FROM topic_members WHERE "
+                          "page = ?) ORDER BY (verified_evidence = 1 AND verified_support = 1), id", (name,)):
+        finding[(r["citekey"], r["gid"])] = dict(r)
+    fits = lambda ch, r: (r[0], r[1]) in finding and offered(  # noqa: E731
+        ch["topic_tags"], finding[(r[0], r[1])], allp.get(r[0], {}).get("tags", []))
+    for ch in children:
+        ch["join"] = [r for r in rows if r[0] in ch["sources"] and fits(ch, r)]
+    joined = {(r[0], r[1]) for ch in children for r in ch["join"]}
+    leave = [r for r in rows if (r[0], r[1]) in joined]
+    return [], {"name": name, "path": page["path"], "date": date, "doc": doc, "nl": doc.nl,
+                "parent_text": f"---\n{fm}---\n{body}", "children": children, "rows": rows, "leave": leave,
+                "verified": {(r[0], r[1]) for r in conn.execute("SELECT citekey, gid FROM verified_findings")},
+                "dropped": dropped, "words_before": _words(doc.prose()),
+                "words_after": _words(after_prose), "sources_before": len(old_sources), "sources_after": new_sources,
+                "before": _tally([doc.prose()], sources),
+                "after": _tally([after_prose] + [_Doc(ch["page"]).prose() for ch in children], sources)}
+
+
+def _report(r: dict, dry_run: bool) -> None:
+    root = WIKI_DIR.parent
+    rel = lambda p: p.relative_to(root).as_posix() if p.is_relative_to(root) else str(p)  # noqa: E731
+    rows_of = lambda rs: sum(1 for x in rs if (x[0], x[1]) in r["verified"])  # noqa: E731
+    line = lambda b: f"L{r['doc'].offset + b['start'] + 1}"  # noqa: E731
+    print(("Dry run, nothing written. " if dry_run else "") + f"Plan: split {r['name']} into "
+          f"{_n(len(r['children']), 'child page')} ({r['date']}).")
+    for ch in r["children"]:
+        print(f"  new {rel(ch['path'])} ({ch['type']}): {_short(ch['title'], 90)}")
+        print(f"    {_n(len(ch['blocks']), 'block')}, {_n(ch['words'], 'word')} of prose; cites "
+              f"{_n(len(ch['sources']), 'paper')}: {', '.join(ch['sources']) or 'none'}")
+        print(f"    topic_tags [{', '.join(ch['topic_tags'])}]; members joining: {len(ch['join'])} "
+              f"({_n(rows_of(ch['join']), 'evidence-table row')})")
+        for b in ch["blocks"]:
+            print(f"    moves {line(b)} {_short(b['line'], 90)}")
+    stay = [x for x in r["rows"] if x not in r["leave"]]
+    print(f"  parent {rel(r['path'])}: {_n(sum(len(ch['blocks']) for ch in r['children']), 'block')} out, a summary "
+          f"and a link in for each child; {r['words_before']:,} -> {_n(r['words_after'], 'word')} of prose; sources "
+          f"{r['sources_before']} -> {len(r['sources_after'])}")
+    for ch in sorted(r["children"], key=lambda c: c["at"][0]):
+        print(f"    at L{ch['at'][0]}: {_short(ch['at'][1], 90)}")
+    print(f"    members: {len(r['rows'])} -> {len(stay)} ({rows_of(r['rows'])} -> "
+          f"{_n(rows_of(stay), 'evidence-table row')})"
+          + (f"; emptied headings dropped: {', '.join(_short(d, 50) for d in r['dropped'])}" if r["dropped"] else ""))
+    print("  counts, parent before -> parent and child pages after: "
+          + "; ".join(f"{k} {r['before'][k]} -> {r['after'][k]}" for k in r["before"]))
+
+
+def cmd_split(conn, plan_path: str, dry_run: bool) -> int:
+    try:
+        plan = json.loads(Path(plan_path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        print(f"split refused: the plan {plan_path} can't be read ({exc.__class__.__name__}: {exc}); nothing written")
+        return 1
+    if not isinstance(plan, dict):
+        print("split refused: a plan is a JSON object; nothing written")
+        return 1
+    problems, r = _plan_split(conn, plan)
+    if problems:
+        print(f"split refused ({len(problems)} problem{'s' if len(problems) > 1 else ''}); nothing written:")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    _report(r, dry_run)
+    fell = [k for k in r["before"] if r["after"][k] < r["before"][k]]
+    if fell:
+        print("split refused: " + "; ".join(f"{k} would fall from {r['before'][k]} to {r['after'][k]}" for k in fell)
+              + "; nothing written")
+        return 1
+    if dry_run:
+        print("The plan passes; run without --dry-run to apply it.")
+        return 0
+    name, path, nl = r["name"], r["path"], r["nl"]
+    archive = WORK / "archive" / time.strftime("%Y%m%d-%H%M%S")
+    archive.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, archive / path.name)
+    (archive / f"{name}.split-plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+    # the parent's membership before the split, in the format `import` reads: undoing a split restores it from here
+    (archive / f"{name}.members.jsonl").write_text("".join(json.dumps({"citekey": k, "gid": g, "note": note},
+                                                                      ensure_ascii=False) + "\n"
+                                                           for k, g, note in r["rows"]), encoding="utf-8")
+    now = time.strftime("%Y-%m-%d %H:%M")
+    written: list[Path] = []
+    try:
+        for ch in r["children"]:
+            ch["path"].parent.mkdir(parents=True, exist_ok=True)
+            with ch["path"].open("x", encoding="utf-8", newline=nl) as f:  # "x": a child page is new, never replaced
+                written.append(ch["path"])
+                f.write(ch["page"])
+        path.write_text(r["parent_text"], encoding="utf-8", newline=nl)
+        with conn:
+            for ch in r["children"]:
+                conn.executemany("INSERT OR REPLACE INTO topic_members (page, citekey, gid, note, created) VALUES "
+                                 "(?,?,?,?,?)", [(ch["name"], k, g, note, now) for k, g, note in ch["join"]])
+            conn.executemany("DELETE FROM topic_members WHERE page = ? AND citekey = ? AND gid = ?",
+                             [(name, k, g) for k, g, _ in r["leave"]])
+    except Exception as exc:  # noqa: BLE001 - undo the pages, then report; the database rolled back on its own
+        for p in written:
+            p.unlink(missing_ok=True)
+        shutil.copy2(archive / path.name, path)
+        print(f"split failed and was undone ({exc.__class__.__name__}: {exc}); the wiki is as it was")
+        return 1
+    # The parent's earlier integration output predates the split: publishing or importing it would undo the split.
+    out = WORK / "out"
+    stale = [f for f in out.iterdir() if f.name.startswith(f"{name}.")] if out.exists() else []
+    try:
+        for f in stale:
+            (archive / "out").mkdir(exist_ok=True)
+            shutil.move(str(f), str(archive / "out" / f.name))
+    except OSError as exc:
+        print(f"  note: could not move the parent's earlier integration output to the archive ({exc}); don't "
+              f"publish or import {out / name}.* from before the split")
+    print(f"Split done: {_n(len(r['children']), 'child page')} written, "
+          f"{_n(sum(len(c['blocks']) for c in r['children']), 'block')} moved, "
+          f"{_n(sum(len(c['join']) for c in r['children']), 'member')} joined child pages and {len(r['leave'])} left "
+          f"the parent. Previous page, plan and membership in {archive}"
+          + (f"; the parent's earlier integration output ({_n(len(stale), 'file')}) moved there too." if stale else "."))
+    names = [name] + [ch["name"] for ch in r["children"]]
+    cmd_compile(conn, names, index=False)
+    reindex(names)
+    print("Next: litwik topics index (the hubs and index.md list the new pages), then litwik lint.")
+    return 0
+
+
+def _bold_spec(line: str, bolds: list[str]) -> str:
+    """The shortest start of a bold-lead line that names it alone: its bold part, then more words until unique."""
+    m = re.match(r"\*\*.+?\*\*", line)
+    words = line.split(" ")
+    spec = m.group(0) if m and len(m.group(0)) <= 160 else " ".join(words[:10])
+    k = len(spec.split(" "))
+    while sum(1 for b in bolds if b.startswith(spec)) > 1 and k < len(words):
+        k += 1
+        spec = " ".join(words[:k])
+    return spec
+
+
+def cmd_blocks(conn, name: str) -> int:
+    allp = pages()
+    name = Path(name).stem
+    page = allp.get(name)
+    if not page or page["type"] not in TOPIC_TYPES:
+        print(f"no topic page '{name}'")
+        return 1
+    doc = _Doc(page["path"].read_bytes().decode("utf-8"))
+    sources = {n for n, p in allp.items() if p["type"] == "source"}
+    prose = doc.prose()
+    t = _tally([prose], sources)
+    rows = conn.execute("SELECT count(*) FROM topic_members m JOIN verified_findings f ON f.citekey = m.citekey AND "
+                        "f.gid = m.gid WHERE m.page = ?", (name,)).fetchone()[0]
+    print(f"{name} ({page['type']}): {_n(_words(prose), 'word')} of prose, {_n(rows, 'evidence-table row')}, "
+          f"{_n(t['cited papers'], 'paper')} cited, {_n(t['Contradiction callouts'], 'Contradiction callout')}, "
+          f"{_n(t['open questions'], 'open question')}")
+    print("Blocks a split plan may move. Copy the quoted text into a child's \"blocks\". A heading block runs to the next "
+          "heading of its level or higher and holds the blocks indented under it; a bold-lead block runs to the next "
+          "bold lead or heading.")
+    bolds = [doc.lines[i] for i in doc.bolds]
+    heads = [b for b in doc.blocks if b["kind"] == "heading"]
+    for b in doc.blocks:
+        if b["protected"]:
+            continue
+        depth = sum(1 for h in heads if h["start"] < b["start"] < h["end"] and not h["protected"])
+        spec = b["line"] if b["kind"] == "heading" else _bold_spec(doc.lines[b["start"]], bolds)
+        text = doc.text(b)
+        keys = cited(text, sources)
+        about = f"{_n(_words(text), 'word')}; {_n(len(keys), 'paper')}: {', '.join(keys) or 'none'}"
+        if doc.whole_evidence(b):  # the section itself stays; what is under it moves
+            print(f"  L{doc.offset + b['start'] + 1:<5}{'  ' * depth}{b['line']} (the section stays; {about})")
+        else:
+            print(f"  L{doc.offset + b['start'] + 1:<5}{'  ' * depth}{json.dumps(spec, ensure_ascii=False)}  {about}")
+    prot = list(dict.fromkeys(f"## {b['section']}" for b in doc.blocks if b["protected"] and b["section"]))
+    print("Protected (they stay on the parent): the title and lead paragraph" + "".join(f", {s}" for s in prot))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="litwik topics", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -435,6 +1054,12 @@ def main() -> int:
     p = sub.add_parser("compile", help="regenerate evidence tables")
     p.add_argument("pages", nargs="*")
     sub.add_parser("index", help="regenerate the hubs' lists and the root index.md")
+    p = sub.add_parser("blocks", help="the blocks of a topic page that a split plan may move")
+    p.add_argument("page")
+    p = sub.add_parser("split", help="split an oversized topic page into child pages as a plan says "
+                                     "(workflows/split-plan.js writes the plan)")
+    p.add_argument("plan", help="the plan, a JSON file")
+    p.add_argument("--dry-run", action="store_true", help="check the plan and print what it would write; write nothing")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -453,6 +1078,10 @@ def main() -> int:
         return cmd_publish(conn, args.pages)
     if args.cmd == "compile":
         return cmd_compile(conn, args.pages)
+    if args.cmd == "blocks":
+        return cmd_blocks(conn, args.page)
+    if args.cmd == "split":
+        return cmd_split(conn, args.plan, args.dry_run)
     return cmd_index(conn)
 
 
