@@ -703,7 +703,12 @@ class Documents:
 
     @staticmethod
     def _cutoff(conn) -> float:
-        row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()
+        import sqlite3
+
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()
+        except sqlite3.OperationalError:  # a database with no tables yet: the build has not run
+            return 0.5
         return float(row[0]) if row else 0.5
 
     # -- versions of the draft

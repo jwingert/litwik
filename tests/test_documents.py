@@ -611,6 +611,12 @@ bare.save(made["id"], '<p data-id="k1">A first paragraph.</p>\n', None)
 check(bare._corpus() == set() and Path(bare.export(made["id"], "docx")["file"]).is_file(), "a document can be exported before any paper is in the knowledge base")
 check("applied" in bare.edit(made["id"], [{"op": "insert", "after": "end", "markdown": "A second paragraph."}]) and "A second paragraph." in bare.get(made["id"])["html"],
       "and an edit block by block works there too")
+import sqlite3  # noqa: E402
+
+sqlite3.connect(bare_wiki.db_path).close()  # a database file with nothing in it, as an unfinished build leaves
+empty = documents.Documents(bare_wiki)
+check(bare_wiki.db_path.is_file() and empty.get(made["id"])["cutoff"] == 0.5 and empty._corpus() == set()
+      and Path(empty.export(made["id"], "docx")["file"]).is_file(), "a database file with no tables yet is treated the same: the document opens and exports")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")
