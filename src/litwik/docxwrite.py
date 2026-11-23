@@ -357,7 +357,7 @@ class _Writer:
             jc = align if align in ("left", "right") else "center"
         out = []
         if img is not None:
-            out.append(f'<w:p><w:pPr><w:keepNext/>{frame}<w:spacing w:after="0"/><w:jc w:val="{jc}"/></w:pPr>'
+            out.append(f'<w:p><w:pPr><w:keepNext/>{frame}<w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="{jc}"/></w:pPr>'
                        f'{self.picture(img.attrs.get("src", ""), share)}</w:p>')
         if caption is not None and (richdoc.inline_text(caption).strip() or self.anchors):
             runs = "".join(self.inline(c, {}) for c in caption.children)
@@ -416,8 +416,11 @@ class _Writer:
                 col += span
             # a row stays whole on one page, as the editor shows it (Word would otherwise divide a tall row)
             body.append(f"<w:tr><w:trPr><w:cantSplit/></w:trPr>{''.join(cells)}</w:tr>")
+        # the space around a cell's text is the editor's (.sheet td in styles.css): 3 pt above and below, 5 pt at the sides
+        margins = ('<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/>'
+                   '<w:right w:w="100" w:type="dxa"/></w:tblCellMar>')
         return (f'<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="{sum(cols)}" w:type="dxa"/><w:tblLayout w:type="fixed"/>'
-                f'<w:tblLook w:val="04A0"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{"".join(body)}</w:tbl>')
+                f'{margins}<w:tblLook w:val="04A0"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{"".join(body)}</w:tbl>')
 
 
 def _styles(page: dict) -> str:
@@ -450,7 +453,7 @@ def _styles(page: dict) -> str:
             + style("Heading3", "heading 3", "<w:keepNext/>" + tight.format(b=240, a=120) + '<w:outlineLvl w:val="2"/>', "<w:b/><w:bCs/><w:i/><w:iCs/>" + sz(12))
             + style("Caption", "caption", '<w:spacing w:before="80" w:line="312" w:lineRule="auto"/>', sz(10))
             + style("Quote", "Quote", '<w:ind w:left="720" w:right="720"/>', "<w:i/><w:iCs/>")
-            + style("ListParagraph", "List Paragraph", '<w:spacing w:after="0"/><w:contextualSpacing/>')
+            + style("ListParagraph", "List Paragraph", "<w:contextualSpacing/>")
             + style("Bibliography", "Bibliography", '<w:spacing w:line="288" w:lineRule="auto"/><w:ind w:left="720" w:hanging="720"/>')
             + style("SourceCode", "Source Code", '<w:shd w:val="clear" w:color="auto" w:fill="F3F3F3"/><w:spacing w:line="312" w:lineRule="auto"/>',
                     '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/>' + sz(10))
@@ -460,7 +463,7 @@ def _styles(page: dict) -> str:
             + '<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>'
             + '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>'
             + '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/>'
-              '<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/>'
+              '<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="100" w:type="dxa"/>'
               "</w:tblCellMar></w:tblPr></w:style>"
             + '<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:pPr><w:spacing w:after="0" '
               'w:line="264" w:lineRule="auto"/></w:pPr><w:tblPr><w:tblBorders>'

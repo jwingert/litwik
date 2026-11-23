@@ -19,6 +19,8 @@ export interface Geometry {
   gap: number;
   /** the room the short rule above a page's footnotes takes */
   rule: number;
+  /** how far a page's last line may hang below the text area: its extra line spacing, which Word lets hang (0: none) */
+  hang?: number;
 }
 
 /** A footnote: the line its number stands on, and how tall its text is at the foot of a page. */
@@ -136,10 +138,16 @@ export const EMPTY_PLAN: Plan = { ends: [], breaks: [], tables: [], tail: 0 };
 
 export const NEW_END: PageEnd = { anchor: 0, reserve: 0, stop: null, why: [], note: null, split: null, held: null };
 
+/** How far down a page's text may run when nothing stops it early: to its notes, or, with none, to the foot of the
+    text area and the little a last line may hang below it. */
+export function room(reserve: number, geo: Geometry): number {
+  return reserve > 0 ? geo.text - reserve : geo.text + (geo.hang ?? 0);
+}
+
 /** How far down from its start a page's text runs: to its notes, or to where it stops early. */
 export function textEnd(end: PageEnd | undefined, geo: Geometry, tail = 0): number {
-  if (!end) return Math.max(0, geo.text - tail);
-  return Math.max(0, Math.min(geo.text - end.reserve, end.stop ?? Infinity));
+  if (!end) return Math.max(0, room(tail, geo));
+  return Math.max(0, Math.min(room(end.reserve, geo), end.stop ?? Infinity));
 }
 
 /** lengths this close are the same length: the browser places things to 1/64 of a pixel, and zoom rounds */
@@ -226,7 +234,8 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
     let anchor = Math.max(end.anchor, low);
     let held = end.held;
     // (one that starts its page stays even when it is too tall for it: there is no better place)
-    const tooLow = m.floats.find((f) => f.end <= anchor && f.pos >= low && f.bottom > want + EPS && (f.flow ?? f.top) > start + SPARE);
+    const inside = Math.min(want, foot); // a picture does not hang below the text area as a line's spacing may
+    const tooLow = m.floats.find((f) => f.end <= anchor && f.pos >= low && f.bottom > inside + EPS && (f.flow ?? f.top) > start + SPARE);
     if (tooLow) {
       anchor = Math.max(low, tooLow.pos);
       held = { pos: tooLow.pos, top: Math.round((tooLow.flow ?? tooLow.top) - start) };
@@ -235,10 +244,12 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
         if (f.pos < anchor) continue;
         const flowTop = f.flow ?? f.top;
         if (held && held.pos === f.pos && held.top === Math.round(flowTop - start)) break;
-        if (flowTop + (f.outer ?? high(f)) <= want - SPARE) anchor = f.end;
+        if (flowTop + (f.outer ?? high(f)) <= inside - SPARE) anchor = f.end;
         else break;
       }
     }
+    // (a picture let onto the page since, or taken out of the document, is no longer held back)
+    if (held && (anchor > held.pos || !m.floats.some((f) => f.pos === held?.pos))) held = null;
     if (anchor !== end.anchor || held !== end.held) return withEnd(k, { ...end, anchor, held });
 
     // 3. the page's footnotes stand at its foot. A line stays on the page only if its note fits there with it;
@@ -310,11 +321,18 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
       if (end.stop !== null && !end.note) return withEnd(k, { ...end, ...freed });
       continue;
     }
+    // a wrapped picture that did not fit goes to the next page, and the text after it with it: the page stops where
+    // the picture would have begun
+    const carried = m.floats.find((f) => f.pos >= end.anchor); // the first picture after the gap
+    const itsPlace = carried ? (carried.flow ?? carried.top) : 0;
+    const before_picture = carried && carried.top >= gap.top - EPS && itsPlace > start + SPARE && itsPlace < Math.min(foot, start + room(end.reserve, geo)) - EPS ? itsPlace : null;
     const moved = end.why.some((t) => {
       const now = m.probe(t.id);
       return !now || now.lines !== t.lines || (t.top !== null && Math.round(now.top - start) !== t.top) || (t.next !== undefined && now.next !== t.next);
     });
-    if (moved || (end.stop !== null && end.why.length === 0 && !end.note)) return withEnd(k, { ...end, ...freed });
+    const forPicture = before_picture !== null && end.stop !== null && Math.abs(start + end.stop - before_picture) <= EPS;
+    if (moved || (end.stop !== null && end.why.length === 0 && !end.note && !forPicture)) return withEnd(k, { ...end, ...freed });
+    if (before_picture !== null && before_picture < want - EPS) return withEnd(k, { ...end, stop: before_picture - start });
     const next = flow.find((b) => b.bottom > gap.top + EPS && (b.kind === 'text' || b.kind === 'table' || b.kind === 'figure'));
     if (!next) continue;
     const at = next.kind === 'text' ? m.split(next, gap.top) : null;
@@ -353,7 +371,7 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
   const onLast = m.notes.filter((n) => n.top >= lastStart - EPS);
   const tail = onLast.length ? Math.min(geo.rule + onLast.reduce((all, n) => all + n.height, 0), geo.text) : 0;
   if (Math.abs(tail - plan.tail) > EPS) return { ...plan, tail };
-  const lastFull = lastStart + geo.text - plan.tail;
+  const lastFull = lastStart + room(plan.tail, geo);
   const prior = pages > 1 ? (m.gaps[pages - 2] as Span).bottom : -Infinity;
   const forced = breaks.find((b) => b.top >= prior - EPS);
   if (forced) {

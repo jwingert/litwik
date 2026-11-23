@@ -143,9 +143,12 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   at the foot or the head of a page, a heading stays with what follows it, a table is divided only between rows,
   a picture is not divided, and a forced page break ends its page. A footnote stands at the foot of the page its
   number is on, under a short rule; a line whose note would not fit with it goes to the next page with its note, and
-  notes whose numbers share a line go together. What remains different: Word can break a line at another word,
-  which can move a page end by a line or two, and Word can continue a long note on the next page, where here a note
-  is kept whole.
+  notes whose numbers share a line go together. The rules were set against Word's own layout of test documents,
+  paragraph by paragraph: the room Word keeps above a page's footnotes (one line of body text), the little a page's
+  last line may hang below the text area (its extra line spacing), the space around a table cell's text and after
+  a list, a picture's own line, and text that follows a wrapped picture to the next page. What remains different:
+  Word can break a line at another word (in a narrow table cell that can make a row a line taller), which moves
+  what follows, and Word can continue a long note on the next page, where here a note is kept whole.
 - **Linked folders.** A document can link folders that lie elsewhere: a manuscript's working figures, the code of
   its analysis, notes (the Files tab beside the page; `folders` in `document.json`; `linked.py`). They are read where
   they are and never written to. The tab lists their files, puts a picture into the draft (a copy goes to the

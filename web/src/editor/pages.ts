@@ -174,9 +174,12 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
         const above = plan.ends[p - 1];
         if (gap && above) {
           // from where the text of the page above ends: nothing, then its notes, then the foot of its sheet
+          // (on a page without notes the text may run a little below its area: the last line's spacing hangs there,
+          // the gap begins that much lower, and the foot of the sheet drawn in it is that much shorter)
           const over = geo.text - textEnd(above, geo);
           gap.style.height = `${over + geo.gap}px`;
-          gap.style.setProperty('--over', `${over}px`);
+          gap.style.setProperty('--over', `${Math.max(0, over)}px`);
+          gap.style.setProperty('--hung', `${Math.max(0, -over)}px`);
         }
       }
       plan.ends.forEach((end, k) => {
@@ -196,7 +199,7 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
         const reserve = p === count - 1 ? plan.tail : (plan.ends[p]?.reserve ?? 0);
         if (reserve <= 0) continue;
         const rule = (rules.children[drawn] as HTMLElement | undefined) ?? rules.appendChild(document.createElement('div'));
-        rule.style.top = `${(m.struts[p] as Span).top + geo.text - reserve + geo.rule / 2}px`;
+        rule.style.top = `${(m.struts[p] as Span).top + geo.text - reserve + geo.rule * 0.6}px`;
         drawn += 1;
       }
       while (rules && rules.children.length > drawn) rules.lastElementChild?.remove();

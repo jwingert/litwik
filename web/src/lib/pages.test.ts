@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { type Block, cutRow, EMPTY_PLAN, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, type Span, type Split, textEnd } from './pages';
+import { type Block, cutRow, EMPTY_PLAN, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, room, type Span, type Split, textEnd } from './pages';
 
 /* Pages 100 high with 20 between them: page 1's text is 0-100, the gap 100-120, page 2's text 120-220. The rule above a page's notes takes 6. */
 const GEO: Geometry = { text: 100, gap: 20, rule: 6 };
@@ -271,9 +271,32 @@ describe('pictures that text wraps around', () => {
     const low = block(10, 'float', 70, 110, { flow: 68, outer: 44 });
     const back = revise(next, layout(next, [block(0, 'text', 0, 66), low, block(20, 'text', 70, 150)]), GEO);
     expect(back.ends[0]).toMatchObject({ anchor: 10, held: { pos: 10, top: 68 } });
-    // it is carried below the gap, and is not tried again while nothing above it moves
+    // it is carried below the gap, and the page stops where it would have begun, so the text after it goes with it
     const carried = block(10, 'float', 122, 162, { flow: 68, outer: 44 });
-    expect(revise(back, layout(back, [block(0, 'text', 0, 66), carried, block(20, 'text', 70, 170)]), GEO)).toBe(back);
+    const stopped = revise(back, layout(back, [block(0, 'text', 0, 66), carried, block(20, 'text', 70, 170)]), GEO);
+    expect(stopped.ends[0]).toMatchObject({ anchor: 10, stop: 68, held: { pos: 10, top: 68 } });
+    // and that holds while nothing above it moves
+    expect(revise(stopped, layout(stopped, [block(0, 'text', 0, 66), carried, block(20, 'text', 122, 190)]), GEO)).toBe(stopped);
+    // the picture is taken out: the page is free to end where its text does
+    const gone = revise(stopped, layout(stopped, [block(0, 'text', 0, 66), block(20, 'text', 122, 190)]), GEO);
+    expect(gone.ends[0]).toMatchObject({ held: null });
+    expect(revise(gone, layout(gone, [block(0, 'text', 0, 66), block(20, 'text', 122, 190)]), GEO).ends[0]).toMatchObject({ stop: null });
+  });
+});
+
+describe('the last line of a page', () => {
+  it('may hang below the text area by its extra line spacing, on a page without footnotes', () => {
+    const geo: Geometry = { ...GEO, hang: 4 };
+    expect(room(0, geo)).toBe(104);
+    expect(room(30, geo)).toBe(70); // with footnotes the whole line stands above them
+    expect(textEnd({ ...NEW_END }, geo)).toBe(104);
+    expect(textEnd({ ...NEW_END, reserve: 30 }, geo)).toBe(70);
+    expect(textEnd({ ...NEW_END, stop: 50 }, geo)).toBe(50);
+    expect(textEnd(undefined, geo, 0)).toBe(104);
+    // text that ends within the hang needs no further page
+    const one = revise(EMPTY_PLAN, { ...layout(EMPTY_PLAN, [block(0, 'text', 0, 103)]), struts: [{ top: 0, bottom: 100 }] }, geo);
+    expect(pageCount(one)).toBe(1);
+    expect(pageCount(revise(EMPTY_PLAN, { ...layout(EMPTY_PLAN, [block(0, 'text', 0, 106)]), struts: [{ top: 0, bottom: 100 }] }, geo))).toBe(2);
   });
 });
 

@@ -2271,7 +2271,7 @@ mark {
 }
 
 .pagegap__foot {
-  height: var(--page-bottom, 72pt);
+  height: calc(var(--page-bottom, 72pt) - var(--hung, 0px));
 }
 
 .pagegap__head {
@@ -2397,7 +2397,7 @@ mark {
 .sheet .tableWrapper {
   position: relative;
   min-height: 1.5em;
-  margin: 0 0 var(--after, 8pt);
+  margin: 0; /* Word puts no space after a table: the next paragraph starts at its foot */
 }
 
 .sheet .tableWrapper table {
@@ -3119,7 +3119,7 @@ mark {
   position: absolute;
   right: 0;
   left: 0;
-  padding: 0 0 2pt 14pt;
+  padding: 0 0 0 14pt; /* no space between notes, as in Word's footnote text */
   font-size: 10pt;
   --L: 1;
 }

@@ -66,9 +66,8 @@ const PLACED = new Set(['paragraph', 'heading', 'codeBlock', 'figure']);
 
 const SENTENCE_END = /[.!?]$/;
 
-/** the desk that shows between two sheets, and the room the rule above a page's footnotes takes, in CSS pixels */
+/** the desk that shows between two sheets, in CSS pixels */
 const BETWEEN = 14;
-const RULE = 16;
 
 /** The document as pages: what you see is what is saved, and what Word will show. */
 export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEditor(
@@ -165,7 +164,12 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   useLayoutEffect(() => {
     if (!editor) return;
     const pager = editor.storage.pages;
-    pager.geometry = { text: textHeight(page) * PX, gap: (page.margins.bottom + page.margins.top) * PX + BETWEEN, rule: RULE };
+    // Above a page's footnotes Word keeps the room of one line of the body text at the document's line spacing
+    // (found by comparing exports page by page; its rule is drawn in that room)
+    const single = page.font_size * naturalLine(page.font) * PX;
+    const line = single * page.line_spacing;
+    // Word also lets the extra spacing of a page's last line hang below the text area (found the same way)
+    pager.geometry = { text: textHeight(page) * PX, gap: (page.margins.bottom + page.margins.top) * PX + BETWEEN, rule: line, hang: Math.max(0, line - single) };
     pager.bands = (index, count) => bands(page, index, count);
     pager.onPages = setPages;
     pager.refresh();
