@@ -341,7 +341,15 @@ VERBS = set("modulates modulate modulated modulating shapes shape shaped control
 
 
 def _ascii(s: str) -> str:
-    return unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode()
+    """ASCII for citekeys: letters NFKD can't decompose are transliterated first (Aydın -> Aydin, Łuczak -> Luczak)."""
+    s = (s or "").translate(str.maketrans({"ı": "i", "İ": "I", "ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d",
+                                           "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE"}))
+    return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+
+
+def _initials(part: str) -> bool:
+    """PubMed's initials after a surname ("Aydın Ç", "de Hoz L"): up to four capitals, not only ASCII ones."""
+    return 0 < len(part) <= 4 and part.isalpha() and part.isupper()
 
 
 def display_name(name: str, pubmed: bool) -> str:
@@ -353,7 +361,7 @@ def display_name(name: str, pubmed: bool) -> str:
     if re.search(r"consortium|laborator|collaboration", name, re.I):
         return name
     if pubmed:
-        return " ".join(parts[:-1]) if len(parts) > 1 and re.fullmatch(r"[A-Z]{1,4}", parts[-1]) else name
+        return " ".join(parts[:-1]) if len(parts) > 1 and _initials(parts[-1]) else name
     return parts[-1]
 
 
@@ -365,7 +373,7 @@ def surname(m: dict) -> str:
     if m["pm_authors"]:
         name = m["pm_authors"][0]
         parts = name.split()
-        name = " ".join(parts[:-1]) if len(parts) > 1 and re.fullmatch(r"[A-Z]{1,4}", parts[-1]) else name
+        name = " ".join(parts[:-1]) if len(parts) > 1 and _initials(parts[-1]) else name
     elif m["oa_authors"]:
         name = m["oa_authors"][0]
         if re.search(r"consortium|laborator|collaboration|group|network", name, re.I):
