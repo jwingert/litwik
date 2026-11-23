@@ -5,6 +5,8 @@ Usage:
                                            or whose page's version has no XML (PDF-only papers are not indexed yet)
   litwik build <citekey> ...   rebuild only these papers
   litwik build --no-embed      skip embeddings (text search only)
+  litwik build --index-only    parse nothing: bring the full-text index, the vectors and the paper index up to date with
+                               the passages already there (after a change to how they are made, or a failed run)
 
 Writes the wiki's database (`[kb]` in wiki.toml; keep it outside Google Drive, because sync can corrupt a live
 SQLite file). Safe to rerun: each paper's rows are replaced as a unit.
@@ -13,6 +15,10 @@ Each paper is indexed from the version its source page was read from (parse.py);
 records it. When that version changes (a preprint page re-read from the version of record), the
 paper's claims are dropped, because passage IDs then point at different text. When the page's
 version has no XML, the paper's old rows are removed rather than left serving the other version.
+
+A passage is indexed for full-text search and embedded with a line saying which paper it is from (passagetext.py). Its
+vector is kept by vectors.py. Every run ends by making the vectors that are missing (a run that stopped half way, or
+another model or text since) and by bringing the paper index (paperindex.py) up to date.
 """
 
 from __future__ import annotations
@@ -22,9 +28,10 @@ import json
 import sys
 import time
 
-from .common import (CANDIDATES_DDL, DB_PATH, EMBED_DIM, EMBED_MODEL, KB_DIR, SOURCES, connect, frontmatter,
-                    short_cite)
+from . import paperindex, vectors
+from .common import CANDIDATES_DDL, DB_PATH, EMBED_MODEL, KB_DIR, SOURCES, connect, frontmatter, short_cite
 from .parse import Paper, parse
+from .passagetext import CONTEXT, embed_text, paper_context
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS papers (
@@ -36,8 +43,7 @@ CREATE TABLE IF NOT EXISTS passages (
   text TEXT, image TEXT, ord INTEGER);
 CREATE INDEX IF NOT EXISTS passages_citekey ON passages(citekey);
 CREATE VIRTUAL TABLE IF NOT EXISTS passages_fts USING fts5(
-  text, section, label, content='passages', content_rowid='id', tokenize='porter unicode61');
-CREATE VIRTUAL TABLE IF NOT EXISTS passages_vec USING vec0(embedding float[{EMBED_DIM}] distance_metric=cosine);
+  text, section, label, context, content='', contentless_delete=1, tokenize='porter unicode61');
 CREATE TABLE IF NOT EXISTS refs (
   citekey TEXT, ref_id TEXT, doi TEXT, pmid TEXT, title TEXT, year TEXT, source TEXT, text TEXT,
   target TEXT, PRIMARY KEY (citekey, ref_id));
@@ -55,7 +61,7 @@ CREATE TABLE IF NOT EXISTS claims (
 CREATE TABLE IF NOT EXISTS claim_relations (
   claim_a INTEGER, claim_b INTEGER, relation TEXT, score REAL, evidence TEXT, source TEXT, created TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-""" + CANDIDATES_DDL
+{vectors.ddl("passage")}""" + CANDIDATES_DDL
 
 
 def migrate_papers(conn) -> None:
@@ -65,6 +71,23 @@ def migrate_papers(conn) -> None:
         if col not in have:
             conn.execute(f"ALTER TABLE papers ADD COLUMN {col} TEXT")
     conn.commit()
+
+
+def migrate_index(conn) -> None:
+    """Bring a knowledge base made before 2026-11-23 to the full-text table that also matches a passage's paper (its
+    `context` column). The passages are untouched; the table is made again from them."""
+    if "context" in [r[1] for r in conn.execute("PRAGMA table_info(passages_fts)")]:
+        return
+    n = conn.execute("SELECT count(*) FROM passages").fetchone()[0]
+    print(f"  full-text index: made again with each passage's paper ({n} passages)")
+    contexts = {r["citekey"]: paper_context(r["title"], r["cite"], r["species"], r["areas"]) for r in conn.execute("SELECT * FROM papers")}
+    rows = conn.execute("SELECT id, citekey, text, section, label FROM passages").fetchall()
+    ddl = next(x for x in SCHEMA.split(";") if "passages_fts" in x)
+    with conn:
+        conn.execute("DROP TABLE passages_fts")
+        conn.execute(ddl)
+        conn.executemany("INSERT INTO passages_fts (rowid, text, section, label, context) VALUES (?, ?, ?, ?, ?)",
+                         ((r["id"], r["text"], r["section"], r["label"], contexts.get(r["citekey"], "")) for r in rows))
 
 
 def drop_claims(conn, citekey: str) -> int:
@@ -96,63 +119,113 @@ def paper_row(citekey: str, paper: Paper) -> dict:
 
 def delete_paper(conn, citekey: str) -> None:
     ids = [r[0] for r in conn.execute("SELECT id FROM passages WHERE citekey = ?", (citekey,))]
-    for rid in ids:
-        old = conn.execute("SELECT text, section, label FROM passages WHERE id = ?", (rid,)).fetchone()
-        conn.execute("INSERT INTO passages_fts(passages_fts, rowid, text, section, label) VALUES('delete', ?, ?, ?, ?)",
-                     (rid, old["text"], old["section"], old["label"]))
-        conn.execute("DELETE FROM passages_vec WHERE rowid = ?", (rid,))
+    conn.executemany("DELETE FROM passages_fts WHERE rowid = ?", [(rid,) for rid in ids])
+    vectors.drop(conn, "passage", ids)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'passages_vec'").fetchone():
+        # vectors as they were kept until 2026-11-23: a program that still reads them must not find this paper's rows
+        # under ids that other passages will have
+        conn.executemany("DELETE FROM passages_vec WHERE rowid = ?", [(rid,) for rid in ids])
     for table in ("passages", "refs", "passage_refs", "passage_figs", "papers"):
         conn.execute(f"DELETE FROM {table} WHERE citekey = ?", (citekey,))
 
 
-def embed_text(row) -> str:
-    head = f"{row['label']}. " if row["label"] else ""
-    return f"{row['section']}: {head}{row['text']}" if row["section"] else head + row["text"]
+def missing_vectors(conn) -> dict[str, int]:
+    """Papers with passages that have no vector, and how many each."""
+    return dict(conn.execute("SELECT p.citekey, count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id "
+                             "WHERE c.id IS NULL GROUP BY p.citekey ORDER BY p.citekey").fetchall())
 
 
-LONG_PASSAGE = 4000  # characters; longer passages are embedded a few at a time
+def embed_paper(conn, citekey: str, encode=None) -> int:
+    """Make a paper's passage vectors; returns how many. `encode` (texts -> vectors) stands in for the model."""
+    if encode is None:
+        from .search import encode_passages as encode
+    pa = conn.execute("SELECT * FROM papers WHERE citekey = ?", (citekey,)).fetchone()
+    context = paper_context(pa["title"], pa["cite"], pa["species"], pa["areas"])
+    rows = conn.execute("SELECT id, section, label, text FROM passages WHERE citekey = ? ORDER BY id", (citekey,)).fetchall()
+    if rows:
+        vecs = encode([embed_text(r, context) for r in rows])
+        with conn:
+            vectors.put(conn, "passage", [r["id"] for r in rows], vecs)
+    return len(rows)
 
 
-def _encode(model, texts: list[str]):
-    """Embed passages in full (not truncated), in batches of 64, except long ones, which go two at a time.
-    The encoder pads each batch to its longest text, so a 27,000-character legend (otazu-2009, Supplementary Fig. 8)
-    in a batch of 64 asked for 6 GB of GPU memory and stopped the build (2026-11-22)."""
-    import numpy as np
-    vecs = np.zeros((len(texts), EMBED_DIM), dtype="float32")
-    for idx, size in (([i for i, t in enumerate(texts) if len(t) <= LONG_PASSAGE], 64),
-                      ([i for i, t in enumerate(texts) if len(t) > LONG_PASSAGE], 2)):
-        if idx:
-            vecs[idx] = model.encode([texts[i] for i in idx], batch_size=size, normalize_embeddings=True)
-    return vecs
+def forget_stale(conn, embed: bool) -> None:
+    """Delete the vectors when all of them have to be made again: another model, or another text than is embedded now.
+    finish_vectors makes them."""
+    if not embed:
+        return
+    meta = dict(conn.execute("SELECT key, value FROM meta WHERE key IN ('embed_model', 'embed_text')").fetchall())
+    why = ""
+    if meta.get("embed_model", "none") not in (EMBED_MODEL, "none"):
+        why = f"embedding model changed ({meta['embed_model']} -> {EMBED_MODEL})"
+    elif meta.get("embed_text", CONTEXT) != CONTEXT:
+        why = f"the text that is embedded changed ({meta['embed_text']} -> {CONTEXT})"
+    with conn:
+        if why:
+            print(f"  {why}; every passage is embedded again")
+            conn.execute("DELETE FROM passage_codes")
+            conn.execute("DELETE FROM passage_vecs")
+            vectors.stamp(conn, "passage")
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('embed_text', ?)", (CONTEXT,))
+
+
+def finish_vectors(conn, encode=None) -> int:
+    """Embed every passage that has no vector; returns how many papers that took."""
+    left = missing_vectors(conn)
+    if left:
+        print(f"  embedding {sum(left.values())} passages of {len(left)} papers that have no vectors", flush=True)
+    for n, key in enumerate(left, 1):
+        embed_paper(conn, key, encode)
+        if n % 25 == 0 or n == len(left):
+            print(f"    {n} of {len(left)} papers", flush=True)
+    return len(left)
+
+
+def finish(conn, citekeys: list[str] | None, embed: bool, encode=None) -> None:
+    """What every run ends with: the vectors that are missing, and the paper index (of these papers; None: all)."""
+    if embed:
+        finish_vectors(conn, encode)
+    with conn:
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('embed_model', ?)", (EMBED_MODEL if embed else "none",))
+    try:
+        done = paperindex.update(citekeys, embed=embed, conn=conn, encode=encode)
+        print(f"  paper index: {done['indexed']} papers done, {done['documents']} documents in all")
+    except Exception as exc:  # noqa: BLE001 - the passages are searchable without it; the next run catches up
+        print(f"  paper index not updated ({exc.__class__.__name__}: {exc}); run litwik paperindex")
+
+
+def index_only(embed: bool = True, encode=None) -> None:
+    """The indexes brought up to date with the passages in the database, without parsing anything."""
+    conn = connect()
+    conn.executescript(SCHEMA)
+    migrate_papers(conn)
+    migrate_index(conn)
+    forget_stale(conn, embed)
+    finish(conn, None, embed, encode)
 
 
 def remove_paper(conn, citekey: str, old_version: str, why: str) -> None:
     with conn:
         n = drop_claims(conn, citekey)
         delete_paper(conn, citekey)
+        paperindex.drop(conn, citekey)
     print(f"  {citekey}: removed from the knowledge base ({old_version} rows, {n} claims); {why}")
 
 
-def build(citekeys: list[str], embed: bool, full: bool = False) -> None:
+def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> None:
     """full: the run covers the whole corpus, so papers already indexed are checked too (their page may be gone, or
     may now read a version with no XML)."""
     KB_DIR.mkdir(parents=True, exist_ok=True)
     conn = connect()
     conn.executescript(SCHEMA)
     migrate_papers(conn)
+    migrate_index(conn)
     from . import claims as claim_checks  # here, not at import: claims.py imports this module
     claim_cfg = claim_checks.settings()  # a broken claims file stops the build here, before any paper is touched
     claim_checks.migrate(conn)
     if full:
         citekeys = sorted({*citekeys, *(r[0] for r in conn.execute("SELECT citekey FROM papers"))})
-    previous = conn.execute("SELECT value FROM meta WHERE key = 'embed_model'").fetchone()
-    if embed and previous and previous[0] not in (EMBED_MODEL, "none"):
-        # A new model means new vector dimensions: drop all vectors and re-embed every paper.
-        print(f"  embedding model changed ({previous[0]} -> {EMBED_MODEL}); re-embedding the whole corpus")
-        conn.execute("DROP TABLE passages_vec")
-        conn.executescript(SCHEMA)
-        citekeys = sorted({*citekeys, *(r[0] for r in conn.execute("SELECT citekey FROM papers"))})
-    model = None
+    forget_stale(conn, embed)
     skipped = []
     for key in citekeys:
         old = conn.execute("SELECT version FROM papers WHERE citekey = ?", (key,)).fetchone()
@@ -176,13 +249,14 @@ def build(citekeys: list[str], embed: bool, full: bool = False) -> None:
                 print(f"  {key}: version changed ({old_version} -> {paper.version}); {n} claims dropped")
             delete_paper(conn, key)
             row = paper_row(key, paper)
+            context = paper_context(row["title"], row["cite"], row["species"], row["areas"])
             conn.execute(f"INSERT INTO papers ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
             for order, p in enumerate(paper.passages):
                 cur = conn.execute(
                     "INSERT INTO passages (pid, citekey, kind, section, label, text, image, ord) VALUES (?,?,?,?,?,?,?,?)",
                     (p.pid, key, p.kind, p.section, p.label, p.text, p.image, order))
-                conn.execute("INSERT INTO passages_fts(rowid, text, section, label) VALUES (?, ?, ?, ?)",
-                             (cur.lastrowid, p.text, p.section, p.label))
+                conn.execute("INSERT INTO passages_fts(rowid, text, section, label, context) VALUES (?, ?, ?, ?, ?)",
+                             (cur.lastrowid, p.text, p.section, p.label, context))
                 anchor = p.pid.split(".")[0]  # chunk -> paragraph
                 conn.executemany("INSERT INTO passage_refs VALUES (?, ?, ?)", [(anchor, key, r) for r in p.refs])
                 conn.executemany("INSERT INTO passage_figs VALUES (?, ?, ?)", [(anchor, key, f) for f in p.figs])
@@ -194,14 +268,7 @@ def build(citekeys: list[str], embed: bool, full: bool = False) -> None:
         if failing:
             print(f"  {key}: {failing} of {n_claims} claims no longer pass the span check (litwik claims report {key})")
         if embed:
-            if model is None:
-                from sentence_transformers import SentenceTransformer
-                model = SentenceTransformer(EMBED_MODEL, device="cuda")
-            rows = conn.execute("SELECT id, section, label, text FROM passages WHERE citekey = ?", (key,)).fetchall()
-            vecs = _encode(model, [embed_text(r) for r in rows])
-            with conn:
-                conn.executemany("INSERT INTO passages_vec(rowid, embedding) VALUES (?, ?)",
-                                 [(r["id"], v.astype("float32").tobytes()) for r, v in zip(rows, vecs)])
+            embed_paper(conn, key, encode)
         n = conn.execute("SELECT count(*) FROM passages WHERE citekey = ?", (key,)).fetchone()[0]
         print(f"  {key}: {n} passages, {len(paper.references)} refs")
     if skipped:
@@ -211,8 +278,8 @@ def build(citekeys: list[str], embed: bool, full: bool = False) -> None:
         conn.execute("UPDATE refs SET target = (SELECT p.citekey FROM papers p WHERE p.doi != '' AND p.doi = refs.doi)")
         conn.execute("UPDATE refs SET target = (SELECT p.citekey FROM papers p WHERE p.pmid != '' AND p.pmid = refs.pmid) "
                      "WHERE target IS NULL AND pmid != ''")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('embed_model', ?)", (EMBED_MODEL if embed else "none",))
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('built', ?)", (time.strftime("%Y-%m-%d %H:%M"),))
+    finish(conn, None if full else citekeys, embed, encode)
     stats = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages", "refs")}
     stats["corpus_citation_edges"] = conn.execute("SELECT count(*) FROM refs WHERE target IS NOT NULL").fetchone()[0]
     print(json.dumps(stats))
@@ -222,7 +289,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build the knowledge base.")
     parser.add_argument("citekeys", nargs="*")
     parser.add_argument("--no-embed", action="store_true")
+    parser.add_argument("--index-only", action="store_true", help="parse nothing: bring the indexes up to date with the passages already there")
     args = parser.parse_args()
+    if args.index_only:
+        print(f"bringing the indexes in {DB_PATH} up to date")
+        index_only(embed=not args.no_embed)
+        return 0
     keys = args.citekeys or sorted(p.stem for p in SOURCES.glob("*.md"))
     print(f"building {len(keys)} papers into {DB_PATH}")
     build(keys, embed=not args.no_embed, full=not args.citekeys)

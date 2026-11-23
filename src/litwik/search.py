@@ -3,6 +3,7 @@
 Usage:
   litwik search "locomotion suppresses tone responses in L2/3" [-k 8] [--paper CITEKEY]
       [--kind figure] [--no-rerank] [--layer paper|wiki|both]
+      [--tag species/mouse ...] [--prefer area/a1 ...] [--from YEAR] [--to YEAR]
 
 Every hit is a verbatim passage with its stable ID, paper, section, cited references
 and figure links. Nothing is paraphrased here.
@@ -12,11 +13,19 @@ anything is cited from. The wiki layer holds the wiki's pages by section (wikiin
 there so that an agent finds the page on a topic by searching for it. `search(..., layer=)` takes "paper" (the
 default, and what every citation tool uses), "wiki" or "both"; with "both" each layer is retrieved on its own
 and the candidates are reranked together. Every hit says which layer it is from.
+
+How the paper layer finds its candidates (README, "Search at scale"):
+- every passage is matched and embedded with a line saying which paper it is from (passagetext.py);
+- two stages: the paper index (paperindex.py) says which papers the question is about, and the passages of the best
+  of them join the candidates of a search over the whole corpus. The whole corpus is always searched, so a paper the
+  first stage misses is still found;
+- filters and boosts by the papers' tags and years only when they are asked for.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import re
 import sys
 import threading
@@ -25,12 +34,20 @@ import threading
 # imports sqlite_vec, which imports numpy; loading a model imports torch, which imports numpy too. When a tool
 # thread and the warm-up thread ran those two imports at the same moment, numpy was left half-initialised and
 # every later search in that process failed (RecursionError in numpy.__getattr__).
-import numpy  # noqa: F401
+import numpy as np
 import sqlite_vec  # noqa: F401
 
+from . import paperindex, vectors
 from .common import EMBED_MODEL, EMBED_MODELS, RERANK_MODEL, connect
+from .passagetext import paper_context, rerank_texts
 
 RRF_K = 60
+DEPTH = 50         # how far down each list of the first stage counts
+STAGE1_PAPERS = 50  # papers of the first stage whose passages join the candidates
+RERANK_WEIGHT = 3  # the cross-encoder's place in the order counts this much against the first stage's
+BOOST = 0.25 / RRF_K  # what a paper that fits all of a boost gets: about a quarter of a first place in one list
+MAX_TOKENS = 1024  # the reranker's input is cut here: a 139,000-character legend once filled the GPU (2026-11-23)
+FTS_WEIGHTS = {"text": 1.0, "section": 0.3, "label": 0.5, "context": 0.6}  # columns of passages_fts, for bm25()
 STOP = set("a an and are as at be by for from has have in is it its of on or that the this to was were with "
            "which what when where who how does did do not no than then there these those into about".split())
 
@@ -59,8 +76,9 @@ def reranker(model: str | None = None):
             import torch
             from sentence_transformers import CrossEncoder
             # Half precision: 3.4x faster than fp32 on the gold set (2.3 s -> 0.67 s for 50 passages) with the
-            # same hit@1/5/10 (measured 2026-11-21). Passages are not truncated: max_length stays the model's.
-            _MODELS["rerank", model] = CrossEncoder(model, device="cuda", model_kwargs={"torch_dtype": torch.float16})
+            # same hit@1/5/10 (measured 2026-11-21).
+            _MODELS["rerank", model] = CrossEncoder(model, device="cuda", max_length=MAX_TOKENS,
+                                                    model_kwargs={"torch_dtype": torch.float16})
         return _MODELS["rerank", model]
 
 
@@ -73,10 +91,49 @@ def embed_query(query: str, model: str = EMBED_MODEL):
         return embedder(model).encode([style["prefix"] + query], normalize_embeddings=True)[0]
 
 
+def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
+    """The embeddings of texts to be found, in order: texts of a length go together, long ones a few at a time. When the
+    GPU runs out of memory on a batch, its texts are done one by one."""
+    import torch
+
+    out = np.zeros((len(texts), EMBED_MODELS[model][0]), dtype="float32")
+    order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+    at = 0
+    while at < len(order):
+        longest = len(texts[order[min(at + 63, len(order) - 1)]])
+        size = 64 if longest <= 2500 else 16 if longest <= 4500 else 4
+        batch = order[at:at + size]
+        at += size
+        with _GPU:
+            try:
+                made = embedder(model).encode([texts[i] for i in batch], batch_size=size, normalize_embeddings=True,
+                                              show_progress_bar=False)
+            except torch.cuda.OutOfMemoryError:
+                torch.cuda.empty_cache()
+                made = np.vstack([embedder(model).encode([texts[i]], normalize_embeddings=True, show_progress_bar=False)
+                                  for i in batch])
+        out[batch] = made
+    return out
+
+
 def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch_size: int = 32):
-    """Cross-encoder relevance (0-1) of each (query, passage) pair."""
+    """Cross-encoder relevance (0-1) of each (query, text) pair."""
     with _GPU:
-        return reranker(model).predict(pairs, batch_size=batch_size)
+        return reranker(model).predict(pairs, batch_size=batch_size, show_progress_bar=False)
+
+
+def relevance(query: str, hits: list[dict], model: str = RERANK_MODEL) -> list[float]:
+    """How relevant each hit is to the query (0-1). The reranker reads a passage with its paper's line and its heading,
+    and a long passage in pieces, of which the best counts (passagetext.py)."""
+    pairs, owner = [], []
+    for n, h in enumerate(hits):
+        for text in rerank_texts(h, h.get("context", "")):
+            pairs.append((query, text))
+            owner.append(n)
+    best = [0.0] * len(hits)
+    for n, s in zip(owner, rerank_scores(pairs, model) if pairs else []):
+        best[n] = max(best[n], float(s))
+    return best
 
 
 def fts_query(query: str) -> str:
@@ -84,48 +141,104 @@ def fts_query(query: str) -> str:
     return " OR ".join(f'"{t}"' for t in terms)
 
 
-def filters(paper: list[str] | None, kind: list[str] | None, alias: str = "p") -> tuple[str, list]:
-    sql, args = [], []
-    if paper:
-        sql.append(f"{alias}.citekey IN ({','.join('?' * len(paper))})")
-        args += paper
-    if kind:
-        sql.append(f"{alias}.kind IN ({','.join('?' * len(kind))})")
-        args += kind
-    return (" AND " + " AND ".join(sql)) if sql else "", args
+# ------------------------------------------------------------------------------------------------ the paper layer's lists
+def _weights(conn) -> str:
+    """bm25()'s column weights for this database's full-text table (built before 2026-11-23, it has no context column)."""
+    columns = [r[1] for r in conn.execute("PRAGMA table_info(passages_fts)")]
+    return ", ".join(str(FTS_WEIGHTS.get(c, 1.0)) for c in columns)
 
 
-def bm25(conn, query: str, n: int, paper=None, kind=None) -> list[int]:
+@contextlib.contextmanager
+def _limited(conn, papers: set[str] | None, kind: list[str] | None):
+    """For the length of a query, the ids of the passages of these papers and kinds in a temporary table (temp.allow);
+    gives False when nothing is limited. Filling the table starts a transaction, which would keep every writer out for
+    as long as the connection is used: it is ended here, unless the caller is in one of its own."""
+    if papers is None and not kind:
+        yield False
+        return
+    own = not conn.in_transaction
+    try:
+        conn.execute("CREATE TEMP TABLE IF NOT EXISTS allow (id INTEGER PRIMARY KEY)")
+        conn.execute("DELETE FROM temp.allow")
+        kinds = f" AND kind IN ({','.join('?' * len(kind))})" if kind else ""
+        if papers is None:
+            conn.execute(f"INSERT INTO temp.allow SELECT id FROM passages WHERE 1=1{kinds}", list(kind or []))
+        keys = sorted(papers or [])
+        for a in range(0, len(keys), 400):
+            part = keys[a:a + 400]
+            conn.execute(f"INSERT INTO temp.allow SELECT id FROM passages WHERE citekey IN ({','.join('?' * len(part))}){kinds}",
+                         [*part, *(kind or [])])
+        yield True
+    finally:
+        if own:
+            conn.commit()
+
+
+def bm25(conn, query: str, n: int, papers: set[str] | None = None, kind: list[str] | None = None) -> list[int]:
+    """The n best passages by words. With `papers` or `kind`, among those only (and then only those are scored)."""
     q = fts_query(query)
     if not q:
         return []
-    where, args = filters(paper, kind)
-    rows = conn.execute(
-        f"SELECT p.id FROM passages_fts f JOIN passages p ON p.id = f.rowid "
-        f"WHERE passages_fts MATCH ?{where} ORDER BY bm25(passages_fts, 1.0, 0.3, 0.5) LIMIT ?",
-        [q, *args, n]).fetchall()
-    return [r[0] for r in rows]
+    with _limited(conn, papers, kind) as limited:
+        return [r[0] for r in conn.execute(
+            f"SELECT f.rowid FROM passages_fts f {'CROSS JOIN temp.allow a ' if limited else ''}WHERE passages_fts MATCH ?"
+            f"{' AND a.id = f.rowid' if limited else ''} ORDER BY bm25(passages_fts, {_weights(conn)}) LIMIT ?", [q, n]).fetchall()]
 
 
-def dense(conn, query: str, n: int, paper=None, kind=None, model: str = EMBED_MODEL, vec: bytes | None = None) -> list[int]:
+def has_vectors(conn) -> str | None:
+    """Where this knowledge base's passage vectors are: "signs" (vectors.py), "vec0" (a knowledge base not built since
+    2026-11-23), or None when it was built without embeddings."""
     built = conn.execute("SELECT value FROM meta WHERE key = 'embed_model'").fetchone()
     if built is None or built[0] == "none":
+        return None
+    if vectors.exists(conn, "passage") and conn.execute("SELECT 1 FROM passage_codes LIMIT 1").fetchone():
+        return "signs"
+    return "vec0" if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'passages_vec'").fetchone() else None
+
+
+def _positions(conn, held: vectors.Signs, papers: set[str] | None, kind: list[str] | None):
+    """Where the passages of these papers and kinds are among the signs; None when nothing is limited."""
+    if papers is None and not kind:
+        return None
+    if kind:
+        with _limited(conn, papers, kind):
+            return held.positions(r[0] for r in conn.execute("SELECT id FROM temp.allow").fetchall())
+    spans, loose = [], []
+    keys = sorted(papers)
+    for a in range(0, len(keys), 400):
+        part = keys[a:a + 400]
+        for key, first, last, count in conn.execute("SELECT citekey, min(id), max(id), count(*) FROM passages WHERE citekey IN "
+                                                    f"({','.join('?' * len(part))}) GROUP BY citekey", part):
+            if last - first + 1 == count:  # a paper's passages are written together, so their ids follow each other
+                spans.append((first, last))
+            else:
+                loose += [r[0] for r in conn.execute("SELECT id FROM passages WHERE citekey = ?", (key,))]
+    at = held.ranges(spans)
+    return np.concatenate([at, held.positions(loose)]) if loose else at
+
+
+def dense(conn, query: str, n: int, papers: set[str] | None = None, kind: list[str] | None = None, model: str = EMBED_MODEL,
+          vec=None) -> list[int]:
+    """The n best passages by meaning. With `papers` or `kind`, among those only."""
+    where = has_vectors(conn)
+    if where is None:
         return []
-    vec = vec or embed_query(query, model).astype("float32").tobytes()
-    where, args = filters(paper, kind)
-    pool = n * 4 if (paper or kind) else n  # vec0 KNN runs before the filter, so over-fetch
-    rows = conn.execute(
-        f"SELECT p.id FROM (SELECT rowid, distance FROM passages_vec WHERE embedding MATCH ? AND k = ?) v "
-        f"JOIN passages p ON p.id = v.rowid WHERE 1=1{where} ORDER BY v.distance LIMIT ?",
-        [vec, pool, *args, n]).fetchall()
-    return [r[0] for r in rows]
+    vec = np.asarray(vec if vec is not None else embed_query(query, model), dtype="float32")
+    if where == "signs":
+        held = vectors.signs(conn, "passage")
+        return [i for i, _ in vectors.nearest(conn, "passage", vec, n, _positions(conn, held, papers, kind), held)]
+    with _limited(conn, papers, kind) as limited:  # vec0 answers before a filter is applied, so more are fetched
+        allowed = {r[0] for r in conn.execute("SELECT id FROM temp.allow")} if limited else None
+    rows = conn.execute("SELECT rowid FROM passages_vec WHERE embedding MATCH ? AND k = ? ORDER BY distance",
+                        [vec.tobytes(), min(n * 8, 4096) if limited else n]).fetchall()
+    return [r[0] for r in rows if allowed is None or r[0] in allowed][:n]
 
 
 def hydrate(conn, ids: list[int]) -> list[dict]:
     out = []
     for rid in ids:
         r = conn.execute(
-            "SELECT p.*, pa.cite, pa.title, pa.journal, pa.year, pa.doi FROM passages p "
+            "SELECT p.*, pa.cite, pa.title, pa.journal, pa.year, pa.doi, pa.species, pa.areas FROM passages p "
             "JOIN papers pa ON pa.citekey = p.citekey WHERE p.id = ?", (rid,)).fetchone()
         anchor = r["pid"].split(".")[0]
         refs = conn.execute(
@@ -137,6 +250,7 @@ def hydrate(conn, ids: list[int]) -> list[dict]:
             "pid": r["pid"], "citekey": r["citekey"], "cite": r["cite"], "journal": r["journal"],
             "year": r["year"], "doi": r["doi"], "kind": r["kind"], "section": r["section"],
             "label": r["label"], "text": r["text"], "image": r["image"] or None,
+            "context": paper_context(r["title"], r["cite"], r["species"], r["areas"]),
             "figures_mentioned": figs,
             "cites": [{"ref": x["ref_id"], "doi": x["doi"], "title": x["title"], "year": x["year"],
                        "in_corpus": x["target"]} for x in refs],
@@ -144,6 +258,7 @@ def hydrate(conn, ids: list[int]) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------------------------------------------- the wiki layer
 def has_wiki_layer(conn) -> bool:
     """Whether this knowledge base has wiki pages indexed (wikiindex.py)."""
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wiki_sections'").fetchone() is not None
@@ -164,16 +279,16 @@ def wiki_bm25(conn, query: str, n: int, page_type=None) -> list[int]:
     return [r[0] for r in rows]
 
 
-def wiki_dense(conn, query: str, n: int, page_type=None, model: str = EMBED_MODEL, vec: bytes | None = None) -> list[int]:
+def wiki_dense(conn, query: str, n: int, page_type=None, model: str = EMBED_MODEL, vec=None) -> list[int]:
     built = conn.execute("SELECT value FROM meta WHERE key = 'wiki_embed_model'").fetchone()
     if built is None or built[0] != model:  # indexed full-text only, or with another model's vectors
         return []
-    vec = vec or embed_query(query, model).astype("float32").tobytes()
+    vec = np.asarray(vec if vec is not None else embed_query(query, model), dtype="float32")
     where, args = _types(page_type)
     rows = conn.execute(
         f"SELECT s.id FROM (SELECT rowid, distance FROM wiki_vec WHERE embedding MATCH ? AND k = ?) v "
         f"JOIN wiki_sections s ON s.id = v.rowid WHERE 1=1{where} ORDER BY v.distance LIMIT ?",
-        [vec, n * 4 if page_type else n, *args, n]).fetchall()
+        [vec.tobytes(), n * 4 if page_type else n, *args, n]).fetchall()
     return [r[0] for r in rows]
 
 
@@ -185,41 +300,87 @@ def wiki_hydrate(conn, ids: list[int]) -> list[dict]:
         r = conn.execute("SELECT * FROM wiki_sections WHERE id = ?", (rid,)).fetchone()
         out.append({"layer": "wiki", "pid": r["pid"], "page": r["page"], "type": r["type"], "title": r["title"],
                     "citekey": None, "cite": r["title"], "journal": None, "year": None, "doi": None, "kind": "wiki",
-                    "section": r["section"], "label": "", "text": r["text"], "image": None, "figures_mentioned": [], "cites": []})
+                    "section": r["section"], "label": "", "text": r["text"], "image": None,
+                    "context": f"{r['title']} ({r['type']} page)", "figures_mentioned": [], "cites": []})
     return out
 
 
-def _fused(lists: list[list[int]], keep: int) -> tuple[list[int], dict[int, float]]:
+# ---------------------------------------------------------------------------------------------------------- the search
+def _fused(lists: list[list[int]], keep: int, bonus: dict[int, float] | None = None,
+           half: list[list[int]] | None = None) -> tuple[list[int], dict[int, float]]:
+    """The lists as one order, by reciprocal rank, and everything's score. `half` are lists that count half."""
     scores: dict[int, float] = {}
-    for ranked in lists:
+    for weight, ranked in [*((1.0, x) for x in lists), *((0.5, x) for x in half or [])]:
         for rank, rid in enumerate(ranked):
-            scores[rid] = scores.get(rid, 0.0) + 1.0 / (RRF_K + rank + 1)
+            scores[rid] = scores.get(rid, 0.0) + weight / (RRF_K + rank + 1)
+    for rid, extra in (bonus or {}).items():
+        if rid in scores:
+            scores[rid] += extra
     return sorted(scores, key=scores.get, reverse=True)[:keep], scores
+
+
+def _bonus(conn, ids: set[int], share: dict[str, float]) -> dict[int, float]:
+    """What each of these passages gets from a boost: its paper's share of it."""
+    out, wanted = {}, sorted(ids)
+    for a in range(0, len(wanted), 500):
+        part = wanted[a:a + 500]
+        for rid, key in conn.execute(f"SELECT id, citekey FROM passages WHERE id IN ({','.join('?' * len(part))})", part):
+            if key in share:
+                out[rid] = BOOST * share[key]
+    return out
+
+
+def paper_candidates(conn, query: str, n: int, papers: set[str] | None = None, kind: list[str] | None = None,
+                     share: dict[str, float] | None = None, model: str = EMBED_MODEL, vec=None) -> tuple[list[int], dict[int, float]]:
+    """The paper layer's n candidates and their first-stage scores: the whole corpus (or `papers`) by words and by
+    meaning, and the same within the papers the paper index finds the question to be about."""
+    depth = max(DEPTH, n)
+    lists = [bm25(conn, query, depth, papers, kind), dense(conn, query, depth, papers, kind, model, vec)]
+    if (papers is None or len(papers) > STAGE1_PAPERS) and paperindex.exists(conn):
+        about = paperindex.rank(conn, fts_query(query), vec, STAGE1_PAPERS if papers is None else 10 * STAGE1_PAPERS)
+        about = [key for key in about if papers is None or key in papers][:STAGE1_PAPERS]
+        if about:
+            lists += [bm25(conn, query, depth, set(about), kind), dense(conn, query, depth, set(about), kind, model, vec)]
+    bonus, half = None, []
+    if share:  # the best passages of the papers asked for come in, even from below the depth of the lists above
+        near = {key for key, s in share.items() if s > 0.999 and (papers is None or key in papers)}
+        if near:
+            half = [bm25(conn, query, depth // 2, near, kind), dense(conn, query, depth // 2, near, kind, model, vec)]
+        bonus = _bonus(conn, {rid for ranked in lists + half for rid in ranked}, share)
+    return _fused(lists, n, bonus, half)
 
 
 def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[str] | None = None,
            rerank: bool = True, pool: int = 50, conn=None, wiki=None, layer: str = "paper",
-           page_type: list[str] | None = None) -> list[dict]:
+           page_type: list[str] | None = None, filters: dict | None = None, boost: dict | None = None) -> list[dict]:
     """`wiki` (a config.Wiki) names the wiki to search; without it, the wiki this process started on.
 
     `layer` is "paper" (the papers' passages), "wiki" (the wiki's pages, by section) or "both". A search limited
-    to some papers or passage kinds is a search of the paper layer, whatever `layer` says, unless it says "wiki".
+    to some papers, passage kinds or tags is a search of the paper layer, whatever `layer` says, unless it says "wiki".
     `page_type` limits wiki hits to those page types (concept, debate, hub, ...). With "both", the wiki layer
-    contributes half as many candidates as the papers, and all of them are reranked together."""
+    contributes half as many candidates as the papers, and all of them are reranked together.
+
+    `filters` keeps the search to papers with these tags ({"species": ["mouse"], "area": ["a1"], "year_from": 2015}:
+    any of the values in a field, all of the fields). `boost` takes the same and only puts such papers a little
+    forward. Neither is ever applied unless asked for. An unknown field or tag raises paperindex.FilterError."""
     if layer not in ("paper", "wiki", "both"):
         raise ValueError("layer is 'paper', 'wiki' or 'both'")
     embed_model = wiki.embed_model if wiki else EMBED_MODEL
     rerank_model = wiki.rerank_model if wiki else RERANK_MODEL
     conn = conn or (connect(wiki.db_path) if wiki else connect())
+    papers = paperindex.matching(conn, filters) if filters else None
+    if paper:
+        papers = set(paper) if papers is None else papers & set(paper)
+    share = paperindex.boosted(conn, boost) if boost else None
     want_paper = layer != "wiki"
-    want_wiki = layer != "paper" and has_wiki_layer(conn) and (layer == "wiki" or not (paper or kind))
+    want_wiki = layer != "paper" and has_wiki_layer(conn) and (layer == "wiki" or not (papers is not None or kind))
     vec = None
-    if (want_paper and (conn.execute("SELECT value FROM meta WHERE key = 'embed_model'").fetchone() or ["none"])[0] != "none") or (
+    if (want_paper and has_vectors(conn)) or (
             want_wiki and (conn.execute("SELECT value FROM meta WHERE key = 'wiki_embed_model'").fetchone() or ["none"])[0] == embed_model):
-        vec = embed_query(query, embed_model).astype("float32").tobytes()  # once, for both layers
+        vec = np.asarray(embed_query(query, embed_model), dtype="float32")  # once, for both layers
     hits: list[dict] = []
     if want_paper:
-        fused, scores = _fused([bm25(conn, query, pool, paper, kind), dense(conn, query, pool, paper, kind, embed_model, vec)], max(pool, k))
+        fused, scores = paper_candidates(conn, query, max(pool, k), papers, kind, share, embed_model, vec)
         found = hydrate(conn, fused)
         for h, rid in zip(found, fused):
             h["score"] = scores[rid]
@@ -231,18 +392,31 @@ def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[st
         for h, rid in zip(found, fused):
             h["score"] = scores[rid]
         hits += found
-    hits.sort(key=lambda h: h["score"], reverse=True)  # the two layers' first-stage scores are made the same way
+    hits.sort(key=lambda h: h["score"], reverse=True)
     if rerank and hits:
-        # The cross-encoder's order is fused with the first-stage order (equal-weight RRF):
-        # on the gold set this keeps the reranker's top-5 gain without losing first-place precision.
-        rr = rerank_scores([(query, h["text"]) for h in hits], rerank_model)
-        rerank_rank = {id(h): r for r, (h, _) in enumerate(sorted(zip(hits, rr), key=lambda x: -x[1]))}
-        for h, s in zip(hits, rr):
-            h["relevance"] = float(s)  # cross-encoder relevance (0-1); used for coverage flags
+        # The cross-encoder's order is fused with the first-stage order, its place counting three times as much: a
+        # passage that both find stays ahead of one the cross-encoder alone prefers (README, "Search at scale").
+        for h, s in zip(hits, relevance(query, hits, rerank_model)):
+            h["relevance"] = s  # cross-encoder relevance (0-1); used for coverage flags
+        rerank_rank = {id(h): r for r, h in enumerate(sorted(hits, key=lambda h: -h["relevance"]))}
         for first_rank, h in enumerate(hits):
-            h["score"] = 1.0 / (RRF_K + first_rank + 1) + 1.0 / (RRF_K + rerank_rank[id(h)] + 1)
+            h["score"] = 1.0 / (RRF_K + first_rank + 1) + RERANK_WEIGHT / (RRF_K + rerank_rank[id(h)] + 1)
+            if share and h["citekey"] in share:
+                h["score"] += BOOST * share[h["citekey"]]
         hits.sort(key=lambda h: h["score"], reverse=True)
+    for h in hits if share else []:
+        if h["citekey"] in share:
+            h["boosted"] = round(share[h["citekey"]], 3)
     return hits[:k]
+
+
+def tags_to_fields(tags: list[str] | None, year_from: int | None = None, year_to: int | None = None) -> dict:
+    """['species/mouse', 'area/a1'] and years as a filter: {'species': ['mouse'], 'area': ['a1'], 'year_from': 2015}."""
+    out: dict = {}
+    for tag in tags or []:
+        field, _, value = str(tag).partition("/")
+        out.setdefault(field, []).append(value)
+    return out | ({"year_from": year_from} if year_from else {}) | ({"year_to": year_to} if year_to else {})
 
 
 def main() -> int:
@@ -253,9 +427,19 @@ def main() -> int:
     parser.add_argument("--kind", action="append")
     parser.add_argument("--no-rerank", action="store_true")
     parser.add_argument("--layer", choices=["paper", "wiki", "both"], default="paper", help="papers' passages (default), the wiki's pages, or both")
+    parser.add_argument("--tag", action="append", help="only papers with this tag, such as species/mouse (repeat: any in a field, all fields)")
+    parser.add_argument("--prefer", action="append", help="put papers with this tag a little forward")
+    parser.add_argument("--from", dest="year_from", type=int, help="only papers of this year or later")
+    parser.add_argument("--to", dest="year_to", type=int, help="only papers of this year or earlier")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    for h in search(args.query, args.k, args.paper, args.kind, rerank=not args.no_rerank, layer=args.layer):
+    try:
+        hits = search(args.query, args.k, args.paper, args.kind, rerank=not args.no_rerank, layer=args.layer,
+                      filters=tags_to_fields(args.tag, args.year_from, args.year_to), boost=tags_to_fields(args.prefer))
+    except paperindex.FilterError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    for h in hits:
         print(f"[{h['score']:.3f}] {h['pid']}  ({'wiki ' + h['type'] + ' page: ' if h['layer'] == 'wiki' else ''}{h['cite']}, {h['section'][:50]})")
         print(f"    {h['text'][:300]}")
         if h["image"]:

@@ -110,7 +110,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     os.environ.setdefault("LITWIK_WIKI", str(next(iter(wikis.values())).config_path))
     from .common import frontmatter
     from .kb import Kb, _brief
-    from .search import embedder, reranker
+    from .paperindex import FilterError
+    from .search import embedder, reranker, tags_to_fields
     from . import agents as agent_mod
     from . import builder as builder_mod
     from . import connections as connections_mod
@@ -223,13 +224,25 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         layer = request.query_params.get("layer", "paper")  # the papers' passages, the wiki's pages ("wiki"), or "both"
         if layer not in ("paper", "wiki", "both"):
             return fail(400, "layer is paper, wiki or both")
+        # tag=species/mouse (repeated) and year_from, year_to: only papers that match; prefer=area/a1: such papers a little forward
+        years = {name: number(request, name, 0, 0, 9999) for name in ("year_from", "year_to") if name in request.query_params}
         started = time.perf_counter()
-        hits = kb.search(query, k=number(request, "k", 8, 1, 50), paper=request.query_params.getlist("paper") or None,
-                         kind=request.query_params.getlist("kind") or None, rerank=rerank, layer=layer,
-                         page_type=request.query_params.getlist("page_type") or None)
+        try:
+            hits = kb.search(query, k=number(request, "k", 8, 1, 50), paper=request.query_params.getlist("paper") or None,
+                             kind=request.query_params.getlist("kind") or None, rerank=rerank, layer=layer,
+                             page_type=request.query_params.getlist("page_type") or None,
+                             filters=tags_to_fields(request.query_params.getlist("tag"), years.get("year_from"), years.get("year_to")),
+                             boost=tags_to_fields(request.query_params.getlist("prefer")))
+        except FilterError as exc:
+            return fail(400, str(exc))
         out = [_brief(h) | ({"relevance": round(h["relevance"], 4)} if "relevance" in h else {}) for h in hits]
         return JSONResponse({"query": query, "reranked": rerank, "ms": round((time.perf_counter() - started) * 1000),
                              "hits": out})
+
+    @or_empty(lambda request, kb: {"fields": {}, "years": None})
+    def search_filters(request, kb):
+        """What a search can be limited to or boosted by: the papers' tags, by field, and the years."""
+        return JSONResponse(kb.search_filters())
 
     @or_empty(lambda request, kb: [])
     def papers(request, kb):
@@ -809,7 +822,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route("/api/choose-folder", choose_folder, methods=["POST"]),
         Route("/api/wikis", list_wikis),
         Route(f"{base}/stats", stats),
-        Route(f"{base}/search", search),
+        Route(f"{base}/search", search), Route(f"{base}/search/filters", search_filters),
         Route(f"{base}/papers", papers),
         Route(f"{base}/papers/{{citekey}}", paper),
         Route(f"{base}/papers/{{citekey}}/related", paper_related),

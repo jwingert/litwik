@@ -1243,6 +1243,8 @@ def cmd_publish(citekeys: list[str], out_dir: Path, force: bool) -> int:
         print(f"  flagged items listed on the published pages: {n}")
     from .topics import reindex
     reindex(published)  # the pages, for wiki search (when the app's wikiindex module is installed)
+    from . import paperindex
+    paperindex.refresh(published)  # the papers' findings and tags, for the search's first stage, filters and boosts
     return code
 
 

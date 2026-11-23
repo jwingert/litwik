@@ -27,6 +27,7 @@ TOOLS = {
     "findings": "links between general findings across papers: candidates, import, show",
     "topics": "topic pages, hubs and the root index: route, import, publish, compile, index",
     "wikiindex": "wiki pages in the knowledge-base search, by section: index what changed",
+    "paperindex": "which papers a question is about, and the papers' tags: what the search's first stage, filters and boosts read",
     "search": "hybrid search over the knowledge base",
     "eval": "retrieval accuracy on the wiki's gold set",
     "calibrate": "set the cutoff for 'no close passage in the corpus'",

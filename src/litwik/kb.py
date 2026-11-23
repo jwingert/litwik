@@ -16,9 +16,10 @@ from pathlib import Path
 from mcp.server.mcpserver import Image
 from PIL import Image as PILImage  # at import, not in a tool thread: see search.py
 
+from . import paperindex, vectors
 from .common import connect
 from .config import Wiki
-from .search import has_wiki_layer, hydrate, rerank_scores, search, wiki_hydrate
+from .search import has_wiki_layer, hydrate, relevance, rerank_scores, search, wiki_hydrate
 
 # A claim that passed both checks. Anything that serves claim rows filters on this (or reads the verified_claims
 # view, which has the same condition): flagged claims never reach the wiki or an answer.
@@ -42,6 +43,8 @@ def _brief(hit: dict, chars: int | None = None) -> dict:
         out["figures_mentioned"] = hit["figures_mentioned"]
     if hit.get("cites"):
         out["cites"] = hit["cites"]
+    if hit.get("boosted"):
+        out["boosted"] = hit["boosted"]
     return out
 
 
@@ -81,7 +84,8 @@ class Kb:
 
     def search_literature(self, query: str, k: int = 8, papers: list[str] | None = None,
                           kinds: list[str] | None = None, layer: str = "both",
-                          page_types: list[str] | None = None) -> list[dict]:
+                          page_types: list[str] | None = None, filters: dict | None = None,
+                          boost: dict | None = None) -> list[dict]:
         """Hybrid search (BM25 + embeddings) over the papers' full text, figure legends, tables and
         supplements, and over the wiki's own pages.
 
@@ -96,11 +100,30 @@ class Kb:
         `layer` is "both" (default), "paper" or "wiki". `papers` limits to citekeys and `kinds` to any of
         abstract, body, figure, table, supplement (either makes it a search of the papers only); `page_types`
         limits wiki hits to page types such as concept, debate, hub, source.
+        Say in the query what study you mean: species, area, preparation, what was done. Passages are found by
+        what they say and by which paper they are from.
+        `boost` puts papers with some tags a little forward, such as {"species": ["mouse"], "area": ["a1"]}: the
+        safe way to say what you care about, because nothing is left out. `filters` takes the same and searches
+        only papers that match (any value in a field, every field; "year_from" and "year_to" are fields too): use
+        it when a hit outside is useless, since papers' tags can be incomplete, and search again without it before
+        saying that nothing was found. Neither is applied unless you ask. Fields are species, area, state, cell,
+        mod and method; corpus_stats lists the tags, and an unknown one is an error that lists them.
         Absence here means absent from this corpus only.
         """
         if layer not in ("both", "paper", "wiki"):
             return [{"error": "layer is 'both', 'paper' or 'wiki'"}]
-        return [_brief(h) for h in self.search(query, k=k, paper=papers, kind=kinds, rerank=True, layer=layer, page_type=page_types)]
+        try:
+            hits = self.search(query, k=k, paper=papers, kind=kinds, rerank=True, layer=layer, page_type=page_types,
+                               filters=filters, boost=boost)
+        except paperindex.FilterError as exc:
+            return [{"error": str(exc)}]
+        return [_brief(h) for h in hits]
+
+    def search_filters(self) -> dict:
+        """What a search can be limited to or boosted by: {"fields": {field: {tag: papers}}, "years": [first, last]}."""
+        conn = self.conn()
+        first_last = paperindex.years(conn)
+        return {"fields": paperindex.fields(conn), "years": list(first_last) if first_last else None}
 
     def get_passage(self, pid: str, context: int = 1) -> list[dict]:
         """A passage by ID plus `context` neighboring passages on each side, in document order. A wiki
@@ -199,9 +222,8 @@ class Kb:
             if i:
                 pool.update({h["pid"]: h for h in self.search(f"{sentences[i - 1]} {sent}", k=10, rerank=False, conn=conn)})
             cands = list(pool.values())
-            scores = self.reranker().predict([(sent, h["text"]) for h in cands], batch_size=32)
-            for h, s in zip(cands, scores):
-                h["relevance"] = float(s)
+            for h, s in zip(cands, relevance(sent, cands, self.wiki.rerank_model)):
+                h["relevance"] = s
             hits = sorted(cands, key=lambda h: h["relevance"], reverse=True)[:k]
             cited = []
             for surname, year in CITATION.findall(sent):
@@ -213,8 +235,7 @@ class Kb:
                     inner = self.search(f"{sentences[i - 1]} {sent}" if i else sent,
                                    k=3, paper=match, rerank=False, conn=conn)
                     if inner:
-                        rel = self.reranker().predict([(sent, h["text"]) for h in inner], batch_size=8)
-                        top = max(zip(inner, rel), key=lambda x: x[1])
+                        top = max(zip(inner, relevance(sent, inner, self.wiki.rerank_model)), key=lambda x: x[1])
                         entry["best_passage_in_cited_paper"] = _brief(top[0], 400) | {"relevance": round(float(top[1]), 3)}
                 cited.append(entry)
             best = max((h.get("relevance", 0.0) for h in hits), default=0.0)
@@ -271,6 +292,10 @@ class Kb:
         stats["wiki_sections"] = conn.execute("SELECT count(*) FROM wiki_sections").fetchone()[0] if wiki_layer else 0
         stats["figures_with_images"] = conn.execute("SELECT count(*) FROM passages WHERE kind = 'figure' AND image != ''").fetchone()[0]
         stats["corpus_citation_edges"] = conn.execute("SELECT count(*) FROM refs WHERE target IS NOT NULL").fetchone()[0]
-        stats |= {r[0]: r[1] for r in conn.execute("SELECT key, value FROM meta")}
+        # a passage without a vector is found by its words only: a build that stopped half way (litwik build --index-only)
+        stats["passages_without_vectors"] = conn.execute(
+            "SELECT count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE c.id IS NULL").fetchone()[0] if vectors.exists(conn, "passage") else 0
+        stats["search_filters"] = paperindex.fields(conn)  # the tags a search can be limited to or boosted by, with papers each
+        stats |= {r[0]: r[1] for r in conn.execute("SELECT key, value FROM meta WHERE key NOT LIKE 'vectors:%'")}
         stats["embed_model_loaded"] = self.wiki.embed_model
         return stats

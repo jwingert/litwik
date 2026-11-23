@@ -314,14 +314,20 @@ class WikiTools:
                              "Until then, find pages with list_wiki_pages and read them with read_wiki_page."}]
         return self.kb.search_literature(query, k=max(1, min(k, 20)), layer="wiki", page_types=page_types)
 
-    def search_papers(self, query: str, k: int = 8, papers: list[str] | None = None, kinds: list[str] | None = None) -> list[dict]:
+    def search_papers(self, query: str, k: int = 8, papers: list[str] | None = None, kinds: list[str] | None = None,
+                      filters: dict | None = None, boost: dict | None = None) -> list[dict]:
         """THE PAPERS. Search the papers' own text: full text, figure legends, tables and supplements of the papers read
         in full, by meaning and by words. Best for: exact findings, numbers, sample sizes, methods, a passage to
         quote, checking a statement against its source, and finding what to cite. Each hit is a verbatim passage with
         its passage ID, short citation, section, the references it cites and the figures it mentions. `papers` limits
-        it to citekeys; `kinds` to any of abstract, body, figure, table, supplement. Quote passages exactly and cite
-        them as (cite, pid). Nothing found here means absent from this corpus only."""
-        return self.kb.search_literature(query, k=max(1, min(k, 20)), papers=papers, kinds=kinds, layer="paper")
+        it to citekeys; `kinds` to any of abstract, body, figure, table, supplement. Say in the query which study you
+        mean (species, area, what was done). `boost` puts papers with some tags a little forward, such as
+        {"species": ["mouse"], "area": ["a1"]}; `filters` takes the same and leaves every other paper out, so use it only
+        when a hit outside is useless ("year_from" and "year_to" are fields too). Neither is applied unless you ask; an
+        unknown tag is an error that lists the tags there are. Quote passages exactly and cite them as (cite, pid).
+        Nothing found here means absent from this corpus only."""
+        return self.kb.search_literature(query, k=max(1, min(k, 20)), papers=papers, kinds=kinds, layer="paper",
+                                         filters=filters, boost=boost)
 
     def get_figure_legend(self, figure_id: str) -> dict:
         """A figure's legend by ID such as 'schneider-2014-corollary-discharge#fig2'. Returns the verbatim legend."""

@@ -103,6 +103,7 @@ def connect(path: Path = DB_PATH) -> sqlite3.Connection:
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
+    conn.execute("PRAGMA temp_store = MEMORY")  # a search keeps the passages it is limited to in a temporary table
     return conn
 
 
