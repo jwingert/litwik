@@ -1,7 +1,8 @@
 /* Render a wiki page (Obsidian-flavoured Markdown) to HTML.
 
 The wiki's pages use [[wikilinks]], ![[image embeds]] and callouts (> [!warning] Title). markdown-it handles
-the rest. Raw HTML in a page is not passed through. Tested in markdown.test.ts. */
+the rest. Raw HTML in a page is not passed through; HTML comments, which Obsidian hides, are taken out first.
+Tested in markdown.test.ts. */
 
 import MarkdownIt from 'markdown-it';
 
@@ -21,6 +22,49 @@ export function stripFrontmatter(text: string): string {
   if (end < 0) return text;
   const after = text.indexOf('\n', end + 4);
   return after < 0 ? '' : text.slice(after + 1);
+}
+
+const FENCE = /^\s*(`{3,}|~{3,})/;
+const COMMENT = /<!--[\s\S]*?-->/g;
+const INLINE_CODE = /`[^`\n]*`/g;
+
+/** Text with its comments taken out where they are not code. A code span is held aside while the comments go. */
+function stripOutsideCode(text: string): string {
+  const held: string[] = [];
+  return text
+    .replace(INLINE_CODE, (code) => `\u0000${held.push(code) - 1}\u0000`)
+    .replace(COMMENT, '')
+    .replace(/\u0000(\d+)\u0000/g, (_m, i: string) => held[Number(i)] ?? '');
+}
+
+/** The text without its HTML comments, as Obsidian shows a page: litwik's generated-region markers
+ * (<!-- litwik:generated start: topics -->) and notes left in a page. A comment that fills its line leaves the line
+ * empty, so that a list or table above it ends there. Comments inside code fences and code spans are code and stay,
+ * and so does a "<!--" that is never closed. */
+export function stripComments(text: string): string {
+  const out: string[] = [];
+  let prose: string[] = [];
+  let fence: string | null = null; // the open fence's marker: ``` or ~~~, or longer
+  const flush = (): void => {
+    if (prose.length) out.push(stripOutsideCode(prose.join('\n')));
+    prose = [];
+  };
+  for (const line of text.split('\n')) {
+    const marker = FENCE.exec(line)?.[1];
+    if (fence === null) {
+      if (marker) {
+        flush();
+        fence = marker;
+        out.push(line);
+      } else prose.push(line);
+      continue;
+    }
+    out.push(line);
+    // a fence closes on a line of its own character, at least as long, with nothing after it
+    if (marker && marker[0] === fence[0] && marker.length >= fence.length && /^\s*[`~]+\s*$/.test(line)) fence = null;
+  }
+  flush(); // an unclosed fence runs to the end of the page, as Markdown reads it, so what follows it is code
+  return out.join('\n');
 }
 
 const IMAGE = /\.(jpe?g|png|gif|svg|webp|tiff?)$/i;
@@ -117,7 +161,7 @@ export function linkPassageIds(text: string, paperLink: (citekey: string, pid: s
 }
 
 export function renderPage(markdown: string, target: PageTarget): string {
-  const html = md.render(expandWikiSyntax(stripFrontmatter(markdown), target));
+  const html = md.render(expandWikiSyntax(stripComments(stripFrontmatter(markdown)), target));
   return callouts(html)
     .replace(/<a href="#missing:([^"]*)"/g, '<a class="missing" title="No such page" data-missing="$1"')
     .replace(/<table>/g, '<div class="table-wrap"><table>')

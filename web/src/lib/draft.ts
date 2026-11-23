@@ -7,6 +7,7 @@
 import MarkdownIt from 'markdown-it';
 
 import type { CheckedSentence } from '../documentsApi';
+import { stripComments } from './markdown';
 
 const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
 
@@ -121,10 +122,11 @@ export function noteStats(html: string): { count: number; words: number } {
 
 /**
  * Text from the chat (simple Markdown, citations as [@key#p7]) as HTML the editor can take in: bold, italic, lists
- * and headings are kept, and each citation becomes a citation of the document.
+ * and headings are kept, and each citation becomes a citation of the document. HTML comments are dropped, as on a
+ * wiki page (stripComments); other raw HTML stays text.
  */
 export function chatToHtml(text: string): string {
-  const rendered = md.render(text.trim());
+  const rendered = md.render(stripComments(text).trim());
   return rendered.replace(GROUP, (whole, inner: string) => {
     const cites = [...inner.matchAll(ONE)].map((m) => (m[2] ? `${m[1]}#${m[2]}` : (m[1] ?? '')));
     return cites.length ? `<span data-cite="${cites.join(';')}"></span>` : whole;

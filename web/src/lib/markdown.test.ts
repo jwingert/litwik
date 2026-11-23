@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { expandWikiSyntax, renderPage, stripFrontmatter } from './markdown';
+import { expandWikiSyntax, renderPage, stripComments, stripFrontmatter } from './markdown';
 
 const target = {
   link: (slug: string) => (['overview', 'schneider-2014-corollary-discharge'].includes(slug) ? `/ac/wiki/${slug}` : null),
@@ -55,5 +55,63 @@ describe('wiki page rendering', () => {
   it('opens outside links in a new tab and wraps tables for scrolling', () => {
     expect(renderPage('[doi](https://doi.org/10.1038/nature13724)', target)).toContain('target="_blank" rel="noreferrer"');
     expect(renderPage('| a | b |\n|---|---|\n| 1 | 2 |', target)).toContain('<div class="table-wrap"><table>');
+  });
+});
+
+describe('comments, which Obsidian hides', () => {
+  // a hub page as litwik writes it: each generated region between two markers, the end marker right under the list
+  const hub = [
+    '## Topic pages',
+    '<!-- litwik:generated start: topics -->',
+    '- [[overview]] (concept): one.',
+    '- [[schneider-2014-corollary-discharge]] (circuit): two.',
+    '<!-- litwik:generated end -->',
+    '',
+    '## Papers',
+    '<!-- litwik:generated start: papers -->',
+    '| Paper | Year |',
+    '| --- | --- |',
+    '| A | 2020 |',
+    '<!-- litwik:generated end -->',
+    '',
+  ].join('\n');
+
+  it("hides litwik's generated-region markers and keeps what is between them", () => {
+    const html = renderPage(hub, target);
+    expect(html).not.toContain('litwik:generated');
+    expect(html).not.toContain('&lt;!--');
+    expect(html).toContain('<li><a href="/ac/wiki/schneider-2014-corollary-discharge">schneider-2014-corollary-discharge</a> (circuit): two.</li>');
+    expect(html).toContain('<td>2020</td>');
+  });
+
+  it('takes a comment out of running text and over several lines, leaving its lines empty', () => {
+    expect(stripComments('a <!-- x --> b')).toBe('a  b');
+    expect(stripComments('a\n<!-- one\ntwo -->\nb')).toBe('a\n\nb');
+    expect(stripComments('no comment here\n')).toBe('no comment here\n');
+  });
+
+  it('leaves a comment that is never closed as text, so it cannot swallow the rest of the page', () => {
+    expect(stripComments('before <!-- never closed\n\n## After')).toBe('before <!-- never closed\n\n## After');
+    expect(renderPage('before <!-- never closed\n\n## After', target)).toContain('<h2>After</h2>');
+  });
+
+  it('leaves comments in code alone: fences of backticks or tildes, a fence inside a list item, and code spans', () => {
+    const fenced = '```\n<!-- litwik:generated end -->\n```';
+    expect(stripComments(fenced)).toBe(fenced);
+    const tilde = '~~~html\n<!-- a comment shown as code -->\n~~~\n<!-- gone -->';
+    expect(stripComments(tilde)).toBe('~~~html\n<!-- a comment shown as code -->\n~~~\n');
+    const inList = '- an item\n\n  ```\n  <!-- inside the item -->\n  ```\n- next <!-- gone -->';
+    expect(stripComments(inList)).toBe('- an item\n\n  ```\n  <!-- inside the item -->\n  ```\n- next ');
+    expect(stripComments('the `<!-- marker -->` line <!-- gone -->')).toBe('the `<!-- marker -->` line ');
+    expect(stripComments('```\n~~~\n<!-- still code -->\n```\n<!-- gone -->')).toBe('```\n~~~\n<!-- still code -->\n```\n');
+    expect(renderPage('```\n<!-- shown -->\n```', target)).toContain('&lt;!-- shown --&gt;');
+  });
+
+  it('runs an unclosed fence to the end of the page, as Markdown reads it', () => {
+    expect(stripComments('```\n<!-- code -->')).toBe('```\n<!-- code -->');
+  });
+
+  it('still escapes other raw HTML', () => {
+    expect(renderPage('<b>bold?</b> <!-- gone -->', target)).toContain('&lt;b&gt;bold?&lt;/b&gt;');
   });
 });

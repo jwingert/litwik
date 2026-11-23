@@ -37,6 +37,13 @@ describe('text', () => {
     expect(html).toContain('<span data-cite="schneider-2014-corollary-discharge#p7;zhou-2014-scaling-down"></span>');
     expect(chatToHtml('An address [a@b.org] stays text.')).toContain('[a@b.org]');
   });
+  it('drops HTML comments from a chat answer and keeps other raw HTML as text', () => {
+    const html = chatToHtml('Point made <!-- a note for the agent --> here.\n\n<b>raw</b>');
+    expect(html).not.toContain('a note for the agent');
+    expect(html).not.toContain('&lt;!--');
+    expect(html).toContain('Point made');
+    expect(html).toContain('&lt;b&gt;raw&lt;/b&gt;');
+  });
 });
 
 describe('footnotes in a document', () => {
