@@ -256,7 +256,9 @@ npm run dev          # development: the app on port 5173, with /api passed to th
 What it has so far:
 
 - **Overview**: what the wiki holds, and its tags.
-- **Library**: every work in scope, filtered by tag, year and kind, or ranked by closeness to a description.
+- **Library**: every work in scope, filtered by tag, year and kind, or ranked by closeness to a description. A work
+  not read in full yet has **Ingest first**, here, in Search's closest works and on its own page: it goes into the
+  weekly run's ingest queue (Build, Weekly run).
 - **Search**: verbatim passages and figure legends; first-stage hits show at once and the reranked order follows.
 - **Reader**: a paper's parsed text with passage IDs, its figures, its PDF and its wiki page, beside the related
   works: similar by content, cited by, cites, and the reference list.
@@ -465,13 +467,23 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   - Claude sessions can read the plan's usage and the app cannot, so the run records what it measured in
     `<kb dir>/runs/`: `status.json` for the latest run (written when it starts and when it ends) and
     `history.jsonl`, one line per finished run, with the weekly use before and after, the list-price cost, the
-    papers ingested, whether it searched, what it stopped on and its digest. The tab shows the next start, the
-    last run and every run; a run still marked running a day after it started is flagged.
-  - The run's side: `python -m litwik.runs show --json` gives the limits as the run applies them, what the wiki's
-    runs have used this week (since the last scheduled start) and what the caps leave, the points and dollars a
-    paper, whether a search for new sources is due today (three days early counts, so a late run does not push it
-    back a week), the last run and the next one; `python -m litwik.runs record FILE [--final]` writes `status.json`, adds a finished run to
-    the history, and sets `last_run` when the run searched.
+    papers ingested and excluded, the pages made and split, the items flagged, whether it searched, what it
+    stopped on, its digest, and any question it has for you. The tab shows the next start, the last run (its
+    question first) and every run; a run still marked running a day after it started is flagged.
+  - The run's side: `litwik runs show --json` gives the limits as the run applies them, what the wiki's runs have
+    used this week (since the last scheduled start) and what the caps leave, the points and dollars a paper,
+    whether a search for new sources is due today (three days early counts, so a late run does not push it back a
+    week), the last run and the next one; `litwik runs record FILE [--final]` writes `status.json`, adds a finished
+    run to the history, and sets `last_run` when the run searched.
+  - **The ingest queue**: papers you want read first, whatever their priority. The run's batch selection
+    (`litwik batch select`) takes them before the papers it chooses itself, in queue order; a paper screened out of
+    scope is read too, and the full-text reader decides. **Ingest first** on a work queues it, and the tab lists the
+    queue with where each paper stands: queued, being ingested, ingested, out of scope at full text, or no full
+    text yet (the ingest reads PubMed Central's XML, so such a paper waits for the PDF parser; the tab links to the
+    publisher). From a terminal: `litwik runs queue add <OpenAlex id | DOI> [--note TEXT]`, `queue remove <id>`,
+    `queue list [--json]`. The id is looked up among the wiki's candidates, and the record kept for the work is
+    queued; a paper already in the wiki is refused. The queue is `<kb dir>/runs/queue.jsonl`, one event per line
+    (`add` or `remove`), and the run writes each paper's state to `queue-state.json`.
 
 ## Install
 
@@ -536,12 +548,13 @@ in a temp folder, so it reads and writes no real wiki and needs no GPU:
 litwik's Python:  python tests/test_pdfs.py
 ```
 
-`tests/test_runs.py` covers the weekly run's settings and records (102 checks) on small wikis in a temp folder, so it
-touches no real wiki and needs no GPU: the defaults; saves that change one line each and keep every other byte,
-Windows line ends included; refused values, which write nothing; values in the file the run cannot use; the status
-and history files, read whatever they hold; the next start across a year's clock changes; when a search for new
-sources is due; recording a run; the command; and the routes through the real service app, a page from another
-site refused.
+`tests/test_runs.py` covers the weekly run's settings, records and ingest queue (135 checks) on small wikis in a
+temp folder, so it touches no real wiki and needs no GPU: the defaults; saves that change one line each and keep
+every other byte, Windows line ends included; refused values, which write nothing; values in the file the run
+cannot use; the status and history files, read whatever they hold; the next start across a year's clock changes;
+when a search for new sources is due; recording a run; the queue (ids and DOIs resolved to the kept record, keys
+with a slash, refusals that write nothing, states joined, read the same by the run's own `batch.queue`); the
+commands; and the routes through the real service app, a page from another site refused.
 
 ```
 litwik's Python:  python tests/test_runs.py

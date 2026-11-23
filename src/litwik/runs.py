@@ -31,7 +31,10 @@ state is running, done, stopped (at a limit, or by the user), failed or paused. 
 the account's weekly use in percent, as Claude's usage meter gives it; cost_usd is at list prices; stopped_on is
 empty when the run did what it planned; question, when there is one, is what the run needs the user to decide
 (text, or a list of texts); digest is relative to the wiki folder; next_run, when the run knows it, is the
-scheduled task's next start (nextRunAt in Claude desktop's list of scheduled tasks). Every field is optional to the reader, and fields it does not know are kept.
+scheduled task's next start (nextRunAt in Claude desktop's list of scheduled tasks). A run may also record
+papers_excluded (at full text), pages_created and pages_split (lists of page names) and flagged (counts of flagged
+items by kind, e.g. {"claims": 12, "general_findings": 3}). Every field is optional to the reader, and fields it
+does not know are kept and shown as they are.
 
     litwik runs [show] [--json]         the limits as the run applies them, what the wiki's runs have used this
                                         week (since the last scheduled start) and what the caps leave, points and
@@ -43,6 +46,21 @@ scheduled task's next start (nextRunAt in Claude desktop's list of scheduled tas
 Discovery is due on a run that starts at least `every_weeks` weeks after the last search, less three days, so that
 a run that started late does not push the next search back a week.
 
+The ingest queue: papers the user wants ingested first, whatever their priority. The run's batch selection
+(`litwik batch select`) takes them first, in queue order.
+
+    <kb dir>/runs/queue.jsonl        append-only, one event per line: {"op": "add" | "remove", "openalex": "W...",
+                                     "doi": "...", "title": "...", "when": ISO 8601, "note": "..."}. The queue is
+                                     the papers added and not removed since, oldest first; a re-add moves a paper to
+                                     the end.
+    <kb dir>/runs/queue-state.json   written by the run: {openalex: {"state": "selected" | "ingested" | "excluded" |
+                                     "no-fulltext", "batch", "when", "why"}}. A paper with no state is "queued".
+
+    litwik runs queue add <OpenAlex id | DOI> [--note TEXT]   the id is looked up among the wiki's candidates, and
+                                                              the record kept for its work is queued
+    litwik runs queue remove <OpenAlex id | DOI>
+    litwik runs queue list [--json]
+
 Standard library only; `routes` imports Starlette for the service. wiki.toml keeps its comments and every line
 that is not changed (tomlfile.py).
 """
@@ -50,11 +68,13 @@ that is not changed (tomlfile.py).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import math
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -473,7 +493,8 @@ def record(wiki: config.Wiki, data: dict, final: bool = False) -> dict:
         raise RunsError("a final status says how the run ended: done, stopped, failed or paused")
     if data.get("ended") not in (None, "") and _when(data.get("ended")) is None:
         raise RunsError("'ended' is a time in ISO 8601, or empty while the run goes on")
-    for key, low, high in (("allowance_before", 0, 100), ("allowance_after", 0, 100), ("cost_usd", 0, math.inf), ("papers_ingested", 0, math.inf)):
+    for key, low, high in (("allowance_before", 0, 100), ("allowance_after", 0, 100), ("cost_usd", 0, math.inf), ("papers_ingested", 0, math.inf),
+                           ("papers_excluded", 0, math.inf)):
         if data.get(key) is not None and (_number(data[key]) is None or not low <= data[key] <= high):
             raise RunsError(f"'{key}' is a number from {low}{f' to {high}' if high != math.inf else ' up'}, not {json.dumps(data[key])}")
     if data.get("discovery_ran") is not None and not isinstance(data["discovery_ran"], bool):
@@ -481,6 +502,13 @@ def record(wiki: config.Wiki, data: dict, final: bool = False) -> dict:
     question = data.get("question")
     if question is not None and not isinstance(question, str) and not (isinstance(question, list) and all(isinstance(q, str) for q in question)):
         raise RunsError("'question' is a text, or a list of texts, for the user")
+    for key in ("pages_created", "pages_split"):
+        if data.get(key) is not None and not (isinstance(data[key], list) and all(isinstance(p, str) for p in data[key])):
+            raise RunsError(f"'{key}' is a list of page names")
+    flagged = data.get("flagged")
+    if flagged is not None and _number(flagged) is None and not (
+            isinstance(flagged, dict) and all(isinstance(k, str) and _number(v) is not None and v >= 0 for k, v in flagged.items())):
+        raise RunsError("'flagged' is a count, or counts by kind ({\"claims\": 12, \"general_findings\": 3})")
     where = folder(wiki)
     out = {"status": str(where / "status.json")}
     with _LOCK:
@@ -503,11 +531,197 @@ def record(wiki: config.Wiki, data: dict, final: bool = False) -> dict:
     return out
 
 
+# ---------------------------------------------------------------------------------------- the ingest queue
+QUEUE_STATES = ("queued", "selected", "ingested", "excluded", "no-fulltext")
+OPENALEX_ID = re.compile(r"^(?:https?://(?:www\.)?openalex\.org/)?(W\d+)$", re.IGNORECASE)
+NOTE_MAX = 500
+
+
+def queue_file(wiki: config.Wiki) -> Path:
+    return folder(wiki) / "queue.jsonl"
+
+
+def queue_state_file(wiki: config.Wiki) -> Path:
+    return folder(wiki) / "queue-state.json"
+
+
+def plain_doi(value: str) -> str:
+    """A DOI as the candidates table is compared with it: lower case, without a resolver or "doi:" in front."""
+    return re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", value.strip(), flags=re.IGNORECASE).lower()
+
+
+@contextlib.contextmanager
+def _candidates(wiki: config.Wiki):
+    """The wiki's database, read only, with its candidates table."""
+    if not wiki.db_path.is_file():
+        raise RunsError("this wiki has no knowledge base yet, so no candidates to queue: run discovery first", 409)
+    conn = sqlite3.connect(f"{wiki.db_path.as_uri()}?mode=ro", uri=True, timeout=10)
+    try:
+        conn.row_factory = sqlite3.Row
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'candidates'").fetchone() is None:
+            raise RunsError("this wiki has no candidates yet: run discovery first", 409)
+        yield conn
+    finally:
+        conn.close()
+
+
+def resolve(wiki: config.Wiki, ident: str) -> dict:
+    """The candidate an OpenAlex id or a DOI names, followed to the record kept for its work (duplicate_of)."""
+    ident = (ident or "").strip()
+    if not ident:
+        raise RunsError("give an OpenAlex id (W...) or a DOI (10....)")
+    with _candidates(wiki) as conn:
+        row = conn.execute("SELECT * FROM candidates WHERE openalex = ?", (ident,)).fetchone()
+        m = OPENALEX_ID.match(ident)
+        if row is None and m:
+            row = conn.execute("SELECT * FROM candidates WHERE openalex = ?", (m.group(1).upper(),)).fetchone()
+        if row is None and not m:
+            doi = plain_doi(ident)
+            if not doi.startswith("10."):
+                raise RunsError(f"'{ident}' is neither an OpenAlex id (W...) nor a DOI (10....)")
+            rows = conn.execute("SELECT * FROM candidates WHERE lower(doi) = ?", (doi,)).fetchall()
+            row = next((r for r in rows if not r["duplicate_of"]), rows[0] if rows else None)
+        if row is None:
+            raise RunsError(f"{ident} is not among this wiki's candidates: discovery has not found it", 404)
+        seen = {row["openalex"]}
+        while row["duplicate_of"] and row["duplicate_of"] not in seen:
+            kept = conn.execute("SELECT * FROM candidates WHERE openalex = ?", (row["duplicate_of"],)).fetchone()
+            if kept is None:
+                break
+            seen.add(kept["openalex"])
+            row = kept
+        return dict(row)
+
+
+def _queue_events(wiki: config.Wiki) -> tuple[list[dict], list[str]]:
+    path, events, problems = queue_file(wiki), [], []
+    if path.is_file():
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, ValueError) as exc:
+            return [], [f"queue.jsonl cannot be read ({exc})"]
+        for n, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                problems.append(f"queue.jsonl line {n} is not JSON; it is left out")
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+            else:
+                problems.append(f"queue.jsonl line {n} is not one event; it is left out")
+    return events, problems
+
+
+def queue(wiki: config.Wiki) -> dict:
+    """The queue in order, each paper with the state the run gave it and what the candidates table knows of it.
+    Read exactly as the run reads it (batch.queue): every event takes its paper out, and an add puts it at the end."""
+    events, problems = _queue_events(wiki)
+    order: dict[str, dict] = {}
+    for event in events:
+        key = event.get("openalex") or ""
+        order.pop(key, None)
+        if event.get("op") == "add" and key:
+            order[key] = event
+    states: dict = {}
+    path = queue_state_file(wiki)
+    if path.is_file():
+        try:
+            states = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"queue-state.json cannot be read ({exc})")
+        if not isinstance(states, dict):
+            problems.append("queue-state.json is not one object of states")
+            states = {}
+    known: dict[str, dict] = {}
+    if order:
+        with contextlib.suppress(RunsError, sqlite3.Error):
+            with _candidates(wiki) as conn:
+                marks = ",".join("?" * len(order))
+                known = {r["openalex"]: dict(r) for r in conn.execute(f"SELECT * FROM candidates WHERE openalex IN ({marks})", list(order))}
+    items = []
+    for position, (key, event) in enumerate(order.items(), 1):
+        state = states.get(key) if isinstance(states.get(key), dict) else {}
+        row = known.get(key, {})
+        links = {}
+        doi = event.get("doi") or row.get("doi") or ""
+        if doi:
+            links["doi"] = f"https://doi.org/{doi}"
+        if row.get("oa_pdf"):
+            links["open_access_pdf"] = row["oa_pdf"]
+        if row.get("pmcid"):
+            links["pmc"] = f"https://pmc.ncbi.nlm.nih.gov/articles/PMC{str(row['pmcid']).upper().removeprefix('PMC')}/"
+        items.append({"position": position, "openalex": key, "doi": doi, "title": event.get("title") or row.get("title") or "",
+                      "year": row.get("year"), "first_author": row.get("first_author") or "", "added": event.get("when") or "",
+                      "note": event.get("note") or "", "state": state.get("state") or "queued", "batch": state.get("batch") or "",
+                      "state_when": state.get("when") or "", "why": state.get("why") or "", "citekey": row.get("citekey") or "",
+                      "links": links})
+    return {"items": items, "problems": problems, "file": str(queue_file(wiki)), "state_file": str(path)}
+
+
+def _append(path: Path, record: dict) -> None:
+    """One line at the end of an append-only file; a last line left without its line end is ended first."""
+    with _LOCK:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("ab") as f:
+                if f.tell():
+                    with path.open("rb") as r:
+                        r.seek(-1, os.SEEK_END)
+                        if r.read(1) != b"\n":
+                            f.write(b"\n")
+                f.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
+        except OSError as exc:
+            raise RunsError(f"{path} could not be written ({exc})", 500)
+
+
+def queue_add(wiki: config.Wiki, ident: str, note: str = "") -> dict:
+    """Queue a paper for the next run's batch, by OpenAlex id or DOI. The record kept for its work is queued; a
+    paper already in the wiki is refused; a paper already queued moves to the end."""
+    if not isinstance(note, str):
+        raise RunsError("a note is text")
+    note = note.strip()
+    if len(note) > NOTE_MAX:
+        raise RunsError(f"a note is at most {NOTE_MAX} characters")
+    row = resolve(wiki, ident)
+    if row.get("citekey"):
+        raise RunsError(f"{row['openalex']} is already in the wiki, as {row['citekey']}", 409)
+    event = {"op": "add", "openalex": row["openalex"], "doi": row.get("doi") or "", "title": row.get("title") or "",
+             "when": _now().isoformat(timespec="seconds"), "note": note}
+    _append(queue_file(wiki), event)
+    return event
+
+
+def queue_remove(wiki: config.Wiki, ident: str) -> dict:
+    """Take a paper out of the queue, by the OpenAlex id it was queued under, its DOI, or the id of another record
+    of the same work."""
+    ident = (ident or "").strip()
+    items = queue(wiki)["items"]
+    m = OPENALEX_ID.match(ident)
+    doi = plain_doi(ident)
+    found = next((i for i in items if i["openalex"] == ident or (m and i["openalex"] == m.group(1).upper())
+                  or (doi.startswith("10.") and plain_doi(i["doi"]) == doi)), None)
+    if found is None and ident:
+        with contextlib.suppress(RunsError, sqlite3.Error):
+            kept = resolve(wiki, ident)["openalex"]
+            found = next((i for i in items if i["openalex"] == kept), None)
+    if found is None:
+        raise RunsError(f"{ident or 'that paper'} is not in the queue", 404)
+    event = {"op": "remove", "openalex": found["openalex"], "doi": found["doi"], "title": found["title"],
+             "when": _now().isoformat(timespec="seconds"), "note": ""}
+    _append(queue_file(wiki), event)
+    return event
+
+
 # ---------------------------------------------------------------------------------------- the service's routes
 def routes(wikis: dict[str, config.Wiki]) -> list:
     """GET and PUT /api/wikis/{wiki}/runs (everything the tab shows; PUT takes the changed settings and answers
-    the same), GET /api/wikis/{wiki}/runs/status (the runs alone). `wikis` is the service's own dict, so wikis it
-    adopts later are served too."""
+    the same), GET /api/wikis/{wiki}/runs/status (the runs alone), and the ingest queue: GET and POST
+    /api/wikis/{wiki}/runs/queue, DELETE /api/wikis/{wiki}/runs/queue/{key} (a candidate's key: an OpenAlex id, or
+    DOI:... or PMID:... for records OpenAlex did not give). `wikis` is the service's own dict, so wikis it adopts
+    later are served too."""
     from starlette.concurrency import run_in_threadpool
     from starlette.responses import JSONResponse
     from starlette.routing import Route
@@ -558,8 +772,49 @@ def routes(wikis: dict[str, config.Wiki]) -> list:
         except RunsError as exc:
             return fail(exc.status, str(exc))
 
+    async def get_queue(request):
+        wiki = wikis.get(request.path_params["wiki"])
+        if wiki is None:
+            return missing(request.path_params["wiki"])
+        try:
+            return JSONResponse(await run_in_threadpool(queue, wiki))
+        except RunsError as exc:
+            return fail(exc.status, str(exc))
+
+    async def post_queue(request):
+        """Queue a paper: JSON {"id": OpenAlex id or DOI, "note": optional text}."""
+        body = await request.body()
+        wiki = wikis.get(request.path_params["wiki"])
+        if wiki is None:
+            return missing(request.path_params["wiki"])
+        if len(body) > MAX_BODY:
+            return fail(413, "the request is too large")
+        try:
+            data = json.loads(body or b"{}")
+        except ValueError:
+            return fail(400, "the body is not JSON")
+        if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+            return fail(400, 'send {"id": an OpenAlex id or a DOI, "note": optional text}')
+        try:
+            added = await run_in_threadpool(queue_add, wiki, data["id"], data.get("note", ""))
+            return JSONResponse(await run_in_threadpool(queue, wiki) | {"added": added})
+        except RunsError as exc:
+            return fail(exc.status, str(exc))
+
+    async def delete_queued(request):
+        wiki = wikis.get(request.path_params["wiki"])
+        if wiki is None:
+            return missing(request.path_params["wiki"])
+        try:
+            removed = await run_in_threadpool(queue_remove, wiki, request.path_params["key"])
+            return JSONResponse(await run_in_threadpool(queue, wiki) | {"removed": removed})
+        except RunsError as exc:
+            return fail(exc.status, str(exc))
+
     base = "/api/wikis/{wiki}/runs"
-    return [Route(base, get_overview), Route(base, put_settings, methods=["PUT"]), Route(f"{base}/status", get_status)]
+    return [Route(base, get_overview), Route(base, put_settings, methods=["PUT"]), Route(f"{base}/status", get_status),
+            Route(f"{base}/queue", get_queue), Route(f"{base}/queue", post_queue, methods=["POST"]),
+            Route(f"{base}/queue/{{key:path}}", delete_queued, methods=["DELETE"])]  # keys such as DOI:10.1101/... hold a slash
 
 
 # ---------------------------------------------------------------------------------------- the command
@@ -609,6 +864,16 @@ def describe(o: dict) -> str:
             parts.append(f"${last['cost_usd']:,.2f}")
         if _number(last.get("papers_ingested")) is not None:
             parts.append(f"{last['papers_ingested']:g} papers")
+        if _number(last.get("papers_excluded")):
+            parts.append(f"{last['papers_excluded']:g} excluded at full text")
+        for key, said in (("pages_created", "new pages"), ("pages_split", "split")):
+            if isinstance(last.get(key), list) and last[key]:
+                parts.append(f"{said}: {', '.join(map(str, last[key]))}")
+        flagged = last.get("flagged")
+        if isinstance(flagged, dict) and any(_number(v) for v in flagged.values()):
+            parts.append("flagged: " + ", ".join(f"{v:g} {str(k).replace('_', ' ')}" for k, v in flagged.items() if _number(v)))
+        elif _number(flagged):
+            parts.append(f"flagged: {flagged:g}")
         if last.get("stopped_on"):
             parts.append(f"stopped on: {last['stopped_on']}")
         if last.get("digest"):
@@ -625,27 +890,60 @@ def describe(o: dict) -> str:
     return "\n".join(lines)
 
 
+def describe_queue(q: dict) -> str:
+    """`litwik runs queue list` as text."""
+    if not q["items"]:
+        lines = [f"The ingest queue is empty ({q['file']})."]
+    else:
+        lines = [f"The ingest queue, next first ({len(q['items'])}):"]
+        for i in q["items"]:
+            said = i["state"] + (f" ({i['why']})" if i["why"] else "") + (f", batch {i['batch']}" if i["batch"] else "")
+            lines.append(f"  {i['position']:>3}. {i['openalex']}  {said}  {i['title'][:90]}" + (f"  [{i['note']}]" if i["note"] else ""))
+    lines += [f"  problem: {p}" for p in q["problems"]]
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="litwik runs", description="The scheduled weekly run: its limits, its discovery schedule and what it did.")
-    parser.add_argument("command", nargs="?", default="show", choices=("show", "record"))
-    parser.add_argument("file", nargs="?", help="record: a JSON file holding the run's status object, or - for standard input")
-    parser.add_argument("--json", action="store_true", help="show: print everything as JSON")
-    parser.add_argument("--final", action="store_true", help="record: the run has ended; add it to the history")
+    parser = argparse.ArgumentParser(prog="litwik runs", description="The scheduled weekly run: its limits, its ingest queue and what each run did.")
+    sub = parser.add_subparsers(dest="command", metavar="{show,record,queue}")
+    show_p = sub.add_parser("show", help="the limits, this week's use, whether discovery is due, the last run and the next (the default)")
+    show_p.add_argument("--json", action="store_true", help="print everything as JSON")
+    record_p = sub.add_parser("record", help="write a run's status (the run's side)")
+    record_p.add_argument("file", help="a JSON file holding the run's status object, or - for standard input")
+    record_p.add_argument("--final", action="store_true", help="the run has ended: add it to the history")
+    queue_p = sub.add_parser("queue", help="papers to ingest first: add, remove, list")
+    queue_sub = queue_p.add_subparsers(dest="action", required=True, metavar="{add,remove,list}")
+    add_p = queue_sub.add_parser("add", help="queue a paper, by OpenAlex id or DOI")
+    add_p.add_argument("id", help="an OpenAlex id (W...) or a DOI")
+    add_p.add_argument("--note", default="", help="why it is wanted, for yourself")
+    remove_p = queue_sub.add_parser("remove", help="take a paper out of the queue")
+    remove_p.add_argument("id", help="its OpenAlex id or DOI")
+    list_p = queue_sub.add_parser("list", help="the queue, next first, with what the run did with each paper")
+    list_p.add_argument("--json", action="store_true", help="print it as JSON")
     args = parser.parse_args(argv)
     wiki = config.active()
     try:
-        if args.command == "show":
+        if args.command in (None, "show"):
             o = overview(wiki)
-            print(json.dumps(o, indent=2, ensure_ascii=False) if args.json else describe(o))
+            print(json.dumps(o, indent=2, ensure_ascii=False) if getattr(args, "json", False) else describe(o))
             return 0
-        if not args.file:
-            parser.error("record needs the file holding the run's status (or - for standard input)")
-        try:
-            text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
-            data = json.loads(text)
-        except (OSError, ValueError) as exc:
-            raise RunsError(f"the status cannot be read ({exc})")
-        print(json.dumps(record(wiki, data, args.final), ensure_ascii=False))
+        if args.command == "record":
+            try:
+                text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+                data = json.loads(text)
+            except (OSError, ValueError) as exc:
+                raise RunsError(f"the status cannot be read ({exc})")
+            print(json.dumps(record(wiki, data, args.final), ensure_ascii=False))
+            return 0
+        if args.action == "add":
+            event = queue_add(wiki, args.id, args.note)
+            print(f"queued {event['openalex']}: {event['title'] or event['doi']}")
+        elif args.action == "remove":
+            event = queue_remove(wiki, args.id)
+            print(f"removed {event['openalex']}: {event['title'] or event['doi']}")
+        else:
+            q = queue(wiki)
+            print(json.dumps(q, indent=2, ensure_ascii=False) if args.json else describe_queue(q))
         return 0
     except RunsError as exc:
         print(f"litwik runs: {exc}", file=sys.stderr)

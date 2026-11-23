@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ import threading
 import time
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -322,7 +324,9 @@ runs.record(r, ended | {"papers_ingested": 129}, final=True)
 history = (runs.folder(r) / "history.jsonl").read_text(encoding="utf-8").splitlines()
 check(len(history) == 1 and json.loads(history[0])["papers_ingested"] == 129, "recording the same run again replaces its line")
 (runs.folder(r) / "history.jsonl").write_text(history[0] + "\n{a line from elsewhere\n", encoding="utf-8")
-runs.record(r, ended | {"started": local(2026, 12, 6, 6, 0).isoformat(), "discovery_ran": False, "question": "Split the arousal page?"}, final=True)
+runs.record(r, ended | {"started": local(2026, 12, 6, 6, 0).isoformat(), "discovery_ran": False, "question": "Split the arousal page?",
+                        "papers_excluded": 3, "pages_created": ["sleep-spindles"], "pages_split": ["auditory-cortex-arousal"],
+                        "flagged": {"claims": 12, "general_findings": 3}}, final=True)
 history = (runs.folder(r) / "history.jsonl").read_text(encoding="utf-8").splitlines()
 check(len(history) == 3 and history[1] == "{a line from elsewhere" and runs.read(r)["settings"]["discovery"]["last_run"] == "2026-11-29",
       "a later run is added, an unreadable line is kept, and a run that did not search leaves last_run alone")
@@ -336,6 +340,9 @@ for what, data, final, expect in [
     ("a negative cost", begun | {"cost_usd": -1}, False, "'cost_usd' is a number from 0 up"),
     ("discovery_ran as text", begun | {"discovery_ran": "yes"}, False, "true or false"),
     ("a question that is not text", begun | {"question": {"split": True}}, False, "a text, or a list of texts"),
+    ("a negative count of exclusions", begun | {"papers_excluded": -2}, False, "'papers_excluded' is a number from 0 up"),
+    ("pages given as one text", begun | {"pages_created": "sleep-spindles"}, False, "'pages_created' is a list of page names"),
+    ("flagged counts that are not numbers", begun | {"flagged": {"claims": "12"}}, False, "'flagged' is a count, or counts by kind"),
 ]:
     before = (runs.folder(r) / "status.json").read_bytes()
     check(expect in raises(lambda: runs.record(r, data, final)) and (runs.folder(r) / "status.json").read_bytes() == before, f"refused: {what}")
@@ -347,8 +354,9 @@ check(o.get("settings", {}).get("discovery", {}).get("last_run") == "2026-11-29"
       f"`litwik runs show --json` gives the settings and the history (exit {shown.returncode}{': ' + shown.stderr[-300:] if shown.returncode else ''})")
 shown = subprocess.run([sys.executable, "-m", "litwik.runs"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
 check(shown.returncode == 0 and "weekly cap" in shown.stdout and "about 140 papers" in shown.stdout and "last run" in shown.stdout and "problem" in shown.stdout
-      and "it asks: Split the arousal page?" in shown.stdout and "this week" in shown.stdout,
-      "`litwik runs` says the same in words: the run's question, the week's use, the unreadable history line")
+      and "it asks: Split the arousal page?" in shown.stdout and "this week" in shown.stdout and "3 excluded at full text" in shown.stdout
+      and "new pages: sleep-spindles" in shown.stdout and "split: auditory-cortex-arousal" in shown.stdout and "flagged: 12 claims, 3 general findings" in shown.stdout,
+      "`litwik runs` says the same in words: the run's question, exclusions, pages, flagged items, the week's use, the unreadable history line")
 status_file = T / "status-in.json"
 status_file.write_text(json.dumps(begun | {"started": local(2026, 12, 13, 6, 0).isoformat()}), encoding="utf-8")
 done = subprocess.run([sys.executable, "-m", "litwik.runs", "record", str(status_file)], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
@@ -427,6 +435,90 @@ check(code == 200 and st["latest"]["papers_ingested"] == 128 and st["latest"]["p
       "GET .../runs/status gives the last run, the history and the next run")
 code, o = call("/api/wikis/served/runs")
 check(code == 200 and o["latest"]["digest"] == "discovery/digest-2026-11-29.md" and o["estimates"]["points_measured"] is True, "and the tab's overview shows it too")
+
+print("\n== 7. The ingest queue")
+from litwik.common import CANDIDATES_DDL  # noqa: E402  (the service made the served wiki the active one)
+
+check("no knowledge base yet" in raises(lambda: runs.queue_add(make_wiki("nokb"), "W1")), "a wiki with no knowledge base has nothing to queue")
+served.db_path.parent.mkdir(parents=True, exist_ok=True)
+db = sqlite3.connect(served.db_path)
+db.executescript(CANDIDATES_DDL)
+db.executemany("INSERT INTO candidates (openalex, doi, pmcid, title, year, first_author, oa_pdf, decision, citekey, duplicate_of) VALUES (?,?,?,?,?,?,?,?,?,?)", [
+    ("W1", "10.1/ABC", "PMC111", "Kept paper one", 2020, "Smith", None, "include", None, None),
+    ("W2", "10.1/abc-pre", None, "Kept paper one (preprint)", 2019, "Smith", None, "include", None, "W1"),
+    ("W3", "10.2/x", None, "Out of scope at screening", 2018, "Jones", "https://example.org/x.pdf", "exclude", None, None),
+    ("W4", "10.3/y", None, "Already ingested", 2017, "Lee", None, "include", "lee-2017-thing", None),
+    ("W5", None, None, "A paper with no DOI", 2021, "Kim", None, "include", None, None),
+    ("DOI:10.1101/2025.09.10.675423", "10.1101/2025.09.10.675423", None, "A preprint keyed by its DOI", 2025, "Park", None, "include", None, None),
+])
+db.commit()
+db.close()
+check(runs.queue(served)["items"] == [] and runs.queue(served)["problems"] == [], "the queue starts empty")
+env_served = os.environ | {"LITWIK_WIKI": str(served.config_path), "PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
+done = subprocess.run([sys.executable, "-m", "litwik.runs", "queue", "add", "W5", "--note", "cite in the introduction"], env=env_served,
+                      capture_output=True, text=True, encoding="utf-8", timeout=120)
+check(done.returncode == 0 and "queued W5" in done.stdout, f"`litwik runs queue add W5` queues it ({done.stderr[-200:]})")
+code, q = call("/api/wikis/served/runs/queue", {"id": "https://doi.org/10.1/ABC"}, "POST")
+check(code == 200 and q["added"]["openalex"] == "W1" and q["added"]["title"] == "Kept paper one", "a DOI is found whatever its case and resolver prefix")
+code, q = call("/api/wikis/served/runs/queue", {"id": "W3"}, "POST")
+check(code == 200, "a paper screened out of scope can still be queued: the full-text reader decides")
+code, q = call("/api/wikis/served/runs/queue", {"id": "W2", "note": "the published version"}, "POST")
+check(code == 200 and q["added"]["openalex"] == "W1" and [i["openalex"] for i in q["items"]] == ["W5", "W3", "W1"],
+      "queuing another record of a work queues the record kept for it, and moves it to the end")
+before_q = runs.queue_file(served).read_bytes()
+for what, body, expect_code, expect in [
+    ("a paper already in the wiki", {"id": "W4"}, 409, "already in the wiki, as lee-2017-thing"),
+    ("a paper discovery has not found", {"id": "W999"}, 404, "not among this wiki's candidates"),
+    ("something that is no id", {"id": "banana"}, 400, "neither an OpenAlex id"),
+    ("an id that is not text", {"id": 5}, 400, 'send {"id"'),
+    ("a note that is too long", {"id": "W5", "note": "x" * 501}, 400, "at most 500 characters"),
+]:
+    code, answer = call("/api/wikis/served/runs/queue", body, "POST")
+    check(code == expect_code and expect in answer.get("error", "") and runs.queue_file(served).read_bytes() == before_q, f"refused, nothing written: {what}")
+check(call("/api/wikis/served/runs/queue", {"id": "W5"}, "POST", headers={"Origin": "https://evil.example"})[0] == 403
+      and runs.queue_file(served).read_bytes() == before_q, "a page from another site cannot queue anything")
+runs.queue_state_file(served).write_text(json.dumps({
+    "W3": {"state": "excluded", "batch": "4", "when": "2026-11-29", "why": "full text"},
+    "W5": {"state": "no-fulltext", "batch": "4", "when": "2026-11-29", "why": "no PMC full text"}}), encoding="utf-8")
+code, q = call("/api/wikis/served/runs/queue")
+by = {i["openalex"]: i for i in q.get("items", [])}
+check(code == 200 and [(i["position"], i["state"]) for i in q["items"]] == [(1, "no-fulltext"), (2, "excluded"), (3, "queued")]
+      and by["W3"]["why"] == "full text" and by["W5"]["note"] == "cite in the introduction" and by["W1"]["note"] == "the published version",
+      "the list joins the states the run wrote; a paper with none is queued")
+check(by["W1"]["links"] == {"doi": "https://doi.org/10.1/ABC", "pmc": "https://pmc.ncbi.nlm.nih.gov/articles/PMC111/"}
+      and by["W3"]["links"]["open_access_pdf"] == "https://example.org/x.pdf" and by["W1"]["year"] == 2020 and by["W1"]["first_author"] == "Smith",
+      "each paper comes with its links and what the candidates table knows of it")
+from litwik import batch  # noqa: E402  (the ingest session's reader of the same file)
+
+check(batch.queue() == ["W5", "W3", "W1"], "the run's own reader (batch.queue) sees the same queue, in the same order")
+code, q = call("/api/wikis/served/runs/queue/W1", method="DELETE")
+check(code == 200 and q["removed"]["openalex"] == "W1" and [i["openalex"] for i in q["items"]] == ["W5", "W3"] and batch.queue() == ["W5", "W3"],
+      "DELETE .../runs/queue/W1 takes it out")
+check(call("/api/wikis/served/runs/queue/W1", method="DELETE")[0] == 404, "taking out a paper that is not queued is refused")
+key = "DOI:10.1101/2025.09.10.675423"
+code, q = call("/api/wikis/served/runs/queue", {"id": key}, "POST")
+check(code == 200 and q["added"]["openalex"] == key, "a candidate keyed by its DOI (most records OpenAlex did not give) is queued under that key")
+code, q = call(f"/api/wikis/served/runs/queue/{urllib.parse.quote(key, safe='')}", method="DELETE")
+check(code == 200 and q["removed"]["openalex"] == key and [i["openalex"] for i in q["items"]] == ["W5", "W3"], "and taken out again, the slash in its key included")
+done = subprocess.run([sys.executable, "-m", "litwik.runs", "queue", "remove", "10.2/X"], env=env_served, capture_output=True, text=True, encoding="utf-8", timeout=120)
+check(done.returncode == 0 and "removed W3" in done.stdout, "`litwik runs queue remove` takes a DOI too")
+runs.queue_add(served, "W1")
+check(runs.queue_remove(served, "W2")["openalex"] == "W1", "and the id of another record of the same work")
+lines = runs.queue_file(served).read_text(encoding="utf-8").splitlines()
+check(len(lines) == 10 and all({"op", "openalex", "doi", "title", "when", "note"} <= set(json.loads(line)) for line in lines),
+      "the file is append-only: one event per line, each with op, openalex, doi, title, when and note")
+with runs.queue_file(served).open("ab") as f:
+    f.write(b'{"op": "add", "openalex": "W1", "when": ""}')  # a last line left without its line end
+runs.queue_add(served, "W3")
+check(batch.queue() == ["W5", "W1", "W3"] and runs.queue(served)["problems"] == [], "a last line left without its line end is ended before the next event")
+done = subprocess.run([sys.executable, "-m", "litwik.runs", "queue", "list", "--json"], env=env_served, capture_output=True, text=True, encoding="utf-8", timeout=120)
+listed = json.loads(done.stdout) if done.returncode == 0 else {}
+check([i["openalex"] for i in listed.get("items", [])] == ["W5", "W1", "W3"] and listed["items"][0]["state"] == "no-fulltext",
+      "`litwik runs queue list --json` gives the same")
+done = subprocess.run([sys.executable, "-m", "litwik.runs", "queue", "list"], env=env_served, capture_output=True, text=True, encoding="utf-8", timeout=120)
+check(done.returncode == 0 and "1. W5  no-fulltext (no PMC full text), batch 4" in done.stdout, "and says it in words")
+done = subprocess.run([sys.executable, "-m", "litwik", "runs", "queue", "list"], env=env_served, capture_output=True, text=True, encoding="utf-8", timeout=120)
+check(done.returncode == 0 and "W5" in done.stdout, "`litwik runs ...` works through litwik's own command")
 server.should_exit = True
 
 failed = [m for ok, m in RESULTS if not ok]

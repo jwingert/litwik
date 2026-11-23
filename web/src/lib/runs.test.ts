@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Estimates, RunRecord, RunsSettings } from '../runsApi';
+import type { Estimates, QueueItem, RunRecord, RunsSettings } from '../runsApi';
 import {
   about,
   addDays,
@@ -13,6 +13,7 @@ import {
   dueOn,
   duration,
   everyText,
+  flaggedText,
   formErrors,
   formOf,
   fromNow,
@@ -21,8 +22,11 @@ import {
   nextDiscovery,
   nextSearchText,
   otherFields,
+  pagesOf,
   parseNumber,
   pct,
+  queuedOf,
+  queueState,
   questionsOf,
   settingsMissing,
   stateBadge,
@@ -186,6 +190,13 @@ describe('times and runs', () => {
     expect(useText(run({ allowance_before: 2, allowance_after: 47 }))).toBe('2% → 47%');
     expect(useText(run({ allowance_after: 47 }))).toBe('→ 47%');
     expect(useText(run({}))).toBe('');
+    expect(flaggedText({ claims: 12, general_findings: 3 })).toBe('12 claims, 3 general findings');
+    expect(flaggedText({ claims: 1, general_findings: 0 })).toBe('1 claim');
+    expect(flaggedText(4)).toBe('4 flagged items');
+    expect(flaggedText(0)).toBe('');
+    expect(flaggedText('many')).toBe('');
+    expect(pagesOf(['stimulus-specific-adaptation', 7, ''])).toEqual(['stimulus-specific-adaptation']);
+    expect(pagesOf('not a list')).toEqual([]);
     expect(questionsOf(run({ question: 'Split auditory-cortex-arousal?' }))).toEqual(['Split auditory-cortex-arousal?']);
     expect(questionsOf(run({ question: ['One?', ' ', 'Two?'] }))).toEqual(['One?', 'Two?']);
     expect(questionsOf(run({}))).toEqual([]);
@@ -204,6 +215,16 @@ describe('times and runs', () => {
     expect(weekText({ ...week, runs: 2, includes_running: true, points_used: 7, papers_ingested: 1, points_left: 3, usd_left: 500 }, 10, 500)).toBe(
       'This week, 2 runs since Sun 2026-11-22, 06:00, one still going, used 7 points of the 10% cap and $0 of the $500 dollar cap, and ingested 1 paper. 3 points left.',
     );
+  });
+  it('says where a queued paper stands, plainly', () => {
+    expect(queueState({ state: 'queued', batch: '', why: '' })).toMatchObject({ label: 'queued', tone: 'accent' });
+    expect(queueState({ state: 'ingested', batch: '4', why: 'smith-2020-arousal' })).toEqual({ label: 'ingested', tone: 'ok', about: 'In the wiki (batch 4).' });
+    expect(queueState({ state: 'excluded', batch: '4', why: 'no state variable' }).about).toBe('The full-text reader found it out of scope (batch 4): no state variable.');
+    expect(queueState({ state: 'no-fulltext', batch: '', why: '' }).about).toContain('waits for the PDF parser');
+    const items = [{ openalex: 'W1' }, { openalex: 'DOI:10.1101/x' }] as QueueItem[];
+    expect(queuedOf(items, 'DOI:10.1101/x')).toBe(items[1]);
+    expect(queuedOf(items, 'W9')).toBeUndefined();
+    expect(queuedOf(undefined, 'W1')).toBeUndefined();
   });
   it("puts a digest's path inside the wiki folder", () => {
     expect(inWiki('G:\\My Drive\\AC_wiki', 'discovery/digest-2026-11-29.md')).toBe('G:\\My Drive\\AC_wiki\\discovery\\digest-2026-11-29.md');

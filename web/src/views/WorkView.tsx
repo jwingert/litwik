@@ -5,6 +5,7 @@ import { Navigate, useOutletContext, useParams } from 'react-router-dom';
 
 import { api, type WikiInfo } from '../api';
 import { ErrorNote, Spinner, StatusBadge, Tags } from '../components/common';
+import { QueueButton } from '../components/QueueButton';
 import { RelatedPanel } from '../components/RelatedPanel';
 import { shortCite } from '../lib/text';
 
@@ -39,6 +40,7 @@ export function WorkView(): JSX.Element {
           </div>
           <div className="facts">
             <StatusBadge work={w} />
+            <QueueButton wiki={wiki.name} work={w} />
             {w.cited_by ? <span>{w.cited_by.toLocaleString('en-US')} citations</span> : null}
             {w.oa_status ? <span className="badge">open access: {w.oa_status}</span> : null}
             {Object.entries(w.links).map(([key, href]) => (

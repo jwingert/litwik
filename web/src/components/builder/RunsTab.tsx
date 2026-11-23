@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { type JSX, useEffect, useState } from 'react';
+import { type FormEvent, type JSX, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 
 import {
   allOf,
@@ -9,6 +10,7 @@ import {
   costText,
   duration,
   everyText,
+  flaggedText,
   formErrors,
   formOf,
   fromNow,
@@ -18,9 +20,11 @@ import {
   nextSearchText,
   num,
   otherFields,
+  pagesOf,
   parseNumber,
   pct,
   points,
+  queueState,
   questionsOf,
   type RunsForm,
   settingsMissing,
@@ -29,7 +33,7 @@ import {
   useText,
   weekText,
 } from '../../lib/runs';
-import { type RunRecord, type RunsOverview, runsApi } from '../../runsApi';
+import { type QueueList, queueKey, type RunRecord, type RunsOverview, runsApi } from '../../runsApi';
 import { Empty, ErrorNote, Spinner } from '../common';
 
 /** The scheduled weekly run: when it starts next, what the last one did, the limits it keeps to (wiki.toml [runs]),
@@ -82,12 +86,15 @@ export function RunsTab({ wiki }: { wiki: string }): JSX.Element {
 
       <h2>Last run</h2>
       {data.latest ? (
-        <RunCard run={data.latest} root={data.root} />
+        <RunCard run={data.latest} root={data.root} wiki={wiki} />
       ) : (
         <Empty>
           No run has recorded anything yet. The first one writes <span className="path">{data.files.status}</span> when it starts, and again when it ends.
         </Empty>
       )}
+
+      <h2>Ingest queue</h2>
+      <QueuePanel wiki={wiki} />
 
       <h2>Limits and new sources</h2>
       <SettingsForm key={JSON.stringify(data.settings)} data={data} note={note} onNote={setNote} onSaved={saved} />
@@ -138,12 +145,23 @@ function NextRun({ data, now }: { data: RunsOverview; now: Date }): JSX.Element 
   );
 }
 
-function RunCard({ run, root }: { run: RunRecord; root: string }): JSX.Element {
+function RunCard({ run, root, wiki }: { run: RunRecord; root: string; wiki: string }): JSX.Element {
   const badge = stateBadge(run);
   const cost = num(run.cost_usd);
   const papers = num(run.papers_ingested);
+  const excluded = num(run.papers_excluded);
   const extra = otherFields(run);
   const asked = questionsOf(run);
+  const flagged = flaggedText(run.flagged);
+  const pageLinks = (slugs: string[]): JSX.Element[] =>
+    slugs.map((slug, i) => (
+      <span key={slug}>
+        {i ? ', ' : ''}
+        <Link to={`/${wiki}/wiki/${encodeURIComponent(slug)}`}>{slug}</Link>
+      </span>
+    ));
+  const created = pagesOf(run.pages_created);
+  const split = pagesOf(run.pages_split);
   return (
     <div className="card stage">
       {asked.length ? (
@@ -186,6 +204,11 @@ function RunCard({ run, root }: { run: RunRecord; root: string }): JSX.Element {
             <b>{papers.toLocaleString('en-US')}</b> {papers === 1 ? 'paper' : 'papers'} ingested
           </span>
         ) : null}
+        {excluded ? (
+          <span>
+            <b>{excluded.toLocaleString('en-US')}</b> excluded at full text
+          </span>
+        ) : null}
         {run.discovery_ran !== undefined ? (
           <span>
             new sources <b>{run.discovery_ran ? 'searched' : 'not searched'}</b>
@@ -200,6 +223,9 @@ function RunCard({ run, root }: { run: RunRecord; root: string }): JSX.Element {
           Stopped on: <b>{run.stopped_on}</b>
         </p>
       ) : null}
+      {created.length ? <p className="small">New pages: {pageLinks(created)}</p> : null}
+      {split.length ? <p className="small">Pages split: {pageLinks(split)}</p> : null}
+      {flagged ? <p className="small">Flagged by the reviewer, listed on their own source pages: {flagged}</p> : null}
       {run.digest ? (
         <p className="small">
           Digest: <span className="path">{inWiki(root, run.digest)}</span>
@@ -387,6 +413,144 @@ function SettingsForm({
           {changed || !missing ? 'Save to wiki.toml' : 'Write them to wiki.toml'}
         </button>
       </div>
+    </>
+  );
+}
+
+/** The papers the user wants ingested first, in the order the next run takes them, with what the run did with
+    each; a form to queue one by DOI or OpenAlex id. */
+function QueuePanel({ wiki }: { wiki: string }): JSX.Element {
+  const queryClient = useQueryClient();
+  const queue = useQuery({ queryKey: queueKey(wiki), queryFn: ({ signal }) => runsApi.queue(wiki, signal), staleTime: 0, refetchInterval: 60_000 });
+  const [id, setId] = useState('');
+  const [note, setNote] = useState('');
+  const [said, setSaid] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const act = async (todo: () => Promise<QueueList>, done: (q: QueueList) => string): Promise<boolean> => {
+    setBusy(true);
+    setError('');
+    setSaid('');
+    try {
+      const result = await todo();
+      queryClient.setQueryData(queueKey(wiki), result);
+      setSaid(done(result));
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = (event: FormEvent): void => {
+    event.preventDefault();
+    void act(
+      () => runsApi.enqueue(wiki, id.trim(), note),
+      (q) => `Queued: ${q.added?.title || q.added?.openalex || id.trim()}.`,
+    ).then((ok) => {
+      if (ok) {
+        setId('');
+        setNote('');
+      }
+    });
+  };
+  const items = queue.data?.items ?? [];
+  const waiting = items.filter((i) => i.state === 'queued');
+
+  return (
+    <>
+      <p className="muted small">
+        Papers you want in the wiki first, whatever their priority: the next weekly run reads them before the papers it chooses itself, in this order (a paper screened
+        out of scope is read too, and the full-text reader decides). Queue one with <b>Ingest first</b> on its row in the Library or in Search, on its own page, or
+        below by its DOI or OpenAlex id.
+      </p>
+      {queue.isLoading ? <Spinner /> : null}
+      {queue.isError ? <ErrorNote error={queue.error} /> : null}
+      {queue.data && items.length === 0 ? <p className="small">Nothing is queued.</p> : null}
+      {items.length ? (
+        <div className="card">
+          <table className="grid">
+            <thead>
+              <tr>
+                <th className="num">#</th>
+                <th>Paper</th>
+                <th>Queued</th>
+                <th>Where it stands</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item) => {
+                const state = queueState(item);
+                const citekey = item.citekey || (item.state === 'ingested' ? item.why : '');
+                const place = waiting.indexOf(item);
+                return (
+                  <tr key={item.openalex}>
+                    <td className="num">{place >= 0 ? place + 1 : ''}</td>
+                    <td>
+                      <Link to={citekey ? `/${wiki}/paper/${encodeURIComponent(citekey)}` : `/${wiki}/work/${encodeURIComponent(item.openalex)}`}>
+                        {item.title || item.doi || item.openalex}
+                      </Link>
+                      <div className="muted small">
+                        {[item.first_author, item.year].filter(Boolean).join(' ')}
+                        {item.note ? ` · ${item.note}` : ''}
+                      </div>
+                    </td>
+                    <td className="small">{item.added ? timeOf(item.added) : ''}</td>
+                    <td>
+                      <span className={`badge ${state.tone}`}>{state.label}</span>
+                      <div className="muted small">{state.about}</div>
+                      {item.state === 'no-fulltext' && (item.links.doi || item.links.open_access_pdf) ? (
+                        <div className="small">
+                          {item.links.doi ? (
+                            <a href={item.links.doi} target="_blank" rel="noreferrer">
+                              Open at the publisher
+                            </a>
+                          ) : null}
+                          {item.links.doi && item.links.open_access_pdf ? ' · ' : ''}
+                          {item.links.open_access_pdf ? (
+                            <a href={item.links.open_access_pdf} target="_blank" rel="noreferrer">
+                              Open-access PDF
+                            </a>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="num">
+                      <button
+                        type="button"
+                        className="btn small"
+                        disabled={busy}
+                        onClick={() => void act(() => runsApi.dequeue(wiki, item.openalex), () => `Taken out: ${item.title || item.openalex}.`)}
+                      >
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      <form className="card form-card" onSubmit={add} style={{ marginTop: 12 }}>
+        <label className="field">
+          <span>DOI or OpenAlex id of a paper the wiki has found</span>
+          <input className="input" aria-label="DOI or OpenAlex id to queue" value={id} placeholder="10.1038/nature13724 or W2002667643" onChange={(e) => setId(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Note for yourself (optional)</span>
+          <input className="input" aria-label="Note" value={note} maxLength={500} placeholder="cite in the introduction" onChange={(e) => setNote(e.target.value)} />
+        </label>
+        <div className="form-card__foot">
+          {error ? <span className="flag">{error}</span> : <span className="muted small">{said}</span>}
+          <button type="submit" className="btn primary" disabled={busy || !id.trim()}>
+            Ingest first
+          </button>
+        </div>
+      </form>
+      {queue.data?.problems.length ? <p className="flag">{queue.data.problems.join('; ')}</p> : null}
     </>
   );
 }

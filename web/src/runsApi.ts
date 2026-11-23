@@ -26,6 +26,13 @@ export interface RunRecord {
   allowance_after?: number | null;
   cost_usd?: number | null;
   papers_ingested?: number | null;
+  /** papers the full-text read found out of scope */
+  papers_excluded?: number | null;
+  /** page names (slugs) the run made, and the pages it split */
+  pages_created?: string[];
+  pages_split?: string[];
+  /** items the reviewer flagged: one count, or counts by kind ({claims: 12, general_findings: 3}) */
+  flagged?: number | Record<string, number>;
   discovery_ran?: boolean;
   /** empty when the run did what it planned */
   stopped_on?: string;
@@ -133,6 +140,41 @@ export interface RunsOverview {
   saved?: string[];
 }
 
+/** queued: waiting for a run; selected: in the batch being ingested; ingested; excluded at full text;
+    no-fulltext: no PMC full text, so it waits for the PDF parser. */
+export type QueueState = 'queued' | 'selected' | 'ingested' | 'excluded' | 'no-fulltext' | string;
+
+/** A paper in the ingest queue (runs.py: <kb dir>/runs/queue.jsonl, with the state the run wrote). */
+export interface QueueItem {
+  position: number;
+  /** the candidate's key: an OpenAlex id, or DOI:... or PMID:... */
+  openalex: string;
+  doi: string;
+  title: string;
+  year: number | null;
+  first_author: string;
+  /** when it was queued (ISO 8601) */
+  added: string;
+  note: string;
+  state: QueueState;
+  batch: string;
+  state_when: string;
+  /** the run's reason, or the citekey once ingested */
+  why: string;
+  /** set once the paper is in the wiki */
+  citekey: string;
+  links: { doi?: string; open_access_pdf?: string; pmc?: string };
+}
+
+export interface QueueList {
+  items: QueueItem[];
+  problems: string[];
+  file: string;
+  state_file: string;
+  added?: { openalex: string; title: string };
+  removed?: { openalex: string; title: string };
+}
+
 export interface RunsChanges {
   runs?: Partial<RunsSettings['runs']>;
   discovery?: Partial<Pick<RunsSettings['discovery'], 'every_weeks'>>;
@@ -155,4 +197,11 @@ const of = (wiki: string): string => `/api/wikis/${encodeURIComponent(wiki)}/run
 export const runsApi = {
   get: (wiki: string, signal?: AbortSignal) => send<RunsOverview>(of(wiki), 'GET', undefined, signal),
   save: (wiki: string, changes: RunsChanges) => send<RunsOverview>(of(wiki), 'PUT', changes),
+  queue: (wiki: string, signal?: AbortSignal) => send<QueueList>(`${of(wiki)}/queue`, 'GET', undefined, signal),
+  /** `id`: a candidate's key, an OpenAlex id or a DOI */
+  enqueue: (wiki: string, id: string, note = '') => send<QueueList>(`${of(wiki)}/queue`, 'POST', { id, note }),
+  dequeue: (wiki: string, key: string) => send<QueueList>(`${of(wiki)}/queue/${encodeURIComponent(key)}`, 'DELETE'),
 };
+
+/** The React Query key of a wiki's ingest queue, shared by the queue buttons and the Weekly run tab. */
+export const queueKey = (wiki: string): string[] => ['runs-queue', wiki];

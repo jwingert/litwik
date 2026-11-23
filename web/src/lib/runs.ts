@@ -1,7 +1,7 @@
 /* Pure helpers for the Weekly run tab: the settings form and its checks, the explanations under each field, and
    the days and times it shows. The limits mirror the service's (runs.py), which checks every value again. */
 
-import type { Estimates, KeySpec, RunRecord, RunsChanges, RunsSettings, Table, WeekUse } from '../runsApi';
+import type { Estimates, KeySpec, QueueItem, RunRecord, RunsChanges, RunsSettings, Table, WeekUse } from '../runsApi';
 
 /** The form as typed: numbers stay text until they are saved, so a field can be empty or wrong for a while. */
 export interface RunsForm {
@@ -252,9 +252,28 @@ export function useText(run: RunRecord): string {
 }
 
 const KNOWN = new Set([
-  'started', 'ended', 'state', 'allowance_before', 'allowance_after', 'cost_usd', 'papers_ingested', 'discovery_ran',
-  'stopped_on', 'question', 'digest', 'next_run', 'steps', 'points_used', 'minutes', 'stale',
+  'started', 'ended', 'state', 'allowance_before', 'allowance_after', 'cost_usd', 'papers_ingested', 'papers_excluded',
+  'pages_created', 'pages_split', 'flagged', 'discovery_ran', 'stopped_on', 'question', 'digest', 'next_run', 'steps',
+  'points_used', 'minutes', 'stale',
 ]);
+
+/** Page names a run recorded under one of its list fields; anything that is not a name is left out. */
+export function pagesOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((p): p is string => typeof p === 'string' && p.trim() !== '') : [];
+}
+
+/** The items a run's reviewer flagged, in words: "12 claims, 3 general findings"; empty when there are none. */
+export function flaggedText(flagged: unknown): string {
+  if (typeof flagged === 'number') return flagged > 0 ? plural(flagged, 'flagged item') : '';
+  if (!flagged || typeof flagged !== 'object') return '';
+  return Object.entries(flagged as Record<string, unknown>)
+    .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] > 0)
+    .map(([kind, n]) => {
+      const words = kind.replace(/_/g, ' ');
+      return `${n.toLocaleString('en-US')} ${n === 1 ? words.replace(/s$/, '') : words}`;
+    })
+    .join(', ');
+}
 
 /** What a run asks the user, as a list (it may record one question or several); empty when it asks nothing. */
 export function questionsOf(run: Pick<RunRecord, 'question'>): string[] {
@@ -267,6 +286,35 @@ export function otherFields(run: RunRecord): [string, string][] {
   return Object.entries(run)
     .filter(([key, value]) => !KNOWN.has(key) && value !== null && value !== undefined && value !== '')
     .map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)]);
+}
+
+// ------------------------------------------------------------------------------------------------ the ingest queue
+/** A queued paper's state as a badge, with what it means for the user. */
+export function queueState(item: Pick<QueueItem, 'state' | 'batch' | 'why'>): { label: string; tone: Tone; about: string } {
+  const batch = item.batch ? ` (batch ${item.batch})` : '';
+  switch (item.state) {
+    case 'queued':
+      return { label: 'queued', tone: 'accent', about: 'The next weekly run takes it first, before the papers chosen by priority.' };
+    case 'selected':
+      return { label: 'being ingested', tone: 'accent', about: `In the batch being ingested${batch}.` };
+    case 'ingested':
+      return { label: 'ingested', tone: 'ok', about: `In the wiki${batch}.` };
+    case 'excluded':
+      return { label: 'out of scope', tone: 'warn', about: `The full-text reader found it out of scope${batch}${item.why ? `: ${item.why}` : ''}.` };
+    case 'no-fulltext':
+      return {
+        label: 'no full text yet',
+        tone: 'warn',
+        about: 'PubMed Central has no full text of it, and the ingest reads that XML; it waits for the PDF parser. You can still read it at the publisher.',
+      };
+    default:
+      return { label: item.state || 'unknown', tone: '', about: item.why };
+  }
+}
+
+/** Where a work stands in the queue: its entry, or undefined when it is not queued. */
+export function queuedOf(items: QueueItem[] | undefined, id: string): QueueItem | undefined {
+  return items?.find((item) => item.openalex === id);
 }
 
 /** A path inside the wiki folder, with the folder's own separator. */

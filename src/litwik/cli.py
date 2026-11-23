@@ -35,6 +35,9 @@ TOOLS = {
     "facets": "decision-model questions about each candidate: verdict and tags",
     "tag_audit": "check the decision model's tags against blind readers",
     "dedupe": "group the records of one work and keep one",
+    "batch": "ingest batches for the weekly run: select (queue, then priority), meta, keys, fetch, read-args, drafts, "
+             "build, repair, merge, checklist, cost",
+    "runs": "the scheduled weekly run: its limits, the ingest queue, and what each run recorded (show, record, queue)",
     "request_openalex_key": "request your own OpenAlex key (interactive)",
 }
 

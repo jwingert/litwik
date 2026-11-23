@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 
 import type { Work } from '../api';
 import { shortCite, splitTag } from '../lib/text';
+import { QueueButton } from './QueueButton';
 
 const TAG_COLOR: Record<string, string> = {
   state: 'var(--tag-state)',
@@ -116,6 +117,7 @@ export function WorkRow({ wiki, work }: { wiki: string; work: Work }): JSX.Eleme
       </div>
       <div className="side">
         <StatusBadge work={work} />
+        <QueueButton wiki={wiki} work={work} />
         {work.score !== undefined ? <ScoreBar score={work.score} /> : null}
         {work.cited_by ? <span>{work.cited_by.toLocaleString('en-US')} citations</span> : null}
       </div>
