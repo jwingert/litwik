@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { type Block, cutRow, EMPTY_PLAN, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, room, type Span, type Split, textEnd } from './pages';
+import { type Block, type Closing, cutRow, EMPTY_PLAN, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, room, type Span, spaceStop, type Split, textEnd } from './pages';
 
 /* Pages 100 high with 20 between them: page 1's text is 0-100, the gap 100-120, page 2's text 120-220. The rule above a page's notes takes 6. */
 const GEO: Geometry = { text: 100, gap: 20, rule: 6 };
@@ -28,6 +28,7 @@ function layout(plan: Plan, blocks: Block[], more: Partial<Measure> & { splits?:
     notes: [],
     lines: (b) => more.lineMap?.[b.id] ?? [{ top: b.top, bottom: b.bottom }],
     split: (b) => more.splits?.[b.id] ?? null,
+    closing: () => null,
     rows: (b) => more.rowMap?.[b.id] ?? [],
     probe: (id) => {
       const at = flow.findIndex((b) => b.id === id);
@@ -213,6 +214,52 @@ describe('footnotes at the foot of the page', () => {
     const back = revise({ ...ends(1, { reserve: 26 }), tail: 0 }, layout({ ...ends(1, { reserve: 26 }), tail: 0 }, para(60), { notes: [note(0, 30, 20)] }), GEO);
     expect(pageCount(back)).toBe(1);
     expect(back.tail).toBe(26);
+  });
+});
+
+describe('the space after a paragraph that ends above a page\'s footnotes', () => {
+  const note = (index: number, top: number, height: number, block = 'b0'): Note => ({ index, top, bottom: top + 10, height, block });
+  // a paragraph of six lines that ends at 60, with 8 kept after it, and one that begins the next page
+  const six: Closing = { id: 'b0', top: 0, lines: lines(0, 6), after: 8 };
+  const blocks = [block(0, 'text', 0, 60), block(10, 'text', 68, 150)];
+
+  it('fits when the notes leave room for it, and may hang on a page without notes', () => {
+    expect(spaceStop(six, 0, 70)).toBeNull(); // 59 + 8 is above 70
+    const plan = ends(1, { reserve: 30 }); // the rule (6) and a note of 24: text may run to 70
+    const fits = layout(plan, blocks, { notes: [note(0, 20, 24)], closing: () => six });
+    expect(revise(plan, fits, GEO)).toBe(plan);
+    // no notes on the page: a paragraph that ends at its very foot stays, whatever space it keeps after it
+    const bare = ends(1);
+    const foot: Closing = { id: 'b0', top: 0, lines: lines(0, 10), after: 8 };
+    expect(revise(bare, layout(bare, [block(0, 'text', 0, 100), block(10, 'text', 108, 150)], { closing: () => foot }), GEO)).toBe(bare);
+  });
+
+  it('sends the last line over when it does not fit, and the line before it with it', () => {
+    expect(spaceStop(six, 0, 64)).toBe(41); // the fifth line's top: the sixth alone would be a widow
+    expect(spaceStop({ ...six, lines: lines(0, 3) }, 0, 34)).toBe(1); // three lines are not divided: all go over
+    expect(spaceStop({ ...six, lines: [{ top: 0, bottom: 10 }] }, 0, 12)).toBeNull(); // a line that starts its page has no earlier place
+    const plan = ends(1, { reserve: 36 }); // the rule and a note of 30: text may run to 64, and 59 + 8 does not fit
+    const tight = layout(plan, blocks, { notes: [note(0, 20, 30)], closing: () => six });
+    const next = revise(plan, tight, GEO);
+    expect(next.ends[0]).toMatchObject({ reserve: 36, stop: 42.5 });
+    expect(next.ends[0]?.why).toEqual([{ id: 'b0', lines: 6, top: 0, notes: 30 }]);
+    // laid out again: two lines stand on the next page, and the plan holds
+    const over: Split = { id: 'b0', top: 0, lines: [...lines(0, 4), ...lines(120, 2)], first: true };
+    const there = { notes: [note(0, 20, 30)], splits: { b0: over } };
+    const moved = [block(0, 'text', 0, 140), block(10, 'text', 148, 200)];
+    expect(revise(next, layout(next, moved, there), GEO)).toBe(next);
+    // the note is made shorter: the page is decided afresh
+    const shorter = revise(next, layout(next, moved, { ...there, notes: [note(0, 20, 12)] }), GEO);
+    expect(shorter.ends[0]).toMatchObject({ reserve: 18 });
+    expect(revise(shorter, layout(shorter, moved, { ...there, notes: [note(0, 20, 12)] }), GEO).ends[0]).toMatchObject({ stop: null, why: [] });
+  });
+
+  it('asks for a page more when the last paragraph does not keep its space above the last page\'s notes', () => {
+    const plan = { ...EMPTY_PLAN, tail: 36 }; // the last page's notes leave the text 64
+    const last = layout(plan, [block(0, 'text', 0, 60)], { notes: [note(0, 20, 30)], closing: () => six });
+    expect(pageCount(revise(plan, last, GEO))).toBe(2);
+    const roomy = { ...EMPTY_PLAN, tail: 26 };
+    expect(revise(roomy, layout(roomy, [block(0, 'text', 0, 60)], { notes: [note(0, 20, 20)], closing: () => six }), GEO)).toBe(roomy);
   });
 });
 

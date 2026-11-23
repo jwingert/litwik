@@ -199,7 +199,7 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
         const reserve = p === count - 1 ? plan.tail : (plan.ends[p]?.reserve ?? 0);
         if (reserve <= 0) continue;
         const rule = (rules.children[drawn] as HTMLElement | undefined) ?? rules.appendChild(document.createElement('div'));
-        rule.style.top = `${(m.struts[p] as Span).top + geo.text - reserve + geo.rule * 0.6}px`;
+        rule.style.top = `${(m.struts[p] as Span).top + geo.text - reserve + geo.rule * 0.55}px`;
         drawn += 1;
       }
       while (rules && rules.children.length > drawn) rules.lastElementChild?.remove();
@@ -376,6 +376,27 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
           if (!found) return null;
           return { id: found.getAttribute('data-id') ?? '', top: span(found).top, lines: lines(found), first: index === 0 };
         },
+        closing: (next, gapTop) => {
+          // the paragraph before the first one of `next` that reaches the gap; with no `next`, the document's last
+          const flow = blocks.filter((b) => b.kind !== 'float');
+          let found: Element | undefined;
+          let outer: HTMLElement | undefined;
+          const inside = next && next.kind === 'text' ? textblocks(elements.get(next) as HTMLElement) : [];
+          const index = inside.findIndex((t) => span(t).bottom > gapTop + 0.75);
+          if (index > 0) {
+            found = inside[index - 1];
+          } else {
+            const before = next ? flow[flow.indexOf(next) - 1] : flow[flow.length - 1];
+            if (!before || before.kind !== 'text') return null;
+            outer = elements.get(before) as HTMLElement;
+            found = textblocks(outer).pop();
+          }
+          if (!found) return null;
+          const margin = (el: Element): number => parseFloat(getComputedStyle(el).marginBottom) || 0;
+          // (the space after a list or a quote is kept by the block around its last paragraph)
+          const after = Math.max(margin(found), outer && outer !== found ? margin(outer) : 0);
+          return { id: found.getAttribute('data-id') ?? '', top: span(found).top, lines: lines(found), after };
+        },
         rows: (b) => {
           const el = elements.get(b);
           return el ? [...el.querySelectorAll(':scope > tbody > tr:not(.pagecut)')].map(span) : [];
@@ -467,7 +488,10 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
                   break;
                 }
                 passes += 1;
-                const mark = JSON.stringify(next);
+                // (with what it was measured against: a plan that comes back after the notes or the blocks
+                // changed, as while a page is still loading, is not a circle)
+                const seen = measured ? `${measured.blocks.length}:${measured.notes.length}:${Math.round(measured.notes.reduce((all, n) => all + n.height, 0))}` : '';
+                const mark = `${JSON.stringify(next)}|${seen}`;
                 if (passes > MAX_PASSES || tried.has(mark)) {
                   console.warn('litwik: the pages did not settle', passes, mark); // a layout it cannot decide: stop rather than spin
                   draw(plan);

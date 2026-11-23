@@ -6,7 +6,8 @@
    page as it is laid out: how many pages there are, how much of a page a forced page break takes, where a table is
    cut between rows, how much room the footnotes of a page take at its foot, and when a page ends early, as Word
    ends it: so that a paragraph's single first or last line is not left alone, a heading stays with what follows it,
-   and a line whose footnote would not fit with it goes to the next page with its note.
+   a line whose footnote would not fit with it goes to the next page with its note, and a paragraph that ends above
+   a page's footnotes keeps the space after it.
 
    `revise` looks at one layout and gives the plan one correction: the first one, top down, since a change on a page
    moves everything after it. The editor lays the page out again and asks again until nothing changes. All lengths
@@ -17,7 +18,8 @@ export interface Geometry {
   text: number;
   /** from the foot of one page's text to the top of the next page's: bottom margin, the space between sheets, top margin */
   gap: number;
-  /** the room the short rule above a page's footnotes takes */
+  /** the room the short rule above a page's footnotes takes: in Word a paragraph of its own, one single-spaced
+      line of the body font. The page's last line stands above it whole, with its line spacing. */
   rule: number;
   /** how far a page's last line may hang below the text area: its extra line spacing, which Word lets hang (0: none) */
   hang?: number;
@@ -68,6 +70,15 @@ export interface Split {
   first: boolean;
 }
 
+/** The paragraph whose last line is the last line of a page: the page ends after it, not inside it. */
+export interface Closing {
+  id: string;
+  top: number;
+  lines: Line[];
+  /** the space kept after the paragraph */
+  after: number;
+}
+
 export interface Span {
   top: number;
   bottom: number;
@@ -88,6 +99,9 @@ export interface Measure {
   notes: Note[];
   lines: (block: Block) => Line[];
   split: (block: Block, gapTop: number) => Split | null;
+  /** the paragraph that ends just above a page end at `gapTop`, where `next` is the first block to reach below
+      it, when text ends the page there; with no `next`, the last paragraph of the document */
+  closing: (next: Block | null, gapTop: number) => Closing | null;
   /** a table's rows, without the spacers put between them */
   rows: (table: Block) => Span[];
   /** a block or paragraph by its id, as it now stands, with the id of the block after it */
@@ -96,13 +110,15 @@ export interface Measure {
 
 /**
  * What a decision rested on: this paragraph, with this many lines, this far down its page (null: wherever it
- * stands, for one that the decision itself moves), and followed by this block (a heading: by what it heads).
+ * stands, for one that the decision itself moves), and followed by this block (a heading: by what it heads). A
+ * decision that rested on the page's footnotes names the height of those that stand above where the page stops.
  */
 export interface Trigger {
   id: string;
   lines: number;
   top: number | null;
   next?: string;
+  notes?: number;
 }
 
 /** The end of one page. */
@@ -190,6 +206,19 @@ export function keepTogether(lines: Line[], above: number): number | null {
   if (above === 1 || (below === 1 && above === 2)) return (lines[0] as Line).top; // too few lines to divide: all go over
   if (below === 1) return (lines[above - 1] as Line).top; // a last line alone: the one before goes with it
   return null;
+}
+
+/**
+ * Where a page with footnotes must end so that the paragraph that ends on it keeps the space after it above the
+ * notes: null when it does, or when none of its lines can go over. Word sets it so: above a page's footnotes the
+ * space after a paragraph has to fit, where at the foot of a page without notes it may hang. The last line goes
+ * over, and the one before it too rather than be left a widow.
+ */
+export function spaceStop(closing: Closing | null, start: number, limit: number): number | null {
+  const last = closing?.lines[closing.lines.length - 1];
+  if (!closing || !last || last.bottom + closing.after <= limit + EPS) return null;
+  const from = keepTogether(closing.lines, closing.lines.length - 1) ?? last.top;
+  return from > start + EPS ? from : null;
 }
 
 export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
@@ -328,21 +357,21 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
     const before_picture = carried && carried.top >= gap.top - EPS && itsPlace > start + SPARE && itsPlace < Math.min(foot, start + room(end.reserve, geo)) - EPS ? itsPlace : null;
     const moved = end.why.some((t) => {
       const now = m.probe(t.id);
+      if (t.notes !== undefined && Math.round(sum) !== t.notes) return true; // the notes it was measured against are not the same
       return !now || now.lines !== t.lines || (t.top !== null && Math.round(now.top - start) !== t.top) || (t.next !== undefined && now.next !== t.next);
     });
     const forPicture = before_picture !== null && end.stop !== null && Math.abs(start + end.stop - before_picture) <= EPS;
     if (moved || (end.stop !== null && end.why.length === 0 && !end.note && !forPicture)) return withEnd(k, { ...end, ...freed });
     if (before_picture !== null && before_picture < want - EPS) return withEnd(k, { ...end, stop: before_picture - start });
-    const next = flow.find((b) => b.bottom > gap.top + EPS && (b.kind === 'text' || b.kind === 'table' || b.kind === 'figure'));
-    if (!next) continue;
-    const at = next.kind === 'text' ? m.split(next, gap.top) : null;
+    const next = flow.find((b) => b.bottom > gap.top + EPS && (b.kind === 'text' || b.kind === 'table' || b.kind === 'figure')) ?? null;
+    const at = next?.kind === 'text' ? m.split(next, gap.top) : null;
     const above = at ? at.lines.filter((l) => middle(l) < gap.top).length : 0;
     let target: number | null = null;
     let why = end.why;
     if (at && above >= 1) {
       target = keepTogether(at.lines, above);
       if (target !== null && !why.some((t) => t.id === at.id)) why = [...why, trigger(at.id, at.top, at.lines.length, start)];
-    } else if (!at || at.first) {
+    } else if (next && (!at || at.first)) {
       // the block goes over whole: headings just before it go with it
       const heads: Trigger[] = [];
       let after = next.id;
@@ -361,8 +390,21 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
         why = [...why.map((t) => ({ ...t, top: null })), over, ...heads];
       }
     }
+    // the page ends after a paragraph, above its footnotes: the space after that paragraph stays above them
+    if (target === null && end.reserve > 0 && (!at || above === 0)) {
+      const closing = m.closing(next, gap.top);
+      const from = closing && (closing.lines[closing.lines.length - 1] as Line).bottom <= gap.top + EPS ? spaceStop(closing, start, limit) : null;
+      if (closing && from !== null) {
+        target = from;
+        const under = on.reduce((all, n) => all + (n.top < from - EPS ? n.height : 0), 0);
+        why = [...why.filter((t) => t.id !== closing.id), { ...trigger(closing.id, closing.top, closing.lines.length, start), notes: Math.round(under) }];
+      }
+    }
     if (target !== null && target > start + EPS && target + INSIDE < want - EPS) {
-      return withEnd(k, { ...end, stop: target - start + INSIDE, why });
+      // (a note that stopped the page lower is still the reason no later line comes back: it now counts the notes above this stop)
+      const stopAt = target;
+      const before = Math.round(on.reduce((all, n) => all + (n.top < stopAt - EPS ? n.height : 0), 0));
+      return withEnd(k, { ...end, stop: target - start + INSIDE, why, note: end.note ? { ...end.note, before } : null });
     }
   }
 
@@ -382,9 +424,11 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
     return { ...plan, breaks: plan.breaks.filter((b) => breaks.some((x) => x.pos === b.pos)) };
   }
 
-  // as many pages as the content fills, and no more
+  // as many pages as the content fills, and no more. On a last page with footnotes the last paragraph keeps the
+  // space after it above them, as on any other page: when it does not, a page more takes its last lines.
   const over = m.bottom - lastFull;
-  if (over > EPS) {
+  const cramped = plan.tail > 0 && spaceStop(m.closing(null, Infinity), lastStart, lastStart + geo.text - plan.tail) !== null;
+  if (over > EPS || cramped) {
     const more = Math.max(1, Math.ceil(over / geo.text));
     const anchor = plan.ends[pages - 2]?.anchor ?? 0;
     return { ...plan, tail: 0, ends: [...plan.ends, ...Array.from({ length: more }, () => ({ ...NEW_END, anchor }))] };

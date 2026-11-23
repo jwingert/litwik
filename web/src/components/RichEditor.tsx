@@ -164,12 +164,19 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   useLayoutEffect(() => {
     if (!editor) return;
     const pager = editor.storage.pages;
-    // Above a page's footnotes Word keeps the room of one line of the body text at the document's line spacing
-    // (found by comparing exports page by page; its rule is drawn in that room)
+    // What fits on a page was read off Word's own layout of exported test documents (Times New Roman 12 at 1, 1.5
+    // and 2 lines, Arial 11 at 1.5, Calibri 11 and Georgia 10.5 at 1.15):
+    // - the short rule above a page's footnotes is a paragraph of its own, one single-spaced line of the body font,
+    //   and the page's last line stands above it whole, line spacing and space after included (lib/pages.ts);
+    // - on a page without footnotes a line fits if its text does: the extra of a line spacing wider than single
+    //   may hang below the text area.
     const single = page.font_size * naturalLine(page.font) * PX;
-    const line = single * page.line_spacing;
-    // Word also lets the extra spacing of a page's last line hang below the text area (found the same way)
-    pager.geometry = { text: textHeight(page) * PX, gap: (page.margins.bottom + page.margins.top) * PX + BETWEEN, rule: line, hang: Math.max(0, line - single) };
+    pager.geometry = {
+      text: textHeight(page) * PX,
+      gap: (page.margins.bottom + page.margins.top) * PX + BETWEEN,
+      rule: single,
+      hang: Math.max(0, single * (page.line_spacing - 1)),
+    };
     pager.bands = (index, count) => bands(page, index, count);
     pager.onPages = setPages;
     pager.refresh();

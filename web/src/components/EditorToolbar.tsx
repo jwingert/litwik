@@ -612,8 +612,8 @@ function PageBox({ page, onApply }: { page: PageSetup; onApply: (page: PageSetup
         Nothing on the first page (a title page)
       </label>
       <div className="muted small">
-        The pages on screen follow Word's rules: line spacing in lines of the font, no single line of a paragraph left alone, a heading kept with what follows, footnotes at the foot of their page. Word can
-        still break a line elsewhere, so a page can end a line or two apart from the export.
+        The pages on screen follow Word's rules: lines break at the same words, line spacing is in lines of the font, no single line of a paragraph is left alone, a heading is kept with what follows, and
+        footnotes stand at the foot of their page. Word can continue a long footnote on the next page, which this page does not, so after such a note a page can end a few lines apart from the export.
       </div>
       <div className="form__foot">
         <button type="button" className="btn primary small" onClick={() => onApply(draft)}>

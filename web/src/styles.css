@@ -1941,6 +1941,16 @@ mark {
   font-variant-ligatures: none;
 }
 
+/* Lines break where Word breaks them. A space at the end of a line hangs past the margin (the editor's own style
+   makes it take room, which sends a word that only just fits to the next line), and letters are not kerned, as
+   Word sets them unless a style asks for it. With both, every line of the test documents (Times New Roman, Arial
+   and Calibri, 545 lines) begins with the same word as in Word; without them one line in six did not. */
+.sheet .sheet__text,
+.sheet .fnrow__text {
+  white-space: pre-wrap;
+  font-kerning: none;
+}
+
 .sheet__text > :nth-child(1 of :not(.pageflow)) {
   margin-top: 0;
 }
@@ -3090,8 +3100,7 @@ mark {
 
 /* a footnote's number in the text */
 .sheet .fnref {
-  padding: 0 1px;
-  border-radius: 2px;
+  border-radius: 2px; /* (no padding: the number is as wide as Word sets it, so that lines break where Word's do) */
   color: #1f4e79;
   font-size: 0.7em;
   line-height: 0;
@@ -3102,6 +3111,7 @@ mark {
 .sheet .fnref:hover,
 .sheet .fnref--on {
   background: #ffe9d0;
+  box-shadow: 0 0 0 1px #ffe9d0;
 }
 
 /* The notes layer lies over the sheet, its corner on the corner of the first page's text. Each note is a row put at
@@ -3119,7 +3129,7 @@ mark {
   position: absolute;
   right: 0;
   left: 0;
-  padding: 0 0 0 14pt; /* no space between notes, as in Word's footnote text */
+  padding: 0; /* the full width of the text, and no space between notes, as in Word's footnote text */
   font-size: 10pt;
   --L: 1;
 }
@@ -3149,21 +3159,20 @@ mark {
   background: #fff6ea;
 }
 
+/* the note's number stands at the start of its first line, raised, with the text running on beside and under it */
 .fnrow__n {
-  position: absolute;
-  top: 0;
-  left: 0;
-  min-width: 12pt;
+  float: left;
+  height: 0.9em;
+  margin-right: 0.3em;
   padding: 0;
   border: 0;
   background: none;
   color: #1f4e79;
   font: inherit;
   font-size: 0.75em;
+  line-height: 1;
   text-align: left;
-  vertical-align: super;
   cursor: pointer;
-  transform: translateY(-0.15em);
 }
 
 .fnrow__text {
