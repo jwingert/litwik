@@ -284,10 +284,12 @@ function filled(p) {
   const d = args.dirs
   if (!d) return p
   const o = (ext) => `${d.out}\\${p.citekey}.${ext}`
-  return { input: `${d.input}\\${p.citekey}.txt`, claims: o('claims.jsonl'), verdicts: o('verdicts.jsonl'),
-    findings: o('findings.jsonl'), gverdicts: o('gverdicts.jsonl'), page: o('page.md'), review: o('page-review.json'),
-    repair: o('repair.json'), recheckVerdicts: o('recheck-verdicts.jsonl'), recheckGverdicts: o('recheck-gverdicts.jsonl'),
-    recheckPage: o('recheck-page.json'), draft: `${d.sources}\\${p.citekey}.md`, assets: `${d.assets}\\${p.citekey}`, ...p }
+  // args.round (e.g. 'r2'): a further repair round reads and writes its own verdict files, so the earlier rounds' stay
+  const r = args.round ? `${args.round}-` : ''
+  return { input: `${d.input}\\${p.citekey}.txt`, claims: o('claims.jsonl'), verdicts: o(`${r}verdicts.jsonl`),
+    findings: o('findings.jsonl'), gverdicts: o(`${r}gverdicts.jsonl`), page: o('page.md'), review: o(`${r}page-review.json`),
+    repair: o(`${r}repair.json`), recheckVerdicts: o(`${r}recheck-verdicts.jsonl`), recheckGverdicts: o(`${r}recheck-gverdicts.jsonl`),
+    recheckPage: o(`${r}recheck-page.json`), draft: `${d.sources}\\${p.citekey}.md`, assets: `${d.assets}\\${p.citekey}`, ...p }
 }
 const PAPERS = args.papers.map(filled)
 
@@ -299,10 +301,17 @@ log(`${PAPERS.length} papers; effort ${JSON.stringify(EFFORT)}${args.extraReview
 const results = await pipeline(
   PAPERS,
   // args.from === 'review': the files of an earlier write stand (a review lost to a classifier stop, say)
-  (p) => (args.from === 'review' ? { citekey: p.citekey, resumed: 'from review, on the files of an earlier write' }
+  (p) => (args.from === 'review' || args.from === 'repair'
+    ? { citekey: p.citekey, resumed: `from ${args.from}, on the files of an earlier write` }
     : once(writePrompt(p), opts('write', p, WRITTEN, 'Write'), (w) => w.general_findings > 0 && w.page_written)),
   (written, p) => {
     if (!written) return { citekey: p.citekey, written: null }
+    // args.from === 'repair': the verdict files of this round already hold what is still flagged (a second round)
+    if (args.from === 'repair') {
+      return { citekey: p.citekey, written, reviewed: { resumed: 'round verdicts prepared outside the workflow', items: 0,
+        supported: 0, partly: 1, unsupported: 0, general_partly: 0, general_unsupported: 0, page_problems: 0,
+        missing_results: 0, missing_controls: 0 } }
+    }
     const calls = [() => once(reviewPrompt(p, mainOut(p)), opts('review', p, REVIEWED, 'Review'), (r) => r.items > 0 && r.supported + r.partly + r.unsupported === r.items)]
     if (args.extraReview) {
       const x = args.extraReview
