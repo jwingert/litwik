@@ -48,7 +48,10 @@ started before the update that added them, restart it.
    a few seconds the app lists the paper under **Waiting**.
 4. When the popup says no PDF is accessible, open the PDF yourself with the publisher's PDF button, in that tab. Then click
    the extension again on the tab that shows the PDF: the wiki reads the paper's DOI from the file.
-5. To file what is waiting, click **File** under Waiting in the app, or run `litwik pdfs file`. Filing moves the PDF to
+5. **Supplements.** Open the supplement's PDF in a tab and click Save. It is saved as `raw/inbox/<citekey>-supp-<N>.pdf`,
+   also when the paper's own PDF is already filed. The wiki recognises a supplement from its first words, and from the
+   paper's title when the supplement prints no DOI.
+6. To file what is waiting, click **File** under Waiting in the app, or run `litwik pdfs file`. Filing moves the PDF to
    `raw/papers/`, makes its figure images and raises the page's `figures:`. Then say **"process inbox"** in the wiki's
    Claude session, which re-reads the paper against its figures.
 

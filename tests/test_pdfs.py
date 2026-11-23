@@ -144,8 +144,9 @@ check(pdfs.plain_doi("doi:10.1523/JNEUROSCI.0065-12.2012.") == "10.1523/jneurosc
       "a DOI is read bare and in lower case from a DOI, a doi: note, a link, a query string or a sentence")
 check(pdfs.doi_forms("10.1101/2020.01.01.123456v2.full.pdf")[-1] == "10.1101/2020.01.01.123456"
       and "10.3389/fnins.2019.00001" in pdfs.doi_forms("10.3389/fnins.2019.00001/full")
-      and "10.7554/elife.60153" in pdfs.doi_forms("10.7554/elife.60153.3"),
-      "an address's tail, a bioRxiv version and an eLife version give way to the work's DOI")
+      and "10.7554/elife.60153" in pdfs.doi_forms("10.7554/elife.60153.3")
+      and pdfs.shorter("10.1126/science.aav7893/suppl_file/sm") == ["10.1126/science.aav7893/suppl_file", "10.1126/science.aav7893"],
+      "an address's tail, a bioRxiv version and an eLife version give way to the work's DOI; a supplement's address is cut back")
 check(pdfs.dois_in("doi: 10.1016/j.neuron.\n2010.01.033 and https://doi.org/10.1000/beta.2.") == ["10.1016/j.neuron", "10.1000/beta.2", "10.1016/j.neuron.2010.01.033"],
       "the DOIs of a text are found once each, a DOI broken over two lines read joined too")
 
@@ -239,6 +240,24 @@ if POPPLER:
           "nor when it comes with no DOI: a first page giving several DOIs names no paper")
     status, body = pdfs.receive(WIKIS, b"%PDF-1.4\nthis is not really a PDF\n%%EOF\n", "10.1000/theta.8")
     check(status == 400 and "does not open" in body["error"], "a file that only looks like a PDF is refused when Poppler cannot open it")
+    SUPP_A = make_pdf("Supplementary Materials for", "The a-2010-alpha paper", "https://doi.org/10.1000/alpha.1", "Materials and Methods")
+    status, body = pdfs.receive(WIKIS, SUPP_A, "10.1000/alpha.1", "one")
+    check(status == 200 and body["kind"] == "supplement" and [s["path"] for s in body["saved"]] == ["raw/inbox/a-2010-alpha-supp-1.pdf"]
+          and body["warnings"] == [] and (inbox1 / "a-2010-alpha.pdf").read_bytes() == ALPHA_PDF,
+          "a supplement is saved as <citekey>-supp-1.pdf, never under the paper's own name")
+    status, body = pdfs.receive(WIKIS, SUPP_A, "10.1000/alpha.1", "one")
+    check(status == 409 and "already there as raw/inbox/a-2010-alpha-supp-1.pdf" in body["error"], "the same supplement twice is refused")
+    status, body = pdfs.receive(WIKIS, make_pdf("Supplemental Information", "The a-2010-alpha paper", "Figures S1 to S4"), "", "one")
+    check(status == 200 and body["saved"][0]["path"] == "raw/inbox/a-2010-alpha-supp-2.pdf" and body["matched_by"].startswith("the paper's title")
+          and "matched by the title" in body["warnings"][0],
+          "a supplement that prints no DOI is named by the paper's title on its first page, and numbered on")
+    status, body = pdfs.receive(WIKIS, make_pdf("Supporting Information", "Table S1"),
+                                "https://www.science.org/doi/suppl/10.1000/alpha.1/suppl_file/alpha_sm.pdf", "one")
+    check(status == 200 and body["saved"][0]["path"] == "raw/inbox/a-2010-alpha-supp-3.pdf", "a supplement's own address gives its paper's DOI")
+    late = make_pdf("Theta et al. 2017", *[f"Line {i} of the abstract with several words in it." for i in range(6)],
+                    "This article contains supplemental material.")
+    check(not pdfs.is_supplement(pdfs.pdf_read(late)) and pdfs.is_supplement(pdfs.pdf_read(SUPP_A)),
+          "a paper that mentions its supplemental material lower on its first page is not a supplement")
 else:
     print("  skipped: Poppler is not installed, so the checks that read a PDF's text were not run")
 cap = pdfs.MAX_BYTES
@@ -351,41 +370,76 @@ OLD_IMAGE = b"\xff\xd8\xff\xe0 an image from PMC"
 NU = make_doc([(("Nu et al. 2020", "doi:10.2000/nu.3"), False), (("Figure 1. Whisking opens a window.",), True)])
 source(THREE, "p-2021-pi", "10.2000/pi.4", "none")
 PI = make_pdf("Mu et al. 2019", "doi:10.2000/mu.2")  # Mu's PDF, saved under Pi's name
+source(THREE, "q-2022-qoppa", "10.2000/qoppa.5", "none")  # read from the published version; a preprint arrives
+(THREE / "raw" / "papers" / "q-2022-qoppa.xml").write_text(article(fig_xml("F1", "Figure 1", "Qoppa cells fire before a lick", "f1")), encoding="utf-8")
+(THREE / "raw" / "papers" / "q-2022-qoppa-preprint.xml").write_text(
+    article(fig_xml("F1", "Figure 1", "Qoppa cells fire before licking starts", "f1")), encoding="utf-8")
+QOPPA_PRE = make_doc([(("bioRxiv preprint doi: https://doi.org/10.1101/2021.01.01.000005",
+                        "Figure 1. Qoppa cells fire before licking starts."), True)])
+source(THREE, "r-2023-rho", "10.2000/rho.6", "none")
+RHO_SUPP = make_pdf("Supplementary Materials for", "The r-2023-rho paper", "DOI: 10.2000/rho.6", "Materials and Methods")  # under the paper's name
+SUPP_M = make_pdf("Supplemental Information", "The m-2019-mu paper", "Figures S1 to S3")
+NU_PRE = make_pdf("bioRxiv preprint doi: https://doi.org/10.1101/2020.02.02.000003", "Nu et al.")
+source(THREE, "s-2024-sigma", "10.1101/2024.01.01.000007", "images", raw="raw/papers/s-2024-sigma-preprint.xml", source_kind="preprint")
+SIGMA_PUB = make_pdf("Sigma et al. 2025", "https://doi.org/10.2000/sigma.7")  # its published version: an upgrade
 inbox3 = THREE / "raw" / "inbox"
-for key, data in (("k-2018-kappa", KAPPA), ("m-2019-mu", MU), ("n-2020-nu", NU), ("p-2021-pi", PI)):
-    (inbox3 / f"{key}.pdf").write_bytes(data)
+for name, data in (("k-2018-kappa.pdf", KAPPA), ("m-2019-mu.pdf", MU), ("n-2020-nu.pdf", NU), ("p-2021-pi.pdf", PI),
+                   ("q-2022-qoppa.pdf", QOPPA_PRE), ("r-2023-rho.pdf", RHO_SUPP), ("m-2019-mu-supp-1.pdf", SUPP_M),
+                   ("n-2020-nu-preprint.pdf", NU_PRE), ("s-2024-sigma.pdf", SIGMA_PUB)):
+    (inbox3 / name).write_bytes(data)
+LOG3 = THREE / "log.md"
+LOG3.write_text("# Log\n\n## [2026-11-01] setup | Started\n- A first entry.\n", encoding="utf-8")
 CHECKLIST = THREE / "wiki" / "pdf-checklist.md"
 CHECKLIST.write_bytes("\r\n".join([
     "---", "type: meta", "title: PDF checklist", "created: 2026-10-28", "updated: 2026-11-01", "tags: []", "---", "",
-    "# PDF checklist", "", "## Still needed (4)", "", "| Citekey | Filed | Missing |", "|---|---|---|",
-    "| [[k-2018-kappa]] | XML | PDF |", "| [[m-2019-mu]] | XML | PDF |", "| [[p-2021-pi]] | XML | PDF |", "",
+    "# PDF checklist", "", "## Still needed (6)", "", "| Citekey | Filed | Missing |", "|---|---|---|",
+    "| [[k-2018-kappa]] | XML | PDF |", "| [[m-2019-mu]] | XML | PDF |", "| [[p-2021-pi]] | XML | PDF |",
+    "| [[q-2022-qoppa]] | XML | PDF |", "| [[r-2023-rho]] | XML | PDF |", "",
     "### Figures present, published PDF missing", "", "| Citekey | Filed | Missing |", "|---|---|---|", "| [[n-2020-nu]] | XML, images | PDF |", "",
     "## Filed automatically (2026-11-03)", "- [[old-2001-paper]]: earlier.", ""]).encode("utf-8"))
-checklist_before, page_m_before = CHECKLIST.read_bytes(), page_m.read_bytes()
+checklist_before, page_m_before, inbox_before = CHECKLIST.read_bytes(), page_m.read_bytes(), sorted(p.name for p in inbox3.iterdir())
+listing = pdfs.needs(W3)
+check(sorted((o["file"], o["kind"]) for o in listing["others_waiting"])
+      == [("m-2019-mu-supp-1.pdf", "supplement"), ("n-2020-nu-preprint.pdf", "preprint"), ("s-2024-sigma.pdf", "published")]
+      and listing["inbox_other"] == [], "the list names the other PDFs waiting for a paper: supplements, a preprint, a published version")
 
 if POPPLER and pdfs.poppler("pdftoppm") and pdfs.poppler("pdfimages"):
     plan = pdfs.file_waiting(W3, write=False)
     k = next(r for r in plan["filed"] if r["citekey"] == "k-2018-kappa")
-    check(plan["dry_run"] and sorted(r["citekey"] for r in plan["filed"]) == ["k-2018-kappa", "m-2019-mu", "n-2020-nu"]
-          and [r["citekey"] for r in plan["not_filed"]] == ["p-2021-pi"] and len(list(inbox3.iterdir())) == 4
-          and not (THREE / "raw" / "assets" / "k-2018-kappa").exists() and CHECKLIST.read_bytes() == checklist_before
-          and page_m.read_bytes() == page_m_before and not (W3.kb_dir / "pdfs").exists(),
+    check(plan["dry_run"] and sorted((r["citekey"], r["kind"]) for r in plan["filed"])
+          == [("k-2018-kappa", "article"), ("m-2019-mu", "article"), ("m-2019-mu", "supplement"), ("n-2020-nu", "article"),
+              ("n-2020-nu", "preprint"), ("q-2022-qoppa", "preprint"), ("r-2023-rho", "supplement")]
+          and sorted(r["citekey"] for r in plan["not_filed"]) == ["p-2021-pi", "s-2024-sigma"]
+          and sorted(p.name for p in inbox3.iterdir()) == inbox_before and not (THREE / "raw" / "assets" / "k-2018-kappa").exists()
+          and CHECKLIST.read_bytes() == checklist_before and page_m.read_bytes() == page_m_before and not (W3.kb_dir / "pdfs").exists()
+          and LOG3.read_text(encoding="utf-8").count("## [") == 1,
           "a dry run says what it would file and moves, draws and writes nothing")
     check({f["label"]: f.get("page") for f in k["figures"]}
           == {"Figure 1": 2, "Figure 2": 4, "Figure 3": 5, "Figure 4": None, "Figure 5": 6, "Extended Data Fig. 1": 8},
           f"each figure is found by its legend: on its page, on the image page after a text-only legend, drawn as lines, "
           f"across a word broken at a line end, or not at all: {[(f['label'], f.get('page')) for f in k['figures']]}")
     only = pdfs.file_waiting(W3, ["m-2019-mu", "zzz-2000-none"], write=False)
-    check([r["citekey"] for r in only["filed"]] == ["m-2019-mu"] and only["not_waiting"] == ["zzz-2000-none"],
+    check(sorted(r["kind"] for r in only["filed"]) == ["article", "supplement"] and only["not_waiting"] == ["zzz-2000-none"],
           "named papers only; a name with nothing waiting is said")
     check(call("/api/wikis/three/pdfs/file", b"{}", EXT)[0] == 403, "the extension's origin may not file")
     status, done = call("/api/wikis/three/pdfs/file", b"{}", {"Content-Type": "application/json"})
-    by = {r["citekey"]: r for r in done.get("filed", [])}
-    check(status == 200 and sorted(by) == ["k-2018-kappa", "m-2019-mu", "n-2020-nu"] and [r["citekey"] for r in done["not_filed"]] == ["p-2021-pi"]
-          and "another paper" in done["not_filed"][0]["why"], "POST /api/wikis/<wiki>/pdfs/file files what waits, and leaves another paper's PDF")
+    by = {(r["citekey"], r["kind"]): r for r in done.get("filed", [])}
+    left = {r["citekey"]: r["why"] for r in done.get("not_filed", [])}
+    check(status == 200 and len(by) == 7 and sorted(left) == ["p-2021-pi", "s-2024-sigma"] and "another paper" in left["p-2021-pi"]
+          and "upgrade" in left["s-2024-sigma"], "POST /api/wikis/<wiki>/pdfs/file files what waits; another paper's PDF and an upgrade stay")
     papers3, assets_k = THREE / "raw" / "papers", THREE / "raw" / "assets" / "k-2018-kappa"
     check((papers3 / "k-2018-kappa.pdf").read_bytes() == KAPPA and (papers3 / "m-2019-mu.pdf").read_bytes() == MU
-          and sorted(p.name for p in inbox3.iterdir()) == ["p-2021-pi.pdf"], "filed PDFs moved to raw/papers byte for byte; the refused one stays in the inbox")
+          and sorted(p.name for p in inbox3.iterdir()) == ["p-2021-pi.pdf", "s-2024-sigma.pdf"],
+          "filed PDFs moved to raw/papers byte for byte; the ones left stay in the inbox")
+    check((papers3 / "m-2019-mu-supp-1.pdf").read_bytes() == SUPP_M and (papers3 / "r-2023-rho-supp-1.pdf").read_bytes() == RHO_SUPP
+          and not (papers3 / "r-2023-rho.pdf").exists() and pdfs.head_fields(THREE / "wiki" / "sources" / "r-2023-rho.md")["figures"] == "none",
+          "supplements are filed as <citekey>-supp-<N>.pdf, one saved under the paper's own name too, and change nothing else")
+    check((papers3 / "q-2022-qoppa-preprint.pdf").read_bytes() == QOPPA_PRE and not (papers3 / "q-2022-qoppa.pdf").exists()
+          and sorted(p.name for p in (THREE / "raw" / "assets" / "q-2022-qoppa").iterdir()) == ["q-2022-qoppa-preprint-fig1.jpg"]
+          and pdfs.head_fields(THREE / "wiki" / "sources" / "q-2022-qoppa.md")["figures"] == "none"
+          and (papers3 / "n-2020-nu-preprint.pdf").read_bytes() == NU_PRE and by[("n-2020-nu", "preprint")]["figures"] == [],
+          "a preprint of a published page is filed as <citekey>-preprint.pdf with -preprint images (from its own XML), "
+          "and the page's figures: stays")
     made = sorted(p.name for p in assets_k.iterdir())
     check(made == ["k-2018-kappa-edfig1.jpg", "k-2018-kappa-fig1.jpg", "k-2018-kappa-fig2.tif", "k-2018-kappa-fig3.jpg", "k-2018-kappa-fig5.jpg"]
           and (assets_k / "k-2018-kappa-fig1.jpg").read_bytes()[:3] == b"\xff\xd8\xff"
@@ -405,27 +459,40 @@ if POPPLER and pdfs.poppler("pdftoppm") and pdfs.poppler("pdfimages"):
           and raw_m.replace(b"figures: images", b"figures: none").replace(f"updated: {TODAY}".encode(), b"updated: 2026-11-22") == page_m_before,
           "only figures: and updated: change on the page, and its Windows line endings stay")
     check((THREE / "raw" / "assets" / "n-2020-nu" / "n-2020-nu-fig1.jpg").read_bytes() == OLD_IMAGE
-          and by["n-2020-nu"]["figures"][0].get("kept") == "n-2020-nu-fig1.jpg" and by["n-2020-nu"]["figures_value"] == "figures: already images",
+          and by[("n-2020-nu", "article")]["figures"][0].get("kept") == "n-2020-nu-fig1.jpg"
+          and by[("n-2020-nu", "article")]["figures_value"] == "figures: already images",
           "an image already there is kept, never drawn over")
     check(pdfs.raise_figures(page_m, "pdf-only", TODAY) is None and pdfs.head_fields(page_m)["figures"] == "images",
           "figures: is never lowered")
     text = CHECKLIST.read_bytes().decode("utf-8")
     filed_at = text.index("## Filed from the inbox")
-    check("## Still needed (1)" in text and "| [[p-2021-pi]]" in text and "| [[k-2018-kappa]]" not in text and "| [[n-2020-nu]]" not in text
+    check("## Still needed (3)" in text and all(f"| [[{c}]]" in text for c in ("p-2021-pi", "q-2022-qoppa", "r-2023-rho"))
+          and not any(f"| [[{c}]]" in text for c in ("k-2018-kappa", "m-2019-mu", "n-2020-nu"))
           and filed_at < text.index("## Filed automatically") and text.index("[[k-2018-kappa]]", filed_at) < text.index("[[n-2020-nu]]", filed_at)
-          and f"updated: {TODAY}" in text and "\n" not in text.replace("\r\n", ""),
-          "the checklist loses the filed rows, counts what is still needed again, lists them as filed, and keeps its line endings")
-    report = Path(by["k-2018-kappa"]["report"]).read_text(encoding="utf-8")
-    check(Path(by["k-2018-kappa"]["report"]).parent == W3.kb_dir / "pdfs" and "Figure 4: no image" in report
-          and "page 4, after its legend's page 3" in report and "litwik build k-2018-kappa" in report,
-          "a report for the re-read goes to <kb dir>/pdfs/, with each figure's page and what is missing")
+          and "[[q-2022-qoppa]]" not in text[filed_at:] and f"updated: {TODAY}" in text and "\n" not in text.replace("\r\n", ""),
+          "the checklist loses only the rows of papers whose own PDF was filed, counts again, and keeps its line endings")
+    report = json.loads(Path(done["report"]).read_text(encoding="utf-8"))
+    rk = next(r for r in report["filed"] if r["citekey"] == "k-2018-kappa")
+    check(Path(done["report"]).parent == W3.kb_dir / "pdfs" and Path(done["report"]).name.startswith("file-")
+          and rk["file"] == "raw/papers/k-2018-kappa.pdf" and [f["label"] for f in rk["figures_skipped"]] == ["Figure 4"]
+          and {f["label"]: f["page"] for f in rk["figures_placed"]}["Figure 2"] == 4 and rk["figures_value"] == "figures: none -> pdf-only"
+          and rk["checklist_row_removed"] and sorted(r["citekey"] for r in report["left"]) == ["p-2021-pi", "s-2024-sigma"]
+          and not next(r for r in report["filed"] if r["citekey"] == "q-2022-qoppa")["checklist_row_removed"],
+          "one JSON report for the run goes to <kb dir>/pdfs/: each file, its figures placed, kept and skipped, and the value set")
+    log3 = LOG3.read_text(encoding="utf-8")
+    entry = log3[log3.index(f"## [{TODAY}] ingest | PDFs filed from raw/inbox: 7, 2 left there"):]
+    check(log3.count("## [") == 2 and "- [[k-2018-kappa]]: `raw/papers/k-2018-kappa.pdf`; 5 figure images made" in entry
+          and "`raw/papers/r-2023-rho-supp-1.pdf`, a supplement" in entry and "`raw/papers/q-2022-qoppa-preprint.pdf`, the work's preprint" in entry
+          and "Left in raw/inbox: `raw/inbox/p-2021-pi.pdf`" in entry and Path(done["report"]).name in entry,
+          "one ingest entry for the run is appended to log.md, listing the files")
     status, after = call("/api/wikis/three/pdfs")
     states = {p["citekey"]: p["status"] for p in after["items"]}
-    check(states == {"k-2018-kappa": "extract", "p-2021-pi": "waiting"}, f"afterwards Kappa has a figure still to get and Pi still waits: {states}")
+    check(states == {"k-2018-kappa": "extract", "p-2021-pi": "waiting", "q-2022-qoppa": "missing", "r-2023-rho": "missing", "s-2024-sigma": "missing"},
+          f"afterwards Kappa has a figure still to get, Pi still waits, and Qoppa and Rho still want their own PDF: {states}")
     env3 = {k: v for k, v in os.environ.items() if not k.startswith("LITWIK_")} | {"PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
     cli = subprocess.run([sys.executable, "-m", "litwik", "--wiki", str(THREE), "pdfs", "file", "--dry-run"],
                          capture_output=True, text=True, encoding="utf-8", env=env3, cwd=str(T))
-    check(cli.returncode == 1 and "left   p-2021-pi: the PDF gives 10.2000/mu.2" in cli.stdout,
+    check(cli.returncode == 1 and "left   p-2021-pi: the PDF gives 10.2000/mu.2" in cli.stdout and "left   s-2024-sigma: the published PDF" in cli.stdout,
           f"`litwik pdfs file` says what it leaves, and why: {cli.stdout.strip()[:160]}")
 else:
     print("  skipped: Poppler (pdftotext, pdfimages, pdftoppm) is not installed, so filing was not tried")

@@ -81,7 +81,8 @@ function showResult(result) {
   if (result.ok) {
     for (const s of result.saved ?? []) {
       const mb = (s.bytes / 1024 / 1024).toFixed(1);
-      box.append(el('div', {}, `Saved ${s.cite} to ${s.path} (${mb} MB${s.pages ? `, ${s.pages} pages` : ''}) in ${s.wiki}. `));
+      const what = s.kind === 'supplement' ? `a supplement of ${s.cite}` : s.cite;
+      box.append(el('div', {}, `Saved ${what} to ${s.path} (${mb} MB${s.pages ? `, ${s.pages} pages` : ''}) in ${s.wiki}. `));
     }
     box.append(el('div', {}, 'The app lists it as waiting. To file it, say “process inbox”.'));
     for (const s of result.skipped ?? []) box.append(el('div', { class: 'small' }, `${s.cite} (${s.wiki}): ${s.reason}.`));
@@ -151,8 +152,11 @@ async function main() {
   for (const m of found.matches) papers.append(paperCard(m));
   const needed = found.matches.some((m) => m.status === 'missing');
   if (found.matches.length && !needed) {
-    hint('Nothing to save: the wiki already has this PDF.');
-    return;
+    if (!looksPdf) {
+      hint('Nothing to save: the wiki has this paper’s PDF. To add a supplement, open the supplement’s PDF in this tab and click the extension there.');
+      return;
+    }
+    hint('The wiki has this paper’s PDF. If this PDF is a supplement, Save files it as one; the wiki reads which it is from the file.');
   }
   if (!found.matches.length && found.related.length) {
     const r = found.related[0];
@@ -175,7 +179,7 @@ async function main() {
     );
     return;
   }
-  if (!doi) hint('No DOI on this page: the wiki will look for the paper’s DOI inside the PDF.');
+  if (!doi) hint('No DOI on this page: the wiki will look for the paper’s DOI, or its title, inside the PDF.');
   else if (!found.matches.length) hint(`No paper of your wikis has the DOI ${found.doi || doi}. Saving lets the wiki look for a DOI inside the PDF.`);
 
   const button = $('save');

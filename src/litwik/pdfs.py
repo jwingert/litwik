@@ -34,9 +34,14 @@ Filing is the mechanical half of the vault's "process inbox" step, for PDFs name
     already there is kept;
   - the source page's `figures:` goes up to `images` when every main figure has an image, else to `pdf-only`; it is
     never lowered, and nothing else on the page changes;
-  - the paper's row leaves wiki/pdf-checklist.md and a line goes under "Filed from the inbox";
-  - a report for the agent that re-reads the paper (CLAUDE.md, Process inbox, step 2) goes to <kb dir>/pdfs/.
-Re-reading the PDF, correcting the page and its Figures section, `raw:`, and rebuilding the paper stay with that agent.
+  - the paper's row leaves wiki/pdf-checklist.md and a line goes under "Filed from the inbox".
+A supplement (<citekey>-supp-<N>.pdf, or a file whose first words say it is one) is filed as <citekey>-supp-<N>.pdf
+and changes nothing else. A preprint of the work, beside a page read from the published version, is filed as
+<citekey>-preprint.pdf with <citekey>-preprint-... images (labels from <citekey>-preprint.xml), and leaves the page
+and the checklist alone; the published PDF of a page read from its preprint is left for the upgrade (CLAUDE.md).
+Each run that files or leaves anything writes a JSON report to <kb dir>/pdfs/file-<time>.json and one `ingest` entry
+to log.md, for the agent that then re-reads each paper (CLAUDE.md, Process inbox, step 2): re-reading the PDF,
+correcting the page and its Figures section, `raw:`, and rebuilding the paper stay with that agent.
 """
 
 from __future__ import annotations
@@ -115,6 +120,14 @@ def doi_forms(doi: str) -> list[str]:
             if m:
                 add(m.group(1))
     return forms
+
+
+def shorter(doi: str) -> list[str]:
+    """A DOI read from an address that goes on after it ('10.1126/science.aav7893/suppl_file/sm.pdf', a supplement's
+    address) with its last segments taken off one at a time, longest first. Only ever compared with known DOIs."""
+    prefix, _, rest = doi.partition("/")
+    parts = rest.split("/")
+    return [f"{prefix}/{'/'.join(parts[:i])}" for i in range(len(parts) - 1, 0, -1)]
 
 
 def dois_in(text: str) -> list[str]:
@@ -328,15 +341,20 @@ def _filled(wiki: config.Wiki, items: list[dict]) -> list[dict]:
 
 def needs(wiki: config.Wiki) -> dict:
     """The papers whose PDF is not filed (missing, or waiting in raw/inbox/), and filed ones whose figures are
-    still to extract, each with its links; ranked by how often the topic pages cite it."""
+    still to extract, each with its links; ranked by how often the topic pages cite it. Also the other PDFs waiting
+    under a paper's name (supplements, a preprint beside a published page), and the files in raw/inbox/ named for
+    no paper."""
     every = papers(wiki)
     counts = {status: sum(p["status"] == status for p in every) for status in ("missing", "waiting", "extract", "filed")}
     items = _filled(wiki, [p for p in every if p["status"] != "filed"])
     items.sort(key=lambda p: (-p["citations"], -len(p["cited_on"]), p["citekey"]))
-    waiting = {p["want"] for p in every if p["status"] == "waiting"}
-    other = sorted(n for n in _names(wiki.root / "raw" / "inbox") if n not in waiting and not n.startswith("."))
-    return {"wiki": wiki.name, "counts": counts | {"sources": len(every)}, "items": items, "inbox_other": other,
-            "extension_id": EXTENSION_ID}
+    files = inbox_files(wiki, every)
+    others = [{"citekey": f["page"]["citekey"], "cite": f["page"]["cite"], "file": f["name"], "kind": f["kind"]}
+              for f in files if f["kind"] != "article"]
+    named = {f["name"] for f in files}
+    other = sorted(n for n in _names(wiki.root / "raw" / "inbox") if n not in named and not n.startswith("."))
+    return {"wiki": wiki.name, "counts": counts | {"sources": len(every)}, "items": items, "others_waiting": others,
+            "inbox_other": other, "extension_id": EXTENSION_ID}
 
 
 def one(wiki: config.Wiki, citekey: str) -> dict | None:
@@ -383,7 +401,7 @@ def match(wikis: dict[str, config.Wiki], value: str, only: str = "", books: Cata
         return out
     forms = doi_forms(doi)
     for name, (wiki, by_doi) in (catalogue(wikis, only) if books is None else books).items():
-        hit = next((f for f in forms if f in by_doi), None)
+        hit = next((f for f in forms + shorter(forms[-1]) if f in by_doi), None)
         found = [by_doi[hit]] if hit else []
         for rel in ([] if hit else _related(wiki, forms, by_doi)):
             if rel["relation"] == "same-record":
@@ -426,10 +444,34 @@ def pdf_problem(data: bytes) -> str:
     return ""
 
 
+SUPPLEMENT = re.compile(r"\b(?:(?:supplementary|supplemental|supporting) (?:materials?|information|info|data|methods|figures?|"
+                        r"tables?|text|notes|appendix|experimental procedures)|si appendix)\b")
+
+
+def is_supplement(read: dict | None) -> bool:
+    """Whether a PDF is a paper's supplement, not the paper: its first words (the title area) name it so, as
+    "Supplementary Materials for", "Supplemental Information" or "Supporting Information" do. A paper that mentions
+    its supplement does so later on the page."""
+    return bool(read and read.get("readable") and SUPPLEMENT.search(read.get("head", "")))
+
+
+def by_title(books: Catalogue, read: dict | None) -> list[dict]:
+    """The papers whose title (five words or more) stands on the PDF's first page: for a PDF that prints no DOI, as
+    a supplement often does not."""
+    text = (read or {}).get("page1", "")
+    out = []
+    for _, (_, by_doi) in books.items():
+        for page in by_doi.values():
+            title = _plain(page["title"])
+            if len(title.split()) >= 5 and title in text:
+                out.append(page)
+    return out
+
+
 def pdf_read(data: bytes) -> dict | None:
     """What Poppler reads from the file: whether it opens, its page count, the DOIs it gives as its own (`own`: those
-    in its metadata, else those on its first page) and every DOI of its metadata and first two pages (`dois`). None
-    when Poppler is not installed."""
+    in its metadata, else those on its first page), every DOI of its metadata and first two pages (`dois`), and its
+    first page as plain words (`page1`; `head`, the first 30 of them). None when Poppler is not installed."""
     pdfinfo, pdftotext = poppler("pdfinfo"), poppler("pdftotext")
     if not pdfinfo or not pdftotext:
         return None
@@ -448,11 +490,12 @@ def pdf_read(data: bytes) -> dict | None:
         meta = dois_in(info.stdout + "\n" + run(pdfinfo, "-meta", tmp).stdout)  # Subject, Keywords, XMP (prism:doi)
         page1 = run(pdftotext, "-enc", "UTF-8", "-f", "1", "-l", "1", tmp, "-").stdout
         page2 = run(pdftotext, "-enc", "UTF-8", "-f", "2", "-l", "2", tmp, "-").stdout if int(pages.group(1)) > 1 else ""
-        first = dois_in(page1)
+        first, words = dois_in(page1), _plain_page(page1)
         return {"readable": True, "pages": int(pages.group(1)), "own": meta or first,
-                "dois": list(dict.fromkeys(meta + first + dois_in(page2)))}
+                "dois": list(dict.fromkeys(meta + first + dois_in(page2))), "page1": words,
+                "head": " ".join(_plain(page1).split()[:30])}
     except (OSError, subprocess.SubprocessError) as exc:
-        return {"readable": True, "pages": None, "own": [], "dois": [], "why": f"Poppler failed: {exc}"}
+        return {"readable": True, "pages": None, "own": [], "dois": [], "page1": "", "head": "", "why": f"Poppler failed: {exc}"}
     finally:
         os.unlink(tmp)
 
@@ -463,25 +506,61 @@ def _host(value: str) -> str:
     return host if re.fullmatch(r"[a-z0-9.-]{1,253}", host) else ""
 
 
-def _save(wiki: config.Wiki, page: dict, data: bytes) -> tuple[bool, str]:
-    """Write the PDF as raw/inbox/<the page's own name>; never over an existing file."""
-    if (wiki.root / "raw" / "papers" / page["want"]).exists():
-        return False, f"already filed as raw/papers/{page['want']}"
-    folder = wiki.root / "raw" / "inbox"
-    target = folder / page["want"]
-    if target.exists():
-        return False, f"already waiting in raw/inbox/{page['want']}"
-    folder.mkdir(exist_ok=True)
+def _write_new(target: Path, data: bytes) -> str:
+    """Write a file that must not exist yet. '' when written; else why not (an existing file is never touched)."""
+    target.parent.mkdir(exist_ok=True)
     try:
         with open(target, "xb") as f:
             f.write(data)
     except FileExistsError:
-        return False, f"already waiting in raw/inbox/{page['want']}"
+        return "exists"
     except OSError as exc:
         if target.exists() and target.stat().st_size != len(data):
             target.unlink()  # our own partial write, never another file: "xb" made it
-        return False, f"could not write raw/inbox/{page['want']}: {exc}"
+        return f"could not write {target.name}: {exc}"
+    return ""
+
+
+def _save(wiki: config.Wiki, page: dict, data: bytes) -> tuple[bool, str]:
+    """Write the PDF as raw/inbox/<the page's own name>; never over an existing file."""
+    if (wiki.root / "raw" / "papers" / page["want"]).exists():
+        return False, f"already filed as raw/papers/{page['want']}"
+    why = _write_new(wiki.root / "raw" / "inbox" / page["want"], data)
+    if why:
+        return False, f"already waiting in raw/inbox/{page['want']}" if why == "exists" else why
     return True, f"raw/inbox/{page['want']}"
+
+
+def supplement_name(wiki: config.Wiki, page: dict, data: bytes, exclude: Path | None = None) -> tuple[str | None, str]:
+    """The name a supplement of the page takes: <stem>-supp-<N>.pdf (CLAUDE.md section 1), N one more than the
+    highest supplement number the paper has in raw/papers or raw/inbox, of any file type. None, with the reason, when
+    the same file is there already. `exclude` is a file not to count (the one being filed)."""
+    import hashlib
+
+    stem = page["want"].removesuffix(".pdf")
+    pattern = re.compile(rf"^{re.escape(stem)}-supp-(\d+)\.[A-Za-z0-9]+$")
+    digest, numbers = hashlib.sha256(data).hexdigest(), [0]
+    for folder in (wiki.root / "raw" / "papers", wiki.root / "raw" / "inbox"):
+        for name in sorted(_names(folder)):
+            m, path = pattern.match(name), folder / name
+            if not m or path == exclude:
+                continue
+            numbers.append(int(m[1]))
+            if name.lower().endswith(".pdf") and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+                return None, f"already there as raw/{folder.name}/{name}"
+    return f"{stem}-supp-{max(numbers) + 1}.pdf", ""
+
+
+def _save_supplement(wiki: config.Wiki, page: dict, data: bytes) -> tuple[bool, str]:
+    """Write a supplement as raw/inbox/<citekey>-supp-<N>.pdf, the next number free; never over a file."""
+    for _ in range(3):  # another save may take the number between the look and the write
+        name, why = supplement_name(wiki, page, data)
+        if name is None:
+            return False, why
+        why = _write_new(wiki.root / "raw" / "inbox" / name, data)
+        if why != "exists":
+            return (False, why) if why else (True, f"raw/inbox/{name}")
+    return False, "could not find a free supplement number"
 
 
 def _log(wiki: config.Wiki, record: dict) -> None:
@@ -502,7 +581,11 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
     Refuses what is not a whole PDF, a DOI no page has, another record of a paper's work (its preprint), and a file
     that gives another of the wikis' papers as its own. When the DOI sent matches no page, or none was sent, the DOI
     the PDF gives as its own (in its metadata, else the only one on its first page) can name the paper; a first page
-    that gives several DOIs, as a commentary citing its subject does, names none."""
+    that gives several DOIs, as a commentary citing its subject does, names none. A PDF that gives no DOI at all can
+    be named by a paper's title on its first page.
+
+    A supplement (its first words say "Supplementary Materials for", "Supplemental Information" ...) is saved as
+    raw/inbox/<citekey>-supp-<N>.pdf, never under the paper's own name, unless the same file is there already."""
     if len(data) > MAX_BYTES:
         return 413, {"error": f"the file is larger than {MAX_BYTES // 2**20} MB"}
     problem = pdf_problem(data)
@@ -511,6 +594,7 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
     read = pdf_read(data)
     if read is not None and not read["readable"]:
         return 400, {"error": f"the file does not open as a PDF ({read['why'] or 'Poppler could not read it'})"}
+    supplement = is_supplement(read)
     claimed, books = plain_doi(doi), catalogue(wikis, only)
     found = match(wikis, claimed, only, books) if claimed else {"doi": "", "matches": [], "related": []}
     how = "the DOI of the page it came from"
@@ -536,12 +620,20 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
             related = [r for m in by_own for r in m["related"]]
             if related:
                 return related_error(related, "this PDF")
-            if claimed:
+            titled = [] if own else by_title(books, read)  # a PDF that gives a DOI of its own is not named by a title
+            if len({p["doi"] for p in titled}) > 1:
+                return 409, {"error": "the PDF's first page carries the titles of several of the wikis' papers; save it from "
+                                      "the paper's own page"}
+            if titled:
+                found, how = match(wikis, titled[0]["doi"], only, books), "the paper's title on the PDF's first page"
+            elif claimed:
                 return 404, {"error": f"no paper in {where} has the DOI {claimed}"
                              + ("" if read is None else ", and the PDF gives none of theirs either"), "doi": claimed}
-            return 404, {"error": "no DOI came with the PDF" + (", and its first page names no paper of the wikis" if read else
-                         ", and without Poppler the service cannot look for one in the file")}
-        found, how = match(wikis, known[0]["doi"], only, books), "the DOI printed in the PDF"
+            else:
+                return 404, {"error": "no DOI came with the PDF" + (", and its first page names no paper of the wikis" if read else
+                             ", and without Poppler the service cannot look for one in the file")}
+        else:
+            found, how = match(wikis, known[0]["doi"], only, books), "the DOI printed in the PDF"
     wanted = {m["doi"] for m in found["matches"]} | set(doi_forms(found["doi"]))
     warnings = []
     if read is not None and how.startswith("the DOI of the page") and not wanted & set(read["dois"]):
@@ -550,20 +642,25 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
             other = others[0]["matches"][0]
             return 409, {"error": f"this PDF gives the DOI {other['doi']} ({other['cite']}) as its own, not {found['doi']}: "
                                   "it looks like another paper's PDF"}
-        warnings.append("The PDF's first pages do not show this paper's DOI: check that it is the article itself, "
-                        "not a supplement or another version.")
+        if not supplement:
+            warnings.append("The PDF's first pages do not show this paper's DOI: check that it is the article itself, "
+                            "not a supplement or another version.")
+    if how.startswith("the paper's title"):
+        warnings.append(f"The PDF gives no DOI; it was matched by the title on its first page: check that it is this paper's "
+                        f"{'supplement' if supplement else 'PDF'}.")
+    kind = "supplement" if supplement else "article"
     saved, skipped = [], []
     for page in found["matches"]:
         wiki = wikis[page["wiki"]]
-        ok, said = _save(wiki, page, data)
-        row = {"wiki": page["wiki"], "citekey": page["citekey"], "cite": page["cite"], "title": page["title"]}
+        ok, said = (_save_supplement if supplement else _save)(wiki, page, data)
+        row = {"wiki": page["wiki"], "citekey": page["citekey"], "cite": page["cite"], "title": page["title"], "kind": kind}
         if ok:
             saved.append(row | {"path": said, "bytes": len(data), "pages": read["pages"] if read else None})
-            _log(wiki, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "citekey": page["citekey"], "file": said, "doi": page["doi"],
-                        "matched_by": how, "bytes": len(data), "source": _host(source), "warnings": warnings})
+            _log(wiki, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "citekey": page["citekey"], "file": said, "kind": kind,
+                        "doi": page["doi"], "matched_by": how, "bytes": len(data), "source": _host(source), "warnings": warnings})
         else:
             skipped.append(row | {"reason": said})
-    body = {"doi": found["doi"], "matched_by": how, "saved": saved, "skipped": skipped, "warnings": warnings}
+    body = {"doi": found["doi"], "matched_by": how, "kind": kind, "saved": saved, "skipped": skipped, "warnings": warnings}
     if not saved:
         return 409, body | {"error": "; ".join(f"{s['cite']}: {s['reason']}" for s in skipped) or "nothing to save"}
     return 200, body
@@ -777,13 +874,15 @@ FILED_HEADING = "## Filed from the inbox"
 
 def update_checklist(wiki: config.Wiki, citekey: str, line: str, today: str) -> bool:
     """Take the paper's row out of wiki/pdf-checklist.md, count the rows still needed again, and add `line` under
-    "Filed from the inbox". False when there is no checklist."""
+    "Filed from the inbox". True when a row was taken out; False when there was none, or no checklist."""
     path = wiki.root / "wiki" / "pdf-checklist.md"
     if not path.is_file():
         return False
     text = _read(path)
     nl = "\r\n" if "\r\n" in text else "\n"
-    lines = [x for x in text.split(nl) if not (x.lstrip().startswith("|") and f"[[{citekey}]]" in x)]
+    every = text.split(nl)
+    lines = [x for x in every if not (x.lstrip().startswith("|") and f"[[{citekey}]]" in x)]
+    removed = len(every) - len(lines)
     for i, x in enumerate(lines):
         if re.match(r"^## Still needed \(\d+\)\s*$", x):
             j, n = i + 1, 0
@@ -810,7 +909,7 @@ def update_checklist(wiki: config.Wiki, citekey: str, line: str, today: str) -> 
     if end > 0:
         text = _field_set(text[:end], "updated", today) + text[end:]
     _write(path, text)
-    return True
+    return removed > 0
 
 
 def _saved_record(wiki: config.Wiki, citekey: str) -> dict | None:
@@ -827,51 +926,49 @@ def _saved_record(wiki: config.Wiki, citekey: str) -> dict | None:
     return last
 
 
-def _report(wiki: config.Wiki, page: dict, result: dict, today: str) -> Path:
-    """<kb dir>/pdfs/<citekey>.md: what filing did, for the agent that re-reads the paper. A second filing of the same
-    paper gets <citekey>-2.md, and so on."""
-    folder = wiki.kb_dir / "pdfs"
-    folder.mkdir(parents=True, exist_ok=True)
-    path, n = folder / f"{page['citekey']}.md", 2
-    while path.exists():
-        path, n = folder / f"{page['citekey']}-{n}.md", n + 1
-    saved = _saved_record(wiki, page["citekey"])
-    lines = [f"# {page['citekey']}: PDF filed {today}", "",
-             f"- PDF: `{result['pdf']}` ({result['pages']} page{'' if result['pages'] == 1 else 's'}), moved from `raw/inbox/`."]
-    if saved:
-        lines.append(f"- Saved with the browser extension at {saved.get('at', '?')} from {saved.get('source') or 'an unrecorded host'}.")
-    lines.append(f"- DOI: {result['doi']}.")
-    lines.append(f"- Figures, by the labels in `raw/papers/{Path(page['want']).with_suffix('.xml').name}`; "
-                 f"each new image is a whole PDF page at {DPI} dpi:")
-    for f in result["figures"]:
-        if "made" in f:
-            lines.append(f"  - {f['label']}: `{f['made']}`, {f['how']}.")
-        elif "kept" in f:
-            lines.append(f"  - {f['label']}: `{f['kept']}` was there already and was kept.")
-        else:
-            lines.append(f"  - {f['label']}: no image ({f['missing']}).")
-    if not result["figures"]:
-        lines.append("  - none: the XML labels no figures.")
-    checklist = 'row removed; listed under "Filed from the inbox"' if result.get("checklist") else "no wiki/pdf-checklist.md"
-    lines += [f"- Source page: {result['figures_value']}; nothing else on it changed (`raw:` still names what it names).",
-              f"- Checklist: {checklist}."]
-    if result.get("error"):
-        lines.append(f"- Stopped part way: {result['error']}. The PDF is filed; finish what is missing above by hand.")
-    lines += ["", "## For the re-read (CLAUDE.md, Process inbox, step 2)",
-              "- Check each image against its legend and against the claims that cite the figure. An image is a whole page, "
-              "so it can show part of another figure or text; a page found by the fallbacks above is the likeliest to be wrong.",
-              "- Decide whether `raw:` should name the PDF: only when the PDF is the version the page was read from "
-              "(an author manuscript's XML and a publisher's PDF are different versions).",
-              "- Update the page's Figures section (`litwik figures <citekey> --list`) and what the figures add to its findings.",
-              f"- Rebuild the paper (`litwik build {page['citekey']}`) so the reader and search show the images."]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return path
+INBOX_NAME = re.compile(r"^(?P<key>[a-z0-9][a-z0-9-]*?)(?P<pre>-preprint)?(?:-supp-(?P<supp>\d+))?\.pdf$")
 
 
-def _file_one(wiki: config.Wiki, page: dict, books: Catalogue, write: bool, today: str) -> dict:
-    key, want = page["citekey"], page["want"]
-    src, dest = wiki.root / "raw" / "inbox" / want, wiki.root / "raw" / "papers" / want
-    out: dict = {"citekey": key, "cite": page["cite"], "pdf": f"raw/papers/{want}", "filed": False, "figures": []}
+def inbox_files(wiki: config.Wiki, every: list[dict] | None = None) -> list[dict]:
+    """The PDFs in raw/inbox/ named for a paper of the wiki ({page, name, kind}), by what the name says:
+      article     the PDF the page wants: <citekey>.pdf, or <citekey>-preprint.pdf for a page read from a preprint that has
+                  no published version;
+      supplement  <citekey>-supp-<N>.pdf (a preprint's: <citekey>-preprint-supp-<N>.pdf);
+      preprint    <citekey>-preprint.pdf beside a page that wants the published PDF;
+      published   <citekey>.pdf for a page that wants its preprint's: an upgrade of the page, not a filing."""
+    by_key = {p["citekey"]: p for p in (papers(wiki) if every is None else every)}
+    out = []
+    for name in sorted(_names(wiki.root / "raw" / "inbox")):
+        m = INBOX_NAME.match(name)
+        page = by_key.get(m["key"]) if m else None
+        if page is None:
+            continue
+        kind = ("supplement" if m["supp"] else "article" if name == page["want"] else "preprint" if m["pre"] else "published")
+        out.append({"page": page, "name": name, "kind": kind})
+    return out
+
+
+def _is_preprint(wiki: config.Wiki, page: dict, read: dict) -> bool:
+    """Whether a PDF named for a page that wants the published version gives as its own a preprint of the page's work:
+    a DOI the candidates table files as the work's preprint, or a preprint server's DOI."""
+    for d in read["own"]:
+        if PREPRINT_DOI.match(d) and not PREPRINT_DOI.match(page["doi"]):
+            return True
+        if any(r["relation"] in ("preprint", "preprint-version") for r in _related(wiki, doi_forms(d), {page["doi"]: page})):
+            return True
+    return False
+
+
+def _file_one(wiki: config.Wiki, item: dict, books: Catalogue, write: bool, today: str) -> dict:
+    """File one PDF from raw/inbox/. Its content can make it other than its name says: a supplement under the paper's
+    own name is filed as a supplement, and a preprint of the work as <citekey>-preprint.pdf."""
+    page, name, kind = item["page"], item["name"], item["kind"]
+    key, src, papers_dir = page["citekey"], wiki.root / "raw" / "inbox" / item["name"], wiki.root / "raw" / "papers"
+    out: dict = {"citekey": key, "cite": page["cite"], "inbox": f"raw/inbox/{name}", "kind": kind, "filed": False, "figures": []}
+    if kind == "published":
+        out["why"] = ("the published PDF of a page read from its preprint: filing it upgrades the page (CLAUDE.md, Upgrade a "
+                      "preprint page), which is the agent's")
+        return out
     data = src.read_bytes()
     problem = pdf_problem(data)
     read = None if problem else pdf_read(data)
@@ -880,6 +977,10 @@ def _file_one(wiki: config.Wiki, page: dict, books: Catalogue, write: bool, toda
                                  else f"the file does not open as a PDF ({read['why']})")
         return out
     out["pages"] = read["pages"]
+    if kind == "article" and is_supplement(read):
+        kind = out["kind"] = "supplement"
+    elif kind == "article" and page["want"] == f"{key}.pdf" and _is_preprint(wiki, page, read):
+        kind = out["kind"] = "preprint"
     mine = set(doi_forms(page["doi"])) if page["doi"] else set()
     if mine & set(read["dois"]):
         out["doi"] = f"the PDF gives the page's DOI, {page['doi']}"
@@ -889,31 +990,47 @@ def _file_one(wiki: config.Wiki, page: dict, books: Catalogue, write: bool, toda
         if others:
             out["why"] = f"the PDF gives {others[0]['doi']} ({others[0]['cite']}) as its own: it looks like another paper's PDF"
             return out
-        out["doi"] = "the PDF's first pages do not show the page's DOI: check that it is the article itself"
+        out["doi"] = {"preprint": "the PDF gives its preprint's DOI", "supplement": "the supplement does not show the page's DOI"}.get(
+            kind, "the PDF's first pages do not show the page's DOI: check that it is the article itself")
+    if kind == "supplement":
+        free, why = supplement_name(wiki, page, data, exclude=src)
+        if free is None:
+            out["why"] = why
+            return out
+        dest_name = name if INBOX_NAME.match(name)["supp"] and not (papers_dir / name).exists() else free
+    else:
+        dest_name = f"{key}-preprint.pdf" if kind == "preprint" else page["want"]
+    dest = papers_dir / dest_name
     if dest.exists():
-        out["why"] = f"raw/papers/{want} is there already"
+        out["why"] = f"raw/papers/{dest_name} is there already"
         return out
     if write:
         _move(src, dest)
-    out["filed"] = True
+    out |= {"filed": True, "file": f"raw/papers/{dest_name}"}
+    if kind == "supplement":
+        out["figures_value"] = "figures: unchanged (a supplement)"
+        return out
     try:
-        _figures_and_page(wiki, page, out, dest if write else src, write, today)
+        _figures_and_page(wiki, page, out, dest if write else src, write, today, dest_name.endswith("-preprint.pdf"), kind == "article")
     except Exception as exc:  # noqa: BLE001 - the PDF is filed: say what stopped, so the rest can be done by hand
         out["error"] = f"{type(exc).__name__}: {exc}"
         out.setdefault("figures_value", "figures: not changed (stopped before it)")
-        if write and "report" not in out:
-            out["report"] = str(_report(wiki, page, out, today))
     return out
 
 
-def _figures_and_page(wiki: config.Wiki, page: dict, out: dict, pdf: Path, write: bool, today: str) -> None:
-    """After the move: the figure images, the page's `figures:`, the checklist and the report."""
-    key, want = page["citekey"], page["want"]
+def _figures_and_page(wiki: config.Wiki, page: dict, out: dict, pdf: Path, write: bool, today: str, preprint: bool,
+                      the_page: bool) -> None:
+    """After the move: the figure images (a preprint's named <citekey>-preprint-...), and, for the PDF the page wants
+    (`the_page`), the page's `figures:` and the checklist. A preprint beside a page read from the published version
+    changes neither."""
+    key, want = page["citekey"], out["file"].removeprefix("raw/papers/")
     assets = wiki.root / "raw" / "assets" / key
     have = {p.stem: p.name for p in assets.iterdir() if p.is_file() and p.suffix.lower() in FORMATS} if assets.is_dir() else {}
     pages = page_texts(pdf)
     plain, with_images = [_plain_page(t) for t in pages], image_pages(pdf)
-    figs = xml_figures(wiki, key, want.endswith("-preprint.pdf"))
+    figs = xml_figures(wiki, key, preprint)
+    if not figs:
+        out["note"] = f"raw/papers/{key}{'-preprint' if preprint else ''}.xml labels no figures, so none were made"
     hits = {fig["slug"]: legend_pages(plain, fig) for fig in figs}
     legends, claimed = {i for found in hits.values() for i in found}, set()
     for fig in figs:
@@ -934,36 +1051,101 @@ def _figures_and_page(wiki: config.Wiki, page: dict, out: dict, pdf: Path, write
         else:
             entry["made"] = fig["image"]
         out["figures"].append(entry)
+    if not the_page:
+        out["figures_value"] = "figures: unchanged (a preprint PDF beside a page read from the published version)"
+        return
     main = [f for f in out["figures"] if re.fullmatch(r"fig\d+", f["slug"])]
     value = "images" if main and all("made" in f or "kept" in f for f in main) else "pdf-only"
-    if write:
-        old = raise_figures(wiki.root / "wiki" / "sources" / f"{key}.md", value, today)
-        if old is not None:
-            out["figures_value"] = f"figures: {old} -> {value}"
-        elif value == "images":
-            out["figures_value"] = "figures: already images"
-        else:
-            out["figures_value"] = f"figures: left as it was (not lowered to {value})"
-        made = [f["label"] for f in out["figures"] if "made" in f]
-        line = (f"- [[{key}]] ({today}): `{want}` filed; " + (f"{len(made)} figure images made from its pages" if made else "no new figure images")
-                + f"; `figures: {value if old is not None else 'unchanged'}`.")
-        out["checklist"] = update_checklist(wiki, key, line, today)
-        out["report"] = str(_report(wiki, page, out, today))
-    else:
+    if not write:
         out["figures_value"] = f"figures: would become {value} (if that raises it)"
+        return
+    old = raise_figures(wiki.root / "wiki" / "sources" / f"{key}.md", value, today)
+    if old is not None:
+        out["figures_value"] = f"figures: {old} -> {value}"
+    elif value == "images":
+        out["figures_value"] = "figures: already images"
+    else:
+        out["figures_value"] = f"figures: left as it was (not lowered to {value})"
+    made = [f["label"] for f in out["figures"] if "made" in f]
+    line = (f"- [[{key}]] ({today}): `{want}` filed; "
+            + (f"{len(made)} figure image{'' if len(made) == 1 else 's'} made from its pages" if made else "no new figure images")
+            + f"; `figures: {value if old is not None else 'unchanged'}`.")
+    out["checklist"] = update_checklist(wiki, key, line, today)
+
+
+def _run_report(wiki: config.Wiki, result: dict) -> str:
+    """<kb dir>/pdfs/file-<time>.json: what one run filed and left, for the agent that re-reads each paper."""
+    folder = wiki.kb_dir / "pdfs"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path, n = folder / f"file-{stamp}.json", 2
+    while path.exists():
+        path, n = folder / f"file-{stamp}-{n}.json", n + 1
+
+    def filed(r: dict) -> dict:
+        saved = _saved_record(wiki, r["citekey"])
+        return {"citekey": r["citekey"], "kind": r["kind"], "file": r["file"], "from": r["inbox"], "pages": r.get("pages"),
+                "doi": r.get("doi"), "saved_with_extension": {k: saved.get(k) for k in ("at", "source")} if saved else None,
+                "figures_placed": [{"label": f["label"], "image": f["made"], "page": f["page"], "how": f["how"]}
+                                   for f in r["figures"] if "made" in f],
+                "figures_kept": [{"label": f["label"], "image": f["kept"]} for f in r["figures"] if "kept" in f],
+                "figures_skipped": [{"label": f["label"], "why": f["missing"]} for f in r["figures"] if "missing" in f],
+                "figures_value": r.get("figures_value"), "checklist_row_removed": bool(r.get("checklist")),
+                **({"note": r["note"]} if r.get("note") else {}), **({"error": r["error"]} if r.get("error") else {})}
+
+    record = {"run": time.strftime("%Y-%m-%dT%H:%M:%S"), "wiki": wiki.name, "filed": [filed(r) for r in result["filed"]],
+              "left": [{"citekey": r["citekey"], "from": r["inbox"], "kind": r["kind"], "why": r["why"]} for r in result["not_filed"]],
+              "next": "re-read each filed paper against its figures (CLAUDE.md, Process inbox, step 2)"}
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def _log_run(wiki: config.Wiki, result: dict, report: str, today: str) -> bool:
+    """One `ingest` entry in the wiki's log.md for the run (CLAUDE.md section 7), appended. False with no log.md."""
+    path = wiki.root / "log.md"
+    if not path.is_file():
+        return False
+    filed, left = result["filed"], result["not_filed"]
+    lines = [f"## [{today}] ingest | PDFs filed from raw/inbox: {len(filed)}" + (f", {len(left)} left there" if left else "")]
+    for r in filed:
+        made, kept, skipped = (sum(k in f for f in r["figures"]) for k in ("made", "kept", "missing"))
+        if r["kind"] == "supplement":
+            lines.append(f"- [[{r['citekey']}]]: `{r['file']}`, a supplement.")
+        elif r["kind"] == "preprint":
+            lines.append(f"- [[{r['citekey']}]]: `{r['file']}`, the work's preprint; {made} `-preprint` figure images made; "
+                         "the page and the checklist unchanged.")
+        else:
+            lines.append(f"- [[{r['citekey']}]]: `{r['file']}`; {made} figure image{'' if made == 1 else 's'} made from its pages"
+                         + (f", {kept} kept" if kept else "") + (f", {skipped} not found" if skipped else "") + f"; {r['figures_value']}.")
+        if r.get("error"):
+            lines.append(f"  - Stopped part way: {r['error']}.")
+    lines += [f"- Left in raw/inbox: `{r['inbox']}` ({r['why']})." for r in left]
+    lines.append(f"- Report: `{report}`. Each filed paper's re-read against its figures is next (CLAUDE.md, Process inbox, step 2).")
+    text = _read(path)
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lead = "" if not text else nl if text.endswith(nl) else nl * 2
+    with path.open("a", encoding="utf-8", newline="") as f:  # appended, as the log is: other sessions write to it too
+        f.write(lead + nl + nl.join(lines) + nl)
+    return True
 
 
 def file_waiting(wiki: config.Wiki, only: list[str] | None = None, write: bool = True, today: str = "") -> dict:
     """File the PDFs waiting in raw/inbox/ under their paper's name: all of them, or those of the citekeys in `only`.
-    Gives what was done for each, for the batch digest. With write=False nothing is moved or written."""
+    Gives what was done for each. A run that files or leaves anything writes a JSON report to <kb dir>/pdfs/ and
+    one `ingest` entry to log.md. With write=False nothing is moved or written."""
     today = today or time.strftime("%Y-%m-%d")
     with _FILING:
         every = papers(wiki)
-        waiting = [p for p in every if p["status"] == "waiting" and (not only or p["citekey"] in only)]
         books: Catalogue = {wiki.name: (wiki, {p["doi"]: p for p in every if p["doi"]})}
-        done = [_file_one(wiki, p, books, write, today) for p in waiting]
-    return {"wiki": wiki.name, "dry_run": not write, "filed": [d for d in done if d["filed"]],
-            "not_filed": [d for d in done if not d["filed"]], "not_waiting": sorted(set(only or []) - {p["citekey"] for p in waiting})}
+        todo = [f for f in inbox_files(wiki, every) if not only or f["page"]["citekey"] in only]
+        done = [_file_one(wiki, f, books, write, today) for f in todo]
+        result = {"wiki": wiki.name, "dry_run": not write, "filed": [d for d in done if d["filed"]],
+                  "not_filed": [d for d in done if not d["filed"]],
+                  "not_waiting": sorted(set(only or []) - {f["page"]["citekey"] for f in todo})}
+        if write and done:
+            result["report"] = _run_report(wiki, result)
+            result["logged"] = _log_run(wiki, result, result["report"], today)
+    return result
 
 
 # ---------------------------------------------------------------- the service's routes
@@ -1055,8 +1237,9 @@ def file_main(argv: list[str]) -> int:
     for r in result["filed"]:
         made, kept = sum("made" in f for f in r["figures"]), sum("kept" in f for f in r["figures"])
         missing = [f for f in r["figures"] if "missing" in f]
-        print(f"{verb}  {r['citekey']}: {r['pages']} pages; {made} figure images {'to make' if args.dry_run else 'made'}, {kept} kept, "
-              f"{len(missing)} without; {r['figures_value']}" + (f"; report {r['report']}" if r.get("report") else ""))
+        what = "" if r["kind"] == "article" else f" ({'a supplement' if r['kind'] == 'supplement' else 'the preprint'})"
+        print(f"{verb}  {r['citekey']}{what}: {r['inbox']} -> {r['file']}, {r['pages']} pages; {made} figure images "
+              f"{'to make' if args.dry_run else 'made'}, {kept} kept, {len(missing)} without; {r['figures_value']}")
         for f in r["figures"]:
             if "page" in f or "missing" in f:
                 print(f"    {f['label']}: {f.get('how') or f.get('missing')}")
@@ -1068,6 +1251,8 @@ def file_main(argv: list[str]) -> int:
         print(f"none   {key}: no PDF named for it is waiting in raw/inbox/")
     if not (result["filed"] or result["not_filed"] or result["not_waiting"]):
         print("Nothing is waiting in raw/inbox/ under a paper's name.")
+    if result.get("report"):
+        print(f"report {result['report']}" + ("; entry added to log.md" if result.get("logged") else ""))
     return 0 if not result["not_filed"] else 1
 
 
@@ -1093,6 +1278,9 @@ def main(argv: list[str] | None = None) -> int:
     for n, p in enumerate(items, 1):
         status = "" if p["status"] == "missing" else f" [{p['status']}]"
         print(f"{n:4}  {p['citations']:3} cites  {p['citekey'].ljust(width)}  {p['links'].get('doi', '(no DOI)')}{status}")
+    if result["others_waiting"]:
+        print("\nAlso waiting in raw/inbox/ (`litwik pdfs file` files them): "
+              + ", ".join(f"{o['file']} ({o['kind']})" for o in result["others_waiting"]))
     if result["inbox_other"]:
         print(f"\nOther files in raw/inbox/ (file them with \"process inbox\"): {', '.join(result['inbox_other'])}")
     print("\nOpen a paper's link, then save its PDF with the browser extension (extension/README.md in the litwik repo), "

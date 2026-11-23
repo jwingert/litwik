@@ -344,7 +344,14 @@ The PDF itself comes through your own browser, one paper at a time, when you cli
 - it raises the page's `figures:` to `images` when every main figure has one, else to `pdf-only`, and changes nothing else
   on the page;
 - it moves the paper on `wiki/pdf-checklist.md` from the needed rows to "Filed from the inbox";
-- it writes a report to `<kb dir>/pdfs/<citekey>.md` for the agent that re-reads the paper against its figures.
+- it files a supplement as `<citekey>-supp-<N>.pdf` and changes nothing else. The extension's saves get that name too,
+  and a supplement is never filed under the paper's own name: its first words ("Supplementary Materials for", "Supplemental
+  Information") say what it is, and a supplement that prints no DOI is matched by the paper's title;
+- a preprint of the work beside a page read from the published version becomes `<citekey>-preprint.pdf`, with
+  `-preprint` images, and leaves the page and the checklist alone. The service refuses preprints from the extension; this
+  covers one dropped in by hand;
+- each run writes one JSON report to `<kb dir>/pdfs/file-<time>.json` and appends one `ingest` entry to the wiki's
+  `log.md`, for the agent that re-reads each paper against its figures.
 
 `--dry-run` says what it would do. Re-reading the PDF, correcting the page, `raw:` and the rebuild stay with that agent.
 On the AC wiki's 95 filed PDFs, the legend search placed 574 of 581 main figures, every one in 94 papers.
@@ -479,7 +486,7 @@ each parses and that the screening prompts name the wiki's topic. It makes no re
 litwik's Python:  python tests/test_builder.py
 ```
 
-`tests/test_pdfs.py` covers the PDFs a wiki needs, the extension's hand-over and filing (58 checks), in three small wikis
+`tests/test_pdfs.py` covers the PDFs a wiki needs, the extension's hand-over and filing (67 checks), in three small wikis
 in a temp folder, so it reads and writes no real wiki and needs no GPU:
 - DOIs read from links and addresses;
 - the ranked list and each paper's links;
@@ -488,8 +495,10 @@ in a temp folder, so it reads and writes no real wiki and needs no GPU:
 - DOIs read from generated PDFs with the real Poppler;
 - the routes through the real service app;
 - the rule that lets only the pinned extension origin through, and only on its two routes;
+- supplements: saved as `-supp-<N>`, never twice, matched by title when they print no DOI;
 - filing: a dry run, figure pages found by their legends, images in the format their names ask for, kept images,
-  `figures:` raised and never lowered, Windows line endings kept, the checklist, the report and the command.
+  `figures:` raised and never lowered, Windows line endings kept, supplements and preprints under their own names, the
+  checklist, the run's JSON report, its `log.md` entry and the command.
 
 ```
 litwik's Python:  python tests/test_pdfs.py

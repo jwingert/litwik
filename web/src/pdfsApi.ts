@@ -34,10 +34,20 @@ export interface PdfNeed {
   links: PdfLinks;
 }
 
+/** A PDF in raw/inbox named for a paper but not the one its page wants: a supplement, or a preprint beside a published
+    page (filed too), or the published PDF of a page read from its preprint (left for the agent's upgrade). */
+export interface OtherWaiting {
+  citekey: string;
+  cite: string;
+  file: string;
+  kind: 'supplement' | 'preprint' | 'published';
+}
+
 export interface PdfNeeds {
   wiki: string;
   counts: Record<PdfStatus | 'sources', number>;
   items: PdfNeed[];
+  others_waiting: OtherWaiting[];
   inbox_other: string[];
   extension_id: string;
 }
@@ -46,14 +56,16 @@ export interface PdfNeeds {
 export interface FiledPdf {
   citekey: string;
   cite: string;
-  pdf: string;
+  inbox: string;
+  kind: 'article' | 'supplement' | 'preprint' | 'published';
+  file?: string;
   filed: boolean;
   why?: string;
   pages?: number;
   doi?: string;
   figures: { label: string; slug: string; page?: number; how?: string; made?: string; kept?: string; missing?: string }[];
   figures_value?: string;
-  report?: string;
+  note?: string;
   error?: string;
 }
 
@@ -63,6 +75,8 @@ export interface Filing {
   filed: FiledPdf[];
   not_filed: FiledPdf[];
   not_waiting: string[];
+  report?: string;
+  logged?: boolean;
 }
 
 async function get<T>(path: string, signal?: AbortSignal, body?: unknown): Promise<T> {
