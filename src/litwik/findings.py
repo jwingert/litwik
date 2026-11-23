@@ -15,6 +15,9 @@ Usage, from inside the wiki:
   litwik findings candidates <citekey> ...  write each paper's candidate pairs and the link-findings workflow's args
   litwik findings import [<citekey> ...]    store the workflow's judgments (finding_links)
   litwik findings show <citekey>            a paper's links, both directions
+  litwik findings conflicts [--all]         the conflict links not checked yet, with both statements and their quoted evidence
+  litwik findings check <link> <verdict> --note TEXT [--by WHO]   record a check of one link: "confirmed", or the relation
+                                            it should have had (a debate page relies only on confirmed conflicts)
 
 Candidates: for each verified general finding, up to --k verified general findings of other papers that share a
 state variable (when both name one), ranked by the similarity of their statements (the knowledge base's embedding
@@ -231,11 +234,87 @@ def cmd_import(conn, citekeys: list[str], model: str) -> int:
             conn.executemany("INSERT OR REPLACE INTO finding_links (citekey_a, gid_a, citekey_b, gid_b, relation, "
                              "confidence, note, evidence_a, evidence_b, model, created) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                              rows)
+            done = checks()
+            kept = sum(apply_check(conn, done[x[:4]]) for x in rows if x[:4] in done)  # recorded checks stay on their links
         counts = {r: sum(x[4] == r for x in rows) for r in RELATIONS}
         print(f"  {key}: {len(rows)} links stored ({', '.join(f'{v} {r}' for r, v in counts.items() if v)})"
+              + (f"; {kept} with a recorded check" if kept else "")
               + (f"; {len(bad)} lines refused: {' | '.join(bad[:3])}" if bad else ""))
         code = code or (1 if bad else 0)
     return code
+
+
+def _pair(r) -> tuple:
+    return (r["citekey_a"], r["gid_a"], r["citekey_b"], r["gid_b"])
+
+
+def checks() -> dict[tuple, dict]:
+    """pair -> its latest recorded check (<kb dir>/findings/checks.jsonl, append-only: the table is rebuilt by import)."""
+    path = WORK / "checks.jsonl"
+    found: dict[tuple, dict] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                d = json.loads(line)
+                found[tuple(d["pair"])] = d
+    return found
+
+
+def _checked_text(d: dict) -> str:
+    verdict = "confirmed" if d["relation"] == d["was"] else f"{d['was']} -> {d['relation']}"
+    return f"{verdict}, {d['when'][:10]} ({d['by']}): {d['note']}"
+
+
+def apply_check(conn, d: dict) -> int:
+    """Put one recorded check on its link. A link judged differently since (a new import) is left unchecked."""
+    a, ga, b, gb = d["pair"]
+    return conn.execute("UPDATE finding_links SET relation = ?, checked = ? WHERE citekey_a = ? AND gid_a = ? AND "
+                        "citekey_b = ? AND gid_b = ? AND relation IN (?, ?)",
+                        (d["relation"], _checked_text(d), a, ga, b, gb, d["was"], d["relation"])).rowcount
+
+
+def cmd_check(conn, link: int, verdict: str, note: str, by: str) -> int:
+    r = conn.execute("SELECT * FROM finding_links WHERE id = ?", (link,)).fetchone()
+    if r is None:
+        print(f"no link {link}")
+        return 1
+    verdict = verdict.strip().lower()
+    if verdict != "confirmed" and verdict not in RELATIONS:
+        print(f"the verdict is 'confirmed' or one of {', '.join(RELATIONS)}")
+        return 1
+    earlier = checks().get(_pair(r))
+    was = earlier["was"] if earlier and earlier["relation"] == r["relation"] else r["relation"]
+    d = {"pair": list(_pair(r)), "was": was, "relation": r["relation"] if verdict == "confirmed" else verdict,
+         "note": note.strip(), "by": by, "when": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    WORK.mkdir(parents=True, exist_ok=True)
+    with open(WORK / "checks.jsonl", "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(d, ensure_ascii=False) + "\n")
+    with conn:
+        apply_check(conn, d)
+    print(f"  {link}: {r['citekey_a']} {r['gid_a']} and {r['citekey_b']} {r['gid_b']}: {_checked_text(d)}")
+    return 0
+
+
+def cmd_conflicts(conn, everything: bool) -> int:
+    """The conflict links to check, each with both statements, scope and the spans of their evidence."""
+    rows = conn.execute("SELECT * FROM finding_links WHERE relation = 'conflicts'" + ("" if everything else " AND checked IS NULL")
+                        + " ORDER BY confidence DESC, id").fetchall()
+    print(f"{len(rows)} conflict links" + ("" if everything else " not checked yet"))
+    for r in rows:
+        print(f"\n== {r['id']} (confidence {r['confidence']:.2f}) {r['checked'] or 'not checked'}\n   judge's note: {r['note']}")
+        for k, gid in ((r["citekey_a"], r["gid_a"]), (r["citekey_b"], r["gid_b"])):
+            f = conn.execute("SELECT * FROM general_findings WHERE citekey = ? AND gid = ?", (k, gid)).fetchone()
+            if f is None:
+                print(f"   {k} {gid}: no such finding any more")
+                continue
+            scope = " | ".join(str(f[c] or "") for c in ("species", "area", "layer", "cell_type", "state_variable", "direction"))
+            print(f"   {k} {gid} [{scope}]: {f['statement']}\n      other states: {f['other_states'] or '-'}")
+            for cid in _values(f["evidence"]):
+                c = conn.execute("SELECT * FROM claims WHERE citekey = ? AND cid = ?", (k, cid)).fetchone()
+                if c is not None:
+                    flag = "" if c["verified_span"] and c["verified_support"] else " [flagged]"
+                    print(f"      {cid} {c['role'] or ''} {c['figure'] or ''}{flag}: {c['span']}")
+    return 0
 
 
 def cmd_show(conn, key: str) -> int:
@@ -260,6 +339,13 @@ def main() -> int:
     p.add_argument("--model", default="claude", help="the judging model, recorded with each link")
     p = sub.add_parser("show", help="a paper's links")
     p.add_argument("citekey")
+    p = sub.add_parser("conflicts", help="the conflict links not checked yet, with both statements and their evidence")
+    p.add_argument("--all", action="store_true", help="checked ones too")
+    p = sub.add_parser("check", help="record a check of one link")
+    p.add_argument("link", type=int)
+    p.add_argument("verdict", help="'confirmed', or the relation it should have had")
+    p.add_argument("--note", required=True)
+    p.add_argument("--by", default="agent")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -271,6 +357,10 @@ def main() -> int:
         return cmd_candidates(conn, args.citekeys, args.k)
     if args.cmd == "import":
         return cmd_import(conn, args.citekeys, args.model)
+    if args.cmd == "conflicts":
+        return cmd_conflicts(conn, args.all)
+    if args.cmd == "check":
+        return cmd_check(conn, args.link, args.verdict, args.note, args.by)
     return cmd_show(conn, args.citekey)
 
 

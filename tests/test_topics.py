@@ -106,6 +106,39 @@ check(data["findings"][0]["candidates"] == [], "a linked pair is not asked again
 code, out = run(findings, ["litwik findings", "show", B])
 check(f"G1 replicates {A} G1" in out, "show lists links from either side")
 
+
+def relink(relation):
+    """Import A's link to B again, judged as `relation`; returns the stored row."""
+    (findings.WORK / "out" / f"{A}.links.jsonl").write_text(
+        json.dumps({"gid": "G1", "other": B, "other_gid": "G1", "relation": relation, "confidence": 0.9,
+                    "note": "same direction, A1 vs auditory cortex", "evidence": ["c001"], "other_evidence": ["c001"]}) + "\n",
+        encoding="utf-8")
+    run(findings, ["litwik findings", "import", A])
+    return conn.execute("SELECT * FROM finding_links WHERE citekey_a = ?", (A,)).fetchone()
+
+
+link = relink("conflicts")
+code, out = run(findings, ["litwik findings", "conflicts"])
+check(f"== {link['id']} " in out and "a quoted sentence" in out and "Running decreases sound-evoked firing" in out,
+      "conflicts lists each conflict with both statements and their quoted evidence")
+code, out = run(findings, ["litwik findings", "check", str(link["id"]), "maybe", "--note", "x"])
+check(code == 1 and not (findings.WORK / "checks.jsonl").exists(), "a verdict that is no relation is refused")
+code, out = run(findings, ["litwik findings", "check", str(link["id"]), "confirmed", "--note", "same prep", "--by", "test"])
+row = conn.execute("SELECT * FROM finding_links WHERE citekey_a = ?", (A,)).fetchone()
+check(row["relation"] == "conflicts" and row["checked"].startswith("confirmed") and "(test): same prep" in row["checked"],
+      f"a confirmed conflict is recorded on the link ({row['checked']})")
+check("0 conflict links not checked" in run(findings, ["litwik findings", "conflicts"])[1]
+      and f"== {link['id']} " in run(findings, ["litwik findings", "conflicts", "--all"])[1], "a checked conflict is listed only with --all")
+run(findings, ["litwik findings", "check", str(link["id"]), "qualifies", "--note", "different layers", "--by", "test"])
+row = conn.execute("SELECT * FROM finding_links WHERE citekey_a = ?", (A,)).fetchone()
+check(row["relation"] == "qualifies" and row["checked"].startswith("conflicts -> qualifies"), "a check can change the relation, and says from what")
+row = relink("conflicts")
+check(row["relation"] == "qualifies" and row["checked"].startswith("conflicts -> qualifies"), "a recorded check survives a new import of the same judgment")
+row = relink("extends")
+check(row["relation"] == "extends" and row["checked"] is None, "a link judged differently since is unchecked again")
+(findings.WORK / "checks.jsonl").unlink()
+check(relink("replicates")["relation"] == "replicates", "without recorded checks the judgment stands as imported")
+
 print("\n== 2. topics: route, import, compile, publish, index")
 page(WIKI / "concepts" / "locomotion-suppression.md",
      {"type": "concept", "title": "Locomotion suppression", "created": "2026-11-01", "updated": "2026-11-01",
