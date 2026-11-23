@@ -144,11 +144,20 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   a picture is not divided, and a forced page break ends its page. A footnote stands at the foot of the page its
   number is on, under a short rule; a line whose note would not fit with it goes to the next page with its note, and
   notes whose numbers share a line go together. The rules were set against Word's own layout of test documents,
-  paragraph by paragraph: the room Word keeps above a page's footnotes (one line of body text), the little a page's
-  last line may hang below the text area (its extra line spacing), the space around a table cell's text and after
-  a list, a picture's own line, and text that follows a wrapped picture to the next page. What remains different:
-  Word can break a line at another word (in a narrow table cell that can make a row a line taller), which moves
-  what follows, and Word can continue a long note on the next page, where here a note is kept whole.
+  line by line, in four fonts and at four line spacings:
+  - lines break at the same words: a space at the end of a line hangs past the margin and letters are not kerned,
+    as in Word (every one of 545 lines in three of the documents begins with the word Word begins it with);
+  - above a page's footnotes Word keeps one single-spaced line of the body font, for the short rule. The page's
+    last line stands above it whole, with its line spacing, and a paragraph that ends there keeps the space after
+    it too;
+  - on a page without footnotes the extra spacing of the last line may hang below the text area;
+  - the space around a table cell's text and after a list, a picture's own line, and text that follows a wrapped
+    picture to the next page are as Word sets them.
+
+  Six of the seven test documents now have Word's pages exactly: the same number of pages, the same first words
+  on every page and every footnote on the same page. What remains different: Word can continue a long note on the
+  next page, where here a note is kept whole and its line goes over with it, which moves the pages after it (the
+  seventh document); and a line that fits or fails by a fraction of a point can fall the other way.
 - **Linked folders.** A document can link folders that lie elsewhere: a manuscript's working figures, the code of
   its analysis, notes (the Files tab beside the page; `folders` in `document.json`; `linked.py`). They are read where
   they are and never written to. The tab lists their files, puts a picture into the draft (a copy goes to the
