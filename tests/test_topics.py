@@ -187,7 +187,20 @@ check(not topics.offered(AUD, f("scalp EEG"), ["state/locomotion", "area/v1"]), 
 check(topics.offered(AUD, f("model"), ["state/locomotion"]), "a paper with no area tags is not held to an area")
 check(topics.offered(["state/locomotion"], f("V1"), ["state/locomotion", "area/v1"]), "a state-only page is unchanged")
 check(topics.offered(["area/basal-forebrain", "mod/acetylcholine"], {**f("A1"), "statement": "cholinergic axons"},
-                     ["area/a1"]), "area and neuromodulator tags stay alternatives")
+                     ["area/a1"]), "without a state tag, area and neuromodulator tags stay alternatives")
+HUM = ["state/learning", "species/human"]
+check(topics.offered(HUM, f("STG", "learning"), ["state/learning", "species/human"]), "state and species both match: offered")
+check(not topics.offered(HUM, f("STG", "attention"), ["state/attention", "species/human"]),
+      "a human paper's finding without the state is not offered")
+check(not topics.offered(HUM, f("A1", "learning"), ["state/learning", "species/mouse"]),
+      "the state in another species is not offered")
+GATE = ["state/learning", "mod/acetylcholine", "cell/vip"]
+check(topics.offered(GATE, {**f("A1", "learning"), "statement": "VIP cells gate plasticity"}, ["state/learning"]),
+      "state and one of the cell or neuromodulator tags: offered")
+check(not topics.offered(GATE, {**f("A1", "arousal"), "statement": "VIP cells fire with arousal"}, ["state/arousal"]),
+      "a cell-type finding without the state is not offered")
+check(topics.offered(["state/learning", "area/a1", "species/songbird"], f("NCM", "learning"), ["species/songbird"]),
+      "with areas and another kind, either narrows the state")
 
 print("\n== 4. flagged items on source pages")
 from litwik import wikiindex  # noqa: E402

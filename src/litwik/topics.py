@@ -131,17 +131,21 @@ def _area_ok(areas: list[str], finding: dict, paper_tags: list[str]) -> bool:
 
 
 def offered(tags: list[str], finding: dict, paper_tags: list[str]) -> bool:
-    """Whether a verified general finding goes to a topic page with these topic_tags. Any one tag suffices, except that
-    a page listing both state and area tags gets a finding only when it matches one of each (adopted 2026-11-22: such a
-    page covers a state within some areas, and state-only matching sent it every V1 or barrel-cortex finding of its
-    state). Tags of other kinds stay alternatives."""
+    """Whether a verified general finding goes to a topic page with these topic_tags. A page listing state tags and tags
+    of other kinds (area, species, cell type, neuromodulator, method) covers a state narrowed by them: it gets a finding
+    only when the finding matches one of its state tags and one of its other tags. A page without state tags gets a
+    finding that matches any one tag. (State and area adopted 2026-11-22, when state-only matching sent an auditory page
+    every V1 or barrel-cortex finding of its state; extended to the other kinds the same day, after page splits made
+    children such as learning + human that would otherwise be offered every human paper's findings.)"""
     states = [t for t in tags if t.startswith("state/")]
-    areas = [t for t in tags if t.startswith("area/")]
-    if not (states and areas):
+    others = [t for t in tags if t not in states]
+    if not (states and others):
         return any(matches(t, finding, paper_tags) for t in tags)
-    rest = [t for t in tags if t not in states and t not in areas]
-    return ((any(matches(t, finding, paper_tags) for t in states) and _area_ok(areas, finding, paper_tags))
-            or any(matches(t, finding, paper_tags) for t in rest))
+    areas = [t for t in others if t.startswith("area/")]
+    rest = [t for t in others if t not in areas]
+    return (any(matches(t, finding, paper_tags) for t in states)
+            and ((bool(areas) and _area_ok(areas, finding, paper_tags))
+                 or any(matches(t, finding, paper_tags) for t in rest)))
 
 
 def _brief(conn, r: dict, evidence: bool = True) -> dict:
