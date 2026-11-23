@@ -601,6 +601,17 @@ check(linked.clean([{"path": str(WORK / "Figures")}, {"path": str(WORK / "Figure
       [{"name": "Figures", "path": str((WORK / "Figures").resolve())}, {"name": "Figures 2", "path": str(T.resolve())}],
       "the same folder is linked once, and two folders of one name are told apart")
 
+print("\n== A wiki whose knowledge base is not built yet")
+import dataclasses  # noqa: E402
+
+bare_wiki = dataclasses.replace(AC, db_path=T / "not-built.sqlite", documents_dir=T / "bare-documents")
+bare = documents.Documents(bare_wiki)
+made = bare.create("No papers yet")
+bare.save(made["id"], '<p data-id="k1">A first paragraph.</p>\n', None)
+check(bare._corpus() == set() and Path(bare.export(made["id"], "docx")["file"]).is_file(), "a document can be exported before any paper is in the knowledge base")
+check("applied" in bare.edit(made["id"], [{"op": "insert", "after": "end", "markdown": "A second paragraph."}]) and "A second paragraph." in bare.get(made["id"])["html"],
+      "and an edit block by block works there too")
+
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")
 server.should_exit = True

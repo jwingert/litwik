@@ -199,6 +199,17 @@ class Documents:
             page[group] = PAGE[group] | {k: v for k, v in given.items() if k in PAGE[group]}
         return {"title": folder.name, "created": "", "style": "", "template": ""} | meta | {"page": page}
 
+    def _corpus(self) -> set[str]:
+        """The citekeys of the papers in the knowledge base. A wiki whose knowledge base is not built yet has none."""
+        import sqlite3
+
+        if not self.wiki.db_path.is_file():
+            return set()
+        try:
+            return {r[0] for r in connect(self.wiki.db_path).execute("SELECT citekey FROM papers")}
+        except sqlite3.OperationalError:
+            return set()
+
     def _refs(self, folder: Path) -> list[dict]:
         try:
             refs = json.loads((folder / "refs.json").read_text(encoding="utf-8"))
@@ -580,7 +591,7 @@ class Documents:
         document's citation style, pictures embedded. With `anchors`, each block carries a hidden bookmark."""
         meta = self._meta(folder)
         groups = richdoc.citation_groups(root)
-        corpus = {r[0] for r in connect(self.wiki.db_path).execute("SELECT citekey FROM papers")}
+        corpus = self._corpus()
         have = {r.get("id") for r in self._refs(folder)}
         for key in sorted({k for g in groups for k, _ in g} - have):
             if key in corpus:  # cited by hand or by an agent, by citekey: add its entry
@@ -834,7 +845,7 @@ class Documents:
         self.snapshot(folder, by)
         richdoc.ensure_ids(root)
         self._write(draft, richdoc.serialize(root))
-        corpus = {r[0] for r in connect(self.wiki.db_path).execute("SELECT citekey FROM papers")}
+        corpus = self._corpus()
         have = {r.get("id") for r in self._refs(folder)}
         for key in sorted({k for g in richdoc.citation_groups(root) for k, _ in g} - have):
             if key in corpus:
