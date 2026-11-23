@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { type Block, cutRow, EMPTY_PLAN, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, pageCount, type Plan, revise, type Span, type Split } from './pages';
+import { type Block, cutRow, EMPTY_PLAN, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, type Span, type Split, textEnd } from './pages';
 
-/* Pages 100 high with 20 between them: page 1's text is 0-100, the gap 100-120, page 2's text 120-220. */
-const GEO: Geometry = { text: 100, gap: 20 };
+/* Pages 100 high with 20 between them: page 1's text is 0-100, the gap 100-120, page 2's text 120-220. The rule above a page's notes takes 6. */
+const GEO: Geometry = { text: 100, gap: 20, rule: 6 };
 
 const block = (pos: number, kind: Block['kind'], top: number, bottom: number, more: Partial<Block> = {}): Block => ({ pos, end: pos + 10, kind, heading: false, id: `b${pos}`, top, bottom, ...more });
 
@@ -13,9 +13,9 @@ function layout(plan: Plan, blocks: Block[], more: Partial<Measure> & { splits?:
   const gaps: Span[] = [];
   let y = 0;
   for (let p = 0; p < pageCount(plan); p += 1) {
-    const slack = plan.ends[p]?.slack ?? 0;
-    struts.push({ top: y, bottom: y + GEO.text - slack });
-    if (p < plan.ends.length) gaps.push({ top: y + GEO.text - slack, bottom: y + GEO.text + GEO.gap });
+    const text = textEnd(plan.ends[p], GEO, plan.tail);
+    struts.push({ top: y, bottom: y + text });
+    if (p < plan.ends.length) gaps.push({ top: y + text, bottom: y + GEO.text + GEO.gap });
     y += GEO.text + GEO.gap;
   }
   const flow = blocks.filter((b) => b.kind !== 'float');
@@ -25,6 +25,7 @@ function layout(plan: Plan, blocks: Block[], more: Partial<Measure> & { splits?:
     blocks,
     floats: blocks.filter((b) => b.kind === 'float'),
     bottom: Math.max(0, ...blocks.map((b) => b.bottom)),
+    notes: [],
     lines: (b) => more.lineMap?.[b.id] ?? [{ top: b.top, bottom: b.bottom }],
     split: (b) => more.splits?.[b.id] ?? null,
     rows: (b) => more.rowMap?.[b.id] ?? [],
@@ -97,7 +98,7 @@ describe('lines kept together', () => {
     const para = block(10, 'text', 60, 130);
     const at: Split = { id: 'b10', top: 60, lines: [...lines(60, 4), { top: 121, bottom: 129 }], first: true };
     const next = revise(plan, layout(plan, [block(0, 'text', 0, 55), para], { splits: { b10: at } }), GEO);
-    expect(next.ends[0]?.slack).toBe(100 - 91); // the page ends above the fourth line
+    expect(next.ends[0]?.stop).toBe(92.5); // the page's text stops above the fourth line (just inside its box)
     expect(next.ends[0]?.why).toEqual([{ id: 'b10', lines: 5, top: 60 }]);
     // laid out again: three lines above, two below, and the reason still holds
     const after: Split = { ...at, lines: [...lines(60, 3), { top: 121, bottom: 129 }, { top: 131, bottom: 139 }] };
@@ -106,7 +107,7 @@ describe('lines kept together', () => {
     // a line more in the paragraph: decided afresh
     const longer: Split = { ...after, lines: [...after.lines, { top: 141, bottom: 149 }] };
     const changed = revise(next, layout(next, [block(0, 'text', 0, 55), block(10, 'text', 60, 150)], { splits: { b10: longer } }), GEO);
-    expect(changed.ends[0]).toMatchObject({ slack: 0, why: [] });
+    expect(changed.ends[0]).toMatchObject({ stop: null, why: [] });
   });
 
   it('takes a heading over with the paragraph it heads', () => {
@@ -116,7 +117,7 @@ describe('lines kept together', () => {
     const whole: Split = { id: 'b20', top: 90, lines: lines(120, 4), first: true }; // no line of it fits above the gap
     const before = layout(plan, [block(0, 'text', 0, 60), head, para], { splits: { b20: whole }, lineMap: { b10: [{ top: 72, bottom: 84 }] } });
     const next = revise(plan, before, GEO);
-    expect(next.ends[0]?.slack).toBe(28); // the page ends above the heading's line
+    expect(next.ends[0]?.stop).toBe(73.5); // the page's text stops above the heading's line
     expect(next.ends[0]?.why).toEqual([
       { id: 'b20', lines: 4, top: null },
       { id: 'b10', lines: 1, top: 70, next: 'b20' },
@@ -133,7 +134,7 @@ describe('lines kept together', () => {
       splits: { b10: headOver, b20: { ...whole, top: 140, lines: lines(140, 4) } },
       lineMap: { b10: [{ top: 121, bottom: 133 }] },
     });
-    expect(revise(next, between, GEO).ends[0]).toMatchObject({ slack: 0, why: [] });
+    expect(revise(next, between, GEO).ends[0]).toMatchObject({ stop: null, why: [] });
   });
 
   it('leaves a heading that starts its page where it is', () => {
@@ -141,7 +142,77 @@ describe('lines kept together', () => {
     const head = block(0, 'text', 0, 15, { heading: true });
     const whole: Split = { id: 'b20', top: 20, lines: lines(120, 12), first: true };
     const next = revise(plan, layout(plan, [head, block(20, 'text', 20, 240)], { splits: { b20: whole } }), GEO);
-    expect(next.ends[0]?.slack ?? 0).toBe(0);
+    expect(next.ends[0]?.stop ?? null).toBeNull();
+  });
+});
+
+describe('footnotes at the foot of the page', () => {
+  const note = (index: number, top: number, height: number, block = 'b0'): Note => ({ index, top, bottom: top + 10, height, block });
+  const para = (bottom: number): Block[] => [block(0, 'text', 0, bottom)];
+
+  it('keeps room on the page for the notes whose numbers stand on it', () => {
+    const plan = ends(1);
+    const next = revise(plan, layout(plan, para(95), { notes: [note(0, 20, 14), note(1, 50, 10)] }), GEO);
+    expect(next.ends[0]).toMatchObject({ reserve: 6 + 14 + 10, stop: null });
+    // laid out again the text ends at 70, above the notes, and both numbers are still on the page
+    expect(textEnd(next.ends[0], GEO)).toBe(70);
+    const two = [...para(70), block(10, 'text', 120, 150)];
+    expect(revise(next, layout(next, two, { notes: [note(0, 20, 14), note(1, 50, 10)] }), GEO)).toBe(next);
+    // a note is deleted: the room goes with it
+    expect(revise(next, layout(next, two, { notes: [note(0, 20, 14)] }), GEO).ends[0]?.reserve).toBe(20);
+  });
+
+  it('carries a line over with its note when the note does not fit, and stops the page before that line', () => {
+    const plan = ends(1);
+    // the second number stands on the line at 70-80; with the first note (14) and its own (30) the page would need 80 + 6 + 44
+    const whole: Split = { id: 'b0', top: 0, lines: lines(0, 10), first: true };
+    const before = layout(plan, para(95), { notes: [note(0, 20, 14), note(1, 70, 30)], splits: { b0: whole } });
+    const next = revise(plan, before, GEO);
+    expect(next.ends[0]).toMatchObject({ reserve: 20, stop: 71.5, note: { index: 1, height: 30, before: 14 } });
+    expect(next.ends[0]?.why).toEqual([{ id: 'b0', lines: 10, top: 0 }]);
+    // laid out again: that line and its note are on the next page, and the plan holds
+    const carried: Split = { id: 'b0', top: 0, lines: [...lines(0, 7), ...lines(120, 3)], first: true };
+    const there = { notes: [note(0, 20, 14), note(1, 120, 30)], splits: { b0: carried }, lineMap: { b0: [{ top: 0, bottom: 10 }] } };
+    const settled = revise(next, layout(next, [block(0, 'text', 0, 150)], there), GEO);
+    expect(settled).toEqual({ ...next, tail: 36 }); // the note now stands at the foot of the last page
+    expect(revise(settled, layout(settled, [block(0, 'text', 0, 150)], there), GEO)).toBe(settled);
+    // the note is made shorter: the page is decided afresh
+    const shorter = layout(settled, [block(0, 'text', 0, 150)], { ...there, notes: [note(0, 20, 14), note(1, 120, 8)] });
+    expect(revise(settled, shorter, GEO).ends[0]).toMatchObject({ stop: null, note: null, reserve: 20 });
+  });
+
+  it('takes the notes of one line together: the line is what fits or does not', () => {
+    const plan = ends(1);
+    const whole: Split = { id: 'b0', top: 0, lines: lines(0, 10), first: true };
+    // three numbers on the line at 70-80: the first two notes would fit (80 + 6 + 4 + 4), the third (30) would not
+    const three = [note(0, 70, 4), note(1, 70, 4), note(2, 70, 30)];
+    const next = revise(plan, layout(plan, para(95), { notes: three, splits: { b0: whole } }), GEO);
+    expect(next.ends[0]).toMatchObject({ reserve: 0, stop: 71.5, note: { index: 0, height: 38, before: 0 } });
+    // carried over, all three stand on the next page and the plan holds
+    const carried: Split = { id: 'b0', top: 0, lines: [...lines(0, 7), ...lines(120, 3)], first: true };
+    const there = { notes: [note(0, 120, 4), note(1, 120, 4), note(2, 120, 30)], splits: { b0: carried }, lineMap: { b0: [{ top: 0, bottom: 10 }] } };
+    const settled = revise(next, layout(next, [block(0, 'text', 0, 150)], there), GEO);
+    expect(settled).toEqual({ ...next, tail: 6 + 38 });
+    expect(revise(settled, layout(settled, [block(0, 'text', 0, 150)], there), GEO)).toBe(settled);
+  });
+
+  it('keeps a note with the first line of a page however long it is', () => {
+    const plan = ends(1);
+    const next = revise(plan, layout(plan, para(95), { notes: [note(0, 0, 400)] }), GEO);
+    expect(next.ends[0]).toMatchObject({ reserve: 90, stop: null, note: null }); // all the page but that line
+  });
+
+  it('gives the last page room for its notes, and another page when text and notes do not fit', () => {
+    const one = revise(EMPTY_PLAN, layout(EMPTY_PLAN, para(60), { notes: [note(0, 30, 20)] }), GEO);
+    expect(one.tail).toBe(26);
+    expect(revise(one, layout(one, para(60), { notes: [note(0, 30, 20)] }), GEO)).toBe(one);
+    const two = revise(one, layout(one, para(90), { notes: [note(0, 30, 20)] }), GEO);
+    expect(pageCount(two)).toBe(2);
+    expect(two.tail).toBe(0);
+    // a page fewer: the last page's notes are the notes of the page that was before it
+    const back = revise({ ...ends(1, { reserve: 26 }), tail: 0 }, layout({ ...ends(1, { reserve: 26 }), tail: 0 }, para(60), { notes: [note(0, 30, 20)] }), GEO);
+    expect(pageCount(back)).toBe(1);
+    expect(back.tail).toBe(26);
   });
 });
 
@@ -228,10 +299,12 @@ describe('lines and positions', () => {
       ends: [{ ...NEW_END, anchor: 20, split: { table: 40, row: 2, height: 30 }, held: { pos: 60, top: 5 } }],
       breaks: [{ pos: 80, height: 50 }],
       tables: [{ pos: 40, height: 90 }],
+      tail: 12,
     };
     const moved = mapPlan(plan, (pos) => (pos === 60 ? null : pos + 5));
     expect(moved.ends[0]).toMatchObject({ anchor: 25, split: { table: 45, row: 2, height: 30 }, held: null });
     expect(moved.breaks).toEqual([{ pos: 85, height: 50 }]);
     expect(moved.tables).toEqual([{ pos: 45, height: 90 }]);
+    expect(moved.tail).toBe(12);
   });
 });

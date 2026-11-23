@@ -141,9 +141,11 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   Word's rules, so that they hold what Word's will: line spacing is counted in lines of the font (1.5 lines of
   12-point Times New Roman is 20.7 points, not 18), a paragraph is not divided so as to leave a single line alone
   at the foot or the head of a page, a heading stays with what follows it, a table is divided only between rows,
-  a picture is not divided, and a forced page break ends its page. Two differences remain: Word can break a line at
-  another word, which can move a page end by a line or two, and footnotes are listed after the text on screen while
-  Word sets each at the foot of its page.
+  a picture is not divided, and a forced page break ends its page. A footnote stands at the foot of the page its
+  number is on, under a short rule; a line whose note would not fit with it goes to the next page with its note, and
+  notes whose numbers share a line go together. What remains different: Word can break a line at another word,
+  which can move a page end by a line or two, and Word can continue a long note on the next page, where here a note
+  is kept whole.
 - **Linked folders.** A document can link folders that lie elsewhere: a manuscript's working figures, the code of
   its analysis, notes (the Files tab beside the page; `folders` in `document.json`; `linked.py`). They are read where
   they are and never written to. The tab lists their files, puts a picture into the draft (a copy goes to the

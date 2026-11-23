@@ -4,8 +4,9 @@
    between two pages stands a gap that text cannot enter, so the browser itself carries each line that does not fit
    over to the next page (editor/pages.ts draws these). What the browser cannot decide is worked out here, from the
    page as it is laid out: how many pages there are, how much of a page a forced page break takes, where a table is
-   cut between rows, and when a page ends early, as Word ends it, so that a paragraph's single first or last line is
-   not left alone and a heading stays with what follows it.
+   cut between rows, how much room the footnotes of a page take at its foot, and when a page ends early, as Word
+   ends it: so that a paragraph's single first or last line is not left alone, a heading stays with what follows it,
+   and a line whose footnote would not fit with it goes to the next page with its note.
 
    `revise` looks at one layout and gives the plan one correction: the first one, top down, since a change on a page
    moves everything after it. The editor lays the page out again and asks again until nothing changes. All lengths
@@ -16,6 +17,19 @@ export interface Geometry {
   text: number;
   /** from the foot of one page's text to the top of the next page's: bottom margin, the space between sheets, top margin */
   gap: number;
+  /** the room the short rule above a page's footnotes takes */
+  rule: number;
+}
+
+/** A footnote: the line its number stands on, and how tall its text is at the foot of a page. */
+export interface Note {
+  /** its place among the document's notes, from 0 */
+  index: number;
+  top: number;
+  bottom: number;
+  height: number;
+  /** the id of the paragraph its number stands in */
+  block: string;
 }
 
 /**
@@ -66,8 +80,10 @@ export interface Measure {
   blocks: Block[];
   /** every wrapped picture in order, with `flow` and `outer` */
   floats: Block[];
-  /** where the content ends: the last line of text, the last picture or table, the notes under the text */
+  /** where the content ends: the last line of text, the last picture or table */
   bottom: number;
+  /** the footnotes, in the order of their numbers */
+  notes: Note[];
   lines: (block: Block) => Line[];
   split: (block: Block, gapTop: number) => Split | null;
   /** a table's rows, without the spacers put between them */
@@ -91,9 +107,14 @@ export interface Trigger {
 export interface PageEnd {
   /** where in the document its gap is put: after every wrapped picture of the page */
   anchor: number;
-  /** how much earlier than its full height the page's text ends */
-  slack: number;
+  /** the room the page's footnotes take at its foot, their rule included */
+  reserve: number;
+  /** where the page's text ends when that is earlier than its notes allow, measured down from the page's start */
+  stop: number | null;
   why: Trigger[];
+  /** the note that did not fit with its line, which is why the page stops before that line: its place among the
+      notes, the height of that line's notes, and the height of the notes that did fit */
+  note: { index: number; height: number; before: number } | null;
   /** the page ends inside this table, before this row (0: before its first); `height` is the space put there */
   split: { table: number; row: number; height: number } | null;
   /** this wrapped picture was let onto the page and did not fit: not tried again while nothing above it moved */
@@ -107,17 +128,28 @@ export interface Plan {
   breaks: { pos: number; height: number }[];
   /** the height of each table. A table is lifted out of the flow of the text, so that no gap moves it, and the place it leaves is kept this tall. */
   tables: { pos: number; height: number }[];
+  /** the room the last page's footnotes take */
+  tail: number;
 }
 
-export const EMPTY_PLAN: Plan = { ends: [], breaks: [], tables: [] };
+export const EMPTY_PLAN: Plan = { ends: [], breaks: [], tables: [], tail: 0 };
 
-export const NEW_END: PageEnd = { anchor: 0, slack: 0, why: [], split: null, held: null };
+export const NEW_END: PageEnd = { anchor: 0, reserve: 0, stop: null, why: [], note: null, split: null, held: null };
+
+/** How far down from its start a page's text runs: to its notes, or to where it stops early. */
+export function textEnd(end: PageEnd | undefined, geo: Geometry, tail = 0): number {
+  if (!end) return Math.max(0, geo.text - tail);
+  return Math.max(0, Math.min(geo.text - end.reserve, end.stop ?? Infinity));
+}
 
 /** lengths this close are the same length: the browser places things to 1/64 of a pixel, and zoom rounds */
 const EPS = 0.75;
 /** a wrapped picture is let onto a page only with this much room to spare, so that an estimate a few pixels off
     does not move it back and forth */
 const SPARE = 4;
+/** a page that stops before a line stops this far inside that line's box: the line cannot stay, and the line above,
+    which ends where this one begins, is not caught by a rounding */
+const INSIDE = 1.5;
 
 const high = (s: Span): number => s.bottom - s.top;
 const middle = (l: Line): number => (l.top + l.bottom) / 2;
@@ -166,6 +198,7 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
   const trigger = (id: string, top: number, lines: number, start: number): Trigger => ({ id, lines, top: Math.round(top - start) });
   const sameSplit = (a: PageEnd['split'], b: PageEnd['split']): boolean =>
     a === b || (!!a && !!b && a.table === b.table && a.row === b.row && Math.abs(a.height - b.height) <= EPS);
+  const freed: Partial<PageEnd> = { stop: null, why: [], note: null }; // a page that ends where its text and notes let it
 
   // 0. the place each table leaves in the text is as tall as the table
   const tables = flow.filter((b) => b.kind === 'table').map((t) => ({ pos: t.pos, height: high(t) }));
@@ -177,8 +210,8 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
     const end = plan.ends[k] as PageEnd;
     const gap = m.gaps[k] as Span;
     const start = (m.struts[k] as Span).top;
-    const full = start + geo.text;
-    const want = full - end.slack; // where the gap's top should stand
+    const foot = start + geo.text; // the foot of the page's text area: its notes stand above it
+    const want = start + textEnd(end, geo); // where the gap's top should stand
     const before = k > 0 ? (m.gaps[k - 1] as Span).bottom : -Infinity;
 
     // 1. a forced break takes the rest of its page
@@ -208,18 +241,62 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
     }
     if (anchor !== end.anchor || held !== end.held) return withEnd(k, { ...end, anchor, held });
 
-    // 3. a table that crosses the page end is cut there: a space between two rows carries the rest to the next page
-    const table = flow.find((b) => b.kind === 'table' && b.top < full - EPS && b.bottom > full + EPS);
+    // 3. the page's footnotes stand at its foot. A line stays on the page only if its note fits there with it;
+    //    the first line whose note does not fit goes to the next page, and the page's text stops before it.
+    const on = m.notes.filter((n) => n.top >= start - EPS && n.bottom <= gap.top + EPS);
+    const sameLine = (a: Note, b: Note): boolean => Math.abs(a.top - b.top) <= EPS;
+    const lineNeed = (of: Note): number => m.notes.reduce((all, n) => all + (sameLine(n, of) ? n.height : 0), 0); // the notes of one line, together
+    let sum = 0;
+    let lowest = start;
+    let kept = 0;
+    let fail: Note | null = null;
+    for (let i = 0; i < on.length; ) {
+      const first = on[i] as Note;
+      let j = i;
+      while (j < on.length && sameLine(on[j] as Note, first)) j += 1;
+      const need = lineNeed(first);
+      // (a note on the page's first line stays whatever its length: there is no earlier place to end the page)
+      if (first.bottom - start + geo.rule + sum + need <= geo.text + EPS || first.top <= start + EPS) {
+        sum += need;
+        lowest = Math.max(lowest, first.bottom);
+        kept += j - i;
+      } else {
+        fail = first;
+        break;
+      }
+      i = j;
+    }
+    const reserve = kept ? Math.max(0, Math.min(geo.rule + sum, geo.text - (lowest - start))) : 0;
+    if (end.note) {
+      const was = m.notes[end.note.index];
+      const holds = !fail && !!was && !on.includes(was) && Math.round(lineNeed(was)) === end.note.height && Math.round(sum) === end.note.before;
+      if (!holds) return withEnd(k, { ...end, ...freed, reserve });
+    }
+    if (fail) {
+      const who = m.probe(fail.block);
+      return withEnd(k, {
+        ...end,
+        reserve,
+        stop: fail.top - start + INSIDE,
+        note: { index: fail.index, height: Math.round(lineNeed(fail)), before: Math.round(sum) },
+        why: who ? [{ id: fail.block, lines: who.lines, top: Math.round(who.top - start) }] : [],
+      });
+    }
+    if (Math.abs(reserve - end.reserve) > EPS) return withEnd(k, { ...end, reserve });
+    const limit = foot - end.reserve; // as far down as text may run on this page
+
+    // 4. a table that crosses the page end is cut there: a space between two rows carries the rest to the next page
+    const table = flow.find((b) => b.kind === 'table' && b.top < limit - EPS && b.bottom > limit + EPS);
     let split: PageEnd['split'] = null;
     if (table) {
       const rows = m.rows(table);
       const mine = end.split && end.split.table === table.pos ? end.split.row : rows.length; // with no space yet, every row stands where it is measured
-      let cut = cutRow(rows, mine, table.top, full);
+      let cut = cutRow(rows, mine, table.top, limit);
       const earlier = k > 0 ? (plan.ends[k - 1] as PageEnd).split : null;
       if (cut !== null && earlier && earlier.table === table.pos && earlier.row >= cut) cut = earlier.row + 1; // a row taller than a page runs on
       if (cut === 0 && table.top <= start + SPARE) cut = 1; // and so does one that starts its page
       if (cut !== null && cut < rows.length) {
-        split = { table: table.pos, row: cut, height: Math.max(0, full - (cut > 0 ? (rows[cut - 1] as Span).bottom : table.top)) + geo.gap };
+        split = { table: table.pos, row: cut, height: Math.max(0, foot - (cut > 0 ? (rows[cut - 1] as Span).bottom : table.top)) + geo.gap };
       }
     }
     if (!sameSplit(split, end.split)) {
@@ -228,21 +305,17 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
       return { ...withEnd(k, { ...end, split }), tables: plan.tables.map((t) => ({ ...t, height: t.height + grown(t.pos) })) };
     }
 
-    // 4. the page ends early rather than leave a line alone, or a heading without what it heads
-    if (forced) {
-      if (end.slack) return withEnd(k, { ...end, slack: 0, why: [] });
+    // 5. the page ends early rather than leave a line alone, or a heading without what it heads
+    if (forced || (split && split.row > 0)) {
+      if (end.stop !== null && !end.note) return withEnd(k, { ...end, ...freed });
       continue;
     }
     const moved = end.why.some((t) => {
       const now = m.probe(t.id);
       return !now || now.lines !== t.lines || (t.top !== null && Math.round(now.top - start) !== t.top) || (t.next !== undefined && now.next !== t.next);
     });
-    if (moved || (end.slack > EPS && end.why.length === 0)) return withEnd(k, { ...end, slack: 0, why: [] });
+    if (moved || (end.stop !== null && end.why.length === 0 && !end.note)) return withEnd(k, { ...end, ...freed });
     const next = flow.find((b) => b.bottom > gap.top + EPS && (b.kind === 'text' || b.kind === 'table' || b.kind === 'figure'));
-    if (split && split.row > 0) {
-      if (end.slack) return withEnd(k, { ...end, slack: 0, why: [] });
-      continue;
-    }
     if (!next) continue;
     const at = next.kind === 'text' ? m.split(next, gap.top) : null;
     const above = at ? at.lines.filter((l) => middle(l) < gap.top).length : 0;
@@ -250,7 +323,7 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
     let why = end.why;
     if (at && above >= 1) {
       target = keepTogether(at.lines, above);
-      if (target !== null) why = [...why, trigger(at.id, at.top, at.lines.length, start)];
+      if (target !== null && !why.some((t) => t.id === at.id)) why = [...why, trigger(at.id, at.top, at.lines.length, start)];
     } else if (!at || at.first) {
       // the block goes over whole: headings just before it go with it
       const heads: Trigger[] = [];
@@ -270,18 +343,21 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
         why = [...why.map((t) => ({ ...t, top: null })), over, ...heads];
       }
     }
-    if (target !== null && target > start + EPS && full - target > end.slack + EPS) {
-      return withEnd(k, { ...end, slack: full - target, why });
+    if (target !== null && target > start + EPS && target + INSIDE < want - EPS) {
+      return withEnd(k, { ...end, stop: target - start + INSIDE, why });
     }
   }
 
-  // a forced break on the last page asks for another page
-  const lastStrut = m.struts[pages - 1] as Span;
-  const lastFull = lastStrut.top + geo.text;
+  // the last page: its notes stand at its foot too, and whatever does not fit above them asks for another page
+  const lastStart = (m.struts[pages - 1] as Span).top;
+  const onLast = m.notes.filter((n) => n.top >= lastStart - EPS);
+  const tail = onLast.length ? Math.min(geo.rule + onLast.reduce((all, n) => all + n.height, 0), geo.text) : 0;
+  if (Math.abs(tail - plan.tail) > EPS) return { ...plan, tail };
+  const lastFull = lastStart + geo.text - plan.tail;
   const prior = pages > 1 ? (m.gaps[pages - 2] as Span).bottom : -Infinity;
   const forced = breaks.find((b) => b.top >= prior - EPS);
   if (forced) {
-    const needed = Math.max(0, lastFull - forced.top) + geo.gap;
+    const needed = Math.max(0, lastStart + geo.text - forced.top) + geo.gap;
     if (Math.abs(needed - taken(forced.pos)) > EPS) return withBreak(forced.pos, needed);
   }
   if (plan.breaks.some((b) => !breaks.some((x) => x.pos === b.pos))) {
@@ -293,11 +369,11 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
   if (over > EPS) {
     const more = Math.max(1, Math.ceil(over / geo.text));
     const anchor = plan.ends[pages - 2]?.anchor ?? 0;
-    return { ...plan, ends: [...plan.ends, ...Array.from({ length: more }, () => ({ ...NEW_END, anchor }))] };
+    return { ...plan, tail: 0, ends: [...plan.ends, ...Array.from({ length: more }, () => ({ ...NEW_END, anchor }))] };
   }
   let keep = pages;
   while (keep > 1 && m.bottom <= (m.gaps[keep - 2] as Span).top + EPS) keep -= 1;
-  if (keep < pages) return { ...plan, ends: plan.ends.slice(0, keep - 1) };
+  if (keep < pages) return { ...plan, tail: (plan.ends[keep - 1] as PageEnd).reserve, ends: plan.ends.slice(0, keep - 1) };
   return plan;
 }
 
@@ -335,5 +411,6 @@ export function mapPlan(plan: Plan, map: (pos: number, side: -1 | 1) => number |
       const pos = map(t.pos, 1);
       return pos === null ? [] : [{ ...t, pos }];
     }),
+    tail: plan.tail,
   };
 }

@@ -66,8 +66,9 @@ const PLACED = new Set(['paragraph', 'heading', 'codeBlock', 'figure']);
 
 const SENTENCE_END = /[.!?]$/;
 
-/** the desk that shows between two sheets, in CSS pixels */
+/** the desk that shows between two sheets, and the room the rule above a page's footnotes takes, in CSS pixels */
 const BETWEEN = 14;
+const RULE = 16;
 
 /** The document as pages: what you see is what is saved, and what Word will show. */
 export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEditor(
@@ -164,7 +165,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   useLayoutEffect(() => {
     if (!editor) return;
     const pager = editor.storage.pages;
-    pager.geometry = { text: textHeight(page) * PX, gap: (page.margins.bottom + page.margins.top) * PX + BETWEEN };
+    pager.geometry = { text: textHeight(page) * PX, gap: (page.margins.bottom + page.margins.top) * PX + BETWEEN, rule: RULE };
     pager.bands = (index, count) => bands(page, index, count);
     pager.onPages = setPages;
     pager.refresh();
@@ -404,6 +405,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
           {band('header', bands(page, 0, pages).header)}
           <EditorContent editor={editor} />
           <div className="sheet__notes" ref={notes} aria-label="Footnotes" />
+          <div className="sheet__rules" aria-hidden="true" />
           {band('footer', bands(page, pages - 1, pages).footer)}
         </div>
       </div>

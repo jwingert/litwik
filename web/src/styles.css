@@ -2251,10 +2251,11 @@ mark {
   cursor: default;
 }
 
-/* the foot of one sheet, the desk between the sheets, the head of the next: as wide as the paper */
+/* the foot of one sheet, the desk between the sheets, the head of the next: as wide as the paper. Above it, in the
+   gap's own height (--over), are the room left empty when the page ends early and the room for the page's footnotes. */
 .pagegap__sheet {
   position: absolute;
-  top: var(--slack, 0);
+  top: var(--over, 0);
   right: calc(-1 * var(--page-right, 72pt));
   bottom: 0;
   left: calc(-1 * var(--page-left, 72pt));
@@ -3103,26 +3104,45 @@ mark {
   background: #ffe9d0;
 }
 
-/* the notes, listed at the foot of the document under a short rule, as Word sets them at the foot of a page */
-.sheet__notes:empty {
-  display: none;
+/* The notes layer lies over the sheet, its corner on the corner of the first page's text. Each note is a row put at
+   the foot of the page its number stands on, in the room that page keeps for its notes (editor/pages.ts). */
+.sheet__notes {
+  position: absolute;
+  top: var(--page-top, 72pt);
+  right: var(--page-right, 72pt);
+  left: var(--page-left, 72pt);
+  z-index: 4;
+  height: 0;
 }
 
-.sheet__notes::before {
-  display: block;
-  width: 144pt;
-  margin: 18pt 0 6pt;
-  border-top: 0.75pt solid #000;
-  content: '';
-}
-
-/* a note is plain text under the page's text, so a long list of notes goes on to the next page line by line */
 .fnrow {
-  position: relative;
-  margin: 0 0 2pt;
-  padding-left: 14pt;
+  position: absolute;
+  right: 0;
+  left: 0;
+  padding: 0 0 2pt 14pt;
   font-size: 10pt;
   --L: 1;
+}
+
+.fnrow:not([data-placed]) {
+  visibility: hidden;
+}
+
+/* the short rules above each page's notes, as Word draws them: a layer of their own, laid like the notes layer */
+.sheet__rules {
+  position: absolute;
+  top: var(--page-top, 72pt);
+  left: var(--page-left, 72pt);
+  z-index: 4;
+  height: 0;
+  pointer-events: none;
+}
+
+.sheet__rules > div {
+  position: absolute;
+  left: 0;
+  width: 144pt;
+  border-top: 0.75pt solid #000;
 }
 
 .fnrow--on {
@@ -3160,9 +3180,10 @@ mark {
   pointer-events: none;
 }
 
+/* above the row's right end, so that they cover none of the note */
 .fnrow__tools {
   position: absolute;
-  top: 0;
+  top: -19px;
   right: 0;
   z-index: 1;
   display: none;

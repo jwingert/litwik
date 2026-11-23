@@ -15,9 +15,14 @@
      tall as it is, and where it crosses a page end a space is put between two of its rows. (Left in the flow, a
      table too tall for the rest of its page would go to the next page whole, and its holder, which the browser
      fits beside the floats, would be squeezed to no width.)
+   - A footnote's text stands at the foot of the page its number is on. The page's spacer is made shorter by the
+     room its notes take, so the text ends above them; the notes themselves are rows of the notes layer over the
+     sheet (footnote.ts makes them, each with an editor of its own), put where that room is. The last page has no
+     gap after it and keeps its full spacer: text that would run into its notes asks for another page instead.
+     (Nothing more is floated than the spacers and the gaps: every float holds down the pictures after it.)
    - lib/pages.ts decides the rest from the page as measured: the number of pages, those heights, and where a page
-     ends early so that no line or heading is left alone. It corrects one thing at a time; `settle` lays out and
-     asks again until nothing changes. */
+     ends early so that no line or heading is left alone and a line goes over with a note that would not fit. It
+     corrects one thing at a time; `settle` lays out and asks again until nothing changes. */
 
 import { Extension } from '@tiptap/core';
 import type { Node as ProseNode } from '@tiptap/pm/model';
@@ -25,7 +30,7 @@ import { Plugin, PluginKey, Selection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 
 import type { Band } from '../lib/page';
-import { type Block, type BlockKind, EMPTY_PLAN, type Geometry, type Line, linesOf, mapPlan, type Measure, pageCount, type Plan, revise, type Span } from '../lib/pages';
+import { type Block, type BlockKind, EMPTY_PLAN, type Geometry, type Line, linesOf, mapPlan, type Measure, type Note, pageCount, type Plan, revise, type Span, textEnd } from '../lib/pages';
 
 export interface PagesStorage {
   /** a page's text height and the gap between two pages' text, in CSS pixels; null until the page is set up */
@@ -165,17 +170,48 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
       const count = pageCount(plan);
       for (let p = 0; p < count; p += 1) {
         const { gap, strut } = part(p);
-        const slack = plan.ends[p]?.slack ?? 0;
-        strut.style.height = `${geo.text - slack}px`;
-        const before = p > 0 ? (plan.ends[p - 1]?.slack ?? 0) : 0;
-        if (gap) {
-          gap.style.height = `${before + geo.gap}px`;
-          gap.style.setProperty('--slack', `${before}px`);
+        strut.style.height = `${p === count - 1 ? geo.text : textEnd(plan.ends[p], geo)}px`; // the last page stands open to its foot
+        const above = plan.ends[p - 1];
+        if (gap && above) {
+          // from where the text of the page above ends: nothing, then its notes, then the foot of its sheet
+          const over = geo.text - textEnd(above, geo);
+          gap.style.height = `${over + geo.gap}px`;
+          gap.style.setProperty('--over', `${over}px`);
         }
       }
       plan.ends.forEach((end, k) => {
         if (end.split) (cut(k).firstElementChild as HTMLElement).style.height = `${end.split.height}px`;
       });
+    };
+    /** put each note's row at the foot of the page its number stands on, in the room kept there */
+    let rows: HTMLElement[] = [];
+    const placeNotes = (plan: Plan, m: Measure): void => {
+      const geo = storage.geometry;
+      if (!geo || rows.length !== m.notes.length) return;
+      const count = pageCount(plan);
+      // the short rule above each page's notes, as Word draws it
+      const rules = (live?.dom.closest('.sheet')?.querySelector('.sheet__rules') ?? null) as HTMLElement | null;
+      let drawn = 0;
+      for (let p = 0; rules && p < count; p += 1) {
+        const reserve = p === count - 1 ? plan.tail : (plan.ends[p]?.reserve ?? 0);
+        if (reserve <= 0) continue;
+        const rule = (rules.children[drawn] as HTMLElement | undefined) ?? rules.appendChild(document.createElement('div'));
+        rule.style.top = `${(m.struts[p] as Span).top + geo.text - reserve + geo.rule / 2}px`;
+        drawn += 1;
+      }
+      while (rules && rules.children.length > drawn) rules.lastElementChild?.remove();
+      const next: number[] = []; // for each page, where its next note goes
+      for (const note of m.notes) {
+        let p = 0;
+        while (p < count - 1 && note.top >= (m.gaps[p] as Span).bottom - 0.75) p += 1;
+        const start = (m.struts[p] as Span).top;
+        const reserve = p === count - 1 ? plan.tail : (plan.ends[p]?.reserve ?? 0);
+        const at = next[p] ?? start + geo.text - reserve + geo.rule;
+        const row = rows[note.index] as HTMLElement;
+        row.style.top = `${at}px`;
+        row.dataset.placed = 'true';
+        next[p] = at + note.height;
+      }
     };
     /** write each page's footer and the next page's header into the gap between them */
     const draw = (plan: Plan): void => {
@@ -203,13 +239,37 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
         const box = el.getBoundingClientRect();
         return { top: (box.top - origin) / zoom, bottom: (box.bottom - origin) / zoom };
       };
+      // A paragraph's lines, each as the box the browser fits on a page: the letters with the leading above and
+      // below them. The letters' own boxes come from the text; the leading from the line height of what they are in.
       const lineCache = new Map<Element, Line[]>();
+      const heights = new Map<Element, number>();
+      const lineHeight = (el: Element): number => {
+        let height = heights.get(el);
+        if (height === undefined) {
+          height = parseFloat(getComputedStyle(el).lineHeight);
+          heights.set(el, height);
+        }
+        return height;
+      };
       const lines = (el: Element): Line[] => {
         const had = lineCache.get(el);
         if (had) return had;
+        const boxes: Span[] = [];
         const range = document.createRange();
-        range.selectNodeContents(el);
-        const boxes = [...range.getClientRects()].map((box) => ({ top: (box.top - origin) / zoom, bottom: (box.bottom - origin) / zoom }));
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const parent = node.parentElement;
+          if (!parent || !node.nodeValue) continue;
+          range.selectNodeContents(node);
+          const tall = lineHeight(parent);
+          for (const box of range.getClientRects()) {
+            const top = (box.top - origin) / zoom;
+            const bottom = (box.bottom - origin) / zoom;
+            const leading = Number.isFinite(tall) ? (tall - (bottom - top)) / 2 : 0;
+            boxes.push({ top: top - leading, bottom: bottom + leading });
+          }
+        }
+        for (const picture of el.querySelectorAll('img')) boxes.push(span(picture));
         const found = linesOf(boxes);
         const out = found.length ? found : [span(el)];
         lineCache.set(el, out);
@@ -266,11 +326,26 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
       if (lastFlow) {
         const el = elements.get(lastFlow) as HTMLElement;
         const last = lastFlow.kind === 'text' ? textblocks(el).pop() : undefined;
-        bottom = last ? (lines(last).pop()?.bottom ?? lastFlow.bottom) : lastFlow.bottom;
+        const lastLines = last ? lines(last) : []; // (read, not taken: the lines are kept for the other questions of this pass)
+        bottom = lastLines[lastLines.length - 1]?.bottom ?? lastFlow.bottom;
       }
       for (const f of floats) bottom = Math.max(bottom, f.bottom);
-      const lastNote = sheet?.querySelector('.sheet__notes')?.lastElementChild;
-      if (lastNote) bottom = Math.max(bottom, span(lastNote).bottom);
+
+      // the footnotes: the line each number stands on, and how tall its text is (a row of the notes layer)
+      const notes: Note[] = [];
+      const marks = [...root.querySelectorAll<HTMLElement>('.fnref')];
+      const layer = [...(sheet?.querySelector('.sheet__notes')?.children ?? [])] as HTMLElement[];
+      rows = marks.length === layer.length ? layer : [];
+      if (rows.length) {
+        marks.forEach((mark, index) => {
+          const holder = mark.closest(TEXTBLOCKS);
+          const at = span(mark);
+          const middle = (at.top + at.bottom) / 2;
+          const line = (holder ? lines(holder) : []).find((l) => l.top <= middle && middle <= l.bottom) ?? at;
+          notes.push({ index, top: line.top, bottom: line.bottom, height: (rows[index] as HTMLElement).getBoundingClientRect().height / zoom,
+                       block: holder?.getAttribute('data-id') ?? '' });
+        });
+      }
 
       const byId = (id: string): Element | null => {
         if (!id) return null;
@@ -283,6 +358,7 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
         blocks,
         floats,
         bottom,
+        notes,
         lines: (b) => {
           const el = elements.get(b);
           const first = el ? textblocks(el)[0] : undefined;
@@ -366,18 +442,11 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
           let busy = false;
           let passes = 0;
           let frame = 0;
-          let notes: Element | null = null;
           const tried = new Set<string>(); // the plans of this run: one that comes back is a circle, and the run stops there
           const settle = (): void => {
             frame = 0;
             const geo = storage.geometry;
             if (view.isDestroyed || !geo) return;
-            // the notes under the text are part of the content: when they grow, the pages are laid out again
-            const under = view.dom.closest('.sheet')?.querySelector('.sheet__notes') ?? null;
-            if (under && under !== notes) {
-              notes = under;
-              watch.observe(under);
-            }
             busy = true;
             let again = false;
             try {
@@ -389,6 +458,7 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
                 const next = measured ? revise(plan, measured, geo) : plan;
                 if (next === plan) {
                   draw(plan);
+                  if (measured) placeNotes(plan, measured);
                   passes = 0;
                   tried.clear();
                   break;
@@ -398,6 +468,7 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
                 if (passes > MAX_PASSES || tried.has(mark)) {
                   console.warn('litwik: the pages did not settle', passes, mark); // a layout it cannot decide: stop rather than spin
                   draw(plan);
+                  if (measured) placeNotes(plan, measured);
                   break;
                 }
                 tried.add(mark);
@@ -405,6 +476,8 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
                 if (performance.now() - began > BUDGET_MS) {
                   paint(next);
                   draw(next);
+                  const now = measure(view, next);
+                  if (now) placeNotes(next, now);
                   again = true;
                   break;
                 }

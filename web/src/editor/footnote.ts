@@ -2,13 +2,13 @@
 
    In the document a footnote is an inline node that holds the note's own text, kept where its number stands:
    <span data-footnote="true" data-id="...">the note's text</span> (richdoc.py). On screen that node is drawn as its
-   number alone, and its text is written in the notes area at the foot of the sheet, in a row with a small editor of
+   number alone, and its text is written at the foot of the page its number stands on, in a row with a small editor of
    its own. That editor works on the node's content, so what is typed there is a change to the document like any
    other: one undo history, one saved file. Notes are numbered in the order their numbers stand in the text.
 
-   The notes are listed at the foot of the document, not of each page as Word sets them: they follow the text as
-   plain lines, so a long list of notes runs on to the next page (editor/pages.ts). A page with notes therefore
-   holds more text on screen than in Word. */
+   The rows are children of one notes layer that lies over the sheet. editor/pages.ts keeps room for each page's
+   notes at its foot and puts every row where its page's room is; here the rows are only made, numbered and kept
+   in the order of their numbers. */
 
 import { type Editor, mergeAttributes, Node } from '@tiptap/core';
 import { baseKeymap, toggleMark } from '@tiptap/pm/commands';
