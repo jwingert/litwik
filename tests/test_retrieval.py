@@ -342,6 +342,11 @@ with conn:
 check(search.has_vectors(conn) is None and found("twenty percent", k=1) == ["alder-2014-running-a1#p1"], "a knowledge base without embeddings is searched by words")
 with conn:
     conn.execute("UPDATE meta SET value = ? WHERE key = 'embed_model'", (common.EMBED_MODEL,))
+check(search.fts_query("Firing and firing in the A1") == '"firing" OR "a1"', "a word counts once, and little words do not")
+asked = search.passage_query(conn, "firing speed was sampled during treadmill bouts with an encoder while probes recorded for one hour and microphones surrounded animals licking spouts twenty forty percent zzzmissing")
+check(asked.count(" OR ") == search.MAX_TERMS - 1 and '"microphones"' in asked and '"firing"' not in asked and '"zzzmissing"' not in asked,
+      "a long question is matched by its rarest words, and not by one that no passage has")
+check(search.passage_query(conn, "firing during treadmill bouts") == search.fts_query("firing during treadmill bouts"), "a short one by all of them")
 huge = [{"section": "Figures", "label": "Figure 1", "text": "filler words here " * 4000 + "needleword", "context": "T"}, {"section": "", "label": "", "text": "needleword", "context": "T"}]
 sizes: list[int] = []
 search.rerank_scores = lambda pairs, model=None, batch_size=32: (sizes.extend(len(t) for _, t in pairs), overlap(pairs))[1]

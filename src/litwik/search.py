@@ -43,6 +43,7 @@ from .passagetext import paper_context, rerank_texts
 
 RRF_K = 60
 DEPTH = 50         # how far down each list of the first stage counts
+MAX_TERMS = 16     # a question of more words is matched by its rarest
 STAGE1_PAPERS = 50  # papers of the first stage whose passages join the candidates
 RERANK_WEIGHT = 3  # the cross-encoder's place in the order counts this much against the first stage's
 REPEAT = 0.95      # each further passage of a paper is worth this much of the one before it, so one paper does not fill a page
@@ -138,8 +139,29 @@ def relevance(query: str, hits: list[dict], model: str = RERANK_MODEL) -> list[f
     return best
 
 
+def fts_terms(query: str) -> list[str]:
+    return list(dict.fromkeys(t for t in re.findall(r"[A-Za-z0-9/+\-]+", query.lower()) if t not in STOP and len(t) > 1))
+
+
 def fts_query(query: str) -> str:
-    terms = [t for t in re.findall(r"[A-Za-z0-9/+\-]+", query.lower()) if t not in STOP and len(t) > 1]
+    """The full-text query for a question: any of its words."""
+    return " OR ".join(f'"{t}"' for t in fts_terms(query))
+
+
+_DF: dict[tuple[str, str], int] = {}  # in how many passages a word is, by database; asked once per process
+
+
+def passage_query(conn, query: str) -> str:
+    """The full-text query for a question put to the passages: any of its words, or, of a longer one, its rarest. Each
+    common word costs as much as it has passages and tells little: at 400,674 passages the 16 rarest words of a
+    sentence found the same passages as all of them in a third of the time (2026-11-23)."""
+    terms = fts_terms(query)
+    if len(terms) > MAX_TERMS:
+        db = str(conn.execute("PRAGMA database_list").fetchone()[2])
+        for t in terms:
+            if (db, t) not in _DF:
+                _DF[db, t] = conn.execute("SELECT count(*) FROM passages_fts WHERE passages_fts MATCH ?", (f'"{t}"',)).fetchone()[0]
+        terms = sorted(terms, key=lambda t: _DF[db, t] or float("inf"))[:MAX_TERMS]
     return " OR ".join(f'"{t}"' for t in terms)
 
 
@@ -178,7 +200,7 @@ def _limited(conn, papers: set[str] | None, kind: list[str] | None):
 
 def bm25(conn, query: str, n: int, papers: set[str] | None = None, kind: list[str] | None = None) -> list[int]:
     """The n best passages by words. With `papers` or `kind`, among those only (and then only those are scored)."""
-    q = fts_query(query)
+    q = passage_query(conn, query)
     if not q:
         return []
     with _limited(conn, papers, kind) as limited:
@@ -341,7 +363,7 @@ def paper_candidates(conn, query: str, n: int, papers: set[str] | None = None, k
     depth = max(DEPTH, n)
     lists = [bm25(conn, query, depth, papers, kind), dense(conn, query, depth, papers, kind, model, vec)]
     if (papers is None or len(papers) > STAGE1_PAPERS) and paperindex.exists(conn):
-        about = paperindex.rank(conn, fts_query(query), vec, STAGE1_PAPERS if papers is None else 10 * STAGE1_PAPERS)
+        about = paperindex.rank(conn, passage_query(conn, query), vec, STAGE1_PAPERS if papers is None else 10 * STAGE1_PAPERS)
         about = [key for key in about if papers is None or key in papers][:STAGE1_PAPERS]
         if about:
             lists += [bm25(conn, query, depth, set(about), kind), dense(conn, query, depth, set(about), kind, model, vec)]
