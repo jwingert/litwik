@@ -34,7 +34,7 @@ export function QueueButton({ wiki, work }: { wiki: string; work: Pick<Work, 'id
   };
   const item = queuedOf(queue.data.items, work.id);
   const failed = error ? (
-    <span className="flag" style={{ display: 'block', maxWidth: 280 }}>
+    <span className="flag" style={{ display: 'block', maxWidth: 280, whiteSpace: 'normal', textAlign: 'right' }}>
       {error}
     </span>
   ) : null;

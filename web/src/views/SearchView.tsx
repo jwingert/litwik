@@ -4,6 +4,7 @@ import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
 
 import { api, type Hit, type WikiHit, type WikiInfo } from '../api';
 import { Empty, ErrorNote, Spinner, WorkRow } from '../components/common';
+import { IdentifierHits } from '../components/IdentifierHits';
 import { figureLabel, highlight, wikiText } from '../lib/text';
 
 /** Full-text search. First-stage hits show at once; the reranked order replaces them when it arrives. */
@@ -51,6 +52,7 @@ export function SearchView(): JSX.Element {
           </span>
         ) : null}
       </p>
+      <IdentifierHits wiki={wiki.name} text={q} />
       {fast.isLoading && full.isLoading ? <Spinner label="Searching" /> : null}
       {full.isError ? <ErrorNote error={full.error} /> : null}
       {shown && shown.hits.length === 0 ? <Empty>No passage matches. The corpus holds only the papers read in full text.</Empty> : null}

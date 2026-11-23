@@ -260,6 +260,11 @@ What it has so far:
   not read in full yet has **Ingest first**, here, in Search's closest works and on its own page: it goes into the
   weekly run's ingest queue (Build, Weekly run).
 - **Search**: verbatim passages and figure legends; first-stage hits show at once and the reranked order follows.
+  A paper you already know is found by its identifier, typed or pasted into the search bar or the Library's box: a
+  PMID ("36967108", "PMID 36967108", "PubMed 36967108"), a DOI, a PMC id, an OpenAlex id, or a link to PubMed,
+  PubMed Central, Europe PMC, doi.org or OpenAlex (`lookup.py`). It shows first, with where it stands: in the wiki,
+  in scope but not read yet (with Ingest first), screened out and why, not screened, or not among the candidates. A
+  number counts as a PMID only when it is the whole query and longer than a year.
 - **Reader**: a paper's parsed text with passage IDs, its figures, its PDF and its wiki page, beside the related
   works: similar by content, cited by, cites, and the reference list.
 - **Wiki pages**: the wiki's own pages, with links, callouts and embedded figures.
@@ -558,6 +563,15 @@ commands; and the routes through the real service app, a page from another site 
 
 ```
 litwik's Python:  python tests/test_runs.py
+```
+
+`tests/test_lookup.py` covers finding a paper by its identifier (44 checks) on a small wiki in a temp folder: what
+counts as an identifier and what does not (a year, a number in a sentence), every link form, a PMC id stored with or
+without its prefix, a preprint's DOI followed to the record kept for the work, each status, a database only read, and
+the route through the real service app, a page from another site refused.
+
+```
+litwik's Python:  python tests/test_lookup.py
 ```
 
 `tests/test_agents.py` covers the chat agents (60 checks) with a fake model endpoint and a stand-in for the Claude

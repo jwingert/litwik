@@ -4,6 +4,7 @@ import { useOutletContext, useSearchParams } from 'react-router-dom';
 
 import { api, type WikiInfo } from '../api';
 import { Empty, ErrorNote, Spinner, Tag, WorkRow } from '../components/common';
+import { IdentifierHits } from '../components/IdentifierHits';
 import { plural, splitTag } from '../lib/text';
 
 const PAGE = 50;
@@ -158,6 +159,7 @@ export function LibraryView(): JSX.Element {
       ) : null}
 
       {list.isError ? <ErrorNote error={list.error} /> : null}
+      <IdentifierHits wiki={wiki.name} text={q} />
       <p className="muted" style={{ margin: '12px 0 0' }}>
         {list.data ? (
           <>
