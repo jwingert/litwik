@@ -34,6 +34,7 @@ Usage, from inside the wiki (each command takes --help):
   litwik claims show <citekey>           a paper's verified claims, for writing its page (--all, --json)
   litwik claims report [<citekey> ...]   counts per paper and every flagged claim with its reason (--md <file>)
   litwik claims publish <citekey> ...    install lean papers' pages as wiki source pages (--force for reviewed pages)
+  litwik claims flagged [<citekey> ...]  write each source page's "Flagged by the reviewer" section (publish does too)
 
 `import` refuses a paper whose files are unusable, whose verdicts are missing, or whose knowledge-base version is
 not the one `prepare` gave the extractors, and skips a paper whose files and overrides are unchanged since its last
@@ -1083,6 +1084,88 @@ def cmd_report(conn, citekeys: list[str], md: str | None) -> int:
     return 0
 
 
+FLAGGED_HEADING = "## Flagged by the reviewer"
+
+
+def _one(text) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _problems(problems, verdict) -> str:
+    try:
+        ps = json.loads(problems or "[]")
+    except (TypeError, ValueError):
+        ps = [problems]
+    ps = [str(p).replace("-", " ") for p in (ps if isinstance(ps, list) else [ps]) if p]
+    return ", ".join(ps) or (f"judged {verdict}" if verdict and verdict != "none" else "no verdict")
+
+
+def flagged_body(conn, key: str) -> tuple[str, int]:
+    """The 'Flagged by the reviewer' section of a paper's source page (CLAUDE.md section 9, adopted 2026-11-22): its
+    general findings and claims that did not pass verification, each with the reason. ('', 0) when there are none."""
+    g = [r for r in conn.execute("SELECT * FROM general_findings WHERE citekey = ? ORDER BY id", (key,))
+         if not (r["verified_evidence"] and r["verified_support"])]
+    c = [r for r in conn.execute("SELECT * FROM claims WHERE citekey = ? ORDER BY id", (key,))
+         if not (r["verified_span"] and r["verified_support"])]
+    if not g and not c:
+        return "", 0
+    lines = ["These items from this paper did not pass verification; the reason follows each, then the reviewer's note. "
+             "They stay off topic pages, evidence tables and search answers (CLAUDE.md section 9).", ""]
+    if g:
+        lines.append("**General findings**")
+        for r in g:
+            why = "; ".join(x for x in (
+                f"structure: {_one(r['check_note'])}" if r["check_note"] else "",
+                "no verified evidence item" if not r["verified_evidence"] and not r["check_note"] else "",
+                _problems(r["support_problems"], r["support_verdict"]) if not r["verified_support"] else "") if x)
+            note = _one(r["support_note"]) if not r["verified_support"] else ""
+            lines.append(f"- **{r['gid']}** ({why}): {_one(r['statement'])}" + (f" *Reviewer:* {note}" if note else ""))
+        lines.append("")
+    if c:
+        lines.append("**Claims**")
+        for r in c:
+            where = "; ".join(x for x in ((r["pid"] or "").split("#")[-1], _one(r["figure"])) if x)
+            why = "; ".join(x for x in (
+                "quote not found in the paper" if not r["verified_span"] else "",
+                _problems(r["support_problems"], r["support_verdict"]) if not r["verified_support"] else "") if x)
+            note = " ".join(x for x in (_one(r["span_note"]) if not r["verified_span"] else "",
+                                        _one(r["support_note"]) if not r["verified_support"] else "") if x)
+            lines.append(f"- **{r['cid']}** ({why}{'; ' + where if where else ''}): {_one(r['claim'])}"
+                         + (f" *Reviewer:* {note}" if note else ""))
+    return "\n".join(lines).rstrip(), len(g) + len(c)
+
+
+def write_flagged(conn, citekeys: list[str]) -> dict[str, int]:
+    """Write, refresh or remove the flagged section on each paper's source page; returns {citekey: items listed} for the
+    pages changed. The section is a generated region, which wiki search skips, so flagged items never reach answers."""
+    from .topics import END, START, put_region
+    changed: dict[str, int] = {}
+    for key in citekeys:
+        path = SOURCES / f"{key}.md"
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8")
+        body, n = flagged_body(conn, key)
+        if n:
+            new = put_region(text, "flagged", body, FLAGGED_HEADING, ("Figures", "Connections", "Follow-up reading"))
+        else:  # nothing flagged (any more): drop the heading and the region
+            new = re.sub(rf"\n*{re.escape(FLAGGED_HEADING)}\n{re.escape(START.format('flagged'))}.*?{re.escape(END)}\n*",
+                         "\n\n", text, flags=re.S)
+        if new != text:
+            path.write_text(new, encoding="utf-8")
+            changed[key] = n
+    return changed
+
+
+def cmd_flagged(conn, citekeys: list[str]) -> int:
+    keys = citekeys or [r[0] for r in conn.execute("SELECT DISTINCT citekey FROM claims ORDER BY citekey")]
+    changed = write_flagged(conn, keys)
+    listed = sum(1 for k in keys if flagged_body(conn, k)[1])
+    print(f"{listed} of {len(keys)} papers have flagged items; {len(changed)} source pages changed "
+          f"({sum(1 for n in changed.values() if not n)} sections removed)")
+    return 0
+
+
 def cmd_publish(citekeys: list[str], out_dir: Path, force: bool) -> int:
     """Install each lean paper's page (<out>/<citekey>.page.md) as its wiki source page.
 
@@ -1122,6 +1205,10 @@ def cmd_publish(citekeys: list[str], out_dir: Path, force: bool) -> int:
         shutil.copyfile(page, dest)
         published.append(key)
         print(f"  {key}: published to {dest}{kept}")
+    if published:  # the flagged section is not in the workflow's page; write it from the knowledge base
+        conn = connect()
+        n = sum(write_flagged(conn, published).values())
+        print(f"  flagged items listed on the published pages: {n}")
     from .topics import reindex
     reindex(published)  # the pages, for wiki search (when the app's wikiindex module is installed)
     return code
@@ -1150,6 +1237,8 @@ def main() -> int:
     p = sub.add_parser("report", help="claim counts per paper and the flagged claims")
     p.add_argument("citekeys", nargs="*")
     p.add_argument("--md", help="also write the report to this Markdown file")
+    p = sub.add_parser("flagged", help="write each source page's 'Flagged by the reviewer' section from the knowledge base")
+    p.add_argument("citekeys", nargs="*", help="default: every paper with claims")
     p = sub.add_parser("publish", help="install lean papers' pages (<out>/<citekey>.page.md) as wiki source pages")
     p.add_argument("citekeys", nargs="+")
     p.add_argument("--dir", default=str(WORK / "out"))
@@ -1172,6 +1261,8 @@ def main() -> int:
         return cmd_recheck(conn, args.citekeys, cfg)
     if args.cmd == "show":
         return cmd_show(conn, args.citekey, args.all, args.json)
+    if args.cmd == "flagged":
+        return cmd_flagged(conn, args.citekeys)
     return cmd_report(conn, args.citekeys, args.md)
 
 

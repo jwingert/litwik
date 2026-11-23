@@ -189,6 +189,38 @@ check(topics.offered(["state/locomotion"], f("V1"), ["state/locomotion", "area/v
 check(topics.offered(["area/basal-forebrain", "mod/acetylcholine"], {**f("A1"), "statement": "cholinergic axons"},
                      ["area/a1"]), "area and neuromodulator tags stay alternatives")
 
+print("\n== 4. flagged items on source pages")
+from litwik import wikiindex  # noqa: E402
+claims.SOURCES = WIKI / "sources"
+src = WIKI / "sources" / f"{B}.md"
+src.write_text(src.read_text(encoding="utf-8") + "\n## Caveats and limits\nSmall n.\n\n## Figures\n- Fig. 1\n", encoding="utf-8")
+before = src.read_text(encoding="utf-8")
+conn.execute("INSERT INTO general_findings (citekey, gid, statement, species, area, state_variable, direction, evidence, "
+             "check_note, verified_evidence, verified_support, support_verdict, support_problems, support_note) VALUES "
+             "(?, 'G3', 'Running   suppresses NE axons in A1.', 'mouse', 'A1', 'locomotion', 'decrease', 'c003', '', 1, 0, "
+             "'partly', '[\"wrong-scope\"]', 'NE axons were imaged in V1 only.')", (B,))
+conn.execute("INSERT INTO claims (citekey, cid, kind, claim, span, pid, figure, verified_span, verified_support, "
+             "support_verdict, support_problems, support_note) VALUES (?, 'c003', 'finding', 'Responses did not change.', "
+             "'a quote', ?, 'Fig. 7b', 1, 0, 'partly', '[\"missing-qualifier\"]', 'p = 0.88: no significant difference.')",
+             (B, f"{B}#p14"))
+conn.commit()
+changed = claims.write_flagged(conn, [B, "nobody-1999-x"])
+text = src.read_text(encoding="utf-8")
+check(changed == {B: 2} and "## Flagged by the reviewer\n<!-- litwik:generated start: flagged -->" in text,
+      f"the section is written as a generated region ({changed})")
+check("- **G3** (wrong scope): Running suppresses NE axons in A1. *Reviewer:* NE axons were imaged in V1 only." in text
+      and "- **c003** (missing qualifier; p14; Fig. 7b): Responses did not change." in text,
+      "each item carries its reason, location and the reviewer's note")
+check(text.index("## Caveats and limits") < text.index("## Flagged by the reviewer") < text.index("## Figures"),
+      "it goes after Caveats and limits, before Figures")
+check("Running suppresses" not in wikiindex.GENERATED.sub("", text), "wiki search skips it (a generated region)")
+check(claims.write_flagged(conn, [B]) == {}, "writing again changes nothing")
+conn.execute("UPDATE general_findings SET verified_support = 1 WHERE citekey = ? AND gid = 'G3'", (B,))
+conn.execute("UPDATE claims SET verified_support = 1 WHERE citekey = ? AND cid = 'c003'", (B,))
+conn.commit()
+check(claims.write_flagged(conn, [B]) == {B: 0} and src.read_text(encoding="utf-8") == before,
+      "once nothing is flagged the section is removed and the page is as before")
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
