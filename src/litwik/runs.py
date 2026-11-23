@@ -1,7 +1,7 @@
 """The wiki's scheduled weekly run: the limits it keeps to, how often it also looks for new sources, and what it did.
 
-The run is a Claude desktop scheduled task, Sundays at 06:00 local time, just after the plan's weekly allowance
-resets. It works through the backlog, ingests the next batch and, every few weeks, searches for new sources. The
+The run is a Claude desktop scheduled task, Sundays at 07:00 local time (Claude desktop starts it a few minutes
+late on purpose), after the plan's weekly allowance resets. It works through the backlog, ingests the next batch and, every few weeks, searches for new sources. The
 app shows it and sets its limits; it never starts it.
 
 The run reads its limits from two tables of the wiki's wiki.toml, which the app's Build > Weekly run tab writes:
@@ -22,15 +22,16 @@ app, so the run records what it measured in <kb dir>/runs/:
     status.json     the latest run, one JSON object, written when the run starts (state "running") and when it ends
     history.jsonl   one line per run that has ended: the same object
 
-    {"started": "2026-11-29T06:00:41-08:00", "ended": "2026-11-29T09:12:03-08:00", "state": "done",
+    {"started": "2026-11-29T07:04:41-08:00", "ended": "2026-11-29T10:12:03-08:00", "state": "done",
      "allowance_before": 2, "allowance_after": 47, "cost_usd": 612.4, "papers_ingested": 128, "discovery_ran": true,
-     "stopped_on": "", "digest": "discovery/digest-2026-11-29.md", "next_run": "2026-12-06T06:00:00-08:00",
+     "stopped_on": "", "digest": "discovery/digest-2026-11-29.md", "next_run": "2026-12-06T07:04:20-08:00",
      "steps": [{"step": "ingest", "state": "done", "papers": 128, "cost_usd": 540.1, "allowance_after": 41}]}
 
 state is running, done, stopped (at a limit, or by the user), failed or paused. allowance_before and _after are
 the account's weekly use in percent, as Claude's usage meter gives it; cost_usd is at list prices; stopped_on is
-empty when the run did what it planned; digest is relative to the wiki folder; next_run, when the run knows it, is
-the scheduled task's next start. Every field is optional to the reader, and fields it does not know are kept.
+empty when the run did what it planned; question, when there is one, is what the run needs the user to decide
+(text, or a list of texts); digest is relative to the wiki folder; next_run, when the run knows it, is the
+scheduled task's next start (nextRunAt in Claude desktop's list of scheduled tasks). Every field is optional to the reader, and fields it does not know are kept.
 
     litwik runs [show] [--json]         the limits as the run applies them, what the wiki's runs have used this
                                         week (since the last scheduled start) and what the caps leave, points and
@@ -84,8 +85,9 @@ HEADS = {"runs": "the scheduled weekly run (a Claude desktop task); the app sets
 COMMENT_AT = 29  # the column a key's comment starts in, when a table is first written
 
 STATES = ("running", "done", "stopped", "failed", "paused")
-SCHEDULE_DAY, SCHEDULE_TIME = 6, (6, 0)  # Sunday (Monday is 0), 06:00 local time: the Claude desktop task
-SCHEDULE_TEXT = "Sundays at 06:00 local time"
+# The Claude desktop task's schedule (cron 0 7 * * 0, 2026-11-22), for when no run has recorded its next start yet:
+SCHEDULE_DAY, SCHEDULE_TIME = 6, (7, 0)  # Sunday (Monday is 0), 07:00 local time
+SCHEDULE_TEXT = "Sundays at 07:00 local time"
 DUE_SLACK = dt.timedelta(days=3)
 STALE = dt.timedelta(hours=24)  # a run still "running" after this has most likely stopped without recording its end
 
@@ -354,7 +356,7 @@ def status(wiki: config.Wiki, now: dt.datetime | None = None) -> dict:
 
 
 def scheduled_after(now: dt.datetime) -> dt.datetime:
-    """The scheduled task's first start after `now`: Sunday 06:00, local time."""
+    """The scheduled task's first start after `now`: Sunday 07:00, local time."""
     local = now.astimezone()
     day = local.date() + dt.timedelta(days=(SCHEDULE_DAY - local.weekday()) % 7)
     at = dt.datetime(day.year, day.month, day.day, *SCHEDULE_TIME).astimezone()
@@ -464,7 +466,7 @@ def record(wiki: config.Wiki, data: dict, final: bool = False) -> dict:
         raise RunsError("a run's status is one JSON object")
     started = _when(data.get("started"))
     if started is None:
-        raise RunsError("the status needs 'started': when the run began, in ISO 8601 (2026-11-29T06:00:41-08:00)")
+        raise RunsError("the status needs 'started': when the run began, in ISO 8601 (2026-11-29T07:04:41-08:00)")
     if data.get("state") not in STATES:
         raise RunsError(f"'state' is one of {', '.join(STATES)}")
     if final and data["state"] == "running":
@@ -476,6 +478,9 @@ def record(wiki: config.Wiki, data: dict, final: bool = False) -> dict:
             raise RunsError(f"'{key}' is a number from {low}{f' to {high}' if high != math.inf else ' up'}, not {json.dumps(data[key])}")
     if data.get("discovery_ran") is not None and not isinstance(data["discovery_ran"], bool):
         raise RunsError("'discovery_ran' is true or false")
+    question = data.get("question")
+    if question is not None and not isinstance(question, str) and not (isinstance(question, list) and all(isinstance(q, str) for q in question)):
+        raise RunsError("'question' is a text, or a list of texts, for the user")
     where = folder(wiki)
     out = {"status": str(where / "status.json")}
     with _LOCK:
@@ -608,6 +613,9 @@ def describe(o: dict) -> str:
             parts.append(f"stopped on: {last['stopped_on']}")
         if last.get("digest"):
             parts.append(f"digest {last['digest']}")
+        if last.get("question"):
+            asked = last["question"] if isinstance(last["question"], list) else [last["question"]]
+            parts.append("it asks: " + " / ".join(map(str, asked)))
         row("last run", "; ".join(parts) + ("; it has not recorded its end for over a day" if last["stale"] else ""))
     else:
         row("last run", f"none recorded ({o['files']['status']})")

@@ -253,8 +253,14 @@ export function useText(run: RunRecord): string {
 
 const KNOWN = new Set([
   'started', 'ended', 'state', 'allowance_before', 'allowance_after', 'cost_usd', 'papers_ingested', 'discovery_ran',
-  'stopped_on', 'digest', 'next_run', 'steps', 'points_used', 'minutes', 'stale',
+  'stopped_on', 'question', 'digest', 'next_run', 'steps', 'points_used', 'minutes', 'stale',
 ]);
+
+/** What a run asks the user, as a list (it may record one question or several); empty when it asks nothing. */
+export function questionsOf(run: Pick<RunRecord, 'question'>): string[] {
+  const asked = Array.isArray(run.question) ? run.question : run.question ? [run.question] : [];
+  return asked.filter((q) => typeof q === 'string' && q.trim() !== '');
+}
 
 /** Fields a run recorded that the tab has no place for, so that nothing it wrote is hidden. */
 export function otherFields(run: RunRecord): [string, string][] {

@@ -441,7 +441,8 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
     similar-works lists and its ranking by a description read. On a wiki that has run the citation snowball they
     exist already.
 - **Weekly run.** A wiki can be kept up to date by a scheduled run: a Claude desktop scheduled task, Sundays at
-  06:00 local time, after the plan's weekly allowance resets. It works through the backlog, ingests the next
+  07:00 local time (Claude desktop starts it a few minutes late on purpose), after the plan's weekly allowance
+  resets. It works through the backlog, ingests the next
   batch and, every few weeks, searches for new sources. The app never starts it; this tab sets the limits it
   keeps to and shows what it did (`runs.py`).
   - The limits live in `wiki.toml`, and the tab writes only these keys, every other line of the file keeping its

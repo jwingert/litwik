@@ -23,6 +23,7 @@ import {
   otherFields,
   parseNumber,
   pct,
+  questionsOf,
   settingsMissing,
   stateBadge,
   timeOf,
@@ -185,7 +186,10 @@ describe('times and runs', () => {
     expect(useText(run({ allowance_before: 2, allowance_after: 47 }))).toBe('2% → 47%');
     expect(useText(run({ allowance_after: 47 }))).toBe('→ 47%');
     expect(useText(run({}))).toBe('');
-    expect(otherFields(run({ started: 'x', cost_usd: 3, batch: 'batch3', notes: '', retries: { ingest: 2 } }))).toEqual([
+    expect(questionsOf(run({ question: 'Split auditory-cortex-arousal?' }))).toEqual(['Split auditory-cortex-arousal?']);
+    expect(questionsOf(run({ question: ['One?', ' ', 'Two?'] }))).toEqual(['One?', 'Two?']);
+    expect(questionsOf(run({}))).toEqual([]);
+    expect(otherFields(run({ started: 'x', cost_usd: 3, question: 'Asked?', batch: 'batch3', notes: '', retries: { ingest: 2 } }))).toEqual([
       ['batch', 'batch3'],
       ['retries', '{"ingest":2}'],
     ]);

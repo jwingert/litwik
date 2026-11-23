@@ -21,6 +21,7 @@ import {
   parseNumber,
   pct,
   points,
+  questionsOf,
   type RunsForm,
   settingsMissing,
   stateBadge,
@@ -142,8 +143,24 @@ function RunCard({ run, root }: { run: RunRecord; root: string }): JSX.Element {
   const cost = num(run.cost_usd);
   const papers = num(run.papers_ingested);
   const extra = otherFields(run);
+  const asked = questionsOf(run);
   return (
     <div className="card stage">
+      {asked.length ? (
+        <div className="notice" style={{ borderColor: 'var(--warn)', background: 'var(--warn-soft)' }}>
+          <b>The run asks you{asked.length > 1 ? ` (${asked.length} questions)` : ''}:</b>
+          {asked.length === 1 ? (
+            <> {asked[0]}</>
+          ) : (
+            <ul>
+              {asked.map((q) => (
+                <li key={q}>{q}</li>
+              ))}
+            </ul>
+          )}
+          <div className="muted small">Answer in the run's own Claude session, or in any session about this wiki. The digest has the details.</div>
+        </div>
+      ) : null}
       <div className="stage__head">
         <h3>{run.started ? timeOf(run.started) : 'Start not recorded'}</h3>
         <div className="stage__numbers">

@@ -222,7 +222,7 @@ folder.mkdir(parents=True)
 
 
 def run(day: int, papers: int, before: float, after: float, cost: float, **more) -> dict:
-    start = local(2026, 11, day, 6, 0)
+    start = local(2026, 11, day, 7, 4)  # the task starts at 07:00 and Claude desktop adds a few minutes
     return {"started": start.isoformat(), "ended": (start + dt.timedelta(hours=3)).isoformat(), "state": "done", "allowance_before": before,
             "allowance_after": after, "cost_usd": cost, "papers_ingested": papers, "discovery_ran": False, "stopped_on": "",
             "digest": f"discovery/digest-2026-11-{day:02d}.md"} | more
@@ -252,14 +252,14 @@ check("holds no run's status" in runs.status(s, NOW)["problems"][0], "a status.j
 history = runs.status(s, NOW)["history"]
 limits = {"runs": {"weekly_cap_percent": 50, "weekly_cost_cap_usd": 0}}
 wk = runs.week(history, limits, local(2026, 11, 25, 12, 0))  # the Wednesday after the run of the 22nd
-check(wk["since"] == local(2026, 11, 22, 6, 0).isoformat(timespec="minutes") and wk["runs"] == 1 and wk["points_used"] == 14 and wk["cost_usd"] == 200
+check(wk["since"] == local(2026, 11, 22, 7, 0).isoformat(timespec="minutes") and wk["runs"] == 1 and wk["points_used"] == 14 and wk["cost_usd"] == 200
       and wk["papers_ingested"] == 40 and wk["points_left"] == 36 and wk["usd_left"] is None and not wk["includes_running"],
       "this week holds the run of Sunday the 22nd only: 14 of its 50 points used, 36 left")
 wk = runs.week(history, {"runs": {"weekly_cap_percent": 10, "weekly_cost_cap_usd": 500}}, NOW)
-check(wk["since"] == local(2026, 11, 29, 6, 0).isoformat(timespec="minutes") and wk["runs"] == 1 and wk["includes_running"] and wk["points_used"] == 7
+check(wk["since"] == local(2026, 11, 29, 7, 0).isoformat(timespec="minutes") and wk["runs"] == 1 and wk["includes_running"] and wk["points_used"] == 7
       and wk["usd_left"] == 500 and wk["points_left"] == 3, "a run still going counts with what it has recorded; the dollar cap's remainder is given when there is one")
-check(runs.week(history, limits, local(2026, 11, 22, 5, 59))["runs"] == 1 and runs.week(history, limits, local(2026, 11, 22, 5, 59))["since"].startswith("2026-11-15"),
-      "before Sunday's 06:00 start, the week is still the one before")
+check(runs.week(history, limits, local(2026, 11, 22, 6, 59))["runs"] == 1 and runs.week(history, limits, local(2026, 11, 22, 6, 59))["since"].startswith("2026-11-15"),
+      "before Sunday's 07:00 start, the week is still the one before")
 est = runs.estimates([])
 check(est == {"points_per_paper": 0.35, "points_measured": False, "points_basis": "litwik's starting estimate", "usd_per_paper": 5.0,
               "usd_measured": False, "usd_basis": "litwik's starting estimate", "usd_per_point": 14.29, "usd_per_point_measured": False},
@@ -272,16 +272,16 @@ check(runs.estimates(few)["points_measured"] is False, "six papers are too few t
 check(runs._record({"allowance_before": 40, "allowance_after": 3}, NOW)["points_used"] is None, "use that went down (a reset in between) is not counted")
 
 print("\n== 4. The next run, and when discovery is due")
-SUN_6 = runs.scheduled_after(local(2026, 11, 28, 12, 0))
-check(SUN_6 == local(2026, 11, 29, 6, 0), "on a Saturday, the next run is the Sunday after, at 06:00")
-check(runs.scheduled_after(local(2026, 11, 29, 5, 59)) == local(2026, 11, 29, 6, 0), "early on Sunday it is that morning")
-check(runs.scheduled_after(local(2026, 11, 29, 6, 0)) == local(2026, 12, 6, 6, 0), "at 06:00 it is the next Sunday")
-check(all(runs.scheduled_after(local(2026, 1, 1, 0, 0) + dt.timedelta(days=d)).astimezone().strftime("%a %H:%M") == "Sun 06:00" for d in range(0, 366, 5)),
-      "through a whole year, the summer-time changes included, it is Sunday 06:00 local time")
+SUN_7 = runs.scheduled_after(local(2026, 11, 28, 12, 0))
+check(SUN_7 == local(2026, 11, 29, 7, 0), "on a Saturday, the next run is the Sunday after, at 07:00")
+check(runs.scheduled_after(local(2026, 11, 29, 6, 59)) == local(2026, 11, 29, 7, 0), "early on Sunday it is that morning")
+check(runs.scheduled_after(local(2026, 11, 29, 7, 0)) == local(2026, 12, 6, 7, 0), "at 07:00 it is the next Sunday")
+check(all(runs.scheduled_after(local(2026, 1, 1, 0, 0) + dt.timedelta(days=d)).astimezone().strftime("%a %H:%M") == "Sun 07:00" for d in range(0, 366, 5)),
+      "through a whole year, the summer-time changes included, it is Sunday 07:00 local time")
 at, upcoming = runs.next_run(NOW, {"next_run": local(2026, 12, 6, 7, 30).isoformat(), "state": "done", "stale": False}, False)
 check(at == local(2026, 12, 6, 7, 30) and upcoming["source"] == "run", "a next start the run recorded (from the scheduled task) is used")
 at, upcoming = runs.next_run(NOW, {"next_run": local(2026, 11, 29, 6, 0).isoformat(), "state": "done", "stale": False}, True)
-check(at == local(2026, 12, 6, 6, 0) and upcoming["source"] == "schedule" and upcoming["paused"] is True, "one in the past is not; the schedule is")
+check(at == local(2026, 12, 6, 7, 0) and upcoming["source"] == "schedule" and upcoming["paused"] is True, "one in the past is not; the schedule is")
 
 d = make_wiki("disc")
 settings = runs.read(d)["settings"]
@@ -298,7 +298,7 @@ check(runs.discovery_due(settings, dt.date(2026, 12, 25)) and not runs.discovery
 settings["discovery"].update(last_run="2026-11-29", every_weeks=1)
 check(runs.discovery(settings, local(2026, 12, 6, 6, 0), dt.date(2026, 12, 3))["at_next_run"], "every week: the next run searches too")
 o = runs.overview(d, NOW)
-check(o["next_run"]["at"] == local(2026, 12, 6, 6, 0).isoformat(timespec="minutes") and o["discovery"]["at_next_run"] and o["latest"] is None
+check(o["next_run"]["at"] == local(2026, 12, 6, 7, 0).isoformat(timespec="minutes") and o["discovery"]["at_next_run"] and o["latest"] is None
       and o["spec"] == runs.SPEC and o["problems"] == [] and o["estimates"]["points_per_paper"] == 0.35,
       "the tab's overview: next run, discovery, no run yet, the limits of each setting, the estimates")
 check(runs.about(50 / 0.35) == 140 and runs.about(30 / 0.35) == 85 and runs.about(14.3) == 14 and runs.about(145) == 150, "counts are said roughly: 140, 85, 14")
@@ -322,7 +322,7 @@ runs.record(r, ended | {"papers_ingested": 129}, final=True)
 history = (runs.folder(r) / "history.jsonl").read_text(encoding="utf-8").splitlines()
 check(len(history) == 1 and json.loads(history[0])["papers_ingested"] == 129, "recording the same run again replaces its line")
 (runs.folder(r) / "history.jsonl").write_text(history[0] + "\n{a line from elsewhere\n", encoding="utf-8")
-runs.record(r, ended | {"started": local(2026, 12, 6, 6, 0).isoformat(), "discovery_ran": False}, final=True)
+runs.record(r, ended | {"started": local(2026, 12, 6, 6, 0).isoformat(), "discovery_ran": False, "question": "Split the arousal page?"}, final=True)
 history = (runs.folder(r) / "history.jsonl").read_text(encoding="utf-8").splitlines()
 check(len(history) == 3 and history[1] == "{a line from elsewhere" and runs.read(r)["settings"]["discovery"]["last_run"] == "2026-11-29",
       "a later run is added, an unreadable line is kept, and a run that did not search leaves last_run alone")
@@ -335,6 +335,7 @@ for what, data, final, expect in [
     ("weekly use over 100", begun | {"allowance_after": 150}, False, "'allowance_after' is a number from 0 to 100"),
     ("a negative cost", begun | {"cost_usd": -1}, False, "'cost_usd' is a number from 0 up"),
     ("discovery_ran as text", begun | {"discovery_ran": "yes"}, False, "true or false"),
+    ("a question that is not text", begun | {"question": {"split": True}}, False, "a text, or a list of texts"),
 ]:
     before = (runs.folder(r) / "status.json").read_bytes()
     check(expect in raises(lambda: runs.record(r, data, final)) and (runs.folder(r) / "status.json").read_bytes() == before, f"refused: {what}")
@@ -345,8 +346,9 @@ o = json.loads(shown.stdout) if shown.returncode == 0 else {}
 check(o.get("settings", {}).get("discovery", {}).get("last_run") == "2026-11-29" and len(o.get("history", [])) == 2,
       f"`litwik runs show --json` gives the settings and the history (exit {shown.returncode}{': ' + shown.stderr[-300:] if shown.returncode else ''})")
 shown = subprocess.run([sys.executable, "-m", "litwik.runs"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
-check(shown.returncode == 0 and "weekly cap" in shown.stdout and "about 140 papers" in shown.stdout and "last run" in shown.stdout and "problem" in shown.stdout,
-      "`litwik runs` says the same in words (the unreadable history line is named)")
+check(shown.returncode == 0 and "weekly cap" in shown.stdout and "about 140 papers" in shown.stdout and "last run" in shown.stdout and "problem" in shown.stdout
+      and "it asks: Split the arousal page?" in shown.stdout and "this week" in shown.stdout,
+      "`litwik runs` says the same in words: the run's question, the week's use, the unreadable history line")
 status_file = T / "status-in.json"
 status_file.write_text(json.dumps(begun | {"started": local(2026, 12, 13, 6, 0).isoformat()}), encoding="utf-8")
 done = subprocess.run([sys.executable, "-m", "litwik.runs", "record", str(status_file)], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)

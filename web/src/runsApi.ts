@@ -29,6 +29,8 @@ export interface RunRecord {
   discovery_ran?: boolean;
   /** empty when the run did what it planned */
   stopped_on?: string;
+  /** what the run needs the user to decide, when there is something */
+  question?: string | string[];
   /** relative to the wiki folder */
   digest?: string;
   next_run?: string;
