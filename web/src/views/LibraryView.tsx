@@ -162,7 +162,14 @@ export function LibraryView(): JSX.Element {
           Missing PDFs{missing ? ` (${missing.toLocaleString('en-US')})` : ''}
         </button>
       </div>
-      {pdf && pdfs.data ? <MissingPdfs wiki={wiki.name} needs={pdfs.data} /> : null}
+      {pdf && pdfs.data ? (
+        pdfs.data.filing ? (
+          <MissingPdfs wiki={wiki.name} needs={pdfs.data} />
+        ) : (
+          // (a service started before this filter existed answers without it, and ignores the filter)
+          <p className="muted">The litwik service is older than the app. Restart it to use this filter.</p>
+        )
+      ) : null}
       {showTags ? (
         <div className="taggroups card" style={{ padding: 12 }}>
           {[...groups.entries()].map(([group, items]) => (
