@@ -33,7 +33,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, config, pdfs
+from . import __version__, config, pdfs, runs
 
 LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
 DEFAULT_PORT = 8765
@@ -834,6 +834,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/"))
                for name, server in servers.items()]
     routes += pdfs.routes(wikis)  # the PDFs a wiki needs, and the browser extension's hand-over (pdfs.py)
+    routes += runs.routes(wikis)  # the scheduled weekly run: its limits, its discovery schedule, what it did (runs.py)
     routes += [Route("/api/{rest:path}", lambda request: fail(404, "no such route")),
                Route("/{path:path}", app_file)]
     return LocalOnly(Starlette(routes=routes, lifespan=lifespan))

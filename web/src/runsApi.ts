@@ -1,0 +1,156 @@
+/* The scheduled weekly run (runs.py): its limits and its discovery schedule, kept in the wiki's wiki.toml, and what
+   each run recorded under <kb dir>/runs/. The run is a Claude desktop scheduled task; the app sets its limits and
+   shows what it did, and never starts it. */
+
+import { ApiError } from './api';
+
+/** done, stopped (at a limit or by the user), failed, paused, or running; "unknown" when a record says nothing. */
+export type RunState = string;
+
+export interface RunStep {
+  step?: string;
+  state?: string;
+  papers?: number;
+  cost_usd?: number;
+  allowance_after?: number;
+  [other: string]: unknown;
+}
+
+/** One run as it recorded itself, with what the service works out from it. Every recorded field may be missing. */
+export interface RunRecord {
+  started?: string;
+  ended?: string;
+  state: RunState;
+  /** the account's weekly use in percent, as Claude's usage meter gave it, before and after the run */
+  allowance_before?: number | null;
+  allowance_after?: number | null;
+  cost_usd?: number | null;
+  papers_ingested?: number | null;
+  discovery_ran?: boolean;
+  /** empty when the run did what it planned */
+  stopped_on?: string;
+  /** relative to the wiki folder */
+  digest?: string;
+  next_run?: string;
+  steps?: RunStep[];
+  /** worked out: allowance points the run used (after minus before) */
+  points_used: number | null;
+  minutes: number | null;
+  /** still "running" a day after it started: it most likely stopped without recording its end */
+  stale: boolean;
+  [other: string]: unknown;
+}
+
+export interface RunsSettings {
+  runs: { weekly_cap_percent: number; total_ceiling_percent: number; weekly_cost_cap_usd: number; paused: boolean };
+  discovery: { every_weeks: number; last_run: string };
+}
+
+export interface KeySpec {
+  kind: 'percent' | 'usd' | 'weeks' | 'bool' | 'date';
+  default: number | boolean | string;
+  min?: number;
+  max?: number;
+  about: string;
+  /** "run": written by the run, not set in the app */
+  set_by?: string;
+}
+
+export interface Estimates {
+  points_per_paper: number;
+  points_measured: boolean;
+  points_basis: string;
+  usd_per_paper: number;
+  usd_measured: boolean;
+  usd_basis: string;
+  usd_per_point: number;
+  usd_per_point_measured: boolean;
+}
+
+/** What the wiki's runs have used since the week began (the last scheduled start), and what the caps leave. */
+export interface WeekUse {
+  since: string;
+  runs: number;
+  points_used: number;
+  cost_usd: number;
+  papers_ingested: number;
+  /** a run still going is counted with what it has recorded so far */
+  includes_running: boolean;
+  points_left: number;
+  /** null when there is no dollar cap */
+  usd_left: number | null;
+}
+
+export interface NextRun {
+  /** ISO 8601 with the offset, to the minute */
+  at: string;
+  /** run: the time the last run recorded from the scheduled task; schedule: worked out from Sundays at 06:00 */
+  source: 'run' | 'schedule';
+  schedule: string;
+  running: boolean;
+  paused: boolean;
+}
+
+export interface DiscoveryPlan {
+  last_run: string;
+  every_weeks: number;
+  /** the day of the next run that searches for new sources (YYYY-MM-DD) */
+  next_on: string;
+  at_next_run: boolean;
+  due_today: boolean;
+  /** a search is due this many days before the weeks are up, so that a late run does not push it back a week */
+  slack_days: number;
+}
+
+export type Table = 'runs' | 'discovery';
+
+export interface RunsOverview {
+  wiki: string;
+  title: string;
+  /** the wiki folder, which a run's digest path is relative to */
+  root: string;
+  config: string;
+  folder: string;
+  settings: RunsSettings;
+  /** the keys wiki.toml holds; the others take their defaults */
+  in_file: Record<Table, string[]>;
+  /** keys in the two tables that are not settings: left as they are */
+  other_keys: Record<Table, string[]>;
+  spec: Record<Table, Record<string, KeySpec>>;
+  estimates: Estimates;
+  week: WeekUse;
+  next_run: NextRun;
+  discovery: DiscoveryPlan;
+  latest: RunRecord | null;
+  /** newest first, the latest included */
+  history: RunRecord[];
+  files: { status: string; history: string };
+  /** values in wiki.toml the run cannot use (their defaults apply), and lines of the history that cannot be read */
+  problems: string[];
+  /** after a save: the keys written, as "table.key" */
+  saved?: string[];
+}
+
+export interface RunsChanges {
+  runs?: Partial<RunsSettings['runs']>;
+  discovery?: Partial<Pick<RunsSettings['discovery'], 'every_weeks'>>;
+}
+
+async function send<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    signal: signal ?? null,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? null : JSON.stringify(body),
+  });
+  const data = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) throw new ApiError(response.status, data.error ?? `${response.status} ${response.statusText}`);
+  return data;
+}
+
+const of = (wiki: string): string => `/api/wikis/${encodeURIComponent(wiki)}/runs`;
+
+export const runsApi = {
+  get: (wiki: string, signal?: AbortSignal) => send<RunsOverview>(of(wiki), 'GET', undefined, signal),
+  save: (wiki: string, changes: RunsChanges) => send<RunsOverview>(of(wiki), 'PUT', changes),
+};

@@ -6,6 +6,7 @@ import type { WikiInfo } from '../api';
 import { type BuilderState, builderApi, type Seat, type Settings, type WikiRow } from '../builderApi';
 import { PipelineTab } from '../components/builder/PipelineTab';
 import { QuestionsTab } from '../components/builder/QuestionsTab';
+import { RunsTab } from '../components/builder/RunsTab';
 import { ScopeTab } from '../components/builder/ScopeTab';
 import { SeatPicker } from '../components/builder/SeatPicker';
 import { SetupTab } from '../components/builder/SetupTab';
@@ -20,10 +21,11 @@ const TABS = [
   { id: 'questions', label: 'Tags and questions' },
   { id: 'models', label: 'Models' },
   { id: 'pipeline', label: 'Pipeline' },
+  { id: 'runs', label: 'Weekly run' },
 ] as const;
 type Tab = (typeof TABS)[number]['id'];
 
-/** Build: the wikis on this machine, and for the open one its scope, sources, questions, tags, models and pipeline. */
+/** Build: the wikis on this machine, and for the open one its scope, sources, questions, tags, models, pipeline and weekly run. */
 export function BuildView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
   const [params, setParams] = useSearchParams();
@@ -55,6 +57,7 @@ export function BuildView(): JSX.Element {
       {state.data && tab === 'models' ? <ModelsTab key={state.dataUpdatedAt} wiki={wiki.name} state={state.data} onSaved={reload} /> : null}
       {tab === 'setup' ? <SetupTab wiki={wiki.name} /> : null}
       {tab === 'pipeline' ? <PipelineTab wiki={wiki.name} /> : null}
+      {tab === 'runs' ? <RunsTab wiki={wiki.name} /> : null}
     </div>
   );
 }

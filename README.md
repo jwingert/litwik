@@ -304,7 +304,7 @@ What it has so far:
   any other OpenAI-compatible endpoint, added, changed and removed here. Each connection shows which seats it can
   fill, where what a model reads is sent, and its models with prices.
 - **Build**: the wikis on this machine and, for the open one, its scope and sources, its questions and tags, the
-  model in each seat, and the pipeline (next section).
+  model in each seat, the pipeline, and the limits and record of its scheduled weekly run (next section).
 
 The app reads the wiki's pages and the knowledge base. It writes your documents and, from the Build screens, the
 wiki's settings and topic files; a Claude Code chat that you let make changes can change files after asking.
@@ -440,6 +440,37 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   - "Make the included works comparable" (`litwik discover embed`) stores the embeddings that the library's
     similar-works lists and its ranking by a description read. On a wiki that has run the citation snowball they
     exist already.
+- **Weekly run.** A wiki can be kept up to date by a scheduled run: a Claude desktop scheduled task, Sundays at
+  06:00 local time, after the plan's weekly allowance resets. It works through the backlog, ingests the next
+  batch and, every few weeks, searches for new sources. The app never starts it; this tab sets the limits it
+  keeps to and shows what it did (`runs.py`).
+  - The limits live in `wiki.toml`, and the tab writes only these keys, every other line of the file keeping its
+    bytes:
+    ```
+    [runs]
+    weekly_cap_percent = 50      # share of each week's plan allowance the wiki's runs may use; past it the run stops and asks the user
+    total_ceiling_percent = 90   # a run step is not started if it would take the week's total use past this
+    weekly_cost_cap_usd = 0      # optional weekly cap in list-price dollars; 0 = none; whichever limit is reached first applies
+    paused = false               # true: the scheduled run does nothing
+    [discovery]
+    every_weeks = 4              # how often the weekly run also searches for new sources
+    last_run = ""                # written by the run: the day it last searched (YYYY-MM-DD)
+    ```
+    A wiki.toml without the tables runs on these defaults; the first save writes both, a comment on each key.
+  - Each field says what its value means as it is typed: "Up to 50% of each week's allowance: about 140 papers a
+    week", which limit a week reaches first, when the next search for new sources comes. The papers are counted
+    from what recent runs recorded, or from a starting estimate (0.35% of the allowance and $5 a paper, with
+    linking and integration) until there are any. The values are checked as typed and again by the service.
+  - Claude sessions can read the plan's usage and the app cannot, so the run records what it measured in
+    `<kb dir>/runs/`: `status.json` for the latest run (written when it starts and when it ends) and
+    `history.jsonl`, one line per finished run, with the weekly use before and after, the list-price cost, the
+    papers ingested, whether it searched, what it stopped on and its digest. The tab shows the next start, the
+    last run and every run; a run still marked running a day after it started is flagged.
+  - The run's side: `python -m litwik.runs show --json` gives the limits as the run applies them, what the wiki's
+    runs have used this week (since the last scheduled start) and what the caps leave, the points and dollars a
+    paper, whether a search for new sources is due today (three days early counts, so a late run does not push it
+    back a week), the last run and the next one; `python -m litwik.runs record FILE [--final]` writes `status.json`, adds a finished run to
+    the history, and sets `last_run` when the run searched.
 
 ## Install
 
@@ -502,6 +533,17 @@ in a temp folder, so it reads and writes no real wiki and needs no GPU:
 
 ```
 litwik's Python:  python tests/test_pdfs.py
+```
+
+`tests/test_runs.py` covers the weekly run's settings and records (102 checks) on small wikis in a temp folder, so it
+touches no real wiki and needs no GPU: the defaults; saves that change one line each and keep every other byte,
+Windows line ends included; refused values, which write nothing; values in the file the run cannot use; the status
+and history files, read whatever they hold; the next start across a year's clock changes; when a search for new
+sources is due; recording a run; the command; and the routes through the real service app, a page from another
+site refused.
+
+```
+litwik's Python:  python tests/test_runs.py
 ```
 
 `tests/test_agents.py` covers the chat agents (60 checks) with a fake model endpoint and a stand-in for the Claude
