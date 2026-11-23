@@ -127,9 +127,15 @@ def _brief(conn, r: dict, evidence: bool = True) -> dict:
     return brief
 
 
-def cmd_route(conn, citekeys: list[str]) -> int:
+def cmd_route(conn, citekeys: list[str], only: list[str] | None = None) -> int:
+    """only: route to these topic pages alone, e.g. new pages filled from papers already in the wiki (the other
+    pages would otherwise be offered again the candidates they rejected before)."""
     allp = pages()
-    topics = {n: p for n, p in allp.items() if p["type"] in TOPIC_TYPES}
+    topics = {n: p for n, p in allp.items() if p["type"] in TOPIC_TYPES and (not only or n in only)}
+    unknown = sorted(set(only or []) - set(topics))
+    if unknown:
+        print(f"not topic pages: {', '.join(unknown)}")
+        return 1
     untagged = sorted(n for n, p in topics.items() if not p["topic_tags"])
     if untagged:
         print(f"note: {len(untagged)} topic pages have no topic_tags and get nothing routed: {', '.join(untagged[:8])}"
@@ -376,6 +382,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("route", help="affected topic pages' inputs and the integrate-topics workflow's args")
     p.add_argument("citekeys", nargs="+")
+    p.add_argument("--pages", nargs="+", help="route to these topic pages only (for example, new pages)")
     p = sub.add_parser("import", help="store membership decisions")
     p.add_argument("pages", nargs="*")
     p = sub.add_parser("publish", help="install rewritten pages in the wiki, then compile them")
@@ -392,7 +399,7 @@ def main() -> int:
     findings.migrate(conn)
     migrate(conn)
     if args.cmd == "route":
-        return cmd_route(conn, args.citekeys)
+        return cmd_route(conn, args.citekeys, args.pages)
     if args.cmd == "import":
         return cmd_import(conn, args.pages)
     if args.cmd == "publish":
