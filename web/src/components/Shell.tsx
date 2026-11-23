@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { BookOpen, FileText, Home, Library, MessageSquare, PenLine, Plug, Search, Settings2 } from 'lucide-react';
 import { type FormEvent, type JSX, useEffect, useState } from 'react';
-import { NavLink, Outlet, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, NavLink, Outlet, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { api } from '../api';
 import { AgentPane } from './AgentPane';
 import { ErrorNote, Spinner } from './common';
+import { Logo } from './Logo';
 
 /** The frame around every view of one wiki: the rail (wiki, navigation, service state) and the search bar. */
 export function Shell(): JSX.Element {
@@ -47,9 +48,10 @@ export function Shell(): JSX.Element {
   return (
     <div className={`shell${beside ? ' shell--agent' : ''}`}>
       <aside className="rail">
-        <div className="brand">
-          litwik <small>{health.data ? `v${health.data.version}` : ''}</small>
-        </div>
+        <Link className="brand" to={`/${wiki}`} title="litwik: to this wiki's overview">
+          <Logo label="litwik, overview" />
+          <small>{health.data ? `v${health.data.version}` : ''}</small>
+        </Link>
         <select aria-label="Wiki" value={wiki} onChange={(e) => navigate(`/${e.target.value}`)}>
           {(wikis.data ?? []).map((w) => (
             <option key={w.name} value={w.name}>

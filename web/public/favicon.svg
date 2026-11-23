@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- litwik at icon size: the scroll of the logo, holding one lit wick -->
+  <rect width="64" height="64" rx="14" fill="#0c0c0c"/>
+  <g fill="none" stroke="#f1f1ee" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M44 38 V14 H16 a5 5 0 0 0 0 10"/>
+    <path d="M22 24 V50 H48 a5 5 0 0 0 0 -10"/>
+    <path d="M33 35 V44"/>
+  </g>
+  <path d="M33 20 C33.8 23 37 24.6 37 27.6 A4 4 0 0 1 29 27.6 C29 24.6 32.2 23 33 20 Z" fill="#ffab1a"/>
+</svg>

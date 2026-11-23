@@ -6,30 +6,42 @@
   --font-read: 'Charter', 'Bitstream Charter', 'Iowan Old Style', 'Cambria', Georgia, serif;
   --font-mono: 'Cascadia Code', 'Consolas', ui-monospace, monospace;
 
-  --bg: #f6f7f9;
+  --bg: #f5f4f1;
   --surface: #ffffff;
-  --surface-2: #f1f3f6;
-  --surface-3: #e8ebf0;
-  --border: #dfe3ea;
-  --border-strong: #c9cfd9;
-  --text: #1b2230;
-  --text-2: #4b5567;
-  --text-3: #7a8496;
-  --accent: #3257d6;
-  --accent-soft: #e7ecfd;
-  --accent-text: #2444b0;
-  --mark: #fff0a8;
+  --surface-2: #f0eee9;
+  --surface-3: #e7e4dd;
+  --border: #e2dfd8;
+  --border-strong: #cfcbc2;
+  --text: #1c1917;
+  --text-2: #57534e;
+  --text-3: #6b6560;
+  --accent: #c2410c;
+  --accent-soft: #fff1e6;
+  --accent-text: #9a3412;
+  --mark: #ffe066;
+  --mark-line: transparent;
+  --select: rgb(255 214 10 / 45%);
+  /* the main action of a view: filled on paper, drawn in outline on the dark ground */
+  --primary-bg: #c2410c;
+  --primary-hover: #a8380a;
+  --primary-text: #ffffff;
+  --flame: #ffab1a;
   --ok: #1d7a4a;
   --ok-soft: #e2f4ea;
   --warn: #9a6200;
   --warn-soft: #fdf1d8;
   --bad: #b3261e;
   --bad-soft: #fde8e6;
-  --rail: #151a26;
-  --rail-text: #c5ccdb;
-  --rail-text-2: #8791a6;
-  --rail-active: #27304a;
-  --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 4px 16px rgb(16 24 40 / 6%);
+  --rail: #201a16;
+  --rail-text: #d6cfc6;
+  --rail-text-2: #a39a90;
+  --rail-brand: #f5efe2;
+  --rail-active: #ffe066;
+  --rail-active-text: #1c1917;
+  --rail-hover: #2d251f;
+  --rail-field: #2a231e;
+  --rail-line: #4a4039;
+  --shadow: 0 1px 2px rgb(28 25 23 / 7%), 0 4px 16px rgb(28 25 23 / 7%);
   --radius: 10px;
   --radius-sm: 6px;
 
@@ -44,27 +56,39 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --bg: #10141c;
-    --surface: #171c27;
-    --surface-2: #1d2331;
-    --surface-3: #262d3e;
-    --border: #2a3142;
-    --border-strong: #3a4359;
-    --text: #e6e9f0;
-    --text-2: #b0b8c9;
-    --text-3: #808aa0;
-    --accent: #7d9bff;
-    --accent-soft: #1e2a52;
-    --accent-text: #a9bcff;
-    --mark: #5c4a00;
-    --ok: #5fd39a;
-    --ok-soft: #153325;
-    --warn: #f0b95b;
-    --warn-soft: #3a2c10;
+    --bg: #131313;
+    --surface: #1b1b1b;
+    --surface-2: #222222;
+    --surface-3: #2c2c2c;
+    --border: #303030;
+    --border-strong: #454545;
+    --text: #f1f1ee;
+    --text-2: #bdbdb7;
+    --text-3: #96968f;
+    --accent: #ffc400;
+    --accent-soft: #241e0c;
+    --accent-text: #ffcf5c;
+    --mark: #2b2408;
+    --mark-line: #ffc400;
+    --select: rgb(255 196 0 / 34%);
+    --primary-bg: transparent;
+    --primary-hover: #241e0c;
+    --primary-text: #ffc400;
+    --ok: #6fd08c;
+    --ok-soft: #15301f;
+    --warn: #ff9f43;
+    --warn-soft: #3a2410;
     --bad: #ff8d85;
     --bad-soft: #3d1a17;
-    --rail: #0b0e15;
-    --rail-active: #1e2740;
+    --rail: #0c0c0c;
+    --rail-text: #bdbdb7;
+    --rail-text-2: #96968f;
+    --rail-brand: #f1f1ee;
+    --rail-active: #1e1e1e;
+    --rail-active-text: #ffffff;
+    --rail-hover: #181818;
+    --rail-field: #1b1b1b;
+    --rail-line: #303030;
     --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 6px 20px rgb(0 0 0 / 30%);
     --tag-state: #b794ff;
     --tag-area: #5cc8e0;
@@ -138,16 +162,25 @@ h4 {
 
 .brand {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 2px 8px 12px;
-  color: #fff;
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 0 6px 10px;
+  color: var(--rail-brand);
+}
+
+.brand:hover {
+  text-decoration: none;
+}
+
+/* the name drawn as a scroll (components/Logo.tsx); its lines take the rail's bright text colour, its flames --flame */
+.brand .logo {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
 .brand small {
+  margin-top: -2px;
   color: var(--rail-text-2);
   font-size: 11px;
   font-weight: 500;
@@ -157,10 +190,10 @@ h4 {
   width: 100%;
   margin-bottom: 10px;
   padding: 7px 8px;
-  border: 1px solid #2c3550;
+  border: 1px solid var(--rail-line);
   border-radius: var(--radius-sm);
-  background: #1b2233;
-  color: #fff;
+  background: var(--rail-field);
+  color: var(--rail-brand);
 }
 
 .rail nav {
@@ -179,13 +212,19 @@ h4 {
 }
 
 .rail nav a:hover {
-  background: #1b2233;
+  background: var(--rail-hover);
   text-decoration: none;
 }
 
 .rail nav a.active {
   background: var(--rail-active);
-  color: #fff;
+  color: var(--rail-active-text);
+  font-weight: 600;
+}
+
+.rail nav a.active .count {
+  color: inherit;
+  opacity: 0.7;
 }
 
 .rail nav a.soon {
@@ -482,12 +521,13 @@ h4 {
 
 .btn.primary {
   border-color: var(--accent);
-  background: var(--accent);
-  color: #fff;
+  background: var(--primary-bg);
+  color: var(--primary-text);
+  font-weight: 600;
 }
 
 .btn.primary:hover {
-  filter: brightness(1.08);
+  background: var(--primary-hover);
 }
 
 .btn:disabled {
@@ -1037,10 +1077,21 @@ button.tag[aria-pressed='true'] {
   line-clamp: 4;
 }
 
+/* selected text is drawn as a highlighter stroke; tick boxes, radio buttons and sliders take the accent */
+:root {
+  accent-color: var(--accent);
+}
+
+::selection {
+  background: var(--select);
+  color: inherit;
+}
+
 mark {
   padding: 0 1px;
   border-radius: 2px;
   background: var(--mark);
+  box-shadow: inset 0 -2px 0 var(--mark-line);
   color: inherit;
 }
 
@@ -1850,12 +1901,12 @@ mark {
   min-height: 0;
   overflow: auto;
   padding: 24px 24px 80px;
-  background: #e3e6ea;
+  background: #e7e4dd;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) .desk {
-    background: #0b0e14;
+    background: #0c0c0c;
   }
 }
 
@@ -1996,7 +2047,7 @@ mark {
 }
 
 .sheet .selectedCell {
-  background: #dbe7ff;
+  background: #fff1cc;
 }
 
 .sheet figure {
@@ -2017,14 +2068,25 @@ mark {
 .sheet figure.ProseMirror-selectednode img,
 .sheet .cite.ProseMirror-selectednode,
 .sheet .pagebreak.ProseMirror-selectednode {
-  outline: 2px solid #3257d6;
+  outline: 2px solid #c2410c;
 }
 
+/* the page is white paper in both modes, so its chips take fixed colours, not the theme's (amber on white is unreadable) */
 .sheet .cite {
   border-radius: 2px;
-  background: #eef2ff;
+  background: #fff1e6;
+  color: #9a3412;
   cursor: default;
   white-space: nowrap;
+}
+
+.sheet .cite--anchored {
+  box-shadow: inset 0 -2px 0 #c2410c;
+}
+
+.sheet .cite--unknown {
+  background: #fde8e6;
+  color: #b3261e;
 }
 
 .sheet .pagebreak {
@@ -2121,7 +2183,7 @@ mark {
   height: 11px;
   border: 1px solid #fff;
   border-radius: 2px;
-  background: #3257d6;
+  background: #c2410c;
   cursor: nwse-resize;
 }
 
@@ -2139,7 +2201,7 @@ mark {
 }
 
 .sheet figure.ProseMirror-selectednode .figure__frame {
-  outline: 2px solid #3257d6;
+  outline: 2px solid #c2410c;
 }
 
 .sheet figure.ProseMirror-selectednode img {
@@ -2172,7 +2234,7 @@ mark {
   right: -2px;
   bottom: 0;
   width: 4px;
-  background: #3257d6;
+  background: #c2410c;
   pointer-events: none;
 }
 
@@ -2229,6 +2291,9 @@ mark {
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow);
+  font-family: var(--font-ui);
+  font-weight: 400;
+  line-height: 1.3;
 }
 
 .bubble .sep {
@@ -2873,7 +2938,7 @@ mark {
 
 .sheet .fnref:hover,
 .sheet .fnref--on {
-  background: #dfe8ff;
+  background: #ffe9d0;
 }
 
 /* the notes, listed at the foot of the document under a short rule, as Word sets them at the foot of a page */
@@ -2900,7 +2965,7 @@ mark {
 }
 
 .fnrow--on {
-  background: #f3f6ff;
+  background: #fff6ea;
 }
 
 .fnrow__n {
@@ -2960,7 +3025,7 @@ mark {
 }
 
 .fnrow__tool:hover {
-  background: #eef2ff;
+  background: #fff1e6;
 }
 
 .notemark {
@@ -3177,7 +3242,7 @@ mark {
 }
 
 .sheet .kept-selection {
-  background: rgb(99 132 255 / 30%);
+  background: rgb(255 214 10 / 45%);
 }
 
 /* In a narrow window the writer's side panel (chat, citations, figures, checks, review) slides over the page */
