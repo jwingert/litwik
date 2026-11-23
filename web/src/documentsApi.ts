@@ -32,10 +32,34 @@ export interface DocumentFull {
   refs: RefEntry[];
   figures: string[];
   context: string[];
+  /** folders of the user's own working files linked to this document (linked.py) */
+  folders: LinkedFolder[];
   can_export: { docx: boolean; pdf: boolean };
   /** the relevance from which the corpus clearly covers a statement */
   cutoff: number;
   conflict?: boolean;
+}
+
+export interface LinkedFolder {
+  name: string;
+  path: string;
+  /** false when the folder is no longer there (a drive that is not connected, a folder renamed) */
+  exists: boolean;
+}
+
+/** One file of a linked folder, named "<folder name>/<path inside it>". */
+export interface LinkedFile {
+  file: string;
+  kind: 'picture' | 'text' | 'notebook' | 'pdf' | 'word' | 'other';
+  size: number;
+  modified: number;
+}
+
+export interface LinkedListing {
+  folders: LinkedFolder[];
+  files: LinkedFile[];
+  /** the folders hold more files than are listed */
+  more: boolean;
 }
 
 /** Passages that could be cited for a claim, each with how well it fits, and works close by abstract. */
@@ -61,6 +85,7 @@ export interface SaveResult {
   style: string;
   page: PageSetup;
   html?: string;
+  folders?: LinkedFolder[];
 }
 
 export interface CheckedCitation {
@@ -198,11 +223,17 @@ export const documentsApi = {
   create: (wiki: string, title: string) => send<DocumentFull>(root(wiki), 'POST', { title }),
   get: (wiki: string, doc: string) => send<DocumentFull>(one(wiki, doc)),
   /** `html` null changes only the settings (title, citation style, page setup). */
-  save: (wiki: string, doc: string, html: string | null, stamp: string | null, changes: { title?: string; style?: string; page?: PageSetup } = {}) =>
+  save: (wiki: string, doc: string, html: string | null, stamp: string | null, changes: { title?: string; style?: string; page?: PageSetup; folders?: { name?: string; path: string }[] } = {}) =>
     send<SaveResult>(one(wiki, doc), 'PUT', { html, stamp, ...changes }),
+  /** The files of the folders linked to a document. */
+  linked: (wiki: string, doc: string) => send<LinkedListing>(`${one(wiki, doc)}/linked`),
+  /** A linked picture, no larger than `side` pixels when given (a TIFF or a PDF's first page comes as a picture a browser shows). */
+  linkedUrl: (wiki: string, doc: string, file: string, side = 0) => `${one(wiki, doc)}/linked/file?file=${encodeURIComponent(file)}${side ? `&side=${side}` : ''}`,
+  /** The system's own dialog to choose a folder, opened on this computer by the service. '' when it is cancelled. */
+  chooseFolder: (start = '') => send<{ path: string }>('/api/choose-folder', 'POST', { start }),
   cite: (wiki: string, doc: string, source: { citekey?: string; work?: string; doi?: string }) =>
     send<RefEntry>(`${one(wiki, doc)}/cite`, 'POST', source),
-  addFigure: (wiki: string, doc: string, source: { figure?: string; name?: string; data?: string }) =>
+  addFigure: (wiki: string, doc: string, source: { figure?: string; name?: string; data?: string; linked?: string }) =>
     send<{ file: string; caption: string }>(`${one(wiki, doc)}/figures`, 'POST', source),
   /** Check the draft's sentences against the corpus: all of them, or those of `part` (blocks by id, and the selected text). */
   check: (wiki: string, doc: string, part?: { blocks: string[]; text: string }) => send<CheckReport>(`${one(wiki, doc)}/check`, 'POST', part ?? {}),

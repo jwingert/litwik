@@ -144,6 +144,18 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   a picture is not divided, and a forced page break ends its page. Two differences remain: Word can break a line at
   another word, which can move a page end by a line or two, and footnotes are listed after the text on screen while
   Word sets each at the foot of its page.
+- **Linked folders.** A document can link folders that lie elsewhere: a manuscript's working figures, the code of
+  its analysis, notes (the Files tab beside the page; `folders` in `document.json`; `linked.py`). They are read where
+  they are and never written to. The tab lists their files, puts a picture into the draft (a copy goes to the
+  document's own `figures/`; a TIFF, a bitmap or the first page of a PDF figure becomes a PNG) and hands a file to
+  the chat. The chat's agent has the same reach with four read-only tools, in every chat and with every kind of
+  agent: `list_linked_files`, `read_linked_file` (text and code, a notebook's cells with what they printed, a Word
+  document's paragraphs, a PDF's text through Poppler), `search_linked_files`, and `view_linked_image`, which shows
+  the picture to a model that takes pictures and tells one that does not its size only. `edit_document` inserts a
+  linked picture by its name (`"linked": "Figures/fig2.png"`). A file is named `<folder name>/<path inside it>` and
+  nothing outside a linked folder can be named. What an agent reads from a linked folder goes to the model that
+  runs the chat, as everything it reads does; these are the user's unpublished files, and the agent is told to say
+  which file a statement comes from and never to cite them as papers.
 - **Header, footer and page numbers** are settings of the document, not text in it: a line at the left, the centre
   and the right of the header and of the footer; the page number in either, as `1`, `Page 1` or `1 of N`, counted
   from a number you choose; and a first page that carries none of them.

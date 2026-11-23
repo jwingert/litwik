@@ -506,6 +506,101 @@ with zipfile.ZipFile(exported["path"]) as z:
 check(not any("footnotes" in n or "header" in n or "footer" in n for n in bare) and "Reference" not in bare_xml and "titlePg" not in bare_xml and "pgNumType" not in bare_xml,
       "a document with no footnotes, header or footer has none of these parts")
 
+print("\n== Folders linked to a document: the user's own files, read where they are")
+from urllib.parse import quote  # noqa: E402
+
+from PIL import Image  # noqa: E402
+
+from litwik import linked  # noqa: E402
+
+WORK = T / "manuscript"
+(WORK / "Figures" / "fig 2").mkdir(parents=True)
+(WORK / "code" / ".git").mkdir(parents=True)
+(WORK / "code" / "__pycache__").mkdir()
+Image.new("RGB", (640, 320), (40, 90, 160)).save(WORK / "Figures" / "fig1.png")
+Image.new("RGBA", (300, 200), (200, 60, 30, 128)).save(WORK / "Figures" / "fig 2" / "panel-a.tif")
+(WORK / "Figures" / "raw.mat").write_bytes(b"MATLAB 5.0\x00\x00\x01\x02" * 40)
+(WORK / "code" / "analysis.py").write_text("THRESHOLD = 2.5  # z-score for locomotion bouts\n\ndef bouts(speed):\n    return speed > THRESHOLD\n" + "# filler line\n" * 900,
+                                           encoding="utf-8")
+(WORK / "code" / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+(WORK / "code" / "__pycache__" / "analysis.cpython-312.pyc").write_bytes(b"\x00\x01")
+(WORK / "code" / "run.ipynb").write_text(json.dumps({"cells": [
+    {"cell_type": "markdown", "source": ["# Bout detection"]},
+    {"cell_type": "code", "source": ["print(n_bouts)"], "outputs": [{"output_type": "stream", "text": ["412\n"]}]}]}), encoding="utf-8")
+(T / "secret.txt").write_text("outside the linked folders", encoding="utf-8")
+SNAPSHOT = sorted((str(f.relative_to(WORK)), f.stat().st_size, f.stat().st_mtime_ns) for f in WORK.rglob("*") if f.is_file())
+
+status, opened, _ = call(D)
+check(status == 200 and opened["folders"] == [], "a document starts with no folder linked")
+status, saved, _ = call(D, {"html": None, "folders": [{"path": str(WORK / "Figures")}, {"name": "Analysis code", "path": str(WORK / "code")}]}, "PUT")
+check(status == 200 and [(f["name"], f["exists"]) for f in saved["folders"]] == [("Figures", True), ("Analysis code", True)]
+      and json.loads((folder / "document.json").read_text(encoding="utf-8"))["folders"][1] == {"name": "Analysis code", "path": str((WORK / "code").resolve())},
+      "folders are linked by path, each under a name: the folder's own, or one you give")
+check(call(D, {"html": None, "folders": [{"path": str(WORK / "no-such-folder")}]}, "PUT")[0] == 400
+      and call(D, {"html": None, "folders": [{"path": "Figures"}]}, "PUT")[0] == 400
+      and call(D, {"html": None, "folders": [{"path": WORK.anchor}]}, "PUT")[0] == 400
+      and len(call(D)[1]["folders"]) == 2, "a folder that does not exist, a path that is not full, or a whole drive is refused, and the links stay")
+status, files, _ = call(f"{D}/linked")
+names = {f["file"]: f["kind"] for f in files["files"]}
+check(status == 200 and names == {"Figures/fig1.png": "picture", "Figures/raw.mat": "other", "Figures/fig 2/panel-a.tif": "picture",
+                                   "Analysis code/analysis.py": "text", "Analysis code/run.ipynb": "notebook"} and not files["more"],
+      "the files of the linked folders are listed with their kind; .git and caches are left out")
+check([f["file"] for f in call(f"{D}/linked?folder=figures&contains=panel")[1]["files"]] == ["Figures/fig 2/panel-a.tif"]
+      and call(f"{D}/linked?folder=nowhere")[0] == 400, "the list can be kept to one folder and to part of a name")
+status, text, _ = call(f"{D}/linked/file?text=1&file={quote('Analysis code/analysis.py')}")
+check(status == 200 and text["text"].startswith("THRESHOLD = 2.5") and text["more"] and text["end"] == 6000 and text["chars"] > 6000,
+      "a text file is read in parts, from the start")
+tools_docs = documents.Documents(AC)
+doc_name = D.rsplit("/", 1)[-1]
+part = tools_docs.linked_read(doc_name, "Analysis code/analysis.py", start=text["end"])
+check(part["start"] == text["end"] and part["text"].startswith(("# filler", "filler", " filler", "\n")) or "filler" in part["text"][:20], "and on from where the last part ended")
+book = tools_docs.linked_read(doc_name, "Analysis code/run.ipynb")
+check("## cell 1 (markdown)\n# Bout detection" in book["text"] and "print(n_bouts)" in book["text"] and "-> 412" in book["text"],
+      "a notebook is read as its cells, with what they printed")
+found = tools_docs.linked_search(doc_name, "threshold")
+check([(h["file"], h["line"]) for h in found["hits"]] == [("Analysis code/analysis.py", 1), ("Analysis code/analysis.py", 4)] and found["files_searched"] == 2,
+      "a search finds the lines that hold a word, in any case, with file and line")
+for bad in ("Figures/../../secret.txt", "../secret.txt", "Figures/" + str(T / "secret.txt"), "Elsewhere/x.png", "Figures", "Figures/missing.png"):
+    if call(f"{D}/linked/file?text=1&file={quote(bad)}")[0] != 400:
+        check(False, f"a file outside the linked folders is refused: {bad}")
+        break
+else:
+    check(True, "a file outside the linked folders, or not there, is refused")
+check(call(f"{D}/linked/file?text=1&file={quote('Figures/raw.mat')}")[0] == 400 and call(f"{D}/linked/file?text=1&file={quote('Figures/fig1.png')}")[0] == 400,
+      "a data file or a picture is not read as text, and says why")
+status, small, headers = call(f"{D}/linked/file?side=120&file={quote('Figures/fig 2/panel-a.tif')}", raw=True)
+check(status == 200 and headers["Content-Type"] == "image/jpeg" and small[:3] == b"\xff\xd8\xff", "a TIFF is shown as a small picture a browser can draw")
+status, whole, headers = call(f"{D}/linked/file?file={quote('Figures/fig1.png')}", raw=True)
+check(status == 200 and whole == (WORK / "Figures" / "fig1.png").read_bytes(), "a PNG is served as it is")
+look = tools_docs.linked_look(doc_name, "Figures/fig1.png")
+check(look["width"] == 640 and look["height"] == 320 and look["media"] == "image/png" and look["data"][:8] == b"\x89PNG\r\n\x1a\n",
+      "a picture a model asks to see comes with its size")
+status, added, _ = call(f"{D}/figures", {"linked": "Figures/fig 2/panel-a.tif"})
+copied = folder / added.get("file", "none")
+check(status == 200 and added["file"] == "figures/panel-a.png" and copied.is_file() and Image.open(copied).size == (300, 200) and added["from"] == "Figures/fig 2/panel-a.tif",
+      "a linked picture put in the document is copied to the document's own figures, a TIFF as a PNG")
+check(call(f"{D}/figures", {"linked": "Figures/fig 2/panel-a.tif"})[1]["file"] == "figures/panel-a.png" and len(list((folder / "figures").glob("panel-a*"))) == 1,
+      "putting it in again uses the same copy")
+check(call(f"{D}/figures", {"linked": "Analysis code/analysis.py"})[0] == 400, "a file that is not a picture cannot be put in as one")
+status, edited, _ = call(f"{D}/edit", {"operations": [{"op": "figure", "after": "end", "linked": "Figures/fig1.png", "caption": "Figure 1. Bouts.", "width": 70}]}, "POST")
+after = call(D)[1]
+check(status == 200 and '<img src="figures/fig1.png">' in after["html"] and "Figure 1. Bouts." in after["html"] and (folder / "figures" / "fig1.png").is_file(),
+      "an agent's edit can insert a linked picture by its name")
+outline = call(f"{D}/outline")[1]
+check(outline["linked_folders"] == ["Figures", "Analysis code"], "the outline an agent reads names the linked folders")
+check(sorted((str(f.relative_to(WORK)), f.stat().st_size, f.stat().st_mtime_ns) for f in WORK.rglob("*") if f.is_file()) == SNAPSHOT,
+      "nothing in the linked folders was written, changed or deleted")
+shutil.rmtree(WORK / "code")
+gone = call(D)[1]["folders"]
+check([(f["name"], f["exists"]) for f in gone] == [("Figures", True), ("Analysis code", False)] and call(f"{D}/linked")[0] == 200
+      and all(f["file"].startswith("Figures/") for f in call(f"{D}/linked")[1]["files"]), "a linked folder that has gone is still named, and marked as missing")
+status, saved, _ = call(D, {"html": None, "folders": []}, "PUT")
+check(status == 200 and saved["folders"] == [] and call(f"{D}/linked")[1]["files"] == [] and (folder / "figures" / "fig1.png").is_file(),
+      "unlinking the folders leaves the pictures already in the document")
+check(linked.clean([{"path": str(WORK / "Figures")}, {"path": str(WORK / "Figures")}, {"name": "Figures", "path": str(T)}]) ==
+      [{"name": "Figures", "path": str((WORK / "Figures").resolve())}, {"name": "Figures 2", "path": str(T.resolve())}],
+      "the same folder is linked once, and two folders of one name are told apart")
+
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")
 server.should_exit = True

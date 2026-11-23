@@ -106,8 +106,10 @@ const SELECTION_CHARS = 2000;
  * Where the user is in the open document, in words for the agent: the selected text and the blocks it is in, by the
  * ids document_outline gives, or the block the cursor is in.
  */
-export function placeContext(doc: string, place: { selected: string; source?: string; blocks: string[] } | null): string {
-  const head = `the document "${doc}" is open in the editor`;
+export function placeContext(doc: string, place: { selected: string; source?: string; blocks: string[] } | null, folders: string[] = []): string {
+  // the folders of the user's own files linked to the document: the agent's list_linked_files and the tools beside it read them
+  const linked = folders.length ? ` (folders of the user's own working files are linked to it: ${folders.join(', ')})` : '';
+  const head = `the document "${doc}" is open in the editor${linked}`;
   if (!place) return head;
   const ids = place.blocks.filter(Boolean);
   const where = ids.length === 0 ? '' : ids.length === 1 ? `block ${ids[0]}` : ids.length <= 8 ? `blocks ${ids.join(', ')}` : `the ${ids.length} blocks from ${ids[0]} to ${ids[ids.length - 1]}`;

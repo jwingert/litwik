@@ -74,7 +74,11 @@ what you take from the wiki before you cite it. Quote \
 passages verbatim with their passage IDs (for example schneider-2014-corollary-discharge#p12), and say so when the \
 corpus does not cover something. The app turns passage IDs and [[page-name]] links into links the user can click. \
 The documents the user writes in the app are not Markdown: read one with document_outline (blocks with ids) and change it \
-with edit_document, never by editing its draft.html yourself. In text for a document, write citations as [@citekey#p12]."""
+with edit_document, never by editing its draft.html yourself. In text for a document, write citations as [@citekey#p12]. \
+A document can have folders of the user's own working files linked to it (figures in progress, analysis code, notes): \
+document_outline names them, and list_linked_files, read_linked_file, search_linked_files and view_linked_image read \
+them. Those files are the user's unpublished work, not the literature: say which file a statement comes from, never \
+cite them as papers, and never change them."""
 
 OPENAI_SYSTEM = """You are a research assistant inside the litwik app, working on the literature wiki "{title}".
 
@@ -89,7 +93,11 @@ by title and abstract only.
 - Keep findings and your own interpretation apart. Be concise and technical.
 - list_documents and read_document read the drafts the user is writing in the app. When asked for text to put in a \
 draft, write it with citations in the form [@citekey#p12], using a passage you have actually read.
-- document_outline gives a draft block by block with ids. {editing}"""
+- document_outline gives a draft block by block with ids. {editing}
+- A document can have folders of the user's own working files linked to it (figures in progress, analysis code, \
+notes); document_outline names them. list_linked_files, read_linked_file, search_linked_files and view_linked_image \
+read them. They are the user's unpublished work, not the literature: say which file a statement comes from, and \
+never cite them as papers."""
 READ_ONLY_NOTE = "You can read the wiki, the corpus and the drafts. You cannot change anything in this chat."
 EDIT_NOTE = ("In this chat you may change the user's drafts with edit_document: read document_outline first, name blocks by "
              "their ids, and keep each change as small as the request needs. The user is asked to allow every change. You "
@@ -280,8 +288,11 @@ class WikiTools:
         self.calls |= {t.__name__: t for t in self.kb.tools() if t.__name__ not in ("get_figure", "search_literature")}
         self.calls |= {f.__name__: f for f in (self.get_figure_legend, self.list_wiki_pages, self.read_wiki_page,
                                                self.search_works, self.get_work, self.similar_works,
-                                               self.list_documents, self.read_document, self.document_outline)}
+                                               self.list_documents, self.read_document, self.document_outline,
+                                               self.list_linked_files, self.read_linked_file, self.search_linked_files,
+                                               self.view_linked_image)}
         self.writes: dict[str, Callable[..., Any]] = {"edit_document": self.edit_document}  # offered only in a chat that may edit
+        self.seen: dict | None = None  # the picture view_linked_image last looked at, for the runtime to show the model
         self._schemas: dict[tuple[bool, str], list[dict]] = {}
 
     def offered(self, knowledge: str = "auto") -> list[str]:
@@ -392,7 +403,8 @@ class WikiTools:
         {"op": "delete", "block": id}; {"op": "cite", "block": id, "after": "words of that block", "citation":
         "[@citekey#p12; @other]"} adds a citation after those words; {"op": "footnote", "block": id, "after": "words of
         that block", "markdown": "the note's text"} adds a footnote whose number stands after those words; {"op":
-        "figure", "after": id or "start" or "end", "figure": "citekey#fig2" (a figure of the corpus) or "file":
+        "figure", "after": id or "start" or "end", "figure": "citekey#fig2" (a figure of the corpus) or "linked":
+        "Folder/path/name.png" (a picture of a linked folder, as list_linked_files names it) or "file":
         "figures/name.png", "caption": "...", "width": 60, "wrap": "none", "left" or "right"} inserts a picture with its
         caption. A footnote has its own id in the outline: "replace" with that id rewrites the note, "delete" removes
         it, "cite" adds a citation inside it. Markdown is plain: **bold**, *italic*, # headings, - lists, citations as
@@ -405,6 +417,66 @@ class WikiTools:
             return Documents(self.wiki).edit(document, operations, "agent")
         except DocumentError as exc:
             return {"error": str(exc)}
+
+    # -- the folders linked to a document: the user's own figures, code and notes
+    def _documents(self):
+        from .documents import Documents
+
+        return Documents(self.wiki)
+
+    def list_linked_files(self, document: str, folder: str = "", contains: str = "") -> dict:
+        """THE USER'S OWN FILES. The files in the folders linked to a document (for example a manuscript's working
+        figures and the code of its analysis): each as "Folder/path/name.ext" with its kind (picture, text, notebook,
+        pdf, word, other), size and date. `folder` keeps it to one linked folder, `contains` to paths with those
+        letters. Best for: finding the figure, script or notes the user means. These are unpublished working files,
+        not papers of the corpus."""
+        from .documents import DocumentError
+
+        try:
+            found = self._documents().linked_files(document, folder, contains, 400)
+        except DocumentError as exc:
+            return {"error": str(exc)}
+        if not found["folders"]:
+            return {"folders": [], "note": "No folder is linked to this document. The user links one under Files, beside the page."}
+        return found
+
+    def read_linked_file(self, document: str, file: str, start: int = 0) -> dict:
+        """THE USER'S OWN FILES. The text of one linked file, named as list_linked_files gives it: code and plain text
+        as they are, a notebook's cells with what they printed, a Word document's paragraphs, a PDF's text. Long
+        files come in parts: when `more` is true, ask again with `start` set to the `end` you were given. Best for:
+        how an analysis was done, what a script computes, numbers and parameters, the user's notes and earlier
+        drafts. Say which file a statement comes from."""
+        from .documents import DocumentError
+
+        try:
+            return self._documents().linked_read(document, file, start)
+        except DocumentError as exc:
+            return {"error": str(exc)}
+
+    def search_linked_files(self, document: str, query: str, folder: str = "") -> dict:
+        """THE USER'S OWN FILES. The lines of the linked text, code and notebook files that contain `query` (plain
+        letters, any case), each with its file and line number. Best for: where a variable, a function, a threshold
+        or a figure's name is defined or used."""
+        from .documents import DocumentError
+
+        try:
+            return self._documents().linked_search(document, query, folder)
+        except DocumentError as exc:
+            return {"error": str(exc)}
+
+    def view_linked_image(self, document: str, file: str) -> dict:
+        """THE USER'S OWN FILES. Look at one linked picture (PNG, JPEG, TIFF, SVG, or the first page of a PDF figure),
+        named as list_linked_files gives it. You are shown the picture itself when the model in use can take
+        pictures; otherwise you are told its size only. Best for: what a figure shows, before describing it in the
+        text or writing its caption. To put it in the document, use edit_document's figure operation with "linked"."""
+        from .documents import DocumentError
+
+        try:
+            seen = self._documents().linked_look(document, file)
+        except DocumentError as exc:
+            return {"error": str(exc)}
+        self.seen = {"file": file, "data": seen["data"], "media": seen["media"]}  # the runtime hands the picture to the model
+        return {k: v for k, v in seen.items() if k not in ("data", "media")}
 
     def describe_edit(self, arguments: dict) -> str:
         """What an edit_document call would do, in words, for the person asked to allow it."""
@@ -479,6 +551,16 @@ class OpenAIRuntime:
         finally:
             self.session.pending.pop(request_id, None)
 
+    def _shown(self, pictures: list[dict]) -> dict:
+        """The message that shows the model the pictures it asked to see."""
+        import base64
+
+        parts: list[dict] = [{"type": "text", "text": "The picture" + ("s" if len(pictures) > 1 else "") + " you asked to see: "
+                              + ", ".join(p["file"] for p in pictures) + "."}]
+        for p in pictures:
+            parts.append({"type": "image_url", "image_url": {"url": f"data:{p['media']};base64,{base64.b64encode(p['data']).decode('ascii')}"}})
+        return {"role": "user", "content": parts}
+
     def _stream_once(self, schemas: list[dict], emit: Emit) -> tuple[str, list[dict], dict]:
         """One model call. Text deltas are emitted as they arrive; returns the text, the tool calls and the usage."""
         body = {"model": self.session.model, "messages": self.messages, "tools": schemas, "stream": True}
@@ -519,11 +601,19 @@ class OpenAIRuntime:
         self.messages.append({"role": "user", "content": text})
         schemas = await self.tools.schemas(self.may_edit, knowledge)
         started, usage = time.perf_counter(), {}
+        shown: dict | None = None  # the message with pictures sent in the round before, while it is not known to be taken
         for _ in range(MAX_ROUNDS):
             try:
                 content, calls, usage = await asyncio.to_thread(self._stream_once, schemas, emit)
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", "replace")[:400]
+                if shown is not None and shown in self.messages and exc.code in (400, 404, 415, 422):
+                    # a model that takes no pictures: say so in words in the picture's place, and go on
+                    self.messages[self.messages.index(shown)] = {"role": "user", "content": "(The picture could not be shown: the model in "
+                                                                 "use does not take pictures. Say so, and work from the file's name, the "
+                                                                 "code that made it and what the user tells you.)"}
+                    shown = None
+                    continue
                 emit({"type": "error", "message": f"{self.session.agent} answered {exc.code}: {detail}"})
                 return
             except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
@@ -534,8 +624,10 @@ class OpenAIRuntime:
                 message["tool_calls"] = [{"id": c["id"] or f"call_{uuid.uuid4().hex[:8]}", "type": "function",
                                           "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}} for c in calls]
             self.messages.append(message)
+            shown = None
             if not calls or self.stop.is_set():
                 break
+            pictures: list[dict] = []
             for call in message["tool_calls"]:
                 name = call["function"]["name"]
                 try:
@@ -548,9 +640,15 @@ class OpenAIRuntime:
                 elif name in self.tools.writes and self.may_edit and not await self._permit(name, arguments, emit):
                     ok, result = False, "The user did not allow this change."
                 else:
+                    self.tools.seen = None
                     ok, result = await asyncio.to_thread(self.tools.call, name, arguments, self.may_edit, knowledge)
+                    if name == "view_linked_image" and ok and self.tools.seen:
+                        pictures.append(self.tools.seen)
                 emit({"type": "tool_result", "id": call["id"], "ok": ok, "summary": result[:300]})
                 self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+            if pictures:  # after every tool's answer, as the message order of the protocol asks
+                shown = self._shown(pictures)
+                self.messages.append(shown)
         else:
             emit({"type": "text", "delta": f"\n\n(Stopped after {MAX_ROUNDS} rounds of tool use.)"})
         emit({"type": "done", "duration_ms": round((time.perf_counter() - started) * 1000), "usage": usage,
@@ -638,7 +736,39 @@ class ClaudeRuntime:
         async def change(args: dict) -> dict:
             return answer(await asyncio.to_thread(self.tools.edit_document, str(args.get("document", "")), args.get("operations") or []))
 
-        return create_sdk_mcp_server(DOCS_SERVER, tools=[outline, change])
+        text = {"type": "string"}
+
+        @tool("list_linked_files", " ".join((self.tools.list_linked_files.__doc__ or "").split()),
+              {"type": "object", "properties": {"document": text, "folder": text, "contains": text}, "required": ["document"]})
+        async def linked_list(args: dict) -> dict:
+            return answer(await asyncio.to_thread(self.tools.list_linked_files, str(args.get("document", "")), str(args.get("folder", "")),
+                                                  str(args.get("contains", ""))))
+
+        @tool("read_linked_file", " ".join((self.tools.read_linked_file.__doc__ or "").split()),
+              {"type": "object", "properties": {"document": text, "file": text, "start": {"type": "integer"}}, "required": ["document", "file"]})
+        async def linked_read(args: dict) -> dict:
+            return answer(await asyncio.to_thread(self.tools.read_linked_file, str(args.get("document", "")), str(args.get("file", "")),
+                                                  int(args.get("start") or 0)))
+
+        @tool("search_linked_files", " ".join((self.tools.search_linked_files.__doc__ or "").split()),
+              {"type": "object", "properties": {"document": text, "query": text, "folder": text}, "required": ["document", "query"]})
+        async def linked_search(args: dict) -> dict:
+            return answer(await asyncio.to_thread(self.tools.search_linked_files, str(args.get("document", "")), str(args.get("query", "")),
+                                                  str(args.get("folder", ""))))
+
+        @tool("view_linked_image", " ".join((self.tools.view_linked_image.__doc__ or "").split()),
+              {"type": "object", "properties": {"document": text, "file": text}, "required": ["document", "file"]})
+        async def linked_view(args: dict) -> dict:
+            import base64
+
+            self.tools.seen = None
+            told = await asyncio.to_thread(self.tools.view_linked_image, str(args.get("document", "")), str(args.get("file", "")))
+            seen, out = self.tools.seen, answer(told)
+            if seen and "error" not in told and seen["media"] in ("image/png", "image/jpeg", "image/gif", "image/webp"):
+                out["content"].append({"type": "image", "data": base64.b64encode(seen["data"]).decode("ascii"), "mimeType": seen["media"]})
+            return out
+
+        return create_sdk_mcp_server(DOCS_SERVER, tools=[outline, change, linked_list, linked_read, linked_search, linked_view])
 
     def _server_name(self) -> str:
         return f"{self.session.wiki.name}-kb"
@@ -682,7 +812,10 @@ class ClaudeRuntime:
             # documents written in the app live outside the wiki folder: let Claude Code read (and, when the chat
             # may edit, change) them too
             add_dirs=[str(wiki.documents_dir)] if wiki.documents_dir.is_dir() else [],
-            allowed_tools=[*READ_TOOLS, f"mcp__{name}", f"mcp__{DOCS_SERVER}__document_outline"], permission_mode="default",
+            # reading is allowed outright: the wiki, the documents, and the files of the folders the user linked to one
+            allowed_tools=[*READ_TOOLS, f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
+                "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image"))],
+            permission_mode="default",
             can_use_tool=self._ask,
             # the user's choice of knowledge system for a message is enforced here, tool call by tool call
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[self._guard])]})

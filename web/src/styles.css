@@ -2141,6 +2141,93 @@ mark {
   color: #c2410c;
 }
 
+/* ------------------------------------------------------------------ the writer: files of linked folders */
+.files__about {
+  margin: 0 16px 10px;
+}
+
+.files__folder {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0 16px 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+}
+
+.files__name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--text);
+}
+
+.files__name span.muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files__link {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 8px 16px 12px;
+}
+
+.files__link .input {
+  flex: 1;
+  min-width: 120px;
+}
+
+/* one file on a line: its picture or a sign of its kind, its name and where it lies, what can be done with it */
+.files__file {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 16px;
+}
+
+.files__file .thumb {
+  flex: none;
+  width: 64px;
+  max-height: 64px;
+  margin: 0;
+  object-fit: contain;
+}
+
+.files__file .meta {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+}
+
+.files__file .btn {
+  flex: none;
+}
+
+.files__file .meta b,
+.files__file .meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files__icon {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 64px;
+  color: var(--text-3);
+}
+
 /* ------------------------------------------------------------------ the writer: pages (editor/pages.ts) */
 .pageflow {
   height: 0;

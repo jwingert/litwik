@@ -10,6 +10,9 @@ A document is a folder under the wiki's documents root (wiki.toml `[writer] dir`
       refs.json       the bibliography: one CSL-JSON entry per cited work
       figures/        images the draft embeds: ![caption](figures/name.png)
       context/        other files you add for the agent to read
+
+A document can also link folders that lie elsewhere (a manuscript's figures, the code of its analysis): document.json
+names them, and linked.py reads them where they are, never writing to them.
       exports/        the .docx and .pdf files produced
       reviews/        one folder per round sent to co-authors: what was sent, what came back, what was decided
 
@@ -28,6 +31,7 @@ from memory. When the lookup cannot be made, the entry is built from what the wi
 from __future__ import annotations
 
 import contextlib
+import mimetypes
 import html
 import json
 import os
@@ -41,7 +45,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import docxwrite, review, richdoc
+from . import docxwrite, linked, review, richdoc
 from .common import connect
 from .config import Wiki, home
 from .kb import Kb, _brief, _sentences
@@ -249,14 +253,16 @@ class Documents:
                 "refs": [{"key": r.get("id", ""), "label": label(r), "title": r.get("title", ""), "incomplete": bool(r.get("note"))} for r in refs],
                 "figures": sorted(p.name for p in (folder / "figures").glob("*") if p.suffix.lower() in IMAGE_EXT) if (folder / "figures").is_dir() else [],
                 "context": sorted(p.name for p in (folder / "context").glob("*") if p.is_file()) if (folder / "context").is_dir() else [],
+                "folders": linked.stored(self._meta(folder)),
                 "can_export": {"docx": True, "pdf": os.name == "nt"}, "citation_styles": pandoc() is not None,
                 "cutoff": self._cutoff(self.kb.conn()) if self.wiki.db_path.is_file() else 0.5}
 
     def save(self, doc: str, text: str | None, stamp: str | None = None, title: str | None = None, style: str | None = None,
-             page: dict | None = None) -> dict:
+             page: dict | None = None, folders: list | None = None) -> dict:
         """Write the draft (its HTML) and any changed settings. `stamp` is the one the caller last read: when the file
         has changed since (the agent, or another window, wrote it), nothing is written and the current text comes
-        back with conflict set. `text` None leaves the draft alone."""
+        back with conflict set. `text` None leaves the draft alone. `folders` is the list of folders linked to the
+        document ({name, path}); each must exist."""
         folder = self.folder(doc)
         draft = self.draft(folder)
         if text is not None:
@@ -265,14 +271,56 @@ class Documents:
             self._keep_if_stale(folder, "auto", AUTO_SNAPSHOT_S)
             self._write(draft, text)
         meta = self._meta(folder)
-        if title is not None or style is not None or page is not None:
+        if title is not None or style is not None or page is not None or folders is not None:
             if style is not None and style and not STYLE.match(style):
                 raise DocumentError("a citation style is named like 'nature' or 'apa' (letters, digits, hyphens)")
             meta |= {k: v for k, v in (("title", title), ("style", style)) if v is not None}
             if page is not None:
                 meta["page"] = self._page(page)
+            if folders is not None:
+                meta["folders"] = self._linked(linked.clean, folders)
             self._write(folder / "document.json", json.dumps(meta, indent=2) + "\n")
-        return {"id": doc, "stamp": self._stamp(draft), "conflict": False, **meta}
+        return {"id": doc, "stamp": self._stamp(draft), "conflict": False, **meta, "folders": linked.stored(meta)}
+
+    # -- folders linked to the document (linked.py): the user's own figures, code and notes, read where they are
+    @staticmethod
+    def _linked(work, *args, **kwargs):
+        try:
+            return work(*args, **kwargs)
+        except linked.LinkError as exc:
+            raise DocumentError(str(exc))
+
+    def folders(self, doc: str) -> list[dict]:
+        return [f for f in linked.stored(self._meta(self.folder(doc))) if f["exists"]]
+
+    def linked_files(self, doc: str, folder: str = "", contains: str = "", limit: int = linked.MAX_FILES) -> dict:
+        meta = linked.stored(self._meta(self.folder(doc)))
+        found = self._linked(linked.listing, [f for f in meta if f["exists"]], folder, contains, limit)
+        return found | {"folders": meta}
+
+    def linked_read(self, doc: str, file: str, start: int = 0, limit: int = linked.CHUNK) -> dict:
+        return self._linked(linked.read, self.folders(doc), file, start, limit)
+
+    def linked_search(self, doc: str, query: str, folder: str = "") -> dict:
+        return self._linked(linked.search, self.folders(doc), query, folder)
+
+    def linked_picture(self, doc: str, file: str, side: int = 0, fmt: str = "JPEG") -> tuple[bytes | Path, str]:
+        """A linked picture for showing: the file itself (or the PNG made from it), or bytes no larger than `side`."""
+        path = self._linked(linked.resolve, self.folders(doc), file)
+        cache = self.wiki.kb_dir / "linked-cache"
+        if side:
+            return self._linked(linked.small, path, cache, side, fmt)
+        shown = self._linked(linked.picture, path, cache)
+        return shown, mimetypes.guess_type(shown.name)[0] or "application/octet-stream"
+
+    def linked_look(self, doc: str, file: str) -> dict:
+        """What a model is told about a linked picture it asks to see, with the picture itself, small enough to send."""
+        path = self._linked(linked.resolve, self.folders(doc), file)
+        cache = self.wiki.kb_dir / "linked-cache"
+        data, media = self._linked(linked.small, path, cache, 1568, "PNG")
+        size = linked.size_of(path, cache)
+        return {"file": file, "bytes": path.stat().st_size, "width": size[0] if size else None, "height": size[1] if size else None,
+                "data": data, "media": media}
 
     def _keep_if_stale(self, folder: Path, why: str, seconds: float) -> None:
         """Keep a version of the draft unless one was kept in the last `seconds`."""
@@ -381,10 +429,24 @@ class Documents:
         return key
 
     # -- figures
-    def add_figure(self, doc: str, figure_id: str = "", name: str = "", data: bytes = b"") -> dict:
-        """Put an image in figures/: a figure of the corpus by its ID, or an uploaded file. Returns the Markdown to embed it."""
+    def add_figure(self, doc: str, figure_id: str = "", name: str = "", data: bytes = b"", linked_file: str = "") -> dict:
+        """Put an image in figures/: a figure of the corpus by its ID, a picture of a linked folder by its name
+        ("Figures/fig2.png"; a TIFF or a PDF's first page becomes a PNG), or an uploaded file. The document keeps
+        its own copy, so it stays whole without the folder."""
         folder = self.folder(doc)
         (folder / "figures").mkdir(exist_ok=True)
+        if linked_file:
+            source = self._linked(linked.resolve, self.folders(doc), linked_file)
+            shown = self._linked(linked.picture, source, self.wiki.kb_dir / "linked-cache")
+            name, data = f"{source.stem}{shown.suffix.lower()}", shown.read_bytes()
+            clean = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or f"figure{shown.suffix.lower()}"
+            target, n = folder / "figures" / clean, 1
+            while target.exists() and target.read_bytes() != data:
+                n += 1
+                target = folder / "figures" / f"{Path(clean).stem}-{n}{Path(clean).suffix}"
+            if not target.exists():
+                target.write_bytes(data)
+            return {"file": f"figures/{target.name}", "caption": "", "from": linked_file}
         if figure_id:
             row = self.kb.conn().execute("SELECT p.pid, p.label, p.text, p.image, pa.cite FROM passages p JOIN papers pa ON pa.citekey = "
                                          "p.citekey WHERE p.pid = ? AND p.kind IN ('figure', 'table')", (figure_id,)).fetchone()
@@ -688,7 +750,11 @@ class Documents:
             kind = f"heading {u['level']}" if u["kind"] == "heading" else f"footnote {notes}" if u["kind"] == "footnote" else u["kind"]
             blocks.append({"id": u["id"], "kind": kind, "text": " ".join(richdoc.inline_text(u["node"], marks=True, note=richdoc.note_markdown).split())})
         figures = sorted(p.name for p in (folder / "figures").glob("*") if p.suffix.lower() in IMAGE_EXT) if (folder / "figures").is_dir() else []
-        return {"document": doc, "title": self._meta(folder)["title"], "blocks": blocks, "figure_files": [f"figures/{n}" for n in figures]}
+        out = {"document": doc, "title": self._meta(folder)["title"], "blocks": blocks, "figure_files": [f"figures/{n}" for n in figures]}
+        names = [f["name"] for f in self.folders(doc)]
+        if names:  # the user's own working files for this document: list_linked_files shows what is in them
+            out["linked_folders"] = names
+        return out
 
     def _content(self, markdown: str) -> list:
         """Markdown from an agent as blocks of the document (citations [@key#p7] become citations)."""
@@ -729,7 +795,7 @@ class Documents:
             elif kind == "footnote":
                 lines.append(f"Add a footnote to {at(str(op.get('block', '')))}{shown}")
             elif kind == "figure":
-                lines.append(f"Insert the figure {op.get('figure') or op.get('file')}{shown}")
+                lines.append(f"Insert the figure {op.get('figure') or op.get('linked') or op.get('file')}{shown}")
             else:
                 lines.append(f"(an operation litwik does not know: {kind})")
         return "\n".join(lines) or "No change."
@@ -742,8 +808,8 @@ class Documents:
           {"op": "delete",  "block": id}
           {"op": "cite",    "block": id, "after": "words of the block", "citation": "[@key#p7; @other]"}
           {"op": "footnote", "block": id, "after": "words of the block", "markdown": "the note's text"}
-          {"op": "figure",  "after": id | "start" | "end", "figure": "citekey#fig2" or "file": "figures/x.png",
-                            "caption": "...", "width": 60, "wrap": "none" | "left" | "right"}
+          {"op": "figure",  "after": id | "start" | "end", "figure": "citekey#fig2" or "file": "figures/x.png" or
+                            "linked": "Folder/path/x.png", "caption": "...", "width": 60, "wrap": "none" | "left" | "right"}
 
         Markdown is plain: **bold**, *italic*, # headings, - lists, pipe tables, citations as [@key#p7], and a
         footnote where its number stands as ^[the note's text]. A footnote has an id of its own in the outline:
@@ -859,6 +925,8 @@ class Documents:
         if kind == "figure":
             if op.get("figure"):
                 added = self.add_figure(doc, figure_id=str(op["figure"]))
+            elif op.get("linked"):
+                added = self.add_figure(doc, linked_file=str(op["linked"]))
             else:
                 src = str(op.get("file", ""))
                 self.file(doc, src)

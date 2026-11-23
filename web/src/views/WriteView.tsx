@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, History, ImagePlus, MessageSquare, X } from 'lucide-react';
+import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, FileCode2, FileText, FolderOpen, FolderPlus, History, ImagePlus, MessageSquare, X } from 'lucide-react';
 import { type FormEvent, type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 
@@ -8,7 +8,7 @@ import { AgentPane } from '../components/AgentPane';
 import { Empty, ErrorNote, Spinner, StatusBadge } from '../components/common';
 import { ReviewPanel } from '../components/ReviewPanel';
 import { RichEditor, type RichEditorHandle } from '../components/RichEditor';
-import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type Support } from '../documentsApi';
+import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type LinkedFile, type LinkedFolder, type Support } from '../documentsApi';
 import { connectDocument, setPlace } from '../lib/bridge';
 import { placeContext, REWORD_REQUEST, VERIFY_REQUEST } from '../lib/chat';
 import { citeLabel, citesIn, citeValue, noteStats, sentenceVerdict, wordCount } from '../lib/draft';
@@ -83,8 +83,8 @@ interface CheckPart {
   text: string;
   n: number;
 }
-type Panel = 'chat' | 'cite' | 'figures' | 'check' | 'review';
-const PANELS: Panel[] = ['chat', 'cite', 'figures', 'check', 'review'];
+type Panel = 'chat' | 'cite' | 'figures' | 'files' | 'check' | 'review';
+const PANELS: Panel[] = ['chat', 'cite', 'figures', 'files', 'check', 'review'];
 const PANEL_KEPT = 'litwik.write.panel';
 
 /** The side panel last used, or the chat. */
@@ -265,8 +265,11 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
 
   const refresh = async (): Promise<void> => {
     const d = await documentsApi.get(wiki.name, doc);
-    setLoaded((old) => (old ? { ...old, refs: d.refs, figures: d.figures } : d));
+    setLoaded((old) => (old ? { ...old, refs: d.refs, figures: d.figures, folders: d.folders } : d));
   };
+  // the folders linked to this document, for the chat to be told of
+  const linkedNames = useRef<string[]>([]);
+  linkedNames.current = (loaded?.folders ?? []).filter((f) => f.exists).map((f) => f.name);
 
   const corpus = useMemo(() => new Map((papers.data ?? []).map((p) => [p.citekey, p.cite])), [papers.data]);
   const refs = useMemo(() => new Map((loaded?.refs ?? []).map((r) => [r.key, r.label])), [loaded?.refs]);
@@ -287,7 +290,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
             .then((d) => d.stamp !== live.current.stamp && adopt(d))
             .catch(() => undefined);
         },
-        context: () => placeContext(doc, editor.current?.place() ?? null),
+        context: () => placeContext(doc, editor.current?.place() ?? null, linkedNames.current),
         refresh: () => setPlace(editor.current?.place() ?? { selected: '', blocks: [] }),
       }),
     [wiki.name, doc, save, adopt],
@@ -425,6 +428,9 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
               <button type="button" role="tab" aria-selected={panel === 'figures'} onClick={() => setPanel('figures')}>
                 <ImagePlus size={13} /> Figures
               </button>
+              <button type="button" role="tab" aria-selected={panel === 'files'} onClick={() => setPanel('files')} title="Folders of your own working files (figures, analysis code, notes) for this document and its chat">
+                <FolderOpen size={13} /> Files{loaded.folders.length ? <span className="count">{loaded.folders.length}</span> : null}
+              </button>
               <button type="button" role="tab" aria-selected={panel === 'check'} onClick={() => setPanel('check')}>
                 <FileCheck2 size={13} /> Check
               </button>
@@ -446,6 +452,14 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
                 doc={doc}
                 loaded={loaded}
                 cited={[...new Set(cited.map((c) => c.key))].filter((k) => corpus.has(k))}
+                onInsert={(src, caption) => editor.current?.insertFigure(src, caption)}
+                onChanged={() => void refresh()}
+              />
+            ) : panel === 'files' ? (
+              <FilesPanel
+                wiki={wiki.name}
+                doc={doc}
+                folders={loaded.folders}
                 onInsert={(src, caption) => editor.current?.insertFigure(src, caption)}
                 onChanged={() => void refresh()}
               />
@@ -665,6 +679,152 @@ function HistoryMenu({ wiki, doc, onRestored }: { wiki: string; doc: string; onR
         </div>
       ) : null}
     </span>
+  );
+}
+
+const KIND_WORD: Record<LinkedFile['kind'], string> = { picture: 'picture', text: 'text', notebook: 'notebook', pdf: 'PDF', word: 'Word', other: 'data' };
+
+function fileSize(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * Folders of the user's own working files linked to the document: a manuscript's figures, the code of its analysis,
+ * notes. They are read where they are and never changed. From here a picture goes into the draft, and the chat is
+ * asked about a file; the chat's agent can list, read and look at the same files itself.
+ */
+function FilesPanel({ wiki, doc, folders, onInsert, onChanged }: { wiki: string; doc: string; folders: LinkedFolder[]; onInsert: (src: string, caption: string) => void; onChanged: () => void }): JSX.Element {
+  const [error, setError] = useState<unknown>(null);
+  const [path, setPath] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState('');
+  const signature = folders.map((f) => `${f.name}|${f.path}|${f.exists}`).join(';');
+  const listing = useQuery({ queryKey: ['linked', wiki, doc, signature], queryFn: () => documentsApi.linked(wiki, doc), enabled: folders.some((f) => f.exists), staleTime: 0 });
+
+  const setFolders = async (next: { name?: string; path: string }[]): Promise<void> => {
+    setError(null);
+    setBusy(true);
+    try {
+      await documentsApi.save(wiki, doc, null, null, { folders: next });
+      setPath('');
+      onChanged();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const link = (added: string): Promise<void> => (added.trim() ? setFolders([...folders.map((f) => ({ name: f.name, path: f.path })), { path: added.trim() }]) : Promise.resolve());
+  const choose = async (): Promise<void> => {
+    setError(null);
+    setBusy(true);
+    try {
+      const chosen = await documentsApi.chooseFolder(folders[folders.length - 1]?.path ?? '');
+      setBusy(false);
+      if (chosen.path) await link(chosen.path);
+    } catch (e) {
+      setBusy(false);
+      setError(e);
+    }
+  };
+  const insert = async (file: string): Promise<void> => {
+    setError(null);
+    try {
+      const made = await documentsApi.addFigure(wiki, doc, { linked: file });
+      onInsert(made.file, made.caption || 'Figure caption');
+      onChanged();
+    } catch (e) {
+      setError(e);
+    }
+  };
+  const ask = (file: string): void => {
+    window.dispatchEvent(new CustomEvent('litwik:ask', { detail: `About the linked file "${file}": ` }));
+  };
+
+  const wanted = filter.trim().toLowerCase();
+  const files = (listing.data?.files ?? []).filter((f) => !wanted || f.file.toLowerCase().includes(wanted));
+  const shown = files.slice(0, 300);
+  return (
+    <div className="panel files">
+      <h4>Linked folders</h4>
+      <p className="muted small files__about">
+        Folders of your own working files for this document: figures in progress, the code of the analysis, notes. They are read where they are and never changed. The chat can list them, read their text and code, look at
+        their pictures and put a picture in the draft. What it reads goes to the model that runs the chat (Agents says where each sends).
+      </p>
+      {folders.map((f) => (
+        <div className="files__folder" key={f.path}>
+          <FolderOpen size={14} />
+          <div className="files__name" title={f.path}>
+            <b>{f.name}</b>
+            <span className="muted small">{f.path}</span>
+            {f.exists ? null : <span className="badge warn">not found now</span>}
+          </div>
+          <button type="button" className="btn small" disabled={busy} title="Stop linking this folder. Nothing in it is touched, and pictures already in the document stay." onClick={() => void setFolders(folders.filter((x) => x.path !== f.path).map((x) => ({ name: x.name, path: x.path })))}>
+            Unlink
+          </button>
+        </div>
+      ))}
+      <form
+        className="files__link"
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          void link(path);
+        }}
+      >
+        <button type="button" className="btn small" disabled={busy} onClick={() => void choose()} title="Choose a folder on this computer">
+          <FolderPlus size={13} /> Choose a folder…
+        </button>
+        <input className="input" value={path} onChange={(e) => setPath(e.target.value)} placeholder="or paste a folder's full path" aria-label="A folder's full path" spellCheck={false} />
+        <button type="submit" className="btn small" disabled={busy || !path.trim()}>
+          Link
+        </button>
+      </form>
+      {error ? <ErrorNote error={error} /> : null}
+      {folders.length === 0 ? null : (
+        <>
+          <h4>
+            Files{listing.data ? <span className="muted small"> · {plural(files.length, 'file')}</span> : null}
+          </h4>
+          <p style={{ margin: '0 16px 8px' }}>
+            <input className="input" style={{ width: '100%' }} value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter by name" aria-label="Filter the files by name" spellCheck={false} />
+          </p>
+          {listing.isFetching && !listing.data ? <Spinner /> : null}
+          {listing.error ? <ErrorNote error={listing.error} /> : null}
+          {shown.map((f) => (
+            <div className="ref files__file" key={f.file}>
+              {f.kind === 'picture' ? (
+                <img className="thumb" src={documentsApi.linkedUrl(wiki, doc, f.file, 320)} alt="" loading="lazy" />
+              ) : (
+                <span className="files__icon">{f.kind === 'text' || f.kind === 'notebook' ? <FileCode2 size={16} /> : <FileText size={16} />}</span>
+              )}
+              <div className="meta" title={f.file}>
+                <b>{f.file.split('/').pop()}</b>
+                <span className="muted small">
+                  {f.file.split('/').slice(0, -1).join('/')} · {KIND_WORD[f.kind]} · {fileSize(f.size)}
+                </span>
+              </div>
+              {f.kind === 'picture' ? (
+                <button type="button" className="btn small" title="Copy this picture into the document and put it at the cursor" onClick={() => void insert(f.file)}>
+                  Insert
+                </button>
+              ) : f.kind === 'pdf' ? (
+                <button type="button" className="btn small" title="Put this PDF's first page into the document as a picture, at the cursor" onClick={() => void insert(f.file)}>
+                  Insert page 1
+                </button>
+              ) : null}
+              {f.kind === 'other' ? null : (
+                <button type="button" className="btn small" title="Ask the chat about this file: it can read it (or look at it) itself" onClick={() => ask(f.file)}>
+                  Ask
+                </button>
+              )}
+            </div>
+          ))}
+          {files.length > shown.length ? <p className="muted small files__about">The first {shown.length} are shown. Filter by name to find the others.</p> : null}
+          {listing.data?.more ? <p className="muted small files__about">These folders hold more files than are listed here; link a folder further down to see its files.</p> : null}
+          {listing.data && files.length === 0 ? <p className="muted small files__about">{wanted ? 'No file of that name.' : 'No files in the linked folders.'}</p> : null}
+        </>
+      )}
+    </div>
   );
 }
 

@@ -486,7 +486,28 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
             raw = base64.b64decode(data.get("data", ""), validate=True) if data.get("data") else b""
         except (binascii.Error, ValueError):
             raise DocumentError("the uploaded figure is not valid base64")
-        return d.add_figure(doc_id(request), figure_id=str(data.get("figure", "")), name=str(data.get("name", "")), data=raw)
+        return d.add_figure(doc_id(request), figure_id=str(data.get("figure", "")), name=str(data.get("name", "")), data=raw,
+                            linked_file=str(data.get("linked", "")))
+
+    def document_linked_file(d, request, data):
+        """One file of a linked folder: a picture (no larger than `side` when given), or with text=1 the start of its text."""
+        file = request.query_params.get("file", "")
+        if request.query_params.get("text"):
+            return d.linked_read(doc_id(request), file, number(request, "start", 0, 0, 10**9), 6000)
+        shown, media = d.linked_picture(doc_id(request), file, number(request, "side", 0, 0, 4000))
+        return Response(shown, media_type=media) if isinstance(shown, bytes) else FileResponse(shown, media_type=media)
+
+    async def choose_folder(request):
+        """Open the system's folder dialog on this computer and give back the folder chosen ('' when cancelled)."""
+        from starlette.concurrency import run_in_threadpool
+
+        from . import linked
+
+        data = await body_of(request)
+        try:
+            return JSONResponse({"path": await run_in_threadpool(linked.choose_folder, str(data.get("start", "")))})
+        except linked.LinkError as exc:
+            return fail(501, str(exc))
 
     def document_export(d, request, data):
         result = d.export(doc_id(request), str(data.get("format", "docx")))
@@ -526,8 +547,13 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         Route(f"{base}/documents/{{doc}}", document_route(lambda d, r, data: d.get(doc_id(r)))),
         Route(f"{base}/documents/{{doc}}", document_route(
             lambda d, r, data: d.save(doc_id(r), None if data.get("html") is None else str(data["html"]), data.get("stamp"), data.get("title"),
-                                      data.get("style"), data.get("page") if isinstance(data.get("page"), dict) else None),
+                                      data.get("style"), data.get("page") if isinstance(data.get("page"), dict) else None,
+                                      data.get("folders") if isinstance(data.get("folders"), list) else None),
             body=True), methods=["PUT"]),
+        # the folders linked to a document: their files, one file's text or picture, and the system's dialog to choose one
+        Route(f"{base}/documents/{{doc}}/linked", document_route(
+            lambda d, r, data: d.linked_files(doc_id(r), r.query_params.get("folder", ""), r.query_params.get("contains", "")))),
+        Route(f"{base}/documents/{{doc}}/linked/file", document_route(document_linked_file)),
         Route(f"{base}/documents/{{doc}}/cite", document_route(
             lambda d, r, data: d.cite(doc_id(r), str(data.get("citekey", "")), str(data.get("work", "")), str(data.get("doi", ""))),
             body=True), methods=["POST"]),
@@ -767,6 +793,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
 
     routes = [
         Route("/api/health", health),
+        Route("/api/choose-folder", choose_folder, methods=["POST"]),
         Route("/api/wikis", list_wikis),
         Route(f"{base}/stats", stats),
         Route(f"{base}/search", search),

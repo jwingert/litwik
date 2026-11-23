@@ -89,6 +89,9 @@ describe('passage links in answers', () => {
 describe('the chat in the writer', () => {
   it('tells the agent where the user is in the document, by the ids of its outline', () => {
     expect(placeContext('review', null)).toBe('the document "review" is open in the editor');
+    expect(placeContext('review', { selected: '', blocks: ['b12'] }, ['Figures', 'Analysis code'])).toBe(
+      'the document "review" is open in the editor (folders of the user\'s own working files are linked to it: Figures, Analysis code); the cursor is in block b12 of its outline',
+    );
     expect(placeContext('review', { selected: '', blocks: [] })).toBe('the document "review" is open in the editor');
     expect(placeContext('review', { selected: '', blocks: ['b12'] })).toBe('the document "review" is open in the editor; the cursor is in block b12 of its outline');
     expect(placeContext('review', { selected: 'Locomotion suppresses responses.', blocks: ['b1', 'b2'] })).toBe(

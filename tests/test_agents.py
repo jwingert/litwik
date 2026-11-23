@@ -76,7 +76,22 @@ class Fake(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         SEEN.append({"auth": self.headers.get("Authorization", ""), "body": body})
         last = body["messages"][-1]
-        if last["role"] == "user" and "boom" in last["content"]:
+        pictured = any(isinstance(m.get("content"), list) for m in body["messages"])
+        if pictured and body["model"] == "fake-2":
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error": {"message": "this model does not support image input"}}')
+        elif isinstance(last.get("content"), list):
+            sse(self, [{"choices": [{"delta": {"content": f"I see {sum(part['type'] == 'image_url' for part in last['content'])} picture."}}]}])
+        elif last["role"] == "user" and "look at the figure" in last["content"]:
+            arguments = json.dumps({"document": "agent-draft", "file": "Figures/fig1.png"})
+            sse(self, [{"choices": [{"delta": {"role": "assistant", "tool_calls": [
+                {"index": 0, "id": "call_view", "type": "function", "function": {"name": "view_linked_image", "arguments": arguments}}]}}]},
+                       {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}])
+        elif last["role"] == "user" and "could not be shown" in last["content"]:
+            sse(self, [{"choices": [{"delta": {"content": "I cannot see pictures."}}]}])
+        elif last["role"] == "user" and "boom" in last["content"]:
             self.send_response(429)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -197,9 +212,10 @@ check(text == f"Locomotion suppresses tone-evoked responses ({pid})." and "#" in
 check(SEEN[0]["auth"] == f"Bearer {SECRET}" and SEEN[0]["body"]["model"] == "fake-1" and SEEN[0]["body"]["stream"] is True,
       "the endpoint received the key and the model")
 names = [t["function"]["name"] for t in SEEN[0]["body"]["tools"]]
-check(len(names) == 18 and {"search_papers", "search_wiki", "check_draft", "read_wiki_page", "search_works", "read_document", "document_outline"} <= set(names)
+check(len(names) == 22 and {"search_papers", "search_wiki", "check_draft", "read_wiki_page", "search_works", "read_document", "document_outline",
+                            "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image"} <= set(names)
       and "get_figure" not in names and "search_literature" not in names and "edit_document" not in names,
-      "it was offered the 18 read-only tools, with one search for the papers and one for the wiki, and none that changes anything")
+      "it was offered the 22 read-only tools, with one search for the papers and one for the wiki, and none that changes anything")
 check("cannot change anything" in SEEN[0]["body"]["messages"][0]["content"], "and told that this chat is read-only")
 check(SEEN[0]["body"]["messages"][0]["role"] == "system" and AC.title in SEEN[0]["body"]["messages"][0]["content"], "with a system prompt naming the wiki")
 check(events[-1].get("usage") == {"prompt_tokens": 11, "completion_tokens": 7}, "usage is reported at the end")
@@ -209,10 +225,11 @@ import asyncio  # noqa: E402
 
 kt = agents.WikiTools(AC)
 wiki_set, paper_set = set(kt.offered("wiki")), set(kt.offered("papers"))
-check(wiki_set == {"search_wiki", "list_wiki_pages", "read_wiki_page", "corpus_stats", "list_documents", "read_document", "document_outline"}
+LINKED = {"list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image"}
+check(wiki_set == {"search_wiki", "list_wiki_pages", "read_wiki_page", "corpus_stats", "list_documents", "read_document", "document_outline"} | LINKED
       and {"search_papers", "get_passage", "get_paper", "find_citations", "check_draft", "search_works", "corpus_stats", "read_document"} <= paper_set
       and not paper_set & {"search_wiki", "read_wiki_page", "list_wiki_pages"} and set(kt.offered("auto")) == wiki_set | paper_set
-      and len(kt.offered("auto")) == 18, "each choice has its tools: the wiki's three, the papers' eleven, and four that belong to neither")
+      and len(kt.offered("auto")) == 22, "each choice has its tools: the wiki's three, the papers' eleven, and eight that belong to neither")
 described = {t["function"]["name"]: t["function"]["description"] for t in asyncio.run(kt.schemas(False, "auto"))}
 check(described["search_wiki"].startswith("THE WIKI.") and described["search_papers"].startswith("THE PAPERS.")
       and all("Best for:" in described[n] for n in ("search_wiki", "search_papers", "read_wiki_page", "list_wiki_pages", "search_works")),
@@ -245,7 +262,7 @@ try:
     bad_status = 200
 except urllib.error.HTTPError as exc:
     bad_status = exc.code
-check(events[0]["knowledge"] == "auto" and len(sent["tools"]) == 18 and "Two knowledge systems" in sent["messages"][0]["content"] and bad_status == 400,
+check(events[0]["knowledge"] == "auto" and len(sent["tools"]) == 22 and "Two knowledge systems" in sent["messages"][0]["content"] and bad_status == 400,
       "with no choice the model gets every tool and is told what each system is best for; an unknown choice is refused")
 
 
@@ -341,7 +358,7 @@ for answer in (False, True):
               and 'data-cite="schneider-2014-corollary-discharge#p7"' in now and now.startswith(before.rstrip("\n")),
               "allowed, the paragraph is added with its formatting and its citation")
 names = [t["function"]["name"] for t in SEEN[-1]["body"]["tools"]]
-check("edit_document" in names and len(names) == 19 and "edit_document" in SEEN[-1]["body"]["messages"][0]["content"],
+check("edit_document" in names and len(names) == 23 and "edit_document" in SEEN[-1]["body"]["messages"][0]["content"],
       "only a chat that may edit is offered the tool that changes documents, and told how to use it")
 versions = call(f"{DOC}/history")[1]
 refs = json.loads((Path(made["path"]) / "refs.json").read_text(encoding="utf-8"))
@@ -400,6 +417,48 @@ except urllib.error.HTTPError as exc:
 check(status == 400 and "read or edit" in refused.get("error", "") and call(f"/api/agent/sessions/{switched['id']}", method="DELETE")[0] == 200,
       "a mode that is neither is refused")
 
+print("\n== 3b. The folders linked to a document: the user's own files, for the chat to read")
+from PIL import Image  # noqa: E402
+
+WORK = T / "manuscript" / "Figures"
+WORK.mkdir(parents=True)
+Image.new("RGB", (400, 200), (30, 120, 90)).save(WORK / "fig1.png")
+(WORK / "notes.md").write_text("Bout threshold was 2.5 z.\n", encoding="utf-8")
+tools = agents.WikiTools(AC)
+check("note" in tools.list_linked_files("agent-draft") and tools.list_linked_files("agent-draft")["folders"] == [],
+      "with no folder linked, the tool says so and how one is linked")
+status, linked_doc = call(DOC, {"html": None, "folders": [{"path": str(WORK)}]}, "PUT")
+listed = tools.list_linked_files("agent-draft")
+check(status == 200 and {f["file"]: f["kind"] for f in listed["files"]} == {"Figures/fig1.png": "picture", "Figures/notes.md": "text"},
+      "a linked folder's files are listed for the agent by name and kind")
+check(tools.read_linked_file("agent-draft", "Figures/notes.md")["text"] == "Bout threshold was 2.5 z.\n"
+      and tools.search_linked_files("agent-draft", "threshold")["hits"][0]["file"] == "Figures/notes.md"
+      and "error" in tools.read_linked_file("agent-draft", "Figures/../../x.txt") and "error" in tools.read_linked_file("no-such-doc", "Figures/notes.md"),
+      "it reads and searches them, and nothing outside them")
+seen_before = len(SEEN)
+status, looker = call("/api/wikis/ac/agent/sessions", {"agent": "fake"})
+events = turn(looker["id"], "look at the figure and say what it shows")
+result = next((e for e in events if e["type"] == "tool_result"), {})
+shown = SEEN[-1]["body"]["messages"][-1]
+check(result.get("ok") and '"width": 400' in result.get("summary", "") and "data" not in result.get("summary", ""),
+      "a read-only chat may look at a linked picture: the tool answers with its size, not its bytes")
+check(shown["role"] == "user" and [part["type"] for part in shown["content"]] == ["text", "image_url"]
+      and shown["content"][1]["image_url"]["url"].startswith("data:image/png;base64,iVBOR") and "Figures/fig1.png" in shown["content"][0]["text"]
+      and SEEN[-1]["body"]["messages"][-2]["role"] == "tool",
+      "the picture itself follows the tool's answer, as a message the model can see")
+check("".join(e["delta"] for e in events if e["type"] == "text") == "I see 1 picture." and events[-1]["type"] == "done", "and the model answers from it")
+call(f"/api/agent/sessions/{looker['id']}", method="DELETE")
+status, blind = call("/api/wikis/ac/agent/sessions", {"agent": "fake", "model": "fake-2"})
+events = turn(blind["id"], "look at the figure and say what it shows")
+last_sent = SEEN[-1]["body"]["messages"]
+check(not any(e["type"] == "error" for e in events) and "".join(e["delta"] for e in events if e["type"] == "text") == "I cannot see pictures."
+      and not any(isinstance(m.get("content"), list) for m in last_sent) and "could not be shown" in last_sent[-1]["content"],
+      "a model that takes no pictures is told so in words, and the chat goes on")
+events = turn(blind["id"], "thanks")
+check("".join(e["delta"] for e in events if e["type"] == "text") == "You are welcome.", "and stays usable afterwards")
+call(f"/api/agent/sessions/{blind['id']}", method="DELETE")
+call(DOC, {"html": None, "folders": []}, "PUT")
+
 print("\n== 4. The Claude Code agent, with a stand-in for the SDK client")
 import claude_agent_sdk  # noqa: E402
 from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage  # noqa: E402
@@ -455,8 +514,10 @@ o = OPTIONS[-1]
 check(Path(o.cwd) == AC.root and o.model == "sonnet" and o.setting_sources == ["project"] and o.include_partial_messages,
       "Claude Code runs in the wiki's folder, with the wiki's own CLAUDE.md and the chosen model")
 check(o.mcp_servers["ac-kb"] == {"type": "http", "url": f"{BASE}/mcp/ac/"} and set(o.mcp_servers) == {"ac-kb", "litwik-docs"} and o.strict_mcp_config
-      and o.allowed_tools == ["Read", "Grep", "Glob", "mcp__ac-kb", "mcp__litwik-docs__document_outline"],
-      "its knowledge-base tools are this service's, it gets the document tools, and only reading is allowed outright")
+      and o.allowed_tools == ["Read", "Grep", "Glob", "mcp__ac-kb", "mcp__litwik-docs__document_outline", "mcp__litwik-docs__list_linked_files",
+                              "mcp__litwik-docs__read_linked_file", "mcp__litwik-docs__search_linked_files", "mcp__litwik-docs__view_linked_image"]
+      and "mcp__litwik-docs__edit_document" not in o.allowed_tools,
+      "its knowledge-base tools are this service's, it gets the document tools, and only reading is allowed outright: the wiki, the documents, the linked files")
 check(o.system_prompt["preset"] == "claude_code" and "litwik" in o.system_prompt["append"] and o.cli_path, "it keeps Claude Code's own prompt and the installed program")
 check([e["type"] for e in events] == ["start", "text", "tool", "tool_result", "text", "done"], "its messages become the same events")
 check("".join(e["delta"] for e in events if e["type"] == "text") == "Searching. Write was deny." and not any(e["type"] == "permission" for e in events),
