@@ -221,6 +221,28 @@ conn.commit()
 check(claims.write_flagged(conn, [B]) == {B: 0} and src.read_text(encoding="utf-8") == before,
       "once nothing is flagged the section is removed and the page is as before")
 
+print("\n== 5. split pages: a parent is not offered what its child pages take")
+for d in ("circuits",):
+    (WIKI / d).mkdir(parents=True, exist_ok=True)
+page(WIKI / "circuits" / "auditory-circuit.md",
+     {"type": "circuit", "title": "Auditory circuit", "created": "2026-11-22", "updated": "2026-11-22",
+      "tags": "[area/a1]", "topic_tags": "[area/a1]"}, "# Auditory circuit\n")
+page(WIKI / "concepts" / "a1-running.md",
+     {"type": "concept", "title": "A1 running", "created": "2026-11-22", "updated": "2026-11-22", "tags": "[area/a1]",
+      "topic_tags": "[state/locomotion, area/a1]", "parent": "auditory-circuit"}, "# A1 running\n")
+for f_ in (topics.WORK / "input").glob("*.json"):
+    f_.unlink()
+code, out = run(topics, ["litwik topics", "route", B, "--pages", "auditory-circuit", "a1-running"])
+kid = json.loads((topics.WORK / "input" / "a1-running.json").read_text(encoding="utf-8"))
+check(sorted(c["gid"] for c in kid["candidates"]) == ["G1", "G3"], "the child page gets the A1 running findings")
+check(not (topics.WORK / "input" / "auditory-circuit.json").exists(), "and its parent is not offered them")
+(WIKI / "concepts" / "a1-running.md").write_text(
+    (WIKI / "concepts" / "a1-running.md").read_text(encoding="utf-8").replace("parent: auditory-circuit\n", ""),
+    encoding="utf-8")
+code, out = run(topics, ["litwik topics", "route", B, "--pages", "auditory-circuit", "a1-running"])
+par = json.loads((topics.WORK / "input" / "auditory-circuit.json").read_text(encoding="utf-8"))
+check(sorted(c["gid"] for c in par["candidates"]) == ["G1", "G3"], "without the parent field both pages are offered them")
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

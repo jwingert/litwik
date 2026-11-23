@@ -193,6 +193,20 @@ def cmd_route(conn, citekeys: list[str], only: list[str] | None = None, allow: s
                 new.setdefault(name, []).extend(fs)
                 hit += 1
         print(f"  {key}: {len(mine)} verified general findings; routed to {hit} topic pages")
+    # A page split off another (frontmatter `parent: <page>`, CLAUDE.md "Decisions agents make": page splits) takes its
+    # findings from the parent: the parent is not offered what a child page is offered or already holds.
+    children: dict[str, list[str]] = {}
+    for name, page in allp.items():
+        parent = str(page["fm"].get("parent", "") or "").strip()
+        if parent and page["type"] in TOPIC_TYPES:
+            children.setdefault(parent, []).append(name)
+    for parent, kids in children.items():
+        if parent in new:
+            held = set()
+            for kid in kids:
+                held |= {(f["citekey"], f["gid"]) for f in new.get(kid, [])} | members.get(kid, set())
+            new[parent] = [f for f in new[parent] if (f["citekey"], f["gid"]) not in held]
+    new = {k: v for k, v in new.items() if v}
     (WORK / "input").mkdir(parents=True, exist_ok=True)
     (WORK / "out").mkdir(parents=True, exist_ok=True)
     (WORK / "scratch").mkdir(parents=True, exist_ok=True)  # agents' helper scripts, one name prefix per page
