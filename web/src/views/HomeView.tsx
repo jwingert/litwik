@@ -29,7 +29,11 @@ export function HomeView(): JSX.Element {
         </div>
         <div className="card stat">
           <b>{(wiki.papers ?? 0).toLocaleString('en-US')}</b>
-          <span>read in full text</span>
+          <span>searchable in full text</span>
+        </div>
+        <div className="card stat">
+          <b>{(wiki.works.stages?.wiki ?? wiki.works.ingested).toLocaleString('en-US')}</b>
+          <span>in the wiki</span>
         </div>
         <div className="card stat">
           <b>{(wiki.passages ?? 0).toLocaleString('en-US')}</b>

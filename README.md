@@ -287,9 +287,9 @@ What it has so far:
 - **Overview**: what the wiki holds, and its tags.
 - **Library**: every work in scope, filtered by tag, year and kind, or ranked by closeness to a description. A work
   not read in full yet has **Ingest first**, here, in Search's closest works and on its own page: it goes into the
-  weekly run's ingest queue (Build, Weekly run). Which works are read in full text is asked of the wiki's source
-  pages (a page names its work by its OpenAlex id or its DOI), so it is right whether or not the database's own
-  record of it is up to date. **Missing PDFs** keeps the papers read in full text whose PDF the wiki does not have
+  weekly run's ingest queue (Build, Weekly run). Each work shows how far it has come, and the status filter keeps
+  one stage: in the wiki, searchable but not in the wiki, full text on disk, or known by its abstract only (next
+  section). **Missing PDFs** keeps the papers read in full text whose PDF the wiki does not have
   yet, the ones the topic pages cite most first, each with links to its publisher's page (Open source, through
   doi.org), an open-access copy and PMC. A PDF that arrives is filed by the service, and its paper leaves the list;
   a line under the filters says what was filed lately and what lies in `raw/inbox/` that could not be. **Extension**
@@ -350,6 +350,35 @@ What it has so far:
 The app reads the wiki's pages and the knowledge base. It writes your documents and, from the Build screens, the
 wiki's settings and topic files; a Claude Code chat that you let make changes can change files after asking.
 Node.js is needed to build it, not to run it.
+
+## Layers, and the status of each work
+
+A wiki's knowledge is built in layers. A work can be in some and not in others, and each layer has its own cost:
+
+| Layer | What it holds | Where it lives | What shows it |
+|---|---|---|---|
+| Scope | every work screened in, by title, abstract and tags | the `candidates` table | the Library |
+| Full text | the paper's text and figures | `raw/papers/`, `raw/assets/` | the reader |
+| Search | passages and figure legends, with embeddings | the `papers` and `passages` tables | Search, the citation tools, the chat's "The papers" |
+| Wiki | a source page per paper, and the topic pages built on them | `wiki/` | Wiki pages, the chat's "The wiki" |
+
+`status.py` says where every work in scope stands: its **stage** is the furthest of these it has reached (`scope`,
+`fulltext`, `search`, `wiki`), and beside it how many passages are indexed, how many verified findings and claims
+were extracted, and whether its PDF is filed, waiting or missing.
+
+- `litwik status` prints the count of works at each stage, and what is out of step (a page of a work that is not
+  kept, a citekey on another record than the one its page names, an index entry of no kept work), each with the
+  tool that settles it.
+- The status is always read from where each layer lives, so the app is right without anything being run.
+- `litwik status sync` writes it down in the database, as the table `work_status` with one row per work, so that a
+  query, an agent or another tool can use it. It replaces the whole table each time and can be run as often as
+  wanted. `--dry-run` says what it would write.
+- `sync` also records on its `candidates` row the citekey of each work that has a source page and none in the table.
+  Several tools read that column, and `discover seed` alone used to fill it. It only fills what is missing: it never
+  moves or clears a citekey. What it recorded is listed in `<kb dir>/status/sync-<time>.json`.
+
+Today a paper is indexed only once it has a source page, so the search and the wiki cover the same papers. The
+status is the first step towards letting the search run ahead of the wiki.
 
 ## PDFs the scripts cannot fetch
 

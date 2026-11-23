@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { type JSX, useEffect, useState } from 'react';
 import { useOutletContext, useSearchParams } from 'react-router-dom';
 
-import { api, type WikiInfo } from '../api';
+import { api, type Stage, type WikiInfo } from '../api';
 import { Empty, ErrorNote, Spinner, Tag, WorkRow } from '../components/common';
 import { IdentifierHits } from '../components/IdentifierHits';
 import { MissingPdfs, PdfLinkButtons } from '../components/MissingPdfs';
@@ -10,6 +10,14 @@ import { plural, splitTag } from '../lib/text';
 import { pdfsApi } from '../pdfsApi';
 
 const PAGE = 50;
+
+/** The stages a work can stand at, furthest first, as the Library's status filter names them. */
+const STAGE_CHOICES: { value: Stage; label: string }[] = [
+  { value: 'wiki', label: 'In the wiki' },
+  { value: 'search', label: 'Searchable, not in the wiki' },
+  { value: 'fulltext', label: 'Full text on disk, not indexed' },
+  { value: 'scope', label: 'Known by abstract only' },
+];
 
 /** Every work in scope, ingested or not: filter by tag, year and kind, or rank by closeness to a description.
     "Missing PDFs" keeps the papers read in full text whose PDF the wiki does not have yet, each with the links to
@@ -21,7 +29,7 @@ export function LibraryView(): JSX.Element {
   const tags = params.getAll('tag');
   const kind = params.get('kind') ?? '';
   const sort = params.get('sort') ?? '';
-  const only = params.get('only') ?? '';
+  const stage = params.get('stage') ?? '';
   const pdf = params.get('pdf') === 'missing';
   const yearFrom = Number(params.get('from') ?? '') || undefined;
   const yearTo = Number(params.get('to') ?? '') || undefined;
@@ -44,6 +52,7 @@ export function LibraryView(): JSX.Element {
   const toggleTag = (tag: string): void => set({ tag: tags.includes(tag) ? tags.filter((t) => t !== tag) : [...tags, tag] });
 
   const tagData = useQuery({ queryKey: ['tags', wiki.name], queryFn: ({ signal }) => api.workTags(wiki.name, signal) });
+  const stages = tagData.data?.counts.stages ?? wiki.works.stages; // (the fresher count, once it has come)
   // which PDFs are missing, and what the service filed: asked again every few seconds while the filter is on, so a
   // paper leaves the list when its PDF has arrived
   const pdfs = useQuery({
@@ -54,7 +63,7 @@ export function LibraryView(): JSX.Element {
   });
   const missing = pdfs.data?.counts.missing ?? 0;
   const list = useQuery({
-    queryKey: ['works', wiki.name, q, tags.join(','), kind, sort, only, yearFrom, yearTo, shown, pdf ? missing : -1],
+    queryKey: ['works', wiki.name, q, tags.join(','), kind, sort, stage, yearFrom, yearTo, shown, pdf ? missing : -1],
     queryFn: ({ signal }) =>
       api.works(
         wiki.name,
@@ -64,7 +73,7 @@ export function LibraryView(): JSX.Element {
           kind,
           sort,
           ...(pdf ? { pdf: 'missing' } : {}),
-          ...(only ? { ingested: only === 'fulltext' } : {}),
+          ...(stage ? { stage } : {}),
           ...(yearFrom ? { year_from: yearFrom } : {}),
           ...(yearTo ? { year_to: yearTo } : {}),
           limit: shown,
@@ -84,8 +93,11 @@ export function LibraryView(): JSX.Element {
     <div className="page">
       <h1>Library</h1>
       <p className="sub">
-        Every work screened into scope. {wiki.works.ingested} are read in full text; the rest are known by title, abstract and
-        tags.
+        Every work screened into scope.{' '}
+        {stages
+          ? `${stages.wiki.toLocaleString('en-US')} are in the wiki, ${(wiki.papers ?? 0).toLocaleString('en-US')} can be searched in full text`
+          : `${wiki.works.ingested} are read in full text`}
+        ; the rest are known by title, abstract and tags.
       </p>
       <form
         className="filters"
@@ -112,10 +124,14 @@ export function LibraryView(): JSX.Element {
         ) : null}
       </form>
       <div className="filters">
-        <select className="input" value={only} onChange={(e) => set({ only: e.target.value || undefined })} aria-label="Full text">
-          <option value="">All works in scope</option>
-          <option value="fulltext">Read in full text</option>
-          <option value="abstract">Not yet ingested</option>
+        <select className="input" value={stage} onChange={(e) => set({ stage: e.target.value || undefined })} aria-label="Status">
+          <option value="">All works in scope{stages ? ` (${wiki.works.included.toLocaleString('en-US')})` : ''}</option>
+          {STAGE_CHOICES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+              {stages ? ` (${stages[c.value].toLocaleString('en-US')})` : ''}
+            </option>
+          ))}
         </select>
         <select className="input" value={kind} onChange={(e) => set({ kind: e.target.value || undefined })} aria-label="Kind">
           <option value="">Any kind</option>

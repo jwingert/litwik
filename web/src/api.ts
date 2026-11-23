@@ -2,9 +2,14 @@
 
 import type { WorkPdf } from './pdfsApi';
 
+/** How far a work has come (status.py): known by title and abstract only, full text on disk, searchable, in the wiki. */
+export type Stage = 'scope' | 'fulltext' | 'search' | 'wiki';
+
 export interface WorkCounts {
   included: number;
   ingested: number;
+  /** how many works stand at each stage (absent from a service older than the app) */
+  stages?: Record<Stage, number>;
   with_embedding: number;
   candidates: number;
 }
@@ -128,6 +133,7 @@ export interface Work {
   pmid: string | null;
   citekey: string | null;
   oa_status: string | null;
+  stage?: Stage;
   tags: string[];
   status: string;
   score?: number;
@@ -241,6 +247,8 @@ export interface WorkFilters {
   sort?: string;
   /** 'missing': only the papers read in full text whose PDF the wiki does not have yet */
   pdf?: string;
+  /** only the works that stand at this stage */
+  stage?: string;
   limit?: number;
   offset?: number;
 }
@@ -268,7 +276,7 @@ export const api = {
     get<Reference[]>(`${wikiBase(wiki)}/papers/${seg(citekey)}/references`, signal),
   works: (wiki: string, f: WorkFilters, signal?: AbortSignal) =>
     get<WorkList>(
-      `${wikiBase(wiki)}/works${query({ q: f.q, contains: f.contains, tag: f.tags, kind: f.kind, ingested: f.ingested === undefined ? undefined : f.ingested ? 1 : 0, year_from: f.year_from, year_to: f.year_to, sort: f.sort, pdf: f.pdf, limit: f.limit ?? 50, offset: f.offset ?? 0 })}`,
+      `${wikiBase(wiki)}/works${query({ q: f.q, contains: f.contains, tag: f.tags, kind: f.kind, ingested: f.ingested === undefined ? undefined : f.ingested ? 1 : 0, year_from: f.year_from, year_to: f.year_to, sort: f.sort, pdf: f.pdf, stage: f.stage, limit: f.limit ?? 50, offset: f.offset ?? 0 })}`,
       signal,
     ),
   workTags: (wiki: string, signal?: AbortSignal) => get<{ counts: WorkCounts; tags: TagCount[] }>(`${wikiBase(wiki)}/works/tags`, signal),

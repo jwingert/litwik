@@ -19,11 +19,11 @@ import numpy as np
 
 from .common import connect
 from .config import Wiki
-from . import pdfs
+from . import pdfs, status
 from .search import embed_query
 
 KEPT = "decision = 'include' AND duplicate_of IS NULL"  # one record per included work (dedupe.py)
-BRIEF = ("openalex", "title", "first_author", "year", "venue", "type", "cited_by", "doi", "pmid", "citekey", "oa_status")
+BRIEF = ("openalex", "title", "first_author", "year", "venue", "type", "cited_by", "doi", "pmid", "citekey", "oa_status", "stage")
 SORTS = {"cited": lambda w: -(w["cited_by"] or 0), "year": lambda w: -(w["year"] or 0), "title": lambda w: (w["title"] or "").lower()}
 
 
@@ -45,7 +45,8 @@ class Works:
         self.by_doi: dict[str, str] = {}
         self.by_citekey: dict[str, str] = {}
         self._db_keys: dict[str, str] = {}    # the citekeys the candidates table records
-        self._pages: tuple | None = None      # the source pages the citekeys were last read from
+        self._indexed: set[str] = set()       # the citekeys the index holds (the papers table)
+        self._pages: tuple | None = None      # the source pages and raw files the status was last read from
         self.cites: dict[str, list[str]] = {}
         self.cited_by: dict[str, list[str]] = {}
         self.ids: list[str] = []              # rows of the embedding matrix
@@ -57,37 +58,47 @@ class Works:
         return self.wiki.root / "discovery" / "facet-tags.jsonl"
 
     def _current(self) -> "Works":
-        """Reload when the database or the tags file has changed since the last look, and read the citekeys again
-        when the wiki's source pages have."""
+        """Reload when the database or the tags file has changed since the last look, and read each work's status
+        again when the wiki's source pages or the files under raw/papers/ have."""
         stamp = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in (self.wiki.db_path, self._tags_file()))
         pages = pdfs.papers(self.wiki)
-        mark = tuple((p["citekey"], p["openalex"], p["doi"]) for p in pages)
+        names = frozenset(pdfs._names(self.wiki.root / "raw" / "papers"))
+        mark = (tuple((p["citekey"], p["openalex"], p["doi"]) for p in pages), names)
         with self._lock:
             if stamp != self._stamp:
                 self._load()
                 self._stamp, self._pages = stamp, None
             if mark != self._pages:
-                self._read_pages(pages)
+                self._read_pages(pages, names)
                 self._pages = mark
         return self
 
-    def _read_pages(self, pages: list[dict]) -> None:
-        """Which works have been read in full text: those with a source page. The candidates table records a citekey
-        only when `discover seed` has run since the page was written, so the pages themselves are asked: a page names
-        its work by its OpenAlex id, or by its DOI."""
+    def _read_pages(self, pages: list[dict], names: frozenset[str]) -> None:
+        """Each work's citekey and stage (status.py): in scope only, full text on disk, searchable, in the wiki.
+
+        The candidates table records a citekey only once `discover seed` or `status sync` has run since the work's
+        page was written, so the pages themselves are asked too: a page names its work by its OpenAlex id, or by its
+        DOI. A work is in the wiki when it has a source page, searchable when the index holds it, and has its full
+        text on disk when raw/papers/ holds a file under its citekey."""
         self.by_citekey = {}
         for key, work in self.kept.items():
             work["citekey"] = self._db_keys.get(key)
             if work["citekey"]:
                 self.by_citekey[work["citekey"]] = key
-        for page in pages:
-            key = page["openalex"] if page["openalex"] in self.kept else self.by_doi.get(page["doi"].lower(), "")
-            if key in self.kept and page["citekey"] not in self.by_citekey:
-                self.kept[key]["citekey"] = page["citekey"]
-                self.by_citekey[page["citekey"]] = key
+        placed = status.place(pages, {key: work["doi"] or "" for key, work in self.kept.items()})[0]
+        for citekey, key in placed.items():
+            if citekey not in self.by_citekey and not self.kept[key]["citekey"]:
+                self.kept[key]["citekey"] = citekey
+                self.by_citekey[citekey] = key
+        on_page = {p["citekey"] for p in pages}
+        for work in self.kept.values():
+            citekey = work["citekey"] or ""
+            fulltext = status.files_of(names, citekey)[0] if citekey else ""
+            work["stage"] = status.stage_of(citekey in on_page, citekey in self._indexed, fulltext)
 
     def _load(self) -> None:
         self.kept, self.known, self.by_edge, self.by_doi, self.by_citekey, self._db_keys = {}, {}, {}, {}, {}, {}
+        self._indexed = set()
         self.cites, self.cited_by, self.ids, self.row = {}, {}, [], {}
         self.matrix = np.zeros((0, 0), dtype="float32")
         if not self.wiki.db_path.exists():
@@ -96,6 +107,8 @@ class Works:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         if "candidates" not in tables:
             return
+        if "papers" in tables:
+            self._indexed = {r[0] for r in conn.execute("SELECT citekey FROM papers")}
         for r in conn.execute("SELECT openalex, doi, pmid, title, year, first_author, venue, type, cited_by, citekey, oa_status, "
                               "decision, duplicate_of FROM candidates"):
             work = dict(r)
@@ -148,8 +161,9 @@ class Works:
     # ------------------------------------------------------------------ lookups
     def counts(self) -> dict:
         s = self._current()
+        stages = {stage: sum(w.get("stage") == stage for w in s.kept.values()) for stage in status.STAGES}
         return {"included": len(s.kept), "ingested": len(s.by_citekey), "with_embedding": len(s.ids),
-                "candidates": len(s.known)}
+                "candidates": len(s.known), "stages": stages}
 
     def tag_counts(self) -> list[dict]:
         s, counts = self._current(), {}
@@ -160,10 +174,11 @@ class Works:
 
     def listing(self, q: str = "", contains: str = "", tags: list[str] | None = None, year_from: int = 0,
                 year_to: int = 9999, ingested: bool | None = None, kind: str = "", sort: str = "",
-                limit: int = 50, offset: int = 0, pdf: str = "") -> dict:
+                limit: int = 50, offset: int = 0, pdf: str = "", stage: str = "") -> dict:
         """Included works, filtered. With `q` they are ranked by how close their title and abstract are to it
         (embedding similarity); otherwise sorted by `sort`: cited (default), year or title.
 
+        `stage` keeps the works that stand at one stage (status.py): scope, fulltext, search or wiki.
         `pdf="missing"` keeps the papers read in full text whose PDF the wiki does not have yet (pdfs.py). Each comes
         with `pdf`: the links to get it and whether its figures are images already. Unless another order is asked
         for, the papers the topic pages cite most come first: the PDFs the wiki would gain most from."""
@@ -174,7 +189,7 @@ class Works:
         def keep(w: dict) -> bool:
             return ((not want or want <= set(w["tags"])) and year_from <= (w["year"] or 0) <= year_to
                     and (ingested is None or bool(w["citekey"]) == ingested) and (not kind or w["type"] == kind)
-                    and (need is None or w["citekey"] in need)
+                    and (need is None or w["citekey"] in need) and (stage not in status.STAGES or w.get("stage") == stage)
                     and (not needle or needle in f"{w['title']} {w['first_author']} {w['venue']}".lower()))
 
         def brief(w: dict, score: float | None = None) -> dict:

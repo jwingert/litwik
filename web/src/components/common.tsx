@@ -67,7 +67,11 @@ export function workPath(wiki: string, work: Pick<Work, 'id' | 'citekey'>): stri
   return work.citekey ? `/${wiki}/paper/${work.citekey}` : `/${wiki}/work/${encodeURIComponent(work.id)}`;
 }
 
-export function StatusBadge({ work }: { work: Pick<Work, 'status' | 'citekey'> }): JSX.Element {
+/** How far a work has come: in the wiki, searchable, full text on disk, or known by its title and abstract. */
+export function StatusBadge({ work }: { work: Pick<Work, 'status' | 'citekey' | 'stage'> }): JSX.Element {
+  if (work.stage === 'wiki') return <span className="badge ok" title="It has a source page, which the topic pages build on">in the wiki</span>;
+  if (work.stage === 'search') return <span className="badge ok" title="Its full text is indexed: search finds and quotes it">searchable</span>;
+  if (work.stage === 'fulltext') return <span className="badge accent" title="Its full text is on disk, not yet indexed">full text on disk</span>;
   if (work.citekey) return <span className="badge ok">full text</span>;
   if (work.status === 'included') return <span className="badge accent">in scope</span>;
   if (work.status === 'exclude') return <span className="badge">out of scope</span>;
