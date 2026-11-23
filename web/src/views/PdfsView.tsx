@@ -34,7 +34,7 @@ export function PdfsView(): JSX.Element {
 
   if (needs.isLoading) return <div className="page"><Spinner /></div>;
   if (needs.isError || !needs.data) return <div className="page"><ErrorNote error={needs.error ?? 'No answer'} /></div>;
-  const { counts, items, inbox_other: other, others_waiting: alsoWaiting = [] } = needs.data;
+  const { counts, items, inbox_other: other, others_waiting: alsoWaiting = [], inbox_unmatched: unmatched = [] } = needs.data;
   const toGet = items.filter((p) => p.status === 'missing'); // ranked: their number stays when the filter hides some
   const missing = toGet.filter((p) => !noFigures || p.figures !== 'images');
   const waiting = items.filter((p) => p.status === 'waiting');
@@ -55,7 +55,8 @@ export function PdfsView(): JSX.Element {
           <b>Save PDF to wiki</b>. It saves the PDF as <code>raw/inbox/&lt;citekey&gt;.pdf</code>, and the paper moves to “Waiting”
           below. If the page has no PDF you can reach, open the PDF itself in the tab and click Save there. The extension is in
           the litwik repo’s <code>extension/</code> folder (its README says how to load it); you can also drop a PDF in{' '}
-          <code>raw/inbox/</code> by hand. <b>File</b> then moves waiting PDFs to <code>raw/papers/</code> and makes their figure
+          <code>raw/inbox/</code> by hand, under any name: the wiki reads which paper it is from the DOI or title it prints.{' '}
+          <b>File</b> then moves waiting PDFs to <code>raw/papers/</code> and makes their figure
           images; the paper’s re-read against its figures is the wiki session’s “process inbox”.
         </p>
       </div>
@@ -93,6 +94,7 @@ export function PdfsView(): JSX.Element {
                 : o.kind === 'preprint'
                   ? `the preprint of ${o.cite}, whose page reads the published version: filed as its preprint`
                   : `the published PDF of ${o.cite}, whose page reads its preprint: the page's upgrade is the agent's (“process inbox”)`}
+              {o.identified ? ` (known by ${o.identified})` : ''}
             </p>
           ))}
         </>
@@ -131,9 +133,19 @@ export function PdfsView(): JSX.Element {
         </>
       ) : null}
 
+      {unmatched.length ? (
+        <>
+          <h2 style={{ fontSize: 16, marginTop: 22 }}>In raw/inbox for no paper ({unmatched.length})</h2>
+          {unmatched.map((u) => (
+            <p key={u.file} className="muted" style={{ margin: '6px 0' }}>
+              <span className="badge warn">raw/inbox/{u.file}</span> {u.why}. File leaves it there.
+            </p>
+          ))}
+        </>
+      ) : null}
       {other.length ? (
         <p className="muted" style={{ marginTop: 18 }}>
-          Other files in raw/inbox, not named after a paper: {other.join(', ')}. “process inbox” matches them by their first page.
+          Other files in raw/inbox, not PDFs: {other.join(', ')}. “process inbox” reads them.
         </p>
       ) : null}
     </div>
@@ -203,7 +215,12 @@ function NeedRow({ wiki, paper: p, rank }: { wiki: string; paper: PdfNeed; rank?
           · <span title={p.cited_on.join(', ')}>{cited}</span>
         </div>
         <div className="meta" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-          {p.status === 'waiting' ? <span className="badge ok">raw/inbox/{p.want}</span> : null}
+          {p.status === 'waiting' ? (
+            <span className="badge ok" title={p.identified ? `Known by ${p.identified}; File moves it to raw/papers/${p.want}` : undefined}>
+              raw/inbox/{p.waiting_file ?? p.want}
+            </span>
+          ) : null}
+          {p.status === 'waiting' && p.identified ? <span className="badge">known by {p.identified}</span> : null}
           {p.status === 'extract' ? <span className="badge accent">PDF filed, figures to extract</span> : null}
           {p.status === 'missing' ? (
             p.figures === 'images' ? (

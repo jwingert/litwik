@@ -32,6 +32,9 @@ export interface PdfNeed {
   citations: number;
   cited_on: string[];
   links: PdfLinks;
+  /** When the waiting PDF was dropped in raw/inbox under a name of its own: that name, and how the wiki knew it. */
+  waiting_file?: string;
+  identified?: string;
 }
 
 /** A PDF in raw/inbox named for a paper but not the one its page wants: a supplement, or a preprint beside a published
@@ -41,6 +44,7 @@ export interface OtherWaiting {
   cite: string;
   file: string;
   kind: 'supplement' | 'preprint' | 'published';
+  identified?: string;
 }
 
 export interface PdfNeeds {
@@ -48,6 +52,9 @@ export interface PdfNeeds {
   counts: Record<PdfStatus | 'sources', number>;
   items: PdfNeed[];
   others_waiting: OtherWaiting[];
+  /** PDFs in raw/inbox that are for no paper of the wiki, or for one whose PDF is there already, with why. */
+  inbox_unmatched: { file: string; why: string }[];
+  /** Files in raw/inbox that are not PDFs. */
   inbox_other: string[];
   extension_id: string;
 }

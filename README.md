@@ -372,6 +372,10 @@ The PDF itself comes through your own browser, one paper at a time, when you cli
   local.
 - Saves are logged in `<kb dir>/pdf-inbox.jsonl`, with the host the PDF came from (never its full address).
 
+A PDF dropped in `raw/inbox/` by hand, under any name (a browser's download), waits too. The DOI it gives as its own
+says which paper it is, or, when it gives none, a paper's title on its first page. Until then it is listed under "In
+raw/inbox for no paper", with the reason.
+
 `litwik pdfs file` (or **File** in the app) files what waits, the mechanical half of the wiki's "process inbox" step:
 
 - it checks each PDF again and moves it to `raw/papers/`, never over a file;
@@ -565,7 +569,7 @@ each parses and that the screening prompts name the wiki's topic. It makes no re
 litwik's Python:  python tests/test_builder.py
 ```
 
-`tests/test_pdfs.py` covers the PDFs a wiki needs, the extension's hand-over and filing (67 checks), in three small wikis
+`tests/test_pdfs.py` covers the PDFs a wiki needs, the extension's hand-over and filing (74 checks), in three small wikis
 in a temp folder, so it reads and writes no real wiki and needs no GPU:
 - DOIs read from links and addresses;
 - the ranked list and each paper's links;
@@ -575,6 +579,7 @@ in a temp folder, so it reads and writes no real wiki and needs no GPU:
 - the routes through the real service app;
 - the rule that lets only the pinned extension origin through, and only on its two routes;
 - supplements: saved as `-supp-<N>`, never twice, matched by title when they print no DOI;
+- PDFs dropped in by hand under names of their own: known by their DOI or title, or listed with why;
 - filing: a dry run, figure pages found by their legends, images in the format their names ask for, kept images,
   `figures:` raised and never lowered, Windows line endings kept, supplements and preprints under their own names, the
   checklist, the run's JSON report, its `log.md` entry and the command.

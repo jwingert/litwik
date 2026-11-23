@@ -167,8 +167,9 @@ check(by["a-2010-alpha"]["links"] == {"doi": "https://doi.org/10.1000/alpha.1", 
 check(by["f-2015-zeta"]["want"] == "f-2015-zeta-preprint.pdf" and by["g-2016-eta"]["want"] == "g-2016-eta.pdf"
       and "upgrade" in by["g-2016-eta"]["note"] and by["g-2016-eta"]["preprint_pdf"],
       "a page read from a preprint with no published version wants the preprint PDF; one kept as the published version wants that")
-check(need["inbox_other"] == ["dropped by hand.pdf"] and pdfs.one(W1, "nope") is None and need["extension_id"] == pdfs.EXTENSION_ID,
-      "other files in raw/inbox are listed apart; a page that does not exist is None")
+check([u["file"] for u in need["inbox_unmatched"]] == ["dropped by hand.pdf"] and need["inbox_unmatched"][0]["why"]
+      and need["inbox_other"] == [] and pdfs.one(W1, "nope") is None and need["extension_id"] == pdfs.EXTENSION_ID,
+      "a PDF in raw/inbox that is for no paper is listed apart, with why; a page that does not exist is None")
 
 print("\n== 3. Which paper a DOI is")
 WIKIS = {"one": W1, "two": W2}
@@ -496,6 +497,48 @@ if POPPLER and pdfs.poppler("pdftoppm") and pdfs.poppler("pdfimages"):
           f"`litwik pdfs file` says what it leaves, and why: {cli.stdout.strip()[:160]}")
 else:
     print("  skipped: Poppler (pdftotext, pdfimages, pdftoppm) is not installed, so filing was not tried")
+
+print("\n== 8. PDFs dropped in raw/inbox under a name of their own")
+check(pdfs.legend_pages([pdfs._plain_page("Fig. 2 Multidimensional behavior predicts neural activity. (A) Frames")],
+                        {"slug": "fig2", "title": "Multi-dimensional behavior predicts neural activity.", "caption": ""}) == [0]
+      and pdfs.legend_pages([pdfs._plain_page("Figure 2. Multi-dimensional behavior predicts neural activity.")],
+                            {"slug": "fig2", "title": "Multidimensional behavior predicts neural activity", "caption": ""}) == [0],
+      "a legend is found however the XML and the PDF hyphenate a title word (Stringer 2019's Figure 2)")
+if POPPLER and pdfs.poppler("pdftoppm") and pdfs.poppler("pdfimages"):
+    drops = {"download (1).pdf": make_pdf("Rho et al. 2023", "DOI: 10.2000/rho.6"),
+             "Qoppa SM.pdf": make_pdf("Supplementary Materials for", "The q-2022-qoppa paper", "Figures S1 to S2"),
+             "nobody.pdf": make_pdf("Somebody 2020", "doi:10.9999/nobody"),
+             "Kappa again.pdf": make_pdf("Kappa et al.", "https://doi.org/10.2000/kappa.1"),
+             "page.pdf": b"<!doctype html><html><body>Sign in</body></html>"}
+    for name, data in drops.items():
+        (inbox3 / name).write_bytes(data)
+    (inbox3 / "notes.txt").write_text("a note", encoding="utf-8")
+    listing = pdfs.needs(W3)
+    rho = next(p for p in listing["items"] if p["citekey"] == "r-2023-rho")
+    why = {u["file"]: u["why"] for u in listing["inbox_unmatched"]}
+    check(rho["status"] == "waiting" and rho["waiting_file"] == "download (1).pdf" and rho["identified"] == "the DOI it gives, 10.2000/rho.6",
+          "a paper's PDF under a name of its own (a browser's download) waits for the paper, known by the DOI it gives")
+    check(any(o["file"] == "Qoppa SM.pdf" and o["kind"] == "supplement" and o["identified"] == "the paper's title on its first page"
+              for o in listing["others_waiting"]), "a supplement under a name of its own is known by its paper's title")
+    check(sorted(why) == ["Kappa again.pdf", "nobody.pdf", "page.pdf"] and "10.9999/nobody" in why["nobody.pdf"]
+          and "already" in why["Kappa again.pdf"] and "web page" in why["page.pdf"] and listing["inbox_other"] == ["notes.txt"],
+          f"PDFs for no paper, or for one already filed, are listed with why; other files apart: {why}")
+    done8 = pdfs.file_waiting(W3)
+    filed8 = {(r["citekey"], r["kind"]): r for r in done8["filed"]}
+    check((THREE / "raw" / "papers" / "r-2023-rho.pdf").read_bytes() == drops["download (1).pdf"] and not (inbox3 / "download (1).pdf").exists()
+          and filed8[("r-2023-rho", "article")]["identified"] == "the DOI it gives, 10.2000/rho.6"
+          and (THREE / "raw" / "papers" / "q-2022-qoppa-supp-1.pdf").read_bytes() == drops["Qoppa SM.pdf"]
+          and "| [[r-2023-rho]]" not in CHECKLIST.read_bytes().decode("utf-8"),
+          "File moves them to their paper's names in raw/papers, and the paper leaves the checklist")
+    check(all((inbox3 / n).exists() for n in ("nobody.pdf", "page.pdf", "Kappa again.pdf", "notes.txt"))
+          and "is there already" in next(r["why"] for r in done8["not_filed"] if r["inbox"] == "raw/inbox/Kappa again.pdf"),
+          "what is for no paper stays in raw/inbox, and so does a second copy of a filed PDF")
+    report8 = json.loads(Path(done8["report"]).read_text(encoding="utf-8"))
+    r8 = next(r for r in report8["filed"] if r["citekey"] == "r-2023-rho")
+    check(r8["identified_by"] == "the DOI it gives, 10.2000/rho.6" and r8["from"] == "raw/inbox/download (1).pdf",
+          "the run's report says which file it was and how it was known")
+else:
+    print("  skipped: Poppler is not installed, so PDFs under names of their own were not tried")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

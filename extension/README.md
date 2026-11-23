@@ -55,8 +55,9 @@ started before the update that added them, restart it.
    `raw/papers/`, makes its figure images and raises the page's `figures:`. Then say **"process inbox"** in the wiki's
    Claude session, which re-reads the paper against its figures.
 
-Some sites, Wiley for one, make a PDF link download the file instead of showing it. Drop such a file in `raw/inbox/`
-under any name and say "process inbox".
+Some sites make a PDF link download the file instead of showing it. On Science and Wiley the extension tries the
+download address itself. Otherwise, drop the downloaded file in `raw/inbox/` under any name. The app works out which
+paper it is from the DOI or title it prints and lists it under Waiting; then click **File**.
 
 ## When something goes wrong
 

@@ -116,11 +116,13 @@ function pdfLinkIn(bytes, base) {
   return '';
 }
 
-// Other addresses a publisher's PDF link stands for: Wiley's reader page (/doi/pdf/, /doi/epdf/) and its file (/doi/pdfdirect/).
+// Other addresses a publisher's PDF link stands for, on Atypon's sites (Science, PNAS, Wiley, physiology.org ...): the
+// link opens a reader page (/doi/pdf/, /doi/epdf/), while the file itself is /doi/pdf/<doi>?download=true (Science) or
+// /doi/pdfdirect/<doi> (Wiley). Tried in that order, only after the link itself, on the same click.
 function variants(url) {
-  const out = [];
-  if (/\/doi\/e?pdf\//.test(url)) out.push(url.replace(/\/doi\/e?pdf\//, '/doi/pdfdirect/'));
-  return out;
+  const m = url.match(/^(https?:\/\/[^/]+)\/doi\/(?:e?pdf|pdfdirect)\/([^?#]+)/);
+  if (!m) return [];
+  return [`${m[1]}/doi/pdf/${m[2]}?download=true`, `${m[1]}/doi/pdfdirect/${m[2]}`].filter((u) => u !== url);
 }
 
 async function tryUrl(tabId, url, attempts) {

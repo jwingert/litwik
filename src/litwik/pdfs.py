@@ -348,13 +348,23 @@ def needs(wiki: config.Wiki) -> dict:
     counts = {status: sum(p["status"] == status for p in every) for status in ("missing", "waiting", "extract", "filed")}
     items = _filled(wiki, [p for p in every if p["status"] != "filed"])
     items.sort(key=lambda p: (-p["citations"], -len(p["cited_on"]), p["citekey"]))
-    files = inbox_files(wiki, every)
-    others = [{"citekey": f["page"]["citekey"], "cite": f["page"]["cite"], "file": f["name"], "kind": f["kind"]}
-              for f in files if f["kind"] != "article"]
-    named = {f["name"] for f in files}
+    files, unmatched = inbox_scan(wiki, every)
+    by_item, others = {p["citekey"]: p for p in items}, []
+    for f in files:
+        if f["kind"] != "article":
+            others.append({"citekey": f["page"]["citekey"], "cite": f["page"]["cite"], "file": f["name"], "kind": f["kind"]}
+                          | ({"identified": f["identified"]} if f.get("identified") else {}))
+        elif f.get("identified"):  # the paper's PDF under a name of its own: the paper waits, with that file
+            item = by_item.get(f["page"]["citekey"])
+            if item is not None and item["status"] == "missing":
+                item |= {"status": "waiting", "waiting_file": f["name"], "identified": f["identified"]}
+                counts["missing"], counts["waiting"] = counts["missing"] - 1, counts["waiting"] + 1
+            else:
+                unmatched.append({"file": f["name"], "why": f"it is {f['page']['cite']}'s PDF, which is filed or waiting already"})
+    named = {f["name"] for f in files} | {u["file"] for u in unmatched}
     other = sorted(n for n in _names(wiki.root / "raw" / "inbox") if n not in named and not n.startswith("."))
     return {"wiki": wiki.name, "counts": counts | {"sources": len(every)}, "items": items, "others_waiting": others,
-            "inbox_other": other, "extension_id": EXTENSION_ID}
+            "inbox_unmatched": unmatched, "inbox_other": other, "extension_id": EXTENSION_ID}
 
 
 def one(wiki: config.Wiki, citekey: str) -> dict | None:
@@ -704,11 +714,15 @@ def _plain(text: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", unicodedata.normalize("NFKC", text).lower()).split())
 
 
+HYPHEN = re.compile(r"(\w)[-‐‑]\s*(\w)")  # a hyphen between letters, within a line or at its end
+
+
 def _plain_page(text: str) -> str:
-    """A page's text as words, with a word broken over two lines read both joined (a soft hyphen: 'loco-' 'motion')
-    and as two words (a real one: 'state-' 'dependent'), the two readings side by side."""
-    joined, spaced = _plain(re.sub(r"(\w)-[ \t]*\r?\n\s*(\w)", r"\1\2", text)), _plain(text)
-    return joined if joined == spaced else f"{joined} | {spaced}"
+    """A page's text as words, read three ways side by side: a word broken at a line end joined (a soft hyphen:
+    'loco-' 'motion'), every hyphen a space (a real one: 'state-' 'dependent'), and every hyphen dropped ('multi-
+    dimensional' as 'multidimensional'), so a legend matches its XML title however either spells the word."""
+    readings = (_plain(re.sub(r"(\w)-[ \t]*\r?\n\s*(\w)", r"\1\2", text)), _plain(text), _plain(HYPHEN.sub(r"\1\2", text)))
+    return " | ".join(dict.fromkeys(readings))
 
 
 def _label(slug_: str) -> re.Pattern:
@@ -726,14 +740,14 @@ def _label(slug_: str) -> re.Pattern:
 
 def legend_pages(plain_pages: list[str], fig: dict) -> list[int]:
     """The pages (0-based) whose text has this figure's label followed at once by the first words of its title (or of
-    its caption): where the legend is. The longest phrase found decides; [] when none is."""
-    label, words = _label(fig["slug"]), _plain(fig["title"] or fig["caption"]).split()
+    its caption): where the legend is. The longest phrase found decides; [] when none is. A hyphenated title word is
+    tried as two words and as one ('Multi-dimensional', 'Multidimensional')."""
+    label, source = _label(fig["slug"]), fig["title"] or fig["caption"]
+    spellings = [w.split() for w in dict.fromkeys((_plain(source), _plain(HYPHEN.sub(r"\1\2", source))))]
     for n in (5, 4, 3, 2):
-        if len(words) < n:
-            continue
-        phrase = " ".join(words[:n])
+        phrases = [" ".join(words[:n]) for words in spellings if len(words) >= n]
         found = [i for i, text in enumerate(plain_pages)
-                 if any(phrase in text[m.end(): m.end() + 25 + len(phrase)] for m in label.finditer(text))]
+                 if any(p in text[m.end(): m.end() + 25 + len(p)] for p in phrases for m in label.finditer(text))]
         if found:
             return found
     return []
@@ -929,23 +943,97 @@ def _saved_record(wiki: config.Wiki, citekey: str) -> dict | None:
 INBOX_NAME = re.compile(r"^(?P<key>[a-z0-9][a-z0-9-]*?)(?P<pre>-preprint)?(?:-supp-(?P<supp>\d+))?\.pdf$")
 
 
-def inbox_files(wiki: config.Wiki, every: list[dict] | None = None) -> list[dict]:
-    """The PDFs in raw/inbox/ named for a paper of the wiki ({page, name, kind}), by what the name says:
+_IDENTIFIED: dict[tuple, dict] = {}  # (file, size, time) -> what a PDF under a name of its own was found to be
+
+
+def identify(wiki: config.Wiki, name: str, books: Catalogue) -> dict:
+    """What a PDF dropped in raw/inbox/ under a name of its own (a publisher's download, 'science.aav7893.pdf') is,
+    read from the file as the extension's saves are: {"citekey", "kind", "how"} for a paper of the wiki, else {"why"}.
+    Remembered by the file's size and time, as the app asks every few seconds."""
+    path = wiki.root / "raw" / "inbox" / name
+    try:
+        stat = path.stat()
+    except OSError as exc:
+        return {"why": f"it cannot be read: {exc}"}
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    if key not in _IDENTIFIED:
+        _IDENTIFIED[key] = _identify(wiki, path, books)
+    return _IDENTIFIED[key]
+
+
+def _identify(wiki: config.Wiki, path: Path, books: Catalogue) -> dict:
+    """The DOI the PDF gives as its own names the paper: a page's DOI names the page's PDF, a DOI the candidates table
+    files as the work's preprint names the work's preprint. A PDF that gives no DOI can be named by a paper's title on
+    its first page. A supplement is known by its first words."""
+    data = path.read_bytes()
+    problem = pdf_problem(data)
+    if problem:
+        return {"why": problem}
+    read = pdf_read(data)
+    if read is None:
+        return {"why": "Poppler is not installed, so the file cannot be read to find which paper it is"}
+    if not read["readable"]:
+        return {"why": f"it does not open as a PDF ({read['why']})"}
+    paper_kind = "supplement" if is_supplement(read) else "article"
+    own = list({doi_forms(d)[-1]: d for d in read["own"]}.values())  # one per work
+    found = [match({wiki.name: wiki}, d, "", books, fill=False) for d in own]
+    known = [m for m in found if m["matches"]]
+    if known and len(own) > 1:
+        return {"why": "its first page gives several DOIs (" + ", ".join(own) + "), so it is not clear which paper it is"}
+    if known:
+        return {"citekey": known[0]["matches"][0]["citekey"], "kind": paper_kind, "how": f"the DOI it gives, {known[0]['doi']}"}
+    for r in (r for m in found for r in m["related"]):
+        if r["relation"] in ("preprint", "preprint-version"):
+            return {"citekey": r["citekey"], "kind": "supplement" if paper_kind == "supplement" else "preprint",
+                    "how": f"its DOI, the {r['relation']} of the work"}
+        if r["relation"] == "published-version":
+            return {"citekey": r["citekey"], "kind": "published", "how": "its DOI, the published version of a page read from its preprint"}
+        return {"why": f"it is the {r['relation']} of {r['cite']}, not the paper"}
+    if own:
+        return {"why": f"its DOI, {own[0]}, is none of the wiki's papers (not ingested yet?)"}
+    titled = {p["citekey"]: p for p in by_title(books, read)}
+    if len(titled) == 1:
+        return {"citekey": next(iter(titled)), "kind": paper_kind, "how": "the paper's title on its first page"}
+    if titled:
+        return {"why": "its first page carries the titles of several of the wiki's papers"}
+    return {"why": "it gives no DOI, and no title of the wiki's papers stands on its first page"}
+
+
+def inbox_scan(wiki: config.Wiki, every: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
+    """The PDFs in raw/inbox/ for a paper of the wiki ({page, name, kind}, and `identified` for one found by its
+    content), and the PDFs for none ({file, why}). A file named for a paper is taken at its name's word:
       article     the PDF the page wants: <citekey>.pdf, or <citekey>-preprint.pdf for a page read from a preprint that has
                   no published version;
       supplement  <citekey>-supp-<N>.pdf (a preprint's: <citekey>-preprint-supp-<N>.pdf);
       preprint    <citekey>-preprint.pdf beside a page that wants the published PDF;
-      published   <citekey>.pdf for a page that wants its preprint's: an upgrade of the page, not a filing."""
-    by_key = {p["citekey"]: p for p in (papers(wiki) if every is None else every)}
-    out = []
+      published   <citekey>.pdf for a page that wants its preprint's: an upgrade of the page, not a filing.
+    A PDF under any other name (as a browser downloads it) is read to find which paper it is (identify). Files that are
+    not PDFs are left out of both lists: "process inbox" reads them."""
+    every = papers(wiki) if every is None else every
+    by_key, books = {p["citekey"]: p for p in every}, None
+    files, unmatched = [], []
     for name in sorted(_names(wiki.root / "raw" / "inbox")):
         m = INBOX_NAME.match(name)
         page = by_key.get(m["key"]) if m else None
-        if page is None:
+        if page is not None:
+            kind = ("supplement" if m["supp"] else "article" if name == page["want"] else "preprint" if m["pre"] else "published")
+            files.append({"page": page, "name": name, "kind": kind})
             continue
-        kind = ("supplement" if m["supp"] else "article" if name == page["want"] else "preprint" if m["pre"] else "published")
-        out.append({"page": page, "name": name, "kind": kind})
-    return out
+        if name.startswith(".") or not name.lower().endswith(".pdf"):
+            continue
+        if books is None:
+            books = {wiki.name: (wiki, {p["doi"]: p for p in every if p["doi"]})}
+        found = identify(wiki, name, books)
+        if found.get("citekey") in by_key:
+            files.append({"page": by_key[found["citekey"]], "name": name, "kind": found["kind"], "identified": found["how"]})
+        else:
+            unmatched.append({"file": name, "why": found.get("why", "it names no paper of the wiki")})
+    return files, unmatched
+
+
+def inbox_files(wiki: config.Wiki, every: list[dict] | None = None) -> list[dict]:
+    """The PDFs in raw/inbox/ for a paper of the wiki (inbox_scan)."""
+    return inbox_scan(wiki, every)[0]
 
 
 def _is_preprint(wiki: config.Wiki, page: dict, read: dict) -> bool:
@@ -965,6 +1053,8 @@ def _file_one(wiki: config.Wiki, item: dict, books: Catalogue, write: bool, toda
     page, name, kind = item["page"], item["name"], item["kind"]
     key, src, papers_dir = page["citekey"], wiki.root / "raw" / "inbox" / item["name"], wiki.root / "raw" / "papers"
     out: dict = {"citekey": key, "cite": page["cite"], "inbox": f"raw/inbox/{name}", "kind": kind, "filed": False, "figures": []}
+    if item.get("identified"):
+        out["identified"] = item["identified"]  # a file under a name of its own, found by what it says
     if kind == "published":
         out["why"] = ("the published PDF of a page read from its preprint: filing it upgrades the page (CLAUDE.md, Upgrade a "
                       "preprint page), which is the agent's")
@@ -997,7 +1087,8 @@ def _file_one(wiki: config.Wiki, item: dict, books: Catalogue, write: bool, toda
         if free is None:
             out["why"] = why
             return out
-        dest_name = name if INBOX_NAME.match(name)["supp"] and not (papers_dir / name).exists() else free
+        named = INBOX_NAME.match(name)
+        dest_name = name if named and named["supp"] and named["key"] == key and not (papers_dir / name).exists() else free
     else:
         dest_name = f"{key}-preprint.pdf" if kind == "preprint" else page["want"]
     dest = papers_dir / dest_name
@@ -1091,6 +1182,7 @@ def _run_report(wiki: config.Wiki, result: dict) -> str:
                 "figures_kept": [{"label": f["label"], "image": f["kept"]} for f in r["figures"] if "kept" in f],
                 "figures_skipped": [{"label": f["label"], "why": f["missing"]} for f in r["figures"] if "missing" in f],
                 "figures_value": r.get("figures_value"), "checklist_row_removed": bool(r.get("checklist")),
+                **({"identified_by": r["identified"]} if r.get("identified") else {}),
                 **({"note": r["note"]} if r.get("note") else {}), **({"error": r["error"]} if r.get("error") else {})}
 
     record = {"run": time.strftime("%Y-%m-%dT%H:%M:%S"), "wiki": wiki.name, "filed": [filed(r) for r in result["filed"]],
@@ -1281,6 +1373,8 @@ def main(argv: list[str] | None = None) -> int:
     if result["others_waiting"]:
         print("\nAlso waiting in raw/inbox/ (`litwik pdfs file` files them): "
               + ", ".join(f"{o['file']} ({o['kind']})" for o in result["others_waiting"]))
+    for u in result["inbox_unmatched"]:
+        print(f"\nIn raw/inbox/ for no paper: {u['file']} ({u['why']})")
     if result["inbox_other"]:
         print(f"\nOther files in raw/inbox/ (file them with \"process inbox\"): {', '.join(result['inbox_other'])}")
     print("\nOpen a paper's link, then save its PDF with the browser extension (extension/README.md in the litwik repo), "
