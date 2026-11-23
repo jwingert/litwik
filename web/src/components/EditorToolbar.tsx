@@ -611,7 +611,10 @@ function PageBox({ page, onApply }: { page: PageSetup; onApply: (page: PageSetup
         <input type="checkbox" checked={draft.first_page_different} onChange={(e) => setDraft({ ...draft, first_page_different: e.target.checked })} />
         Nothing on the first page (a title page)
       </label>
-      <div className="muted small">On screen the pages end where litwik estimates, so a page number shown here can be off by one. Word counts the pages in the export.</div>
+      <div className="muted small">
+        The pages on screen follow Word's rules: line spacing in lines of the font, no single line of a paragraph left alone, a heading kept with what follows. Word can still break a line elsewhere, so a
+        page can end a line or two apart from the export, and footnotes stand at the foot of their page in Word, not at the end.
+      </div>
       <div className="form__foot">
         <button type="button" className="btn primary small" onClick={() => onApply(draft)}>
           Apply to the document

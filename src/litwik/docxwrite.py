@@ -414,7 +414,8 @@ class _Writer:
                 if down > 1:
                     carried[col] = (down - 1, span)
                 col += span
-            body.append(f"<w:tr>{''.join(cells)}</w:tr>")
+            # a row stays whole on one page, as the editor shows it (Word would otherwise divide a tall row)
+            body.append(f"<w:tr><w:trPr><w:cantSplit/></w:trPr>{''.join(cells)}</w:tr>")
         return (f'<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="{sum(cols)}" w:type="dxa"/><w:tblLayout w:type="fixed"/>'
                 f'<w:tblLook w:val="04A0"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{"".join(body)}</w:tbl>')
 

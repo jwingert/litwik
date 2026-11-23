@@ -93,13 +93,36 @@ export function parsePoints(css: string | null | undefined): number | null {
   return Math.round(Number(m[1]) * per * 100) / 100;
 }
 
-/** Where the page ends fall in a text column of this height: the offsets, in points, of each page's first line. */
-export function pageStarts(contentHeight: number, page: PageSetup): number[] {
-  const each = textHeight(page);
-  if (each <= 0) return [];
-  const out: number[] = [];
-  for (let y = each; y < contentHeight - 1; y += each) out.push(y);
+/** CSS pixels in a point. */
+export const PX = 96 / 72;
+
+const LINES = new Map<string, number>();
+
+/**
+ * The height of one line of a font, as a multiple of its size: what Word calls single spacing, and what "1.5 lines"
+ * is one and a half of. It is the font's own figure (ascent, descent and line gap), so it is measured, not assumed:
+ * about 1.15 for Times New Roman and Arial, 1.22 for Calibri.
+ */
+export function naturalLine(font: string): number {
+  const had = LINES.get(font);
+  if (had) return had;
+  let ratio = 0;
+  if (typeof document !== 'undefined' && document.body) {
+    const probe = document.createElement('div');
+    probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font-size:400px;line-height:normal;font-family:'${font.replace(/['"\\]/g, '')}','Times New Roman',serif`;
+    probe.textContent = 'Ag';
+    document.body.appendChild(probe);
+    ratio = probe.getBoundingClientRect().height / 400;
+    probe.remove();
+  }
+  const out = ratio > 0.8 && ratio < 2 ? Math.round(ratio * 10000) / 10000 : 1.15;
+  if (ratio > 0) LINES.set(font, out);
   return out;
+}
+
+/** Style rules that give a run set in another font that font's line height: `.sheet [style*="Arial"] { --ratio: 1.149 }`. */
+export function fontLineRules(fonts: string[] = FONTS): string {
+  return fonts.map((font) => `.sheet [style*="${font}"] { --ratio: ${naturalLine(font)}; }`).join('\n');
 }
 
 /** How a page's number reads. `index` counts pages from 0; `count` is how many pages the document has. */

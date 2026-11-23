@@ -12,10 +12,11 @@ import { type CSSProperties, forwardRef, type JSX, useEffect, useImperativeHandl
 
 import { BlockId, Citation, Figure, findText, KeptSelection, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
 import { Footnote, type FootnoteView } from '../editor/footnote';
+import { Pages } from '../editor/pages';
 import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
 import { chatToHtml } from '../lib/draft';
-import { type Band, bandEdge, bandLine, bands, pageBox, type PageSetup, pageStarts } from '../lib/page';
+import { type Band, bandEdge, bandLine, bands, fontLineRules, naturalLine, pageBox, type PageSetup, PX, textHeight } from '../lib/page';
 import { EditorToolbar } from './EditorToolbar';
 
 export interface RichEditorHandle {
@@ -65,7 +66,10 @@ const PLACED = new Set(['paragraph', 'heading', 'codeBlock', 'figure']);
 
 const SENTENCE_END = /[.!?]$/;
 
-/** The document as a page: what you see is what is saved, and what Word will show. */
+/** the desk that shows between two sheets, in CSS pixels */
+const BETWEEN = 14;
+
+/** The document as pages: what you see is what is saved, and what Word will show. */
 export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEditor(
   { value, page, onChange, onPage, citeLabel, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace, onVerify, onReword },
   ref,
@@ -80,7 +84,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   const fileOf = useRef(resolveFile);
   fileOf.current = resolveFile;
   const [zoom, setZoom] = useState(() => Number(localStorage.getItem('litwik.write.zoom')) || 1);
-  const [guides, setGuides] = useState<number[]>([]);
+  const [pages, setPages] = useState(1);
   const sheet = useRef<HTMLDivElement>(null);
   const notes = useRef<HTMLDivElement>(null); // the notes area: each footnote puts its row here (editor/footnote.ts)
   const keys = useRef<(event: KeyboardEvent) => boolean>(() => false); // the bubble's actions by key (set below)
@@ -102,6 +106,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       MoveBlock,
       KeptSelection,
       Footnote,
+      Pages,
     ],
     content: value,
     editorProps: {
@@ -155,18 +160,24 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     };
   }, [editor]);
 
-  // where the pages end, measured from the text and the notes as they are laid out
+  // the pages: how tall a page's text is and what stands in its header and footer (editor/pages.ts lays them out)
   useLayoutEffect(() => {
-    const text = sheet.current?.querySelector<HTMLElement>('.sheet__text');
-    const under = notes.current;
-    if (!text) return;
-    const measure = (): void => setGuides(pageStarts(((text.offsetHeight + (under?.offsetHeight ?? 0)) * 72) / 96, page));
-    measure();
-    const watch = new ResizeObserver(measure);
-    watch.observe(text);
-    if (under) watch.observe(under);
-    return () => watch.disconnect();
+    if (!editor) return;
+    const pager = editor.storage.pages;
+    pager.geometry = { text: textHeight(page) * PX, gap: (page.margins.bottom + page.margins.top) * PX + BETWEEN };
+    pager.bands = (index, count) => bands(page, index, count);
+    pager.onPages = setPages;
+    pager.refresh();
   }, [editor, page]);
+
+  // a run of text in another font has that font's line height
+  useEffect(() => {
+    if (document.getElementById('litwik-font-lines')) return;
+    const rules = document.createElement('style');
+    rules.id = 'litwik-font-lines';
+    rules.textContent = fontLineRules();
+    document.head.appendChild(rules);
+  }, []);
 
   /** the footnote being written in, if the cursor is in one */
   const note = (): FootnoteView | null => editor?.storage.footnote.active ?? null;
@@ -339,7 +350,6 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   );
 
   const box = pageBox(page);
-  const pages = guides.length + 1;
   const band = (which: 'header' | 'footer', shown: Band): JSX.Element | null =>
     bandLine(shown) ? (
       <div
@@ -361,7 +371,15 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     fontSize: `${page.font_size}pt`,
     zoom,
     '--line': String(page.line_spacing),
+    '--ratio': String(naturalLine(page.font)),
     '--after': `${page.space_after}pt`,
+    '--page-top': `${page.margins.top}pt`,
+    '--page-right': `${page.margins.right}pt`,
+    '--page-bottom': `${page.margins.bottom}pt`,
+    '--page-left': `${page.margins.left}pt`,
+    '--page-text': `${textHeight(page)}pt`,
+    '--edge-top': `${bandEdge(page.margins.top)}pt`,
+    '--edge-bottom': `${bandEdge(page.margins.bottom)}pt`,
   } as CSSProperties;
 
   return (
@@ -386,26 +404,6 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
           {band('header', bands(page, 0, pages).header)}
           <EditorContent editor={editor} />
           <div className="sheet__notes" ref={notes} aria-label="Footnotes" />
-          {guides.map((y, i) => {
-            const foot = bandLine(bands(page, i, pages).footer);
-            const head = bandLine(bands(page, i + 1, pages).header);
-            return (
-              <div className="pageguide" key={y} style={{ top: `${page.margins.top + y}pt` }} title="Where this page ends, approximately: Word decides the exact line, and so the page numbers">
-                {/* in the margin, so that no text is covered: the footer of the page that ends above the line, the header of the next below it */}
-                {foot ? (
-                  <em className="pageguide__foot" style={{ maxWidth: `calc(${page.margins.left}pt - 8px)` }} title={`Footer of page ${i + 1}: ${foot}`}>
-                    {foot}
-                  </em>
-                ) : null}
-                {head ? (
-                  <em className="pageguide__head" style={{ maxWidth: `calc(${page.margins.left}pt - 8px)` }} title={`Header of page ${i + 2}: ${head}`}>
-                    {head}
-                  </em>
-                ) : null}
-                <span>page {i + 2}</span>
-              </div>
-            );
-          })}
           {band('footer', bands(page, pages - 1, pages).footer)}
         </div>
       </div>

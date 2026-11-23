@@ -84,6 +84,33 @@ export const ParagraphFormat = Extension.create({
       },
     ];
   },
+  addProseMirrorPlugins() {
+    // Word counts line spacing in lines of the font. The saved `line-height: 2` says "double"; the page is told the
+    // multiple as --L and the style sheet multiplies it by the font's line height (see .sheet in styles.css).
+    let seen: ProseNode | null = null;
+    let set = DecorationSet.empty;
+    return [
+      new Plugin({
+        key: new PluginKey('lineSpacing'),
+        props: {
+          decorations: (state) => {
+            if (state.doc !== seen) {
+              const out: Decoration[] = [];
+              state.doc.descendants((node, pos) => {
+                if (!node.isTextblock) return true;
+                const multiple = Number(node.attrs.lineHeight);
+                if (multiple > 0) out.push(Decoration.node(pos, pos + node.nodeSize, { style: `--L: ${multiple}` }));
+                return false;
+              });
+              seen = state.doc;
+              set = DecorationSet.create(state.doc, out);
+            }
+            return set;
+          },
+        },
+      }),
+    ];
+  },
   addCommands() {
     return {
       setParagraphFormat:

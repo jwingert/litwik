@@ -6,7 +6,9 @@
    its own. That editor works on the node's content, so what is typed there is a change to the document like any
    other: one undo history, one saved file. Notes are numbered in the order their numbers stand in the text.
 
-   The notes are listed at the foot of the document, not of each page: which page a note falls on is Word's to say. */
+   The notes are listed at the foot of the document, not of each page as Word sets them: they follow the text as
+   plain lines, so a long list of notes runs on to the next page (editor/pages.ts). A page with notes therefore
+   holds more text on screen than in Word. */
 
 import { type Editor, mergeAttributes, Node } from '@tiptap/core';
 import { baseKeymap, toggleMark } from '@tiptap/pm/commands';

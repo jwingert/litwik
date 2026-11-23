@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { bandEdge, bandLine, bands, DEFAULT_PAGE, fromUnit, pageBox, pageNumberText, type PageSetup, pageStarts, parsePoints, textHeight, toUnit } from './page';
+import { bandEdge, bandLine, bands, DEFAULT_PAGE, fontLineRules, fromUnit, naturalLine, pageBox, pageNumberText, type PageSetup, parsePoints, textHeight, toUnit } from './page';
 
 describe('page geometry', () => {
   it('gives the sheet in points, turned for landscape', () => {
@@ -11,10 +11,9 @@ describe('page geometry', () => {
     expect(textHeight(DEFAULT_PAGE)).toBe(648);
     expect(textHeight({ ...DEFAULT_PAGE, margins: { top: 36, right: 72, bottom: 54, left: 72 } })).toBe(702);
   });
-  it('marks where each further page starts', () => {
-    expect(pageStarts(600, DEFAULT_PAGE)).toEqual([]);
-    expect(pageStarts(1400, DEFAULT_PAGE)).toEqual([648, 1296]);
-    expect(pageStarts(648, DEFAULT_PAGE)).toEqual([]);
+  it('takes a font\'s line height from the font, with a usual figure where nothing can be measured', () => {
+    expect(naturalLine('Times New Roman')).toBe(1.15); // no layout in the test's page
+    expect(fontLineRules(['Arial'])).toBe('.sheet [style*="Arial"] { --ratio: 1.15; }');
   });
 });
 

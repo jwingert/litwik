@@ -136,14 +136,22 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   A word count is of the text; footnotes are counted apart. To an agent a footnote reads `^[the note's text]` in
   its block and is also listed as a block of its own, so `edit` can add one (`footnote`), rewrite it, cite inside
   it or delete it by its id.
+- **Pages.** The editor shows the document as pages of the paper size and margins set for it, each with its
+  header, footer and page number. Text goes from one page to the next line by line as you type. The pages follow
+  Word's rules, so that they hold what Word's will: line spacing is counted in lines of the font (1.5 lines of
+  12-point Times New Roman is 20.7 points, not 18), a paragraph is not divided so as to leave a single line alone
+  at the foot or the head of a page, a heading stays with what follows it, a table is divided only between rows,
+  a picture is not divided, and a forced page break ends its page. Two differences remain: Word can break a line at
+  another word, which can move a page end by a line or two, and footnotes are listed after the text on screen while
+  Word sets each at the foot of its page.
 - **Header, footer and page numbers** are settings of the document, not text in it: a line at the left, the centre
   and the right of the header and of the footer; the page number in either, as `1`, `Page 1` or `1 of N`, counted
   from a number you choose; and a first page that carries none of them.
 - **Export is litwik's own.** `docxwrite.py` writes the .docx directly (a .docx is a zip of XML defined by a
   published standard): direct formatting, the named styles (Title, Subtitle, Heading 1-3, Caption), lists, tables,
   embedded pictures, paper size and margins, footnotes (`word/footnotes.xml`), and a header and footer whose page
-  numbers are fields Word fills in. What the editor shows is what Word shows; page breaks, page numbers and the
-  page each footnote stands on fall where Word puts them. Citations and the reference list are formatted by
+  numbers are fields Word fills in. What the editor shows is what Word shows; the page a line or a footnote falls on
+  is in the end Word's to say (see Pages). Table rows are marked not to divide across pages, as on screen. Citations and the reference list are formatted by
   Pandoc's citation processor in any CSL style (without Pandoc they are plain author-year). The PDF is the one
   Word makes from that file.
 - **Check** scores each sentence against the passage or paper it cites and finds a passage for uncited sentences
