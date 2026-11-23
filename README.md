@@ -293,8 +293,8 @@ What it has so far:
   yet, the ones the topic pages cite most first, each with links to its publisher's page (Open source, through
   doi.org), an open-access copy and PMC. A PDF that arrives is filed by the service, and its paper leaves the list;
   a line under the filters says what was filed lately and what lies in `raw/inbox/` that could not be. **Extension**
-  there leads to the browser extension's own page, where getting and installing it is described (while it has no
-  page, the button gives the path of its folder instead).
+  there leads to the browser extension's own page, <https://github.com/jwingert/litwik-extension>, where getting and
+  installing it is described.
 - **Search**: verbatim passages and figure legends; first-stage hits show at once and the reranked order follows.
   A paper you already know is found by its identifier, typed or pasted into the search bar or the Library's box: a
   PMID ("36967108", "PMID 36967108", "PubMed 36967108"), a DOI, a PMC id, an OpenAlex id, or a link to PubMed,

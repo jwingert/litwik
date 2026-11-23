@@ -76,9 +76,9 @@ from . import config
 # folder is loaded from. LocalOnly lets this exact origin through on EXTENSION_PATHS only.
 EXTENSION_ID = "njhaofimhealchhomadlbilkmijmgcfg"
 EXTENSION_ORIGIN = f"chrome-extension://{EXTENSION_ID}"
-# The extension's own page (its repository), where the app sends people to get and install it. Empty until it has one:
-# the app then gives the path of the folder beside src/ instead.
-EXTENSION_URL = ""
+# The extension's own page (its repository), where the app sends people to get and install it. Were it empty, the app
+# would give the path of the folder beside src/ instead.
+EXTENSION_URL = "https://github.com/jwingert/litwik-extension"
 EXTENSION_PATHS = frozenset({"/api/pdfs/match", "/api/pdfs/inbox"})
 
 MAX_BYTES = 150 * 2**20  # an article with its figures is rarely above 30 MB
