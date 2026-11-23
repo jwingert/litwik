@@ -217,6 +217,7 @@ check([m["id"] for m in missing] == ["c002"], "a span the PDF does not have is l
 with contextlib.redirect_stdout(io.StringIO()) as again:
     batch.cmd_reread("p1", ["one-2020-running"], False, "2026-11-23", ["sonnet"])
 check("already prepared" in again.getvalue(), "preparing it again in the same batch is refused, so the 'before' copies stay")
+check([p["citekey"] for p in batch.load(T / "kb" / "ingest" / "p1" / "reread-args.json")["papers"]] == ["one-2020-running"], "and the args keep the papers prepared earlier")
 
 print("\n== 6. re-reading: what is checked before publishing")
 K = "one-2020-running"
@@ -248,6 +249,23 @@ for label, text, want in (
     bad, _, _ = batch.reread_problems(B, K)
     check(any(want in x for x in bad), f"{label} stops publishing ({want})")
 (OUT / f"{K}.page.md").write_text(good, encoding="utf-8", newline="\n")
+print("\n== 6b. a further round on what the recheck did not accept")
+(OUT / f"{K}.fig-recheck-verdicts.jsonl").write_text(json.dumps({"id": "c002", "claim_start": "Cells in every layer were suppressed during", "verdict": "partly", "problems": ["overstated"], "note": "most"}) + "\n", encoding="utf-8")
+(OUT / f"{K}.fig-recheck-gverdicts.jsonl").write_text(json.dumps({"gid": "G9", "statement_start": "gone", "verdict": "partly", "problems": []}) + "\n", encoding="utf-8")
+quiet(batch.cmd_reread_again, "p1")
+args2 = batch.load(B / "reread2-args.json")
+check(args2["from"] == "repair" and args2["round"] == "fig2" and [p["citekey"] for p in args2["papers"]] == [K], "a paper with something not accepted gets a further round")
+check(list(batch._jsonl(OUT / f"{K}.fig2-verdicts.jsonl", "id")) == ["c002"] and not batch._jsonl(OUT / f"{K}.fig2-gverdicts.jsonl", "gid"),
+      "with the items that were not accepted; a finding that no longer exists is left out")
+check(Path(args2["papers"][0]["pageBefore"]).read_text(encoding="utf-8") == good and Path(args2["papers"][0]["claimsBefore"]).exists(),
+      "and with the page as the first round left it, and the claims as they were before any correction")
+batch.save(OUT / f"{K}.fig2-repair.json", {"items_changed": [], "items_kept": [], "items_deleted": ["c002"], "corrections": ["c002 deleted"]})
+(OUT / f"{K}.fig2-recheck-verdicts.jsonl").write_text(json.dumps({"id": "c003", "verdict": "supported", "problems": []}) + "\n", encoding="utf-8")
+quiet(batch.cmd_reread_join, "p1")
+joined = batch.load(OUT / f"{K}.fig-repair.json")
+check(joined["items_deleted"] == ["c002"] and joined["items_changed"] == [] and joined["corrections"] == ["Fig. 2b -> Fig. 2c", "c002 deleted"],
+      f"the two rounds' lists become one, and an item deleted later is not also listed as changed ({joined['items_changed']}, {joined['items_deleted']})")
+check(set(batch._jsonl(OUT / f"{K}.fig-recheck-verdicts.jsonl", "id")) == {"c002", "c003"}, "and so do their verdicts")
 quiet(batch.cmd_reread_done, "p1")
 check(K not in batch.pending_rereads() and len(batch.pending_rereads()) == 3, "a paper recorded as re-read no longer waits")
 

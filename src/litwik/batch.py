@@ -27,7 +27,9 @@ Usage, from inside the wiki:
   litwik batch checklist <batch>           text-only papers onto wiki/pdf-checklist.md
   litwik batch reread <batch> [--keys K ...] [--pending]  papers read without figures whose PDF has been filed: inputs
                                            for the reread-figures workflow (reread-args.json, repair-fig.json)
-  litwik batch reread-check <batch>        after that workflow: nothing lost on the pages, every flag accounted for
+  litwik batch reread-again <batch>        what the workflow's recheck did not accept, for a further round (from: repair)
+  litwik batch reread-join <batch>         that round's corrections and verdicts merged into the first round's files
+  litwik batch reread-check <batch>        after the workflow: nothing lost on the pages, every flag accounted for
   litwik batch reread-changes <batch>      what changed, and the topic pages that hold or cite it
   litwik batch reread-done <batch>         record those papers as re-read (so --pending leaves them out)
   litwik batch zoom <citekey> <page> <left> <top> <right> <bottom> <out.png>   part of a PDF page at 300 dpi
@@ -796,6 +798,9 @@ def cmd_reread(batch: str, keys: list[str] | None, pending: bool, date: str, rev
                        "notInPdf": str(b / f"{k}.not-in-pdf.json"), "figures": figures})
         print(f"  {k}: {len(figures)} figures; {c} claims and {g} general findings still flagged; "
               f"{len(missing)} spans to compare with the published PDF")
+    made = len(papers)
+    if (b / "reread-args.json").exists():  # papers prepared earlier in this batch stay in it
+        papers = [p for p in load(b / "reread-args.json")["papers"] if p["citekey"] not in {x["citekey"] for x in papers}] + papers
     tool = f'"{Path(sys.executable).as_posix()}" -X utf8 -m litwik --wiki "{WIKI.config_path.as_posix()}"'
     save(b / "reread-args.json", {
         "configFile": str(CONFIG), "checker": f"{tool} claims check", "zoom": f"{tool} batch zoom",
@@ -803,7 +808,8 @@ def cmd_reread(batch: str, keys: list[str] | None, pending: bool, date: str, rev
         "dirs": {"out": str(CLAIMS_OUT), "input": str(CLAIMS / "input"), "assets": str(ASSETS)},
         "reviewers": [{"name": m, "model": m} for m in reviewers], "papers": papers})
     save(b / f"repair-{RND}.json", [{"citekey": p["citekey"]} for p in papers])
-    print(f"{len(papers)} papers; workflow args in {b / 'reread-args.json'}")
+    print(f"{made} papers prepared" + (f", {len(papers)} in the batch" if len(papers) != made else "")
+          + f"; workflow args in {b / 'reread-args.json'}")
     for line in left:
         print(f"  left out: {line}")
     return 0
@@ -901,6 +907,76 @@ def reread_problems(b: Path, k: str) -> tuple[list[str], list[str], dict]:
     if errors or not claims:
         bad.append(f"claims file: {'; '.join(errors[:2]) or 'no claims'}")
     return bad, notes, counts
+
+
+RND2 = "fig2"
+
+
+def cmd_reread_again(batch: str) -> int:
+    """Inputs for a further round of the reread-figures workflow (from: 'repair', round fig2): per paper, the items and
+    general findings the recheck did not accept. Without it, a finding verified before the re-read would leave the topic
+    pages because of wording the re-read added."""
+    b = bdir(batch)
+    args = load(b / "reread-args.json")
+    papers, ni, ng = [], 0, 0
+    (b / "before2").mkdir(exist_ok=True)
+    for p in args["papers"]:
+        k = p["citekey"]
+        if not (CLAIMS_OUT / f"{k}.{RND}-repair.json").exists():
+            print(f"  {k}: the first round did not finish it")
+            continue
+        left = {}
+        for base, key in (("verdicts", "id"), ("gverdicts", "gid")):
+            now = _jsonl(CLAIMS_OUT / f"{k}.{'claims' if key == 'id' else 'findings'}.jsonl", key)
+            rows = [d for x, d in _jsonl(CLAIMS_OUT / f"{k}.{RND}-recheck-{base}.jsonl", key).items()
+                    if x in now and (d.get("verdict") != "supported" or d.get("problems"))]
+            (CLAIMS_OUT / f"{k}.{RND2}-{base}.jsonl").write_text(
+                "".join(json.dumps(d, ensure_ascii=False) + "\n" for d in rows), encoding="utf-8", newline="\n")
+            left[key] = rows
+        if not left["id"] and not left["gid"]:
+            continue
+        shutil.copy2(CLAIMS_OUT / f"{k}.page.md", b / "before2" / f"{k}.page.md")
+        papers.append({**p, "pageBefore": str(b / "before2" / f"{k}.page.md"),
+                       "claimsBefore": str(b / "before" / f"{k}.claims.jsonl"),
+                       "findingsBefore": str(b / "before" / f"{k}.findings.jsonl")})
+        ni += len(left["id"])
+        ng += len(left["gid"])
+        print(f"  {k}: {len(left['id'])} items and {len(left['gid'])} general findings not accepted")
+    save(b / "reread2-args.json", {**args, "from": "repair", "round": RND2, "papers": papers})
+    save(b / f"repair-{RND2}.json", [{"citekey": p["citekey"]} for p in papers])
+    print(f"{len(papers)} papers; {ni} items and {ng} general findings; workflow args in {b / 'reread2-args.json'}")
+    return 0
+
+
+def cmd_reread_join(batch: str) -> int:
+    """The further round's verdicts over the first round's (by id), and its lists of changes added to them, so that
+    reread-check, merge and reread-changes see one round."""
+    b, n = bdir(batch), 0
+    for p in load(b / f"repair-{RND2}.json"):
+        k = p["citekey"]
+        second = CLAIMS_OUT / f"{k}.{RND2}-repair.json"
+        if not second.exists():
+            print(f"  {k}: the further round did not finish it; its first round stands")
+            continue
+        first_path = CLAIMS_OUT / f"{k}.{RND}-repair.json"
+        first, second = load(first_path), load(second)
+        for kind in ("items", "findings"):
+            gone = {str(x) for x in first.get(f"{kind}_deleted", []) + second.get(f"{kind}_deleted", [])}
+            changed = {str(x) for x in first.get(f"{kind}_changed", []) + second.get(f"{kind}_changed", [])} - gone
+            added = {str(x) for x in first.get(f"{kind}_added", []) + second.get(f"{kind}_added", [])} - gone
+            kept = {str(x) for x in first.get(f"{kind}_kept", []) + second.get(f"{kind}_kept", [])} - gone - changed - added
+            first |= {f"{kind}_deleted": sorted(gone), f"{kind}_changed": sorted(changed), f"{kind}_added": sorted(added),
+                      f"{kind}_kept": sorted(kept)}
+        for field in ("page_changes", "figure_additions_made", "corrections", "not_fixed"):
+            first[field] = first.get(field, []) + second.get(field, [])
+        save(first_path, first)
+        for base, key in (("recheck-verdicts", "id"), ("recheck-gverdicts", "gid")):
+            rows = _jsonl(CLAIMS_OUT / f"{k}.{RND}-{base}.jsonl", key) | _jsonl(CLAIMS_OUT / f"{k}.{RND2}-{base}.jsonl", key)
+            (CLAIMS_OUT / f"{k}.{RND}-{base}.jsonl").write_text(
+                "".join(json.dumps(d, ensure_ascii=False) + "\n" for d in rows.values()), encoding="utf-8", newline="\n")
+        n += 1
+    print(f"joined {n} papers")
+    return 0
 
 
 def cmd_reread_check(batch: str) -> int:
@@ -1125,7 +1201,7 @@ def main() -> int:
     p.add_argument("--pending", action="store_true", help="only list the papers that wait")
     p.add_argument("--reviewers", default="sonnet", help="models that check the figures, comma-separated")
     p.add_argument("--date", default=time.strftime("%Y-%m-%d"))
-    for name in ("reread-check", "reread-changes", "reread-done"):
+    for name in ("reread-again", "reread-join", "reread-check", "reread-changes", "reread-done"):
         sub.add_parser(name).add_argument("batch")
     p = sub.add_parser("zoom", help="part of a PDF page at 300 dpi")
     p.add_argument("citekey")
@@ -1160,6 +1236,10 @@ def main() -> int:
         return cmd_merge(a.batch, a.round)
     if a.cmd == "reread":
         return cmd_reread(a.batch, a.keys, a.pending, a.date, [m.strip() for m in a.reviewers.split(",") if m.strip()])
+    if a.cmd == "reread-again":
+        return cmd_reread_again(a.batch)
+    if a.cmd == "reread-join":
+        return cmd_reread_join(a.batch)
     if a.cmd == "reread-check":
         return cmd_reread_check(a.batch)
     if a.cmd == "reread-changes":

@@ -15,6 +15,7 @@ export const meta = {
 //     reviewers: [{ name, model }], papers: [{ citekey, words, pdf, pageBefore, notInPdf,
 //     figures: [{ label, image, page, note }] }], effort?, model? }
 // The round's verdict files (<citekey>.<round>-verdicts.jsonl, -gverdicts.jsonl) already hold what is still flagged.
+// from: 'repair' (litwik batch reread-again): a further round on what the last recheck did not accept; no figure review.
 // Two reviewers (two models) may read the same paper; the repair takes both reviews.
 const EFFORT = { figures: 'medium', repair: 'medium', recheck: 'medium', fix: 'medium', ...(args.effort || {}) }
 const MODEL = { repair: 'sonnet', recheck: 'opus', fix: 'sonnet', ...(args.model || {}) }
@@ -74,6 +75,9 @@ const SOURCES_RULE = `Where an item's content may come from:
    - The result itself must be stated in the span: the effect and its direction, the conditions compared, and the population measured (layer, cell type, which cells or trials). Its numbers (n, statistics, values) must be in the span or in the legend of the figure panel the item cites in "figure". When the span refers back ("these cells", "this effect"), the same paragraph may supply what it refers to.
    - Study-wide context may come from elsewhere in the paper, usually the Methods or an earlier paragraph: species and strain, preparation, recording method, the area studied, the task, and what state labels mean. The item lists those passages in "context_pids".
    - Nothing may come from outside the paper. A value read off a plot never goes into an item: the check finds it in no passage.`
+// Adopted 2026-11-23: in the first re-read, statements had taken up details read off plots, and the recheck did not
+// accept them; a finding that was verified before would have left the topic pages for it.
+const STATEMENT_RULE = `A statement says only what the text of its evidence items says. What only a plot shows (a value read off an axis, cells or animals that go the other way, spread, "a subset", "heterogeneous") goes on the page, marked "(read from Fig. 3B)", never into a statement, its fields or other_states. Where a figure contradicts a statement, narrow the statement to what the text and the figure both support, or attribute it ("the authors report"), and describe the disagreement on the page. A statement the figures do not contradict stays as it is, word for word.`
 const ITEM_RULES = `   - "supported": the span states the result as the item gives it (effect, direction, conditions, population), every number is in the span or the legend of the cited figure panel (or, if study-wide, a context passage), the study-wide context is established where the rule allows, and the item adds nothing. The kind is right ("finding" is this paper's own result, "method" is how the study was done, "interpretation" is the authors' explanation or proposal and is written as theirs). The figure panel, if given, is the one that shows this result, and the panel agrees with the item. The context fields agree with the paper. "problems" must then be empty.
    - "partly": the gist is right, but something is overstated or lacks a qualifier, a number is wrong or in none of the span, the cited legend and the context passages, the context is not established where the rule allows or is wrong, the figure panel is wrong or shows something else, the kind is wrong, or the direction field is wrong.
    - "unsupported": the span does not state this result, states the opposite, or the item reports another study's result.
@@ -128,6 +132,7 @@ ${FIGURES(p, 'fix')}
    The span must state the effect's direction and the conditions compared, not only numbers; it is copied character for character from one passage. Every number in a claim must be in its span, the cited figure's legend, or a passage listed in its context_pids.
    Where the paper's text and figure disagree, keep the item to what its span says and add the disagreement to the page (Caveats and limits), not to the item.
 3. General findings: the same (add the qualifier, narrow the scope, correct the figure or other_states). Keep each gid. Delete one only when the paper does not support it at all. Do not merge or renumber findings. Findings you judge right as they stand go under findings_kept.
+   ${STATEMENT_RULE}
 4. The page. Edit it in place with the Edit tool; keep its sections, its order, its links, its length and every statement that is right.
    - Fix each confirmed page problem, and every place where an item or finding you changed appears.
    - Add the figure additions you confirm, each as one short clause or sub-bullet under the finding it bears on, marked "(read from Fig. 3B)" and with values given as "about". They go on the page only.
@@ -143,6 +148,30 @@ ${args.checker} "${file(p, 'claims.jsonl')}"
 
 Do not edit the review files, and do not open other files under ${args.claimsRoot} except your own helper files. ${SCRATCH(p, 'fix')}
 Return the citekey and the counts: items changed, added, deleted and kept; general findings changed, kept and deleted; page changes; figure additions made; flags not fixed; check failures left; and whether the page was written.`
+}
+
+function againPrompt(p) {
+  return `You are finishing the correction of one paper's record in a research wiki. It was checked against the paper's figures and corrected; a blind checker then judged the corrections and did not accept some items and general findings. Settle those and nothing else. ${ONE_STEP}
+
+Paper: ${p.citekey}
+${RECORD(p)}
+- what the checker did not accept: ${rfile(p, 'verdicts.jsonl')} (items) and ${rfile(p, 'gverdicts.jsonl')} (general findings), each with its note
+- the items and general findings as they were before any correction: ${p.claimsBefore} and ${p.findingsBefore}
+${FIGURES(p, 'again')}
+
+1. For each one, read the note, the version before the corrections, the spans and the figure it cites. Then either correct it so that the paper's text supports it exactly as written, or put back the earlier version when that one was right and the correction made it worse. Delete an item only when no span in the paper can carry it, and a general finding only when the paper does not support it at all. Keep every id and gid.
+   ${SOURCES_RULE}
+   ${STATEMENT_RULE}
+   "other_states" says only what the text says about the other state variables (measured, controlled, not separated, not measured), and other_states_pids lists where.
+2. The page: where its text rests on something you changed, bring it into line with the Edit tool; a detail that leaves a statement because only a plot shows it stays on the page, marked "(read from Fig. 3B)" with approximate values. Change nothing else on the page.
+3. Run this command with the Bash tool and fix what it reports, until all pass (at most 5 rounds):
+${args.checker} "${file(p, 'claims.jsonl')}"
+4. Write ${rfile(p, 'repair.json')} with the Write tool as one JSON object:
+{"items_changed": [], "items_added": [], "items_deleted": [], "items_kept": [], "findings_changed": [], "findings_kept": [], "findings_deleted": [], "page_changes": ["<one line each>"], "figure_additions_made": [], "corrections": [], "not_fixed": ["<one line each: what you left as it is, and why>"]}
+   Every item and finding in the two lists of step 1 appears in exactly one of changed, kept or deleted.
+
+Do not open other files under ${args.claimsRoot} except your own helper files. ${SCRATCH(p, 'again')}
+Return the citekey and the counts: items changed, added, deleted and kept; general findings changed, kept and deleted; page changes; figure additions made; flags not fixed; check failures left; and whether the page still exists (page_written).`
 }
 
 function recheckPrompt(p) {
@@ -200,13 +229,15 @@ async function once(prompt, o, usable) {
   return second && usable(second) ? second : null
 }
 
-log(`${args.papers.length} papers; reviewers ${REVIEWERS.map((r) => r.name).join(', ')}; repair ${MODEL.repair}; recheck ${MODEL.recheck}`)
+const AGAIN = args.from === 'repair'
+log(`${args.papers.length} papers; ${AGAIN ? `a further round (${args.round})` : `reviewers ${REVIEWERS.map((r) => r.name).join(', ')}`}; repair ${MODEL.repair}; recheck ${MODEL.recheck}`)
 const results = await pipeline(
   args.papers,
-  (p) => parallel(REVIEWERS.map((r) => () => once(figurePrompt(p, r), { ...opts('figures', p, FIGURED, 'Figures'),
+  (p) => AGAIN ? { citekey: p.citekey, reviews: {} } : parallel(REVIEWERS.map((r) => () => once(figurePrompt(p, r), { ...opts('figures', p, FIGURED, 'Figures'),
     label: `figures-${r.name}:${p.citekey}`, model: r.model }, (x) => x.figures_opened > 0 && x.items_checked > 0)))
     .then((out) => ({ citekey: p.citekey, reviews: Object.fromEntries(REVIEWERS.map((r, i) => [r.name, out[i]])) })),
   async (r, p) => {
+    if (AGAIN) return { ...r, repaired: await once(againPrompt(p), opts('repair', p, REPAIRED, 'Repair'), (x) => x.page_written) }
     const done = REVIEWERS.filter((x) => r.reviews[x.name])
     if (!done.length) return { ...r, repaired: null }
     const repaired = await once(repairPrompt(p, done.map((x) => rfile(p, `figures-${x.name}.json`))),
