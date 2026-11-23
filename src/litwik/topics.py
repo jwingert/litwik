@@ -5,7 +5,7 @@ theirs in `hub_tags`. This module writes only between `<!-- litwik:generated sta
 `<!-- litwik:generated end -->` markers, plus index.md; every other line of a page stays as written.
 - `route` sends newly imported papers' verified general findings to the topic pages their tags name, and writes each
   affected page's input for the integrate-topics workflow (the page's members so far, the new candidates, and the
-  links among them).
+  links among them). A page listing both state and area tags gets only findings that match one of each (`offered`).
 - `import` stores the workflow's membership decisions (the topic_members table).
 - `publish` installs the pages the workflow rewrote, then compiles them.
 - `compile` regenerates each topic page's evidence table from its verified members: one row per general finding.
@@ -112,6 +112,31 @@ def matches(tag: str, finding: dict, paper_tags: list[str]) -> bool:
     return tag in paper_tags
 
 
+def _area_ok(areas: list[str], finding: dict, paper_tags: list[str]) -> bool:
+    """Whether a finding is in one of these areas. A finding whose area names no known area (scalp EEG, MEG, a model)
+    is placed by its paper's area tags, and is not held to an area when its paper has none."""
+    if any(matches(t, finding, paper_tags) for t in areas):
+        return True
+    if families(finding["area"] or ""):
+        return False
+    mine = [t for t in paper_tags if t.startswith("area/")]
+    return not mine or bool(set(mine) & set(areas))
+
+
+def offered(tags: list[str], finding: dict, paper_tags: list[str]) -> bool:
+    """Whether a verified general finding goes to a topic page with these topic_tags. Any one tag suffices, except that
+    a page listing both state and area tags gets a finding only when it matches one of each (adopted 2026-11-22: such a
+    page covers a state within some areas, and state-only matching sent it every V1 or barrel-cortex finding of its
+    state). Tags of other kinds stay alternatives."""
+    states = [t for t in tags if t.startswith("state/")]
+    areas = [t for t in tags if t.startswith("area/")]
+    if not (states and areas):
+        return any(matches(t, finding, paper_tags) for t in tags)
+    rest = [t for t in tags if t not in states and t not in areas]
+    return ((any(matches(t, finding, paper_tags) for t in states) and _area_ok(areas, finding, paper_tags))
+            or any(matches(t, finding, paper_tags) for t in rest))
+
+
 def _brief(conn, r: dict, evidence: bool = True) -> dict:
     """A finding as the integration agents see it. Current members go without their evidence quotes (evidence=False):
     those were checked when they joined the page, and with quotes the largest pages' inputs outgrew an agent's context
@@ -162,7 +187,7 @@ def cmd_route(conn, citekeys: list[str], only: list[str] | None = None, allow: s
         for name, page in topics.items():
             if not set(page["topic_tags"]) & set(paper_tags):
                 continue
-            fs = [f for f in mine if any(matches(t, f, paper_tags) for t in page["topic_tags"])
+            fs = [f for f in mine if offered(page["topic_tags"], f, paper_tags)
                   and (f["citekey"], f["gid"]) not in members.get(name, set())]
             if fs:
                 new.setdefault(name, []).extend(fs)

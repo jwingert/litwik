@@ -42,10 +42,14 @@ TABLE = ("CREATE TABLE IF NOT EXISTS finding_links (id INTEGER PRIMARY KEY, cite
 # never a filter: the statements' similarity carries the ranking.
 AREA_FAMILIES = {
     # human and ferret auditory cortex, Allen AUD labels and MEG/MMN sources added 2026-11-22: "superior temporal
-    # gyrus", "ACtx" and the like had left auditory findings unmatched
-    "auditory-cortex": r"\b(a1|aaf|a2|auditory cortex|ac|actx|acx|aud|audp|audd|audv|secondary auditory|belt|"
-                       r"core auditory|superior temporal gyrus|stg|heschl\w*|planum temporale|peg|dpeg|m100|"
-                       r"mismatch negativity|mmn)\b",
+    # gyrus", "ACtx" and the like had left auditory findings unmatched. Also 2026-11-22, for routing by state and area:
+    # "auditory cortices", human fMRI "temporal cortex/lobe/ROI" and rodent temporal association cortex (TeA), but not
+    # the visual middle, inferior, ventral or occipito-temporal areas, nor the medial or anterior temporal lobe
+    "auditory-cortex": r"\b(a1|aaf|a2|auditory cortex|auditory cortic\w*|ac|actx|acx|aud|audp|audd|audv|"
+                       r"secondary auditory|belt|core auditory|superior temporal gyrus|stg|heschl\w*|planum temporale|"
+                       r"peg|dpeg|m100|mismatch negativity|mmn|tea|"
+                       r"(?<!middle )(?<!inferior )(?<!ventral )(?<!medial )(?<!anterior )(?<!occipito-)"
+                       r"temporal (?:cortex|cortices|lobe|association\w*|roi))\b",
     "auditory-thalamus": r"\b(mgb|mgbv|mgbd|mgbm|mgv|mgd|mgm|medial geniculate|auditory thalamus)\b",
     "inferior-colliculus": r"\b(ic|inferior colliculus|central nucleus of the inferior colliculus|icc)\b",
     # auditory structures only: the bare word "brainstem" also named locomotor and arousal nuclei

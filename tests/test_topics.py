@@ -174,6 +174,21 @@ check(topics.INDEX.read_text(encoding="utf-8") == idx, "regenerating the index c
 build.drop_claims(conn, A)
 conn.commit()
 
+print("\n== 3. routing by state and area")
+AUD = ["state/locomotion", "area/a1", "area/aud-secondary", "area/mgb", "area/ic"]
+f = lambda area, sv="locomotion": {"statement": "x", "area": area, "state_variable": sv, "cell_type": "",  # noqa: E731
+                                   "other_states": ""}
+check(topics.offered(AUD, f("A1 L2/3"), ["state/locomotion", "area/a1"]), "state and area both match: offered")
+check(not topics.offered(AUD, f("V1"), ["state/locomotion", "area/v1"]), "the state matches in another area: not offered")
+check(not topics.offered(AUD, f("A1", "arousal"), ["state/arousal", "area/a1"]), "the area matches without the state: not offered")
+check(topics.offered(AUD, f("temporal lobe auditory cortices"), []), "human auditory-cortex names count as the area")
+check(topics.offered(AUD, f("scalp EEG"), ["state/locomotion", "area/a1"]), "an unplaced area falls back to the paper's area tags")
+check(not topics.offered(AUD, f("scalp EEG"), ["state/locomotion", "area/v1"]), "and is left out when the paper's areas are others")
+check(topics.offered(AUD, f("model"), ["state/locomotion"]), "a paper with no area tags is not held to an area")
+check(topics.offered(["state/locomotion"], f("V1"), ["state/locomotion", "area/v1"]), "a state-only page is unchanged")
+check(topics.offered(["area/basal-forebrain", "mod/acetylcholine"], {**f("A1"), "statement": "cholinergic axons"},
+                     ["area/a1"]), "area and neuromodulator tags stay alternatives")
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
