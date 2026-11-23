@@ -383,7 +383,21 @@ def _summary(page: dict) -> str:
     m = re.search(r"\*\*(?:Summary|Scope|Current verdict|One-line takeaway):\*\*\s*(.+)", text)
     s = re.sub(r"\[\[([^\]|]+)(?:\\?\|([^\]]+))?\]\]", lambda x: x.group(2) or x.group(1), m.group(1)) if m else page["title"]
     s = s.strip()
-    return s if len(s) <= 220 else s[:217].rsplit(" ", 1)[0] + "..."
+    # Whole sentences (2026-11-22: a hub list cut at 220 characters ended mid-sentence): the first sentence always,
+    # then as many more as fit in about 300 characters. Abbreviations such as "vs." and "et al." don't end a sentence.
+    parts = re.split(r"(?<!\bvs\.)(?<!\bal\.)(?<!\bFig\.)(?<!\bFigs\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bcf\.)(?<!\bca\.)"
+                     r"(?<=[.!?])\s+(?=[A-Z(\[*])", s)
+    out = parts[0]
+    for nxt in parts[1:]:
+        if len(out) + 1 + len(nxt) > 300:
+            break
+        out += " " + nxt
+    return out
+
+
+def _keep(summary: str | None) -> str | None:
+    """A summary already written in index.md, kept unless an earlier run cut it mid-sentence (it ends in ...)."""
+    return None if not summary or summary.rstrip().endswith("...") else summary
 
 
 def cmd_index(conn) -> int:
@@ -426,7 +440,7 @@ def cmd_index(conn) -> int:
     out = [head, "", "## Overview", (overview.group(1).strip() if overview else "- [[overview]]")]
     for title, types in INDEX_SECTIONS:
         names = sorted(n for n, p in allp.items() if p["type"] in types)
-        out += ["", f"## {title}"] + ([f"- [[{n}]]: {written.get(n) or _summary(allp[n])}" for n in names] or ["None yet."])
+        out += ["", f"## {title}"] + ([f"- [[{n}]]: {_keep(written.get(n)) or _summary(allp[n])}" for n in names] or ["None yet."])
     out += ["", "## Sources", f"{by['source']} source pages, one per paper, are listed in the hubs above."]
     INDEX.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
     print(f"  index.md: {sum(1 for p in allp.values() if p['type'] not in ('source',))} pages listed; "
