@@ -1,13 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { Copy, ExternalLink, Quote } from 'lucide-react';
 import { type JSX, useEffect, useMemo, useState } from 'react';
-import { useOutletContext, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 
 import { api, type Paper, type Passage, type WikiInfo } from '../api';
 import { ErrorNote, Spinner } from '../components/common';
 import { RelatedPanel } from '../components/RelatedPanel';
 import { WikiPage } from '../components/WikiPage';
 import { authorLine, figureLabel, listField, sections } from '../lib/text';
+import { LINK_ORDER, pdfsApi } from '../pdfsApi';
 
 type Tab = 'text' | 'figures' | 'pdf' | 'page';
 
@@ -51,7 +52,7 @@ export function PaperView(): JSX.Element {
   return (
     <div className="reader">
       <div className="reader__main">
-        <PaperHead paper={p} tab={tab} setTab={setTab} nFigures={figures.length} />
+        <PaperHead wiki={wiki.name} citekey={citekey} paper={p} tab={tab} setTab={setTab} nFigures={figures.length} />
         {passages.isLoading ? <div className="article"><Spinner /></div> : null}
         {passages.isError ? <div className="article"><ErrorNote error={passages.error} /></div> : null}
         {tab === 'text' && passages.data ? (
@@ -78,7 +79,21 @@ export function PaperView(): JSX.Element {
   );
 }
 
-function PaperHead({ paper: p, tab, setTab, nFigures }: { paper: Paper; tab: Tab; setTab: (t: Tab) => void; nFigures: number }): JSX.Element {
+function PaperHead({
+  wiki,
+  citekey,
+  paper: p,
+  tab,
+  setTab,
+  nFigures,
+}: {
+  wiki: string;
+  citekey: string;
+  paper: Paper;
+  tab: Tab;
+  setTab: (t: Tab) => void;
+  nFigures: number;
+}): JSX.Element {
   const facts = [...listField(p.species), ...listField(p.areas), ...listField(p.state_variables)];
   return (
     <header className="paperhead">
@@ -100,6 +115,7 @@ function PaperHead({ paper: p, tab, setTab, nFigures }: { paper: Paper; tab: Tab
           </span>
         ))}
       </div>
+      {p.pdf ? null : <GetPdf wiki={wiki} citekey={citekey} />}
       <div className="tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'text'} onClick={() => setTab('text')}>
           Text
@@ -117,6 +133,34 @@ function PaperHead({ paper: p, tab, setTab, nFigures }: { paper: Paper; tab: Tab
         </button>
       </div>
     </header>
+  );
+}
+
+/** A paper without its PDF on disk: where to get it (its publisher first), or that it is waiting in raw/inbox. */
+function GetPdf({ wiki, citekey }: { wiki: string; citekey: string }): JSX.Element | null {
+  const need = useQuery({ queryKey: ['pdf', wiki, citekey], queryFn: ({ signal }) => pdfsApi.one(wiki, citekey, signal), retry: false });
+  const n = need.data;
+  if (!n || n.status === 'filed') return null;
+  return (
+    <div className="facts" style={{ marginTop: 6 }}>
+      {n.status === 'waiting' ? (
+        <span className="badge ok">PDF waiting in raw/inbox/{n.want}: “process inbox” files it</span>
+      ) : n.status === 'extract' ? (
+        <span className="badge accent">PDF filed; its figures are still to extract</span>
+      ) : (
+        <>
+          <span className="badge warn">No PDF yet{n.figures === 'none' ? ', so no figure images' : ''}</span>
+          {LINK_ORDER.filter((l) => n.links[l.key]).map((l) => (
+            <a key={l.key} href={n.links[l.key]} target="_blank" rel="noreferrer" title={l.title}>
+              {l.label} <ExternalLink size={12} />
+            </a>
+          ))}
+          <Link to={`/${wiki}/pdfs`} className="muted" title="The PDFs to get, and how the browser extension saves one">
+            then save it with the litwik extension
+          </Link>
+        </>
+      )}
+    </div>
   );
 }
 

@@ -33,7 +33,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, config
+from . import __version__, config, pdfs
 
 LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
 DEFAULT_PORT = 8765
@@ -74,7 +74,9 @@ def _host_name(value: str) -> str:
 
 
 class LocalOnly:
-    """Refuse requests not addressed to this computer by a local name, and browser requests from another site."""
+    """Refuse requests not addressed to this computer by a local name, and browser requests from another site. The
+    one exception is the repo's own browser extension (extension/), whose exact origin may use the two routes it
+    needs to hand a PDF to a wiki (pdfs.extension_may)."""
 
     def __init__(self, app):
         self.app = app
@@ -84,7 +86,8 @@ class LocalOnly:
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
             origin = headers.get("origin")
             if _host_name(headers.get("host", "")) not in LOCAL_NAMES or (
-                    origin and origin != "null" and _host_name(origin) not in LOCAL_NAMES):
+                    origin and origin != "null" and _host_name(origin) not in LOCAL_NAMES
+                    and not (scope["type"] == "http" and pdfs.extension_may(scope.get("path", ""), origin))):
                 # take in what was sent before answering: closing with the body unread resets the connection on Windows
                 while scope["type"] == "http":
                     message = await receive()
@@ -830,6 +833,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
     ]
     routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/"))
                for name, server in servers.items()]
+    routes += pdfs.routes(wikis)  # the PDFs a wiki needs, and the browser extension's hand-over (pdfs.py)
     routes += [Route("/api/{rest:path}", lambda request: fail(404, "no such route")),
                Route("/{path:path}", app_file)]
     return LocalOnly(Starlette(routes=routes, lifespan=lifespan))

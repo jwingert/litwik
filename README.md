@@ -281,6 +281,9 @@ What it has so far:
   shows each tracked change and comment to accept, reject or resolve; accepted changes are merged into the draft.
   The editor is built on Tiptap and ProseMirror (MIT); the document format and the Word reading and writing are
   litwik's own.
+- **PDFs to get**: the papers whose PDF the wiki still needs, most cited by the topic pages first, each with links to
+  its publisher's page (Open source, through doi.org), an open-access copy and PMC; and the PDFs saved since, waiting in
+  `raw/inbox/` to be filed. A paper's reader shows the same links when it has no PDF (next section).
 - **Chat**: a chat pane beside every view, opened with the Chat button; while a document is open it is a tab of
   the writer's side panel instead. It is one conversation: it goes on as you move between views, and closing the
   pane keeps it. Answers stream in, tool use is shown, and passage IDs and page names in an answer are links into
@@ -296,6 +299,33 @@ What it has so far:
 The app reads the wiki's pages and the knowledge base. It writes your documents and, from the Build screens, the
 wiki's settings and topic files; a Claude Code chat that you let make changes can change files after asking.
 Node.js is needed to build it, not to run it.
+
+## PDFs the scripts cannot fetch
+
+Many publishers refuse scripts. A paper from one of them is ingested from its PMC text, with figure legends but no
+figure images (`figures: none`). `pdfs.py` lists the papers whose source page has no `raw/papers/<citekey>.pdf`, ranked
+by how often the topic pages cite them outside their generated regions. You see the list with `litwik pdfs`, or in the
+app as **PDFs to get**.
+
+The PDF itself comes through your own browser, one paper at a time, when you click:
+
+- `extension/` is a Chrome extension (Manifest V3, loaded unpacked; its README says how). On a paper's page it reads the
+  DOI and PDF link the page declares, fetches the PDF with your session, and posts it to the service.
+- `POST /api/pdfs/inbox` checks the file:
+  - it must be a whole PDF that Poppler opens;
+  - its DOI must match a source page's `doi`;
+  - when no DOI comes with the file, the DOI the PDF gives as its own is used.
+
+  It then saves the PDF as `raw/inbox/<citekey>.pdf` in each wiki that needs it, and never overwrites a file. The
+  citekey always comes from the match, never from the request. A preprint of a paper whose published version the wiki
+  wants is refused, with the DOI it does want. So is a file that gives another of the wiki's papers as its own.
+- `GET /api/pdfs/match?doi=` tells the extension which paper a page is, and whether the wiki still needs it.
+- The service lets the extension's exact origin (`chrome-extension://njhaofimhealchhomadlbilkmijmgcfg`, fixed by the
+  `key` in its manifest) through on those two routes only. Every other route still refuses any origin that is not
+  local.
+- Saves are logged in `<kb dir>/pdf-inbox.jsonl`, with the host the PDF came from (never its full address).
+
+Moving a waiting PDF into `raw/papers/` and extracting its figures is the wiki's "process inbox" step.
 
 ## Build: making and shaping a wiki
 
@@ -400,8 +430,8 @@ wiki's `raw/papers`, so it needs that wiki:
 litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 ```
 
-`tests/test_service.py` covers the service (76 checks): two wikis in one process, every JSON route, the local-only
-rule, MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
+`tests/test_service.py` covers the service (79 checks): two wikis in one process, every JSON route, the local-only
+rule (with the browser extension's one exception), MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder with pages of its own for the wiki layer of the search (indexed, searched, changed and indexed again), and needs the GPU models. Its last line reports search timings.
 
 `tests/test_documents.py` covers the writer (101 checks): the document format, documents in a temp folder, page
@@ -425,6 +455,20 @@ each parses and that the screening prompts name the wiki's topic. It makes no re
 
 ```
 litwik's Python:  python tests/test_builder.py
+```
+
+`tests/test_pdfs.py` covers the PDFs a wiki needs and the extension's hand-over (42 checks), in two small wikis in a
+temp folder, so it reads and writes no real wiki and needs no GPU:
+- DOIs read from links and addresses;
+- the ranked list and each paper's links;
+- which paper a DOI is (a preprint or a correction is not);
+- the inbox's refusals, its saves byte for byte, and that it never overwrites;
+- DOIs read from generated PDFs with the real Poppler;
+- the routes through the real service app;
+- the rule that lets only the pinned extension origin through, and only on its two routes.
+
+```
+litwik's Python:  python tests/test_pdfs.py
 ```
 
 `tests/test_agents.py` covers the chat agents (60 checks) with a fake model endpoint and a stand-in for the Claude

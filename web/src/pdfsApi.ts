@@ -1,0 +1,64 @@
+/* The papers whose PDF a wiki still needs (pdfs.py): the "PDFs to get" view, and the links on a paper's page.
+   A PDF reaches the wiki through the browser extension in the repo's extension/ folder, which saves it as
+   raw/inbox/<citekey>.pdf; filing it into raw/papers/ is the wiki's "process inbox" step. */
+
+import { ApiError } from './api';
+
+/** missing: no PDF anywhere; waiting: in raw/inbox, to be filed; extract: filed, but its figures are not yet images. */
+export type PdfStatus = 'missing' | 'waiting' | 'extract' | 'filed';
+
+export interface PdfLinks {
+  doi?: string;
+  open_access?: string;
+  pmc?: string;
+  pubmed?: string;
+}
+
+export interface PdfNeed {
+  citekey: string;
+  title: string;
+  cite: string;
+  year: string;
+  journal: string;
+  doi: string;
+  pmid: string;
+  pmcid: string;
+  figures: string;
+  version: string;
+  want: string;
+  status: PdfStatus;
+  note: string;
+  preprint_pdf: boolean;
+  citations: number;
+  cited_on: string[];
+  links: PdfLinks;
+}
+
+export interface PdfNeeds {
+  wiki: string;
+  counts: Record<PdfStatus | 'sources', number>;
+  items: PdfNeed[];
+  inbox_other: string[];
+  extension_id: string;
+}
+
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { signal: signal ?? null });
+  const data = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) throw new ApiError(response.status, data.error ?? `${response.status} ${response.statusText}`);
+  return data;
+}
+
+const of = (wiki: string): string => `/api/wikis/${encodeURIComponent(wiki)}`;
+
+export const pdfsApi = {
+  needs: (wiki: string, signal?: AbortSignal) => get<PdfNeeds>(`${of(wiki)}/pdfs`, signal),
+  one: (wiki: string, citekey: string, signal?: AbortSignal) => get<PdfNeed>(`${of(wiki)}/pdfs/${encodeURIComponent(citekey)}`, signal),
+};
+
+/** The links in the order to try them: the publisher's page, then an open-access copy, then PMC. */
+export const LINK_ORDER: { key: keyof PdfLinks; label: string; title: string }[] = [
+  { key: 'doi', label: 'Open source', title: "The paper's page at its publisher (doi.org), where your own access applies" },
+  { key: 'open_access', label: 'Open access', title: 'A free copy OpenAlex knows of, often the PDF itself' },
+  { key: 'pmc', label: 'PMC', title: "PubMed Central's copy: its PDF link, when it has one" },
+];

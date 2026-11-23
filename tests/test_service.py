@@ -354,6 +354,30 @@ check(call("/api/health", headers={"Host": "evil.example"})[0] == 403, "a reques
 check(call("/api/wikis", headers={"Origin": "https://evil.example"})[0] == 403, "a browser request from another site is refused")
 status, _, got = call("/api/wikis", headers={"Origin": "http://localhost:5173"})
 check(status == 200 and got.get("access-control-allow-origin") is None, "a local origin is served, with no cross-origin permission sent")
+# the repo's browser extension (extension/): its exact origin may use the two routes that hand a PDF to a wiki, and nothing else
+from litwik import pdfs  # noqa: E402
+
+EXT, OTHER = {"Origin": pdfs.EXTENSION_ORIGIN}, {"Origin": "chrome-extension://" + "a" * 32}
+NOT_PDF = b"<html><body>a sign-in page</body></html>"  # the inbox refuses it as not a PDF (400), so nothing is ever saved
+
+
+def post_bytes(path: str, data: bytes, headers: dict) -> int:
+    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/pdf"} | headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+status, matched, _ = call("/api/pdfs/match?doi=10.1016/j.neuron.2015.05.038", headers=EXT)
+check(status == 200 and matched["service"] == "litwik" and post_bytes("/api/pdfs/inbox?wiki=mini", NOT_PDF, EXT) == 400,
+      "the pinned extension origin reaches its two routes: the DOI lookup, and the inbox (which refuses a web page itself)")
+check(all(call(p, headers=EXT)[0] == 403 for p in ("/api/health", "/api/wikis", "/api/wikis/ac/pdfs", "/api/wikis/ac/papers", "/api/pdfs/match/"))
+      and post_bytes("/api/wikis/ac/documents", b"{}", EXT) == 403, "the extension's origin is refused on every other route")
+check(call("/api/pdfs/match?doi=10.1016/j.neuron.2015.05.038", headers=OTHER)[0] == 403 and post_bytes("/api/pdfs/inbox?wiki=mini", NOT_PDF, OTHER) == 403
+      and call("/api/pdfs/match", headers={"Origin": pdfs.EXTENSION_ORIGIN + "x"})[0] == 403 and call("/api/wikis", headers=OTHER)[0] == 403,
+      "another extension's origin is refused everywhere, the two routes included")
 
 print("\n== 7. MCP over HTTP, one server per wiki")
 from mcp import ClientSession  # noqa: E402

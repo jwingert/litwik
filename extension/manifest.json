@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "litwik: save PDF to wiki",
+  "short_name": "litwik PDF",
+  "description": "Saves the PDF of the paper in this tab into your litwik wiki (raw/inbox), through the litwik service on this computer.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv3NNA2NxELoSQzI2U24MxSH5Jp70lOMyt5SNR+CyDEh/X87I2G7TE+onFtaaCLBP8z/h5zbPNz8kt9jnjuQGu9Yz/PsVx89tDOjSb+GSux9DBRr+mgGO9weoAz18oBAntjCwfdKYWGcxbfbl2C76/u1xcqT13bEGOPYmeYw3sY7qU5h/0hn/CP7qZLPHBegnau1EmGS17SZ9NqLiArGfsvHy5ivaLo7SR9blWO84l52Z0rxbYB7hIDGediOF/R/lMzF54uUKoX6Yr1IVzk0v7SHGmwbJFYlm4+cp7cTWPjTIfndyp8znN6w5vD5DqVxCBxBw2bET8VsDBDgeWFmdFwIDAQAB",
+  "action": {
+    "default_title": "Save this paper's PDF to the wiki",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+  },
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"]
+}
