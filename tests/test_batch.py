@@ -201,8 +201,8 @@ check([p["citekey"] for p in args["papers"]] == ["one-2020-running"], "only a pa
 check(all(x in said.getvalue() for x in ("two-2020-running: its page is human-reviewed", "three-2020-running: no PDF", "four-2020-running: no claims file")),
       "the others are named, each with its reason (human-reviewed page, no PDF, not ingested)")
 one = args["papers"][0]
-check([(f["label"], f["page"], bool(f["note"])) for f in one["figures"]] == [("Figure 1", 2, False), ("Figure 2", 3, True)],
-      "each figure comes with its PDF page and any filing note; one whose image is missing is left out")
+check([f[:3] for f in one["figures"]] == [["Figure 1", "fig1.jpg", 2], ["Figure 2", "fig2.jpg", 3]] and [len(f) for f in one["figures"]] == [3, 4],
+      "each figure comes with its image, its PDF page and any filing note; one whose image is missing is left out")
 check([r["model"] for r in args["reviewers"]] == ["sonnet", "opus"] and args["round"] == "fig", "the reviewers' models and the round are in the args")
 flags = [json.loads(x) for x in (OUT / "one-2020-running.fig-verdicts.jsonl").read_text(encoding="utf-8").splitlines()]
 check([(f["id"], f["problems"], f["note"]) for f in flags] == [("c002", ["overstated"], "not all cells")], "what is still flagged is written for the round")
@@ -257,7 +257,7 @@ args2 = batch.load(B / "reread2-args.json")
 check(args2["from"] == "repair" and args2["round"] == "fig2" and [p["citekey"] for p in args2["papers"]] == [K], "a paper with something not accepted gets a further round")
 check(list(batch._jsonl(OUT / f"{K}.fig2-verdicts.jsonl", "id")) == ["c002"] and not batch._jsonl(OUT / f"{K}.fig2-gverdicts.jsonl", "gid"),
       "with the items that were not accepted; a finding that no longer exists is left out")
-check(Path(args2["papers"][0]["pageBefore"]).read_text(encoding="utf-8") == good and Path(args2["papers"][0]["claimsBefore"]).exists(),
+check((B / args2["before"] / f"{K}.page.md").read_text(encoding="utf-8") == good and (B / "before" / f"{K}.claims.jsonl").exists(),
       "and with the page as the first round left it, and the claims as they were before any correction")
 batch.save(OUT / f"{K}.fig2-repair.json", {"items_changed": [], "items_kept": [], "items_deleted": ["c002"], "corrections": ["c002 deleted"]})
 (OUT / f"{K}.fig2-recheck-verdicts.jsonl").write_text(json.dumps({"id": "c003", "verdict": "supported", "problems": []}) + "\n", encoding="utf-8")

@@ -11,15 +11,24 @@ export const meta = {
 }
 
 // args (litwik batch reread writes them to <kb dir>/ingest/<batch>/reread-args.json):
-//   { configFile, checker, zoom, claimsRoot, date, round, dirs: { out, input, assets },
-//     reviewers: [{ name, model }], papers: [{ citekey, words, pdf, pageBefore, notInPdf,
-//     figures: [{ label, image, page, note }] }], effort?, model? }
+//   { configFile, checker, zoom, claimsRoot, date, round, dirs: { out, input, assets, papers, batch }, before?,
+//     reviewers: [{ name, model }], papers: [{ citekey, words, figures: [[label, image name without the citekey, PDF
+//     page, note?]] }], effort?, model? }
 // The round's verdict files (<citekey>.<round>-verdicts.jsonl, -gverdicts.jsonl) already hold what is still flagged.
 // from: 'repair' (litwik batch reread-again): a further round on what the last recheck did not accept; no figure review.
 // Two reviewers (two models) may read the same paper; the repair takes both reviews.
 const EFFORT = { figures: 'medium', repair: 'medium', recheck: 'medium', fix: 'medium', ...(args.effort || {}) }
 const MODEL = { repair: 'sonnet', recheck: 'opus', fix: 'sonnet', ...(args.model || {}) }
-const REVIEWERS = args.reviewers && args.reviewers.length ? args.reviewers : [{ name: 'sonnet', model: 'sonnet' }]
+// The figure check is Opus's since the first six papers (2026-11-23): it caught all that Sonnet did and 12 corrections
+// more, for $1.26 a paper against $0.67.
+const REVIEWERS = args.reviewers && args.reviewers.length ? args.reviewers : [{ name: 'opus', model: 'opus' }]
+const PAPERS = args.papers.map((p) => {
+  const d = args.dirs, k = p.citekey
+  return { pdf: `${d.papers}\\${k}.pdf`, pageBefore: `${d.batch}\\${args.before || 'before'}\\${k}.page.md`,
+    notInPdf: `${d.batch}\\${k}.not-in-pdf.json`, claimsBefore: `${d.batch}\\before\\${k}.claims.jsonl`,
+    findingsBefore: `${d.batch}\\before\\${k}.findings.jsonl`, ...p,
+    figures: p.figures.map(([label, name, page, note]) => ({ label, image: `${d.assets}\\${k}\\${k}-${name}`, page, note: note || '' })) }
+})
 
 const FIGURED = {
   type: 'object',
@@ -230,9 +239,9 @@ async function once(prompt, o, usable) {
 }
 
 const AGAIN = args.from === 'repair'
-log(`${args.papers.length} papers; ${AGAIN ? `a further round (${args.round})` : `reviewers ${REVIEWERS.map((r) => r.name).join(', ')}`}; repair ${MODEL.repair}; recheck ${MODEL.recheck}`)
+log(`${PAPERS.length} papers; ${AGAIN ? `a further round (${args.round})` : `reviewers ${REVIEWERS.map((r) => r.name).join(', ')}`}; repair ${MODEL.repair}; recheck ${MODEL.recheck}`)
 const results = await pipeline(
-  args.papers,
+  PAPERS,
   (p) => AGAIN ? { citekey: p.citekey, reviews: {} } : parallel(REVIEWERS.map((r) => () => once(figurePrompt(p, r), { ...opts('figures', p, FIGURED, 'Figures'),
     label: `figures-${r.name}:${p.citekey}`, model: r.model }, (x) => x.figures_opened > 0 && x.items_checked > 0)))
     .then((out) => ({ citekey: p.citekey, reviews: Object.fromEntries(REVIEWERS.map((r, i) => [r.name, out[i]])) })),
@@ -252,6 +261,6 @@ const results = await pipeline(
     return { ...r, rechecked, fixed }
   },
 )
-const incomplete = args.papers.filter((p, i) => !results[i] || !results[i].repaired || !results[i].rechecked).map((p) => p.citekey)
+const incomplete = PAPERS.filter((p, i) => !results[i] || !results[i].repaired || !results[i].rechecked).map((p) => p.citekey)
 if (incomplete.length) log(`Incomplete (check by hand or rerun): ${incomplete.join(', ')}`)
 return { results: results.filter(Boolean), incomplete }

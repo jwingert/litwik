@@ -793,12 +793,12 @@ def cmd_reread(batch: str, keys: list[str] | None, pending: bool, date: str, rev
         claims, _ = load_jsonl(CLAIMS_OUT / f"{k}.claims.jsonl")
         missing = spans_not_in_pdf(claims, "\n".join(pdfs.page_texts(pdf)))
         save(b / f"{k}.not-in-pdf.json", missing)
-        figures = [{"label": f["label"], "image": str(ASSETS / k / f["image"]), "page": f["page"],
-                    "note": "" if f["how"].startswith("legend and figure on page") else f["how"]}
+        # compact, because workflow args are written out in full: [label, image name without the citekey, PDF page, note?]
+        figures = [[f["label"], f["image"].removeprefix(f"{k}-"), f["page"]]
+                   + ([] if f["how"].startswith("legend and figure on page") else ["only the legend was found here"])
                    for f in report["figures_placed"] if (ASSETS / k / f["image"]).exists()]
         papers.append({"citekey": k, "words": len((CLAIMS / "input" / f"{k}.txt").read_text(encoding="utf-8").split()),
-                       "pdf": str(pdf), "pageBefore": str(b / "before" / f"{k}.page.md"),
-                       "notInPdf": str(b / f"{k}.not-in-pdf.json"), "figures": figures})
+                       "figures": figures})
         print(f"  {k}: {len(figures)} figures; {c} claims and {g} general findings still flagged; "
               f"{len(missing)} spans to compare with the published PDF")
     made = len(papers)
@@ -808,7 +808,8 @@ def cmd_reread(batch: str, keys: list[str] | None, pending: bool, date: str, rev
     save(b / "reread-args.json", {
         "configFile": str(CONFIG), "checker": f"{tool} claims check", "zoom": f"{tool} batch zoom",
         "claimsRoot": str(CLAIMS), "date": date, "round": RND,
-        "dirs": {"out": str(CLAIMS_OUT), "input": str(CLAIMS / "input"), "assets": str(ASSETS)},
+        "dirs": {"out": str(CLAIMS_OUT), "input": str(CLAIMS / "input"), "assets": str(ASSETS),
+                 "papers": str(VAULT / "raw" / "papers"), "batch": str(b)},
         "reviewers": [{"name": m, "model": m} for m in reviewers], "papers": papers})
     save(b / f"repair-{RND}.json", [{"citekey": p["citekey"]} for p in papers])
     print(f"{made} papers prepared" + (f", {len(papers)} in the batch" if len(papers) != made else "")
@@ -939,13 +940,11 @@ def cmd_reread_again(batch: str) -> int:
         if not left["id"] and not left["gid"]:
             continue
         shutil.copy2(CLAIMS_OUT / f"{k}.page.md", b / "before2" / f"{k}.page.md")
-        papers.append({**p, "pageBefore": str(b / "before2" / f"{k}.page.md"),
-                       "claimsBefore": str(b / "before" / f"{k}.claims.jsonl"),
-                       "findingsBefore": str(b / "before" / f"{k}.findings.jsonl")})
+        papers.append(p)
         ni += len(left["id"])
         ng += len(left["gid"])
         print(f"  {k}: {len(left['id'])} items and {len(left['gid'])} general findings not accepted")
-    save(b / "reread2-args.json", {**args, "from": "repair", "round": RND2, "papers": papers})
+    save(b / "reread2-args.json", {**args, "from": "repair", "round": RND2, "before": "before2", "papers": papers})
     save(b / f"repair-{RND2}.json", [{"citekey": p["citekey"]} for p in papers])
     print(f"{len(papers)} papers; {ni} items and {ng} general findings; workflow args in {b / 'reread2-args.json'}")
     return 0
@@ -1306,7 +1305,8 @@ def main() -> int:
     p.add_argument("batch")
     p.add_argument("--keys", nargs="*", help="papers (default: every paper that waits for a re-read)")
     p.add_argument("--pending", action="store_true", help="only list the papers that wait")
-    p.add_argument("--reviewers", default="sonnet", help="models that check the figures, comma-separated")
+    p.add_argument("--reviewers", default="opus", help="models that check the figures, comma-separated (default opus: on the "
+                   "first six papers it caught all that Sonnet did, and 12 corrections more)")
     p.add_argument("--date", default=time.strftime("%Y-%m-%d"))
     for name in ("reread-again", "reread-join", "reread-check", "reread-changes", "reread-cites", "reread-done"):
         sub.add_parser(name).add_argument("batch")
