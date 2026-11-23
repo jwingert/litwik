@@ -60,7 +60,8 @@ on this computer only (127.0.0.1):
 - `/api/...`: JSON for an app. `/api/wikis` lists the wikis; under `/api/wikis/<wiki>/` are `stats`, `search`,
   `papers`, `papers/<citekey>` (with `/related` and `/passages`), `passage`, `figure`, `figure/image`, `pages`,
   `pages/<slug>`, and the POST routes `citations` and `check-draft`. `search?rerank=0` returns the first-stage
-  hits without the reranker; `search?layer=wiki` or `layer=both` searches the wiki's own pages too (below).
+  hits without the reranker; `search?layer=wiki` or `layer=both` searches the wiki's own pages too (below);
+  `tag=`, `prefer=`, `year_from=` and `year_to=` filter and boost by the papers' tags, which `search/filters` lists.
 - `/mcp/<wiki>/`: that wiki's MCP server over HTTP, the same nine tools `litwik server` gives over stdio. An
   agent that connects here shares the loaded models instead of starting its own copy.
 

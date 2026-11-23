@@ -174,7 +174,7 @@ function YearBox({ label, value, hint, onDone }: { label: string; value: number 
       className="input"
       style={{ width: 104 }}
       type="number"
-      placeholder={hint ? `${label} (${hint})` : label}
+      placeholder={hint ? `${label.split(" ")[0]} ${hint}` : label}
       defaultValue={value ?? ''}
       onBlur={(e) => (e.target.value === String(value ?? '') ? undefined : onDone(e.target.value))}
       onKeyDown={(e) => (e.key === 'Enter' ? e.currentTarget.blur() : undefined)}

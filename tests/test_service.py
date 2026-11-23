@@ -196,6 +196,20 @@ check(s_mini["claims"] == 1 and s_mini["claims_flagged"] == 2,
 PASSED = "verified_span = 1 AND verified_support = 1"
 check(s_ac["claims"] == count(AC, "claims", PASSED) and s_ac["claims"] + s_ac["claims_flagged"] == count(AC, "claims"),
       f"the same on the AC knowledge base ({s_ac['claims']} verified, {s_ac['claims_flagged']} flagged)")
+print("\n== 3a. Filters and boosts by the papers' tags")
+status, choices, _ = call("/api/wikis/mini/search/filters")
+check(status == 200 and choices["fields"]["species"] == {"mouse": 2} and choices["years"] == [2014, 2015], f"what a search of the small wiki can be limited to: {choices.get('years')}")
+status, all_hits, _ = call("/api/wikis/mini/search?q=pupil%20membrane%20potential&rerank=0&k=20")
+status_f, kept, _ = call("/api/wikis/mini/search?q=pupil%20membrane%20potential&rerank=0&k=20&tag=species/mouse&year_to=2014")
+check(status_f == 200 and kept["hits"] and {h["pid"].split("#")[0] for h in kept["hits"]} == {"schneider-2014-corollary-discharge"}
+      and len({h["pid"].split("#")[0] for h in all_hits["hits"]}) == 2, "a tag and a year leave the other paper out")
+status_b, boosted, _ = call("/api/wikis/mini/search?q=pupil%20membrane%20potential&rerank=0&k=20&prefer=area/m2")
+check(status_b == 200 and any(h.get("boosted") for h in boosted["hits"]) and not any(h.get("boosted") for h in all_hits["hits"]), "a boost says which hits it put forward")
+status_u, refused, _ = call("/api/wikis/mini/search?q=x&tag=species/unicorn")
+check(status_u == 400 and "mouse" in refused["error"], "an unknown tag is refused, with the tags there are")
+status_w, both_f, _ = call("/api/wikis/mini/search?q=pupil%20arousal&layer=both&rerank=0&tag=species/mouse")
+check(status_w == 200 and {h["layer"] for h in both_f["hits"]} == {"paper"}, "a filtered search stays with the papers")
+
 print("\n== 3b. Search over the papers and the wiki's own pages")
 SEARCH = "/api/wikis/mini/search"
 status, only_wiki, _ = call(f"{SEARCH}?q=zebrafinchwords&layer=wiki&rerank=0")

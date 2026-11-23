@@ -46,7 +46,8 @@ DEPTH = 50         # how far down each list of the first stage counts
 STAGE1_PAPERS = 50  # papers of the first stage whose passages join the candidates
 RERANK_WEIGHT = 3  # the cross-encoder's place in the order counts this much against the first stage's
 REPEAT = 0.95      # each further passage of a paper is worth this much of the one before it, so one paper does not fill a page
-BOOST = 0.25 / RRF_K  # what a paper that fits all of a boost gets: about a quarter of a first place in one list
+BOOST = 0.15 / RRF_K  # what a paper that fits all of a boost gets, against 2 / RRF_K for a first place in every list
+BOOST_LISTS = 1000    # a boost that fits more papers than this gets no lists of its own: their passages are in the others
 MAX_TOKENS = 1024  # the reranker's input is cut here: a 139,000-character legend once filled the GPU (2026-11-23)
 FTS_WEIGHTS = {"text": 1.0, "section": 0.3, "label": 0.5, "context": 0.6}  # columns of passages_fts, for bm25()
 STOP = set("a an and are as at be by for from has have in is it its of on or that the this to was were with "
@@ -309,9 +310,11 @@ def wiki_hydrate(conn, ids: list[int]) -> list[dict]:
 # ---------------------------------------------------------------------------------------------------------- the search
 def _fused(lists: list[list[int]], keep: int, bonus: dict[int, float] | None = None,
            half: list[list[int]] | None = None) -> tuple[list[int], dict[int, float]]:
-    """The lists as one order, by reciprocal rank, and everything's score. `half` are lists that count half."""
+    """The lists as one order, by reciprocal rank, and everything's score. `half` are lists that count half. However many
+    lists there are, they count as two together, so that the two layers' scores can be compared."""
     scores: dict[int, float] = {}
-    for weight, ranked in [*((1.0, x) for x in lists), *((0.5, x) for x in half or [])]:
+    one = 2.0 / max(sum(bool(x) for x in lists), 1)
+    for weight, ranked in [*((one, x) for x in lists), *((one / 2, x) for x in half or [])]:
         for rank, rid in enumerate(ranked):
             scores[rid] = scores.get(rid, 0.0) + weight / (RRF_K + rank + 1)
     for rid, extra in (bonus or {}).items():
@@ -345,7 +348,7 @@ def paper_candidates(conn, query: str, n: int, papers: set[str] | None = None, k
     bonus, half = None, []
     if share:  # the best passages of the papers asked for come in, even from below the depth of the lists above
         near = {key for key, s in share.items() if s > 0.999 and (papers is None or key in papers)}
-        if near:
+        if 0 < len(near) <= BOOST_LISTS:
             half = [bm25(conn, query, depth // 2, near, kind), dense(conn, query, depth // 2, near, kind, model, vec)]
         bonus = _bonus(conn, {rid for ranked in lists + half for rid in ranked}, share)
     return _fused(lists, n, bonus, half)
