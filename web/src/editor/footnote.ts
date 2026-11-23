@@ -128,8 +128,13 @@ export class FootnoteView implements NodeView {
         }),
         dispatchTransaction: (tr) => this.dispatchInner(tr),
         nodeViews: {
-          citation: (inside) => {
-            const chip = citationChip(String(inside.attrs.cites), editor);
+          citation: (inside, _view, innerPos) => {
+            // (its place in the document: after the note's own position, which holds the note's text)
+            const chip = citationChip(String(inside.attrs.cites), editor, () => {
+              const outer = this.getPos();
+              const inner = innerPos();
+              return typeof outer === 'number' && typeof inner === 'number' ? outer + 1 + inner : null;
+            });
             return {
               dom: chip.dom,
               update: (next) => {

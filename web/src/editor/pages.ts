@@ -367,6 +367,12 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
       };
       const textblocks = (el: Element): Element[] => (el.matches(TEXTBLOCKS) ? [el] : [...el.querySelectorAll(TEXTBLOCKS)]);
       const margin = (el: Element): number => parseFloat(getComputedStyle(el).marginBottom) || 0;
+      /** how much of a paragraph's line is spacing beyond a single line: at 1.5 lines, a third of it */
+      const extra = (el: Element): number | undefined => {
+        const spacing = parseFloat(getComputedStyle(el).getPropertyValue('--L'));
+        const tall = lineHeight(el);
+        return spacing >= 1 && tall > 0 ? tall * (1 - 1 / spacing) : undefined;
+      };
       /** the space kept after a paragraph (after a list or a quote it is kept by the block around its last paragraph) */
       const spaceAfter = (para: Element): number => {
         let top: Element = para;
@@ -416,6 +422,19 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
           });
         }
       });
+
+      // the reference list shown after the text (editor/references.ts) is paged with it: its heading and each entry
+      // are blocks like any others, after the document's last
+      const listed = root.querySelector<HTMLElement>(':scope > .refs');
+      if (listed) {
+        const size = view.state.doc.content.size;
+        [...listed.children].forEach((el, i) => {
+          if (!(el instanceof HTMLElement)) return;
+          const one: Block = { pos: size, end: size, kind: 'text', heading: /^H[1-6]$/.test(el.tagName), id: el.dataset.id ?? `refs-${i}`, ...span(el) };
+          elements.set(one, el);
+          blocks.push(one);
+        });
+      }
 
       // the height a line really gets, as a share of the height asked for: read off the first paragraph that has
       // a few lines together on one page
@@ -509,7 +528,7 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
           const index = all.findIndex((t) => span(t).bottom > gapTop + 0.75);
           const found = all[index];
           if (!found) return null;
-          return { id: found.getAttribute('data-id') ?? '', top: span(found).top, lines: lines(found), first: index === 0 };
+          return { id: found.getAttribute('data-id') ?? '', top: span(found).top, lines: lines(found), first: index === 0, extra: extra(found) };
         },
         closing: (next, gapTop) => {
           // the paragraph before the first one of `next` that reaches the gap; with no `next`, the document's last
@@ -527,7 +546,7 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
             found = textblocks(outer).pop();
           }
           if (!found) return null;
-          return { id: found.getAttribute('data-id') ?? '', top: span(found).top, lines: lines(found), after: spaceAfter(found) };
+          return { id: found.getAttribute('data-id') ?? '', top: span(found).top, lines: lines(found), after: spaceAfter(found), extra: extra(found) };
         },
         rows: (b) => {
           const el = elements.get(b);

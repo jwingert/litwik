@@ -560,6 +560,9 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT):
         Route(f"{base}/documents/{{doc}}/cite", document_route(
             lambda d, r, data: d.cite(doc_id(r), str(data.get("citekey", "")), str(data.get("work", "")), str(data.get("doi", ""))),
             body=True), methods=["POST"]),
+        # how the citations and the reference list read in the document's citation style, for the editor to show
+        Route(f"{base}/documents/{{doc}}/citations", document_route(
+            lambda d, r, data: d.citation_preview(doc_id(r), data.get("citations")), body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}/figures", document_route(document_figure, body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}/check", document_route(
             lambda d, r, data: d.check(doc_id(r), data.get("blocks"), str(data.get("text", ""))), body=True), methods=["POST"]),

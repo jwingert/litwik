@@ -2117,6 +2117,69 @@ mark {
   box-shadow: inset 0 -2px 0 #c2410c;
 }
 
+/* A citation shown as the document's citation style sets it: it reads as the export will, in the text's own font
+   and size, and breaks across lines as text does, so that the lines and pages on screen are those of the export.
+   Only the pointer shows that it is a citation. */
+.sheet .cite--styled {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  white-space: inherit;
+}
+
+.sheet .cite--styled:hover {
+  background: #fff1e6;
+}
+
+/* Raised and lowered letters, in the text and in a styled citation, are as small as Word sets them and do not open
+   up their line (left to itself the browser makes the line taller). Word's size for them is 65% of the text's, to
+   the nearest half point: 8 points in 12-point text, 7 in 11-point, 6.5 in 10-point (measured in its PDF at
+   thirteen sizes from 8 to 24 points). A footnote's number in the text is set the same. */
+.sheet sup,
+.sheet sub {
+  font-size: round(nearest, 0.65em, 0.5pt);
+  line-height: 0;
+}
+
+/* The reference list after the text, as the export sets it (docxwrite.py: a Heading 1, then the Bibliography style:
+   1.2 lines, and a hanging indent of half an inch). It follows the citations and cannot be written in. */
+.sheet .refs {
+  cursor: default;
+}
+
+.sheet .refs__entry {
+  --L: 1.2;
+  margin-left: 36pt;
+  text-indent: -36pt;
+}
+
+/* an entry's number in a numbered style: as wide as the hanging indent, so the entry stands at it */
+.sheet .refs__n {
+  display: inline-block;
+  min-width: 36pt;
+  text-indent: 0;
+}
+
+/* the first words of an entry, and of any paragraph with a hanging indent, go from page to page together */
+.sheet .refs__start,
+.sheet .hang-start {
+  white-space: pre;
+}
+
+/* the switch beside the citation style, in the document's header */
+.write__styled {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
 .sheet .cite--unknown {
   background: #fde8e6;
   color: #b3261e;
@@ -2254,7 +2317,10 @@ mark {
   width: 0;
 }
 
-/* between two pages: as wide as the text, so no line stands beside it and what does not fit above goes below */
+/* between two pages: as wide as the text, so no line stands beside it and what does not fit above goes below.
+   (One thing does find room beside it: the first line of a paragraph with a hanging indent, by the width of that
+   indent, whatever the gap's width. So such a paragraph's first words are kept together, wider than its indent:
+   .refs__start for the reference list, and the same on a paragraph of the text, see extensions.ts.) */
 .pagegap {
   position: relative;
   z-index: 3;
@@ -3105,7 +3171,7 @@ mark {
 .sheet .fnref {
   border-radius: 2px; /* (no padding: the number is as wide as Word sets it, so that lines break where Word's do) */
   color: #1f4e79;
-  font-size: 0.66em; /* as wide as Word sets a raised number (measured in its PDF: two digits of 12-point Times are 8.1 points) */
+  font-size: round(nearest, 0.65em, 0.5pt); /* as wide as Word sets a raised number: see .sheet sup */
   line-height: 0;
   cursor: pointer;
   user-select: none;
@@ -3114,7 +3180,7 @@ mark {
 /* A note's number never begins a line and never parts from the number beside it, as in Word. Between two numbers
    the editor keeps a hidden image for the cursor, and the browser may break a line at an image: that image is taken
    out of the line. (The word joiners keep a number with what stands before and after it in any case.) */
-.sheet .fnref + img.ProseMirror-separator:has(+ .fnref) {
+.sheet img.ProseMirror-separator:has(+ .fnref) {
   display: none !important;
 }
 
@@ -3206,8 +3272,8 @@ mark {
 }
 
 /* the note's number stands at the start of its first line, raised, with the text running on beside and under it.
-   As wide as Word sets it, so that the note's lines break where Word's do: the number at 0.65 of the note's size,
-   then one space of the note's own font. */
+   As wide as Word sets it, so that the note's lines break where Word's do: the number at 0.65 of the note's size
+   (in a 10-point note that is Word's 6.5 points exactly, see .sheet sup), then one space of the note's own font. */
 .fnrow__n {
   float: left;
   height: 0.9em;

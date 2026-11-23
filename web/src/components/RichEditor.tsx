@@ -13,9 +13,10 @@ import { type CSSProperties, forwardRef, type JSX, useEffect, useImperativeHandl
 import { BlockId, Citation, Figure, findText, KeptSelection, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
 import { Footnote, type FootnoteView } from '../editor/footnote';
 import { Pages } from '../editor/pages';
+import { References } from '../editor/references';
 import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
-import { chatToHtml } from '../lib/draft';
+import { chatToHtml, type StyledCitations } from '../lib/draft';
 import { type Band, bandEdge, bandLine, bands, fontLineRules, naturalLine, pageBox, type PageSetup, PX, textHeight } from '../lib/page';
 import { EditorToolbar } from './EditorToolbar';
 
@@ -46,6 +47,8 @@ interface Props {
   onPage: (page: PageSetup) => void;
   /** how a citation of these works reads in the text: "(Schneider et al. 2014)" */
   citeLabel: (cites: string) => string;
+  /** the citations as the document's citation style sets them, and its reference list; null: citations show as labels */
+  styled?: StyledCitations | null;
   /** the address an embedded file of the document is served at */
   resolveFile: (src: string) => string;
   /** the user asked what could be cited for this text */
@@ -71,7 +74,7 @@ const BETWEEN = 14;
 
 /** The document as pages: what you see is what is saved, and what Word will show. */
 export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEditor(
-  { value, page, onChange, onPage, citeLabel, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace, onVerify, onReword },
+  { value, page, onChange, onPage, citeLabel, styled, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace, onVerify, onReword },
   ref,
 ): JSX.Element {
   const written = useRef(value); // the HTML this editor last reported or was given
@@ -100,7 +103,8 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       ImageExtension.configure({ inline: true }),
       ParagraphFormat,
       BlockId,
-      Citation.extend({ addStorage: () => ({ label: (cites: string) => labelOf.current(cites), listeners: new Set<() => void>() }) }),
+      Citation.extend({ addStorage: () => ({ label: (cites: string) => labelOf.current(cites), listeners: new Set<() => void>(), styled: null as StyledCitations | null }) }),
+      References,
       Figure.extend({ addStorage: () => ({ resolve: (src: string) => fileOf.current(src) }) }),
       PageBreak,
       MoveBlock,
@@ -141,6 +145,14 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   useEffect(() => {
     editor?.storage.citation.listeners.forEach((draw) => draw());
   }, [editor, citeLabel]);
+
+  // the citations as the document's style sets them, and the reference list after the text
+  useEffect(() => {
+    if (!editor) return;
+    editor.storage.citation.styled = styled ?? null;
+    editor.storage.citation.listeners.forEach((draw) => draw());
+    editor.storage.references.show(styled?.title ?? 'References', styled?.bibliography ?? []);
+  }, [editor, styled]);
 
   // text that changed on disk (the agent wrote it, a review change was merged) replaces what is shown
   useEffect(() => {

@@ -113,6 +113,20 @@ export interface CheckReport {
   summary: { sentences: number; cited: number; flagged: number; could_cite: number };
 }
 
+/** The citations of a document as its citation style sets them, and its reference list. */
+export interface CitationPreview {
+  style: string;
+  /** the citations it was made for, as written, in the order of the text */
+  cites: string[];
+  /** how each reads, as HTML */
+  citations: string[];
+  bibliography: string[];
+  title: string;
+  /** false: Pandoc was not found, and the citations are in a plain form */
+  processor: boolean;
+  notes: string[];
+}
+
 export interface ExportResult {
   name: string;
   warnings: string[];
@@ -238,6 +252,8 @@ export const documentsApi = {
   /** Check the draft's sentences against the corpus: all of them, or those of `part` (blocks by id, and the selected text). */
   check: (wiki: string, doc: string, part?: { blocks: string[]; text: string }) => send<CheckReport>(`${one(wiki, doc)}/check`, 'POST', part ?? {}),
   export: (wiki: string, doc: string, format: 'docx' | 'pdf') => send<ExportResult>(`${one(wiki, doc)}/export`, 'POST', { format }),
+  /** How these citations (as written, in the order of the text) and the reference list read in the document's citation style. */
+  citations: (wiki: string, doc: string, cites: string[]) => send<CitationPreview>(`${one(wiki, doc)}/citations`, 'POST', { citations: cites }),
   fileUrl: (wiki: string, doc: string, path: string) => `${one(wiki, doc)}/file?path=${encodeURIComponent(path)}`,
 
   support: (wiki: string, doc: string, claim: string) => send<Support>(`${one(wiki, doc)}/support`, 'POST', { claim }),

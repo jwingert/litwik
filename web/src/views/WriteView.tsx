@@ -11,7 +11,7 @@ import { RichEditor, type RichEditorHandle } from '../components/RichEditor';
 import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type LinkedFile, type LinkedFolder, type Support } from '../documentsApi';
 import { connectDocument, setPlace } from '../lib/bridge';
 import { placeContext, REWORD_REQUEST, VERIFY_REQUEST } from '../lib/chat';
-import { citeLabel, citesIn, citeValue, noteStats, sentenceVerdict, wordCount } from '../lib/draft';
+import { citeLabel, citesIn, citeValue, citeValues, noteStats, type StyledCitations, sentenceVerdict, wordCount } from '../lib/draft';
 import type { PageSetup } from '../lib/page';
 import { figureLabel, plural, shortCite } from '../lib/text';
 
@@ -276,6 +276,43 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const label = useCallback((cites: string): string => citeLabel(cites, (key) => refs.get(key) ?? corpus.get(key) ?? null), [refs, corpus]);
   const fileUrl = useCallback((src: string): string => (/^(https?:|data:|\/)/.test(src) ? src : documentsApi.fileUrl(wiki.name, doc, src)), [wiki.name, doc]);
   const cited = useMemo(() => citesIn(text), [text]);
+
+  // The citations and the reference list as the document's citation style sets them, shown in the text while it is
+  // written. Asked for again, a moment after the last change, whenever the citations, the style or the reference
+  // entries change; until the answer comes the editor keeps what it shows.
+  const [styledOn, setStyledOn] = useState(() => localStorage.getItem('litwik.write.styled') !== 'off');
+  const [styled, setStyled] = useState<StyledCitations | null>(null);
+  const [styleNote, setStyleNote] = useState('');
+  const written = useMemo(() => citeValues(text), [text]);
+  const asked = written.join('\n');
+  const style = loaded?.style;
+  const entries = loaded?.refs;
+  useEffect(() => {
+    if (!styledOn || style === undefined || !asked) {
+      setStyled(null);
+      setStyleNote('');
+      return undefined;
+    }
+    let wanted = true;
+    const timer = window.setTimeout(() => {
+      documentsApi.citations(wiki.name, doc, asked.split('\n')).then(
+        (made) => {
+          if (!wanted) return;
+          setStyled({ cites: made.cites, html: made.citations, bibliography: made.bibliography, title: made.title });
+          setStyleNote(made.processor ? made.notes.join(' ') : 'Pandoc was not found on this computer, so citations are shown in a plain author-year form, not in the style.');
+        },
+        (error: unknown) => {
+          if (!wanted) return;
+          setStyled(null);
+          setStyleNote(error instanceof Error ? error.message : String(error));
+        },
+      );
+    }, 500);
+    return () => {
+      wanted = false;
+      window.clearTimeout(timer);
+    };
+  }, [styledOn, asked, style, entries, wiki.name, doc]);
   const noted = useMemo(() => noteStats(text), [text]);
 
   // the chat pane's side of the document: save before an agent reads or changes it, load what it changed
@@ -361,7 +398,22 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         </span>
         <span style={{ flex: 1 }} />
         <HistoryMenu wiki={wiki.name} doc={doc} onRestored={adopt} />
-        <select className="input" aria-label="Citation style" value={loaded.style} onChange={(e) => void save({ style: e.target.value })} title="Citation style of the export">
+        <label
+          className="write__styled"
+          title={`Show each citation and the reference list as this style sets them, as the export will. Off: citations show as short labels and the list is left out.${styleNote ? `\n\n${styleNote}` : ''}`}
+        >
+          <input
+            type="checkbox"
+            checked={styledOn}
+            onChange={(e) => {
+              localStorage.setItem('litwik.write.styled', e.target.checked ? 'on' : 'off');
+              setStyledOn(e.target.checked);
+            }}
+          />
+          As in the style
+          {styledOn && styleNote ? <span className="badge warn">note</span> : null}
+        </label>
+        <select className="input" aria-label="Citation style" value={loaded.style} onChange={(e) => void save({ style: e.target.value })} title="Citation style of the export, and of the citations on the page when they are shown as in the style">
           {STYLES.map((s) => (
             <option key={s} value={s}>
               {s ? s : 'Chicago author-date'}
@@ -402,6 +454,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           onChange={onChange}
           onPage={(page) => void save({ page })}
           citeLabel={label}
+          styled={styled}
           resolveFile={fileUrl}
           onFindCitation={(found) => {
             setPanel('cite');

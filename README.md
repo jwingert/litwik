@@ -163,9 +163,29 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
 
   All ten test documents now have Word's pages exactly: the same text on every one of 144 pages, every footnote
   on the same page, and every divided note divided at the same line (14 of them). What
-  can still differ: a line that fits or fails by a few hundredths of a point can fall the other way, and what
+  can still differ: a line that fits or fails by a few hundredths of a point can fall the other way (one line of
+  one footnote in these documents: a word that fits by 0.06 of a point and that Word takes over), and what
   follows it moves; a note longer than a whole page is not divided a second time; and a note whose number stands in
   a table is kept with its row.
+- **Citations as the style sets them.** While you write, each citation reads as the document's citation style
+  sets it, "(Schneider et al. 2014)" or a raised number, and the reference list stands after the text, so the
+  lines and pages on screen are those of the export. The service formats them with the same call the export uses
+  (`POST /api/wikis/{wiki}/documents/{doc}/citations` with the citations as they stand in the editor; Pandoc's
+  citation processor, any CSL style) and the editor asks again half a second after a citation, the style or a
+  reference entry changes, keeping what it shows until the answer comes. The list is not part of the document: it
+  follows the citations, cannot be written in, and is paged with the text. A switch beside the citation style,
+  **As in the style**, turns this off: citations then show as short labels and the list is left out, and the pages
+  are no longer the export's. Without Pandoc, citations are plain author-year, as in the export, and the switch
+  says so. What it took to make the pages agree with Word's, in two test documents of 65 citations each, one
+  author-date and one numbered (17 pages, 22 footnotes, every line of both reference lists):
+  - raised and lowered text is 65% of the text's size, to the nearest half point (8 points in 12-point text, 6.5
+    in 10-point; measured in Word's PDF at thirteen sizes), and does not make its line taller;
+  - in a numbered style each entry is its number, a tab, and the entry at the hanging indent. The Word file has
+    the same (it had two spaces after the number before);
+  - a line may hang below the text area by its own extra spacing only, so the last line of a reference entry, set
+    at 1.2 lines in a document at 1.5, goes to the next page sooner than a line of the text would;
+  - the first words of a paragraph with a hanging indent are kept together. Alone, a first word narrower than the
+    indent found room beside the gap between two pages and stayed behind there.
 - **Linked folders.** A document can link folders that lie elsewhere: a manuscript's working figures, the code of
   its analysis, notes (the Files tab beside the page; `folders` in `document.json`; `linked.py`). They are read where
   they are and never written to. The tab lists their files, puts a picture into the draft (a copy goes to the
@@ -186,8 +206,9 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   embedded pictures, paper size and margins, footnotes (`word/footnotes.xml`), and a header and footer whose page
   numbers are fields Word fills in. What the editor shows is what Word shows; the page a line or a footnote falls on
   is in the end Word's to say (see Pages). Table rows are marked not to divide across pages, as on screen. Citations and the reference list are formatted by
-  Pandoc's citation processor in any CSL style (without Pandoc they are plain author-year). The PDF is the one
-  Word makes from that file.
+  Pandoc's citation processor in any CSL style (without Pandoc they are plain author-year), and the editor shows
+  them the same way while you write (see Citations as the style sets them). The PDF is the one Word makes from
+  that file.
 - **Check** scores each sentence against the passage or paper it cites and finds a passage for uncited sentences
   the corpus covers. **Support** does the same for one claim: the passages that could be cited for it, best first,
   each with the reranker's relevance and whether that is a strong, plausible or weak fit against the calibrated
@@ -285,7 +306,8 @@ What it has so far:
   in a row at the foot of the sheet, written in place; a click on a number goes to its note, a click on the note's
   number goes back, and Enter leaves the note. A panel finds passages for a claim and puts the
   citation in, a check scores each sentence against the corpus, and the document exports to Word and PDF as it
-  looks. Selected text gets a small bubble beside it with four actions, each also on a key held with Alt:
+  looks. Citations and the reference list show as the citation style chosen in the document's header sets them
+  (the switch beside it, As in the style, shows short labels instead). Selected text gets a small bubble beside it with four actions, each also on a key held with Alt:
   **Find citations** (Alt+C) shows what could be cited for that claim and how well each passage fits, and a pick
   goes in at the end of the claim; **Verify** (Alt+V) scores the selected sentences against what they cite and
   finds a passage for one that cites nothing (with nothing selected, the paragraph the cursor is in), and can

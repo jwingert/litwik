@@ -83,6 +83,9 @@ export interface Split {
   lines: Line[];
   /** it is the first paragraph of its block: when it goes over whole, so does the block */
   first: boolean;
+  /** how much of each of its lines is spacing beyond a single line, which may hang below the text area (not
+      given: as the document's own) */
+  extra?: number;
 }
 
 /** The paragraph whose last line is the last line of a page: the page ends after it, not inside it. */
@@ -92,6 +95,8 @@ export interface Closing {
   lines: Line[];
   /** the space kept after the paragraph */
   after: number;
+  /** how much of each of its lines is spacing beyond a single line (not given: as the document's own) */
+  extra?: number;
 }
 
 export interface Span {
@@ -458,6 +463,22 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
       if (target !== null) {
         const over: Trigger = at ? { id: at.id, lines: at.lines.length, top: null } : { id: next.id, lines: m.probe(next.id)?.lines ?? 0, top: null };
         why = [...why.map((t) => ({ ...t, top: null })), over, ...heads];
+      }
+    }
+    // On a page without footnotes a line may hang below the text area by its own extra spacing, and no more. The
+    // page's spacer lets a line of the document's spacing hang; a paragraph set tighter (a reference list at 1.2
+    // lines in a document at 1.5) may hang less, so its last line on the page goes over when its text does not fit.
+    if (target === null && end.reserve === 0 && end.stop === null) {
+      const closing = at && above >= 1 ? null : m.closing(next, gap.top);
+      const held = at && above >= 1 ? { id: at.id, top: at.top, lines: at.lines, last: above - 1, extra: at.extra } : closing && closing.lines.length
+        ? { id: closing.id, top: closing.top, lines: closing.lines, last: closing.lines.length - 1, extra: closing.extra } : null;
+      const line = held ? (held.lines[held.last] as Line) : null;
+      if (held && line && held.extra !== undefined && held.extra < (geo.hang ?? 0) * snap - FIT && line.bottom <= gap.top + EPS && line.bottom - held.extra > foot + FIT) {
+        const from = keepTogether(held.lines, held.last) ?? line.top;
+        if (from > start + EPS) {
+          target = from;
+          why = [...why.filter((t) => t.id !== held.id), trigger(held.id, held.top, held.lines.length, start)];
+        }
       }
     }
     // the page ends after a paragraph, above its footnotes: the space after that paragraph stays above them

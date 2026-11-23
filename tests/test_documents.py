@@ -305,10 +305,30 @@ if ok:
     check("<w:vertAlign w:val=\"superscript\"/></w:rPr><w:t xml:space=\"preserve\">1" in xml or re.search(r"\b1\b", plain) is not None,
           "citations are formatted in the chosen style (Nature: numbers)")
     check("_lw_" not in xml, "a plain export carries no bookmarks")
+    if find_pandoc() is not None:
+        entry = re.search(r'<w:p><w:pPr><w:pStyle w:val="Bibliography"/></w:pPr>(.*?)</w:p>', xml)
+        check(entry is not None and entry.group(1).startswith('<w:r><w:t xml:space="preserve">1.</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">Schneider')
+              and not entry.group(1).endswith('<w:t xml:space="preserve"> </w:t></w:r>'),
+              "in a numbered style each entry is its number, a tab, and the entry, which so stands at the hanging indent")
+        status, numbered, _ = call(f"{D}/citations", {})
+        check(status == 200 and numbered["style"] == "nature" and numbered["citations"][0] == "<sup>1</sup>" and numbered["bibliography"][0].startswith("1.\tSchneider"),
+              "and the editor gets the same: a raised number for the citation, and the entry with the tab after its number")
 call(D, {"html": None, "style": ""}, "PUT")
 status, exported, _ = call(f"{D}/export", {"format": "docx"})
 plain = re.sub(r"<[^>]+>", "", zipfile.ZipFile(exported["path"]).read("word/document.xml").decode("utf-8")) if status == 200 else ""
 check("(Schneider et al. 2014)" in plain and "In Nature" not in plain, "with the default style, citations read (Schneider et al. 2014) and the journal is a journal")
+# the same, for the editor to show while writing: each citation as the style sets it, and the reference list
+status, shown, _ = call(f"{D}/citations", {})
+check(status == 200 and shown["style"] == "" and shown["processor"] is (find_pandoc() is not None) and len(shown["citations"]) == len(shown["cites"]) >= 1
+      and "Schneider et al. 2014" in shown["citations"][0] and any("Schneider" in e and "<i>Nature</i>" in e for e in shown["bibliography"]),
+      "the editor can ask how the saved draft's citations and its reference list read in the document's style")
+asked = [f"{KEY}#{pid}", "", f"{KEY}; no-such-work"]
+status, live, _ = call(f"{D}/citations", {"citations": asked})
+check(status == 200 and live["cites"] == asked and len(live["citations"]) == 3 and "Schneider" in live["citations"][0] and live["citations"][1] == ""
+      and "Schneider" in live["citations"][2] and not any("<script" in c or "data-cite" in c or "href" in c for c in live["citations"] + live["bibliography"]),
+      "or the citations as they stand in the editor: one answer for each, in order, an empty one for a citation that names nothing")
+check(call(f"{D}/citations", {"citations": asked})[1] == live and call(f"{D}/citations", {"citations": "all"})[0] == 400
+      and call(f"{D}/citations", {"citations": [1, 2]})[0] == 400, "asked twice it answers the same; anything but a list of citations is refused")
 if os.name == "nt" and any(Path(p, "Microsoft Office").is_dir() for p in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")) if p):
     status, pdf, _ = call(f"{D}/export", {"format": "pdf"})
     check(status == 200 and Path(pdf["path"]).is_file() and Path(pdf["path"]).read_bytes()[:4] == b"%PDF", "Word opens the file and makes the PDF")

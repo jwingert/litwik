@@ -100,6 +100,44 @@ def pandoc() -> str | None:
     return None
 
 
+def _trimmed(parts: list) -> list:
+    """Inline content without the white space at its two ends."""
+    parts = list(parts)
+    for at, strip in ((0, str.lstrip), (-1, str.rstrip)):
+        while parts and isinstance(parts[at], str) and not parts[at].strip():
+            parts.pop(at)
+        if parts and isinstance(parts[at], str):
+            parts[at] = strip(parts[at])
+    return parts
+
+
+def _shown_html(parts, top: bool = True) -> str:
+    """Inline content as the citation processor gave it, as HTML for the editor to show: italics, bold, raised and
+    lowered text and small capitals are kept, and a link as linked text without its address; anything else is kept as
+    its text alone. The tab after an entry's number (a numbered style) is kept as a tab."""
+    kept = {"i": "i", "em": "i", "b": "b", "strong": "b", "sup": "sup", "sub": "sub"}
+    out = []
+    for part in parts:
+        if isinstance(part, str):
+            out.append(html.escape(part, quote=False))
+            continue
+        inner = _shown_html(part.children, False)
+        if part.tag in kept:
+            out.append(f"<{kept[part.tag]}>{inner}</{kept[part.tag]}>")
+        elif part.tag == "span" and "smallcaps" in part.attrs.get("class", "").split():
+            out.append(f'<span style="font-variant: small-caps">{inner}</span>')
+        elif part.tag == "a":  # shown as a link, as the Word file has it, but it leads nowhere from the editor
+            out.append(f"<a>{inner}</a>")
+        elif part.tag == "br":
+            out.append(" ")
+        elif part.tag == "tab":
+            out.append("\t")
+        else:
+            out.append(inner)
+    text = "".join(out)
+    return re.sub(r" ?\t ?", "\t", re.sub(r"[^\S\t]+", " ", text)).strip() if top else text
+
+
 def slugify(title: str) -> str:
     text = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:60].strip("-") or "document"
@@ -168,6 +206,7 @@ class Documents:
         self.wiki = wiki
         self.root = wiki.documents_dir
         self.kb, self.works = Kb(wiki), Works(wiki)
+        self._previews: dict[tuple, dict] = {}  # the last few citation previews: the same citations in the same style are not set twice
 
     # -- folders and files
     def folder(self, doc: str) -> Path:
@@ -659,18 +698,51 @@ class Documents:
             shown.append(list((span if span is not None else paragraphs[i]).children))
         entries = []
         for entry in (n for n in tree.walk() if n.tag == "div" and "csl-entry" in n.attrs.get("class", "").split()):
+            blocks = [c for c in entry.children if isinstance(c, richdoc.Node) and c.tag == "div"]
             parts: list = []
-            for child in entry.children:
-                if isinstance(child, richdoc.Node) and child.tag == "div":  # a numbered style: the number, then the entry
-                    parts += [*child.children, " "]
-                else:
+            for child in entry.children if not blocks else blocks:
+                if not blocks:
                     parts.append(child)
-            while parts and isinstance(parts[0], str) and not parts[0].strip():
-                parts.pop(0)
-            if parts and isinstance(parts[0], str):
-                parts[0] = parts[0].lstrip()
-            entries.append(richdoc.Node("p", {}, parts))
+                elif "csl-left-margin" in child.attrs.get("class", "").split():
+                    # a numbered style: the number, then a tab to the entry, which stands at the hanging indent
+                    parts += [*_trimmed(child.children), richdoc.Node("tab")]
+                else:
+                    parts += [*_trimmed(child.children), " "]
+            entries.append(richdoc.Node("p", {}, _trimmed(parts)))
         return shown, entries, [line.strip() for line in done.stderr.splitlines() if line.strip()]
+
+    def citation_preview(self, doc: str, cites: list | None = None) -> dict:
+        """How each citation reads in the document's citation style, and the reference list, as the export sets
+        them: for the editor to show while the text is written. `cites` are the citations as they stand in the
+        editor now (each a `data-cite` value, in the order of the text); without it, those of the saved draft. The
+        answer names them again, so that the editor can tell which text it was made for."""
+        folder = self.folder(doc)
+        meta = self._meta(folder)
+        if cites is None:
+            values = [n.attrs["data-cite"] for n in self.tree(folder).walk() if richdoc.is_cite(n)]
+        elif isinstance(cites, list) and len(cites) <= 5000 and all(isinstance(c, str) and len(c) <= 2000 for c in cites):
+            values = list(cites)
+        else:
+            raise DocumentError("citations: a list of the citations as written, e.g. ['schneider-2014#p7; zhou-2014']")
+        parsed = [richdoc.cite_parts(v) for v in values]
+        groups = [g for g in parsed if g]
+        have = {r.get("id") for r in self._refs(folder)}
+        missing = {k for g in groups for k, _ in g} - have
+        if missing:
+            for key in sorted(missing & self._corpus()):  # cited by its citekey, by hand or by an agent: add its entry, as the export does
+                self.cite(doc, citekey=key)
+        refs = folder / "refs.json"
+        key = (str(folder), meta.get("style", ""), refs.stat().st_mtime_ns if refs.is_file() else 0, tuple(values))
+        cached = self._previews.get(key)
+        if cached is None:
+            shown, entries, notes = self._citations(folder, meta, groups)
+            each = iter(shown)
+            cached = {"citations": [_shown_html(next(each, [])) if g else "" for g in parsed],
+                      "bibliography": [_shown_html(e.children) for e in entries], "notes": notes}
+            if len(self._previews) >= 16:
+                self._previews.pop(next(iter(self._previews)))
+            self._previews[key] = cached
+        return {"style": meta.get("style", ""), "cites": values, "title": "References", "processor": pandoc() is not None} | cached
 
     # -- what could be cited for a claim
     def support(self, doc: str, claim: str, k: int = 8) -> dict:

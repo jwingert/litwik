@@ -18,6 +18,7 @@ import type { Node as ProseNode } from '@tiptap/pm/model';
 import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
+import { type StyledCitations, styledCitation } from '../lib/draft';
 import { parsePoints } from '../lib/page';
 
 export interface ParagraphAttrs {
@@ -47,7 +48,7 @@ declare module '@tiptap/core' {
     pageBreak: { insertPageBreak: () => ReturnType };
   }
   interface Storage {
-    citation: { label: (cites: string) => string; listeners: Set<() => void> };
+    citation: { label: (cites: string) => string; listeners: Set<() => void>; styled: StyledCitations | null };
     figure: { resolve: (src: string) => string };
   }
 }
@@ -100,6 +101,11 @@ export const ParagraphFormat = Extension.create({
                 if (!node.isTextblock) return true;
                 const multiple = Number(node.attrs.lineHeight);
                 if (multiple > 0) out.push(Decoration.node(pos, pos + node.nodeSize, { style: `--L: ${multiple}` }));
+                // A paragraph with a hanging indent keeps its first words together: alone, a first word narrower than
+                // the indent finds room beside the gap between two pages and is left behind there.
+                const first = node.firstChild;
+                const words = Number(node.attrs.firstLine) < 0 && first?.isText ? /^\s*\S+(?:\s+\S+){0,2}/.exec(first.text ?? '') : null;
+                if (words) out.push(Decoration.inline(pos + 1, pos + 1 + words[0].length, { class: 'hang-start' }));
                 return false;
               });
               seen = state.doc;
@@ -193,15 +199,49 @@ export const BlockId = Extension.create({
   },
 });
 
-/** A citation as it is drawn: "(Schneider et al. 2014)", drawn again when the reference list changes. */
-export function citationChip(cites: string, editor: Editor): { dom: HTMLElement; set: (cites: string) => void; destroy: () => void } {
+const places = new WeakMap<ProseNode, number[]>();
+
+/** The place of the citation at `pos` among the document's citations, in the order of the text (those inside
+    footnotes among them); -1 when there is none there. */
+export function citationIndex(doc: ProseNode, pos: number): number {
+  let all = places.get(doc);
+  if (!all) {
+    const found: number[] = [];
+    doc.descendants((node, at) => {
+      if (node.type.name === 'citation') found.push(at);
+    });
+    all = found;
+    places.set(doc, all);
+  }
+  return all.indexOf(pos);
+}
+
+/**
+ * A citation as it is drawn, and drawn again when the reference list or the styled citations change. With the
+ * document's citation style on show it reads as the export will set it ("(Schneider et al. 2014)", a raised number);
+ * otherwise, and until the styled text for it has come, as a short label. `where` gives its position in the document.
+ */
+export function citationChip(cites: string, editor: Editor, where?: () => number | null): { dom: HTMLElement; set: (cites: string) => void; destroy: () => void } {
   const dom = document.createElement('span');
   dom.className = 'cite';
   let now = cites;
+  let styledFor = ''; // the citation the styled text on show was made for
   const draw = (): void => {
     dom.setAttribute('data-cite', now);
-    dom.textContent = editor.storage.citation.label(now);
     dom.title = now.split(';').join(', ');
+    const storage = editor.storage.citation;
+    const at = storage.styled && where ? where() : null;
+    const html = at === null ? null : styledCitation(storage.styled, citationIndex(editor.state.doc, at), now);
+    if (html !== null) {
+      dom.innerHTML = html; // (made by the service from a short list of inline tags)
+      dom.classList.add('cite--styled');
+      styledFor = now;
+    } else if (!(storage.styled && styledFor === now && dom.classList.contains('cite--styled'))) {
+      // (a citation whose styled text is only out of date keeps it until the new one comes: no flicker while typing)
+      dom.textContent = storage.label(now);
+      dom.classList.remove('cite--styled');
+      styledFor = '';
+    }
   };
   draw();
   editor.storage.citation.listeners.add(draw);
@@ -224,7 +264,7 @@ export const Citation = Node.create({
   atom: true,
   selectable: true,
   addStorage() {
-    return { label: (cites: string) => cites, listeners: new Set<() => void>() };
+    return { label: (cites: string) => cites, listeners: new Set<() => void>(), styled: null as StyledCitations | null };
   },
   addAttributes() {
     return {
@@ -242,8 +282,11 @@ export const Citation = Node.create({
     return ['span', mergeAttributes(HTMLAttributes)];
   },
   addNodeView() {
-    return ({ node, editor }) => {
-      const chip = citationChip(String(node.attrs.cites), editor);
+    return ({ node, editor, getPos }) => {
+      const chip = citationChip(String(node.attrs.cites), editor, () => {
+        const pos = getPos();
+        return typeof pos === 'number' ? pos : null;
+      });
       return {
         dom: chip.dom,
         update: (next) => {

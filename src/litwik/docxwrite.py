@@ -150,6 +150,8 @@ class _Writer:
         tag = node.tag
         if tag == "br":
             return f"<w:r>{self.rpr(f)}<w:br/></w:r>"
+        if tag == "tab":  # (after the number of a reference entry: the entry stands at its hanging indent)
+            return "<w:r><w:tab/></w:r>"
         if tag == "img":
             return self.picture(node.attrs.get("src", ""), 100.0, "text")
         g = dict(f)

@@ -417,6 +417,26 @@ describe('the last line of a page', () => {
   });
 });
 
+describe('a paragraph set tighter than the document', () => {
+  // the page's spacer lets a line hang 6 below the text area; this paragraph's lines have only 2 of spacing to hang
+  const loose: Geometry = { text: 100, gap: 20, rule: 6, hang: 6 };
+
+  it('lets its last line on the page hang by its own spacing only', () => {
+    const plan = ends(1);
+    // six lines of 10 from 44: the sixth ends at 104, its letters at 102, past the text area's 100
+    const tight: Split = { id: 'b0', top: 44, lines: lines(44, 8).map((l) => ({ top: l.top - 1, bottom: l.bottom + 1 })), first: true, extra: 2 };
+    const blocks = [block(0, 'text', 44, 150)];
+    // (the page as this geometry draws it: the spacer 106 tall, the gap after it)
+    const drawn = { struts: [{ top: 0, bottom: 106 }, { top: 120, bottom: 220 }], gaps: [{ top: 106, bottom: 120 }] };
+    const next = revise(plan, layout(plan, blocks, { ...drawn, splits: { b0: tight } }), loose);
+    expect(next.ends[0]).toMatchObject({ stop: 95.5 });
+    expect(next.ends[0]?.why).toEqual([{ id: 'b0', lines: 8, top: 44 }]);
+    // a paragraph at the document's own spacing may hang as far as the spacer lets it
+    expect(revise(plan, layout(plan, blocks, { ...drawn, splits: { b0: { ...tight, extra: 6 } } }), loose)).toBe(plan);
+    expect(revise(plan, layout(plan, blocks, { ...drawn, splits: { b0: { ...tight, extra: undefined } } }), loose)).toBe(plan);
+  });
+});
+
 describe('lines and positions', () => {
   it('groups the boxes of a paragraph into its lines', () => {
     expect(

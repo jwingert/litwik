@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { chatToHtml, citeLabel, citesIn, citeValue, noteStats, parseCites, sentenceVerdict, splitNotes, wordCount } from './draft';
+import { chatToHtml, citeLabel, citesIn, citeValue, citeValues, noteStats, parseCites, sentenceVerdict, splitNotes, styledCitation, wordCount } from './draft';
 
 describe('citations as the document stores them', () => {
   it('reads the works and passages of one citation', () => {
@@ -78,5 +78,24 @@ describe('what the check says about one sentence', () => {
     const suggestion = { pid: 'k#p3', relevance: 0.8 } as never;
     expect(sentenceVerdict({ ...base, suggestion }, 0.5)).toEqual({ tone: 'warn', text: 'Not cited. The corpus has a passage on the same thing:' });
     expect(sentenceVerdict(base, 0.5)).toEqual({ tone: 'warn', text: 'Not cited, and nothing in the corpus clearly covers it.' });
+  });
+});
+
+describe('citations as the document\'s style sets them', () => {
+  const html = '<p>One <span data-cite="a-2020-x#p3;b-2021-y"></span> two<span data-footnote="true">Note <span data-cite="c-2022-z"></span></span> <span data-cite="a-2020-x"></span></p>';
+  const styled = { cites: ['a-2020-x#p3;b-2021-y', 'c-2022-z', 'a-2020-x'], html: ['<sup>1,2</sup>', '<sup>3</sup>', ''], bibliography: ['1. Abel…'], title: 'References' };
+
+  it('lists the citations as written, in the order of the text, those in footnotes among them', () => {
+    expect(citeValues(html)).toEqual(['a-2020-x#p3;b-2021-y', 'c-2022-z', 'a-2020-x']);
+    expect(citeValues('<p>none</p>')).toEqual([]);
+  });
+
+  it('shows a citation in the style only when the styled text was made for it', () => {
+    expect(styledCitation(styled, 0, 'a-2020-x#p3;b-2021-y')).toBe('<sup>1,2</sup>');
+    expect(styledCitation(styled, 1, 'c-2022-z')).toBe('<sup>3</sup>');
+    expect(styledCitation(styled, 1, 'd-2023-q')).toBeNull(); // the text has changed since
+    expect(styledCitation(styled, 2, 'a-2020-x')).toBeNull(); // nothing came back for it
+    expect(styledCitation(styled, -1, 'a-2020-x')).toBeNull();
+    expect(styledCitation(null, 0, 'a-2020-x#p3;b-2021-y')).toBeNull();
   });
 });

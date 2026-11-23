@@ -48,6 +48,31 @@ export function citesIn(html: string): Cite[] {
   return [...html.matchAll(/data-cite="([^"]*)"/g)].flatMap((m) => parseCites(m[1] ?? ''));
 }
 
+/** Every citation in a document's HTML as it is written there (its data-cite value), in the order of the text. */
+export function citeValues(html: string): string[] {
+  return [...html.matchAll(/data-cite="([^"]*)"/g)].map((m) => (m[1] ?? '').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+}
+
+/** The citations of a document as its citation style sets them, and its reference list (documents.py makes them). */
+export interface StyledCitations {
+  /** the citations these were made for, as written (data-cite), in the order of the text */
+  cites: string[];
+  /** how each reads, as HTML: "(Schneider et al. 2014)", "<sup>3</sup>" */
+  html: string[];
+  /** the reference list, one entry each, as HTML */
+  bibliography: string[];
+  title: string;
+}
+
+/**
+ * What the citation at place `index` of the text shows in the document's style: null when the styled ones were made
+ * for other citations (the text has changed since and the new ones are on their way), or there are none.
+ */
+export function styledCitation(styled: StyledCitations | null, index: number, cites: string): string | null {
+  if (!styled || index < 0 || styled.cites[index] !== cites) return null;
+  return styled.html[index] || null;
+}
+
 function words(html: string): number {
   const text = html.replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ');
   return (text.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) ?? []).length;
