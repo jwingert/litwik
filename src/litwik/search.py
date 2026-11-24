@@ -73,6 +73,7 @@ _MODELS: dict[tuple[str, str], object] = {}
 # search loads the models again, which takes some seconds. LITWIK_IDLE_MINUTES sets the wait; 0 keeps them loaded.
 IDLE_MINUTES = float(os.environ.get("LITWIK_IDLE_MINUTES", "") or 10)
 RELEASED = [0]            # how many times this process has let its models go
+_RESTING: dict[tuple[str, str], int] = {}  # each model's reference count when no caller holds it (taken at its load)
 _USED = [0.0]             # when a model was last asked for (time.monotonic)
 _WATCHING: list[threading.Thread] = []
 
@@ -97,15 +98,24 @@ def is_loaded(model: str) -> bool:
     return any(name == model for _, name in list(_MODELS))
 
 
+def _held() -> bool:
+    """Whether a caller still holds one of the models. Some tools take the model once and encode with it in a long
+    loop (discover's prefilter, the snowball ranking, the wiki index). Forgetting such a model would free nothing, and
+    the next call would load a second copy beside it."""
+    return any(sys.getrefcount(_MODELS[key]) > _RESTING.get(key, 2) for key in list(_MODELS))
+
+
 def release(idle_seconds: float = 0.0) -> bool:
     """Let the models go when none was used for `idle_seconds` (0: now): their memory on the graphics card and in the
     process is given back, and the next call loads them again. Returns whether anything was let go. A GPU call that
-    is running finishes first. (The graphics driver's own share for the process stays until the process ends.)"""
+    is running finishes first, and a model a caller still holds is kept. (The graphics driver's own share for the
+    process stays until the process ends.)"""
     with _GPU:  # the order every caller takes them in: _GPU, then _LOADING
         with _LOADING:
-            if not _MODELS or time.monotonic() - _USED[0] < idle_seconds:
+            if not _MODELS or time.monotonic() - _USED[0] < idle_seconds or _held():
                 return False
             _MODELS.clear()
+            _RESTING.clear()
         gc.collect()
         with contextlib.suppress(Exception):
             import torch
@@ -122,6 +132,7 @@ def embedder(model: str | None = None):
         if ("embed", model) not in _MODELS:
             from sentence_transformers import SentenceTransformer
             _MODELS["embed", model] = SentenceTransformer(model, device="cuda")
+            _RESTING["embed", model] = sys.getrefcount(_MODELS["embed", model])
         return _MODELS["embed", model]
 
 
@@ -136,6 +147,7 @@ def reranker(model: str | None = None):
             # same hit@1/5/10 (measured 2026-11-21).
             _MODELS["rerank", model] = CrossEncoder(model, device="cuda", max_length=MAX_TOKENS,
                                                     model_kwargs={"torch_dtype": torch.float16})
+            _RESTING["rerank", model] = sys.getrefcount(_MODELS["rerank", model])
         return _MODELS["rerank", model]
 
 
