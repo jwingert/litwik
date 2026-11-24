@@ -450,6 +450,18 @@ were extracted, and whether its PDF is filed, waiting or missing.
   Several tools read that column, and `discover seed` alone used to fill it. It only fills what is missing: it never
   moves or clears a citekey. What it recorded is listed in `<kb dir>/status/sync-<time>.json`.
 
+**Which tool works on which layer.** Each tool builds, checks or serves one layer; a few span them.
+
+| Layer | Builds it | Checks it |
+|---|---|---|
+| Scope | `discover` (find, prefilter, import decisions), `snowball` (citations), `facets` (verdict and tags), `dedupe` (one record per work) | `tag_audit`, `discover report` |
+| Full text | `fetch_paper`, `pdfs` (the PDFs still to get, and filing the ones that arrive), `figures` | `jats_text` and `parse` show what was read |
+| Search | `build` (passages, legends, embeddings), `calibrate` (the cutoff for "nothing close in the corpus") | `eval` (the gold set), `search` |
+| Wiki | `batch`, `claims`, `findings`, `topics` (source pages, findings, topic pages, hubs), `wikiindex` (the pages in the search), `removal` | `lint` |
+| All of them | `status` (where each work stands), `runs` (the weekly run), `service` and `server` (the app and agents) | |
+
+Build, Pipeline shows the same split: each stage sits under the layer it builds.
+
 **Taking a paper out again.** A second reader can exclude, on its full text, a paper that is already in the wiki.
 The paper leaves the wiki first, and its record is excluded last, so that a run which stops half way leaves a paper
 that is still included and visibly incomplete, never an excluded one whose claims are still in the tables:
