@@ -324,6 +324,8 @@ set and kind: the answering passage among the first 1, 5 and 10 (`hit@k`), it or
 for a digest with the change since the run before, `--misses` the questions that fail. The scores of every run are kept
 in `<kb dir>/eval-history.jsonl`. A gold question is self-contained (it says which study it means), and its answer is
 in the body or a legend, never in the abstract. Questions on a paper that has left the wiki are left out, with a note.
+One passage is known to answer each question, so the scores are hit rates: how many of the other results would also
+help, precision, is not measured.
 
 **Whether the corpus covers a statement** is another question than which passage comes first. `check_draft`, and the
 cutoff it reads its scores against (`litwik calibrate`), score a statement against a passage's own text
@@ -350,8 +352,22 @@ to be found as often as the real ones.
 questions. The settings were chosen on the same questions. Of them, 50 are older (set v1) and several do not say which
 study they mean: theirs fall as the corpus grows whatever the search does (hit@10 0.82 to 0.74, before 0.82 to 0.64),
 and fewer of them are found in first place than before (0.30 against 0.40 at 281 papers). The 116 of set v2 stay (hit@10
-0.983 at both sizes; before 0.905 and 0.793). At 400,674 passages each half of the change alone gives hit@10 0.861 (the
-paper's line) and 0.880 (the two stages).
+0.983 at both sizes; before 0.905 and 0.793). Set v1 has 50 questions on 11 papers, and ten of its answer strings have at
+most eight characters; v2 has one question on each of 116 papers, and no answer string shorter than nine.
+
+What each part does (hit@10; the halves at 400,674 passages with the reranker's place counting three times):
+
+| | before | neither | two stages | paper's line | both |
+|---|---|---|---|---|---|
+| 281 papers | 0.880 | 0.904 | 0.916 | 0.934 | 0.934 |
+| 400,674 passages | 0.747 | | 0.880 | 0.861 | 0.910 |
+
+"Neither" is the new order alone: the reranker's greater weight, and long passages in pieces. At 281 papers the first stage
+adds nothing to the paper's line. The right paper is among the first ten for 98% of the questions in any case (paper@10
+0.976 before and now, 0.988 without the line), and what used to be lost is the place of the passage inside it. The first
+stage earns its keep on the larger corpus. Of the 16 questions still missed among the first five at 281 papers, four lack
+the paper, six have a passage next to the answer, three have the right paper further off, and three are answered in a legend
+or a supplement; the passages beside a hit bring two more answers within the first ten (`near@10` 0.946).
 
 ## The app
 
