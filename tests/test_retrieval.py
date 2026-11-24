@@ -465,9 +465,16 @@ check(result["n"] == 3 and result["hit@1"] == 1.0 and set(result["sets"]) == {"v
       "scores over all questions, by set and by kind, with the time a query takes")
 (ROOT / "config" / "calibration.json").write_text(json.dumps({"covered": ["The drop in firing was twenty percent during treadmill bouts."],
                                                               "not_covered": ["Enzymes fold slowly in yeast."]}), encoding="utf-8")
-code = calibrate.main()
+code, out = quiet(calibrate.main)
 cutoff = json.loads(conn.execute("SELECT value FROM meta WHERE key = 'novelty_calibration'").fetchone()[0])
-check(code == 0 and cutoff["separated"] and cutoff["papers"] == 4 and 0 < cutoff["novelty_cutoff"] < 1, "the cutoff is calibrated, and says for how many papers")
+check(code == 0 and cutoff["separated"] and cutoff["papers"] == 4 and 0 < cutoff["novelty_cutoff"] < 1 and cutoff["negatives_above"] == 0 and "listed as not covered" not in out,
+      "the cutoff is calibrated, and says for how many papers")
+(ROOT / "config" / "calibration.json").write_text(json.dumps({"covered": ["The drop in firing was twenty percent during treadmill bouts."],
+                                                              "not_covered": ["The rise in firing was forty percent during treadmill bouts.", "Enzymes fold slowly in yeast."]}), encoding="utf-8")
+code, out = quiet(calibrate.main)
+grown = json.loads(conn.execute("SELECT value FROM meta WHERE key = 'novelty_calibration'").fetchone()[0])
+check(code == 0 and not grown["separated"] and grown["novelty_cutoff"] <= grown["positives_p10"] and grown["positives_below"] <= 1 and grown["negatives_above"] == 1
+      and "forty percent" in out and "Enzymes" not in out, "a statement the corpus came to cover is named, and the cutoff then follows the covered ones")
 sys.argv = ["litwik eval", "--md"]
 code, out = quiet(evaluate.main)
 kept = json.loads(conn.execute("SELECT value FROM meta WHERE key = 'eval_rerank'").fetchone()[0])
