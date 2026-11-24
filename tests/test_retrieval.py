@@ -353,6 +353,10 @@ real_bm25 = search.bm25
 search.bm25 = lambda c, q, n, papers=None, kind=None: (calls.append(papers), real_bm25(c, q, n, papers, kind))[1]
 found("task engagement in ferret auditory cortex")
 check(len(calls) == 2 and calls[0] is None and calls[1] and "cedar-2020-ferret-engagement" in calls[1], "two stages: the whole corpus, and the papers the question is about")
+by_words = real_bm25(conn, "firing during treadmill bouts", 50)
+check(search.about(conn, by_words)[:2] == ["alder-2014-running-a1", "birch-2018-running-v1"] and search.about(conn, real_bm25(conn, "licked a spout", 50), [])[0] == "cedar-2020-ferret-engagement"
+      and search.about(conn, [], []) == [], "which are those of the best passages, in the order of each one's best")
+check(search.about(conn, real_bm25(conn, "quokkatask", 50), []) == [], "a paper's findings give it no place of its own: every paper counts by its passages")
 calls.clear()
 found("task engagement", paper=["cedar-2020-ferret-engagement"])
 check(calls == [{"cedar-2020-ferret-engagement"}], "a search within a few papers needs no first stage")

@@ -16,9 +16,9 @@ and the candidates are reranked together. Every hit says which layer it is from.
 
 How the paper layer finds its candidates (README, "Search at scale"):
 - every passage is matched and embedded with a line saying which paper it is from (passagetext.py);
-- two stages: the paper index (paperindex.py) says which papers the question is about, and the passages of the best
-  of them join the candidates of a search over the whole corpus. The whole corpus is always searched, so a paper the
-  first stage misses is still found;
+- two stages: the best passages of a search over the whole corpus say which papers the question is about, and more
+  passages of those papers join the candidates. Every paper counts alike: it is known by its own passages, whether the
+  wiki has read it or it was indexed ahead;
 - filters and boosts by the papers' tags and years only when they are asked for.
 """
 
@@ -45,6 +45,7 @@ RRF_K = 60
 DEPTH = 50         # how far down each list of the first stage counts
 MAX_TERMS = 16     # a question of more words is matched by its rarest
 STAGE1_PAPERS = 30  # papers of the first stage whose passages join the candidates
+STAGE1_DEPTH = 300  # passages of each whole-corpus list that the first stage takes its papers from
 RERANK_WEIGHT = 4  # the cross-encoder's place in the order counts this much against the first stage's
 REPEAT = 0.95      # each further passage of a paper is worth this much of the one before it, so one paper does not fill a page
 BOOST = 0.15 / RRF_K  # what a paper that fits all of a boost gets, against 2 / RRF_K for a first place in every list
@@ -372,17 +373,35 @@ def _bonus(conn, ids: set[int], share: dict[str, float]) -> dict[int, float]:
     return out
 
 
+def about(conn, *lists: list[int]) -> list[str]:
+    """The papers a question is about, best first: each list of passages ranks papers by their best one, and the orders
+    are fused by reciprocal rank. Until 2026-11-23 papers were ranked by their abstract and verified findings, which put
+    papers indexed ahead of the wiki at a disadvantage: the right one was among the first 30 of 4,000 for 76% of the
+    gold questions without its findings and 99% with them. By their best passages it is 99%, and the same for all."""
+    wanted = sorted({rid for ranked in lists for rid in ranked})
+    of: dict[int, str] = {}
+    for a in range(0, len(wanted), 500):
+        part = wanted[a:a + 500]
+        of.update(conn.execute(f"SELECT id, citekey FROM passages WHERE id IN ({','.join('?' * len(part))})", part).fetchall())
+    scores: dict[str, float] = {}
+    for ranked in lists:
+        for place, key in enumerate(dict.fromkeys(of[rid] for rid in ranked if rid in of)):
+            scores[key] = scores.get(key, 0.0) + 1.0 / (RRF_K + place + 1)
+    return sorted(scores, key=scores.get, reverse=True)[:STAGE1_PAPERS]
+
+
 def paper_candidates(conn, query: str, n: int, papers: set[str] | None = None, kind: list[str] | None = None,
                      share: dict[str, float] | None = None, model: str = EMBED_MODEL, vec=None) -> tuple[list[int], dict[int, float]]:
     """The paper layer's n candidates and their first-stage scores: the whole corpus (or `papers`) by words and by
-    meaning, and the same within the papers the paper index finds the question to be about."""
+    meaning, and the same within the papers whose passages come first there."""
     depth = max(DEPTH, n)
-    lists = [bm25(conn, query, depth, papers, kind), dense(conn, query, depth, papers, kind, model, vec)]
-    if (papers is None or len(papers) > STAGE1_PAPERS) and paperindex.exists(conn):
-        about = paperindex.rank(conn, passage_query(conn, query), vec, STAGE1_PAPERS if papers is None else 10 * STAGE1_PAPERS)
-        about = [key for key in about if papers is None or key in papers][:STAGE1_PAPERS]
-        if about:
-            lists += [bm25(conn, query, depth, set(about), kind), dense(conn, query, depth, set(about), kind, model, vec)]
+    words = bm25(conn, query, max(STAGE1_DEPTH, depth), papers, kind)
+    meaning = dense(conn, query, max(STAGE1_DEPTH, depth), papers, kind, model, vec)
+    lists = [words[:depth], meaning[:depth]]
+    if papers is None or len(papers) > STAGE1_PAPERS:
+        first = set(about(conn, words, meaning))
+        if first:
+            lists += [bm25(conn, query, depth, first, kind), dense(conn, query, depth, first, kind, model, vec)]
     bonus, half = None, []
     if share:  # the best passages of the papers asked for come in, even from below the depth of the lists above
         near = {key for key, s in share.items() if s > 0.999 and (papers is None or key in papers)}

@@ -8,6 +8,9 @@ general findings (claims.py). A search asks them first which papers the question
 papers join its candidates (search.py, "two stages"). The whole corpus stays in the search beside them, so a paper
 these documents miss is still found by its passages.
 
+The search has ranked papers by their own passages since 2026-11-23 (search.about), which treats papers indexed ahead
+of the wiki like any other; these documents are kept to compare the two on the first thousand real papers.
+
 The index also holds each paper's tags, read from its source page (`tags:` in the frontmatter, set from the full
 text): what search filters and boosts go by. A paper indexed ahead of the wiki (ahead.py) has no source page yet; its
 tags are the provisional ones kept in the table `ahead`, until a page takes over. The filter `in_wiki` keeps a search

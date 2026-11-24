@@ -300,10 +300,9 @@ passage then loses the right passage among ever more that look like it. The pape
   line in front: the paper's title, short citation, species and areas. A paragraph rarely repeats what its paper is
   about; with the line, a question that says which study it means finds that study, and inside it the paragraphs
   compete on the detail asked for. What is stored and returned is the passage alone, verbatim.
-- **Two stages** (`paperindex.py`). The paper index holds each paper's title with its abstract, and its verified
-  general findings. A question is put to it first, by words and by meaning, and the passages of the 30 papers it names
-  join the candidates. The whole corpus is searched beside them every time, so a paper the first stage misses is still
-  found by its passages.
+- **Two stages**. The whole corpus is searched by words and by meaning; the first 300 passages of each list say which
+  papers the question is about (each paper by its best passage), and the search is made again within the first 30 of
+  them. Every paper counts alike, whether the wiki has read it or it was indexed ahead.
 - **Candidates.** Four lists of 50 (words and meaning, over the whole corpus and within those papers) are fused by
   reciprocal rank, and the first 50 are reranked. The reranker's place counts four times the first stage's. Each
   further passage of one paper counts a little less (`REPEAT`), so that a broad question draws on many papers.
@@ -332,9 +331,10 @@ nothing out. On the synthetic corpus below (hit@10): 0.910 without, 0.922 with a
 **Keeping it up to date.** `litwik build` makes what a paper needs, finishes vectors that an earlier run left out, and
 updates the paper index; `litwik claims publish` adds the new findings and tags to it; `litwik paperindex` does it by
 hand. A knowledge base made before 2026-11-23 is brought over by `litwik build --index-only`, which parses nothing (12
-minutes for 28,000 passages). Until then it is searched with its old vectors and without the first stage. The old
-vector table (`passages_vec`) is left in place for processes started before the change; once none is running it can be
-dropped. `corpus_stats` counts passages without a vector.
+minutes for 28,000 passages). Until then it is searched with its old vectors. The old vector table (`passages_vec`) is
+left in place for processes started before the change; once none is running it can be dropped. `corpus_stats` counts
+passages without a vector. A run with `--no-embed` makes no vectors and leaves those there are in use; the next run with
+embeddings makes what is missing.
 
 **Measuring it.** `litwik eval` asks the gold questions (`config/gold.jsonl`) and reports, for all of them and for each
 set and kind: the answering passage among the first 1, 5 and 10 (`hit@k`), it or a passage beside it among the first 10
@@ -386,6 +386,14 @@ adds nothing to the paper's line. The right paper is among the first ten for 98%
 stage earns its keep on the larger corpus. Of the 16 questions still missed among the first five at 281 papers, four lack
 the paper, six have a passage next to the answer, three have the right paper further off, and three are answered in a legend
 or a supplement; the passages beside a hit bring two more answers within the first ten (`near@10` 0.946).
+
+The first stage in these numbers ranked papers by their abstract and verified findings. Since the evening of 2026-11-23 it
+ranks them by their best passages, because only papers the wiki has read have findings, and the search should not care
+which those are. Among the 281 papers and the abstracts of 3,686 works in scope, the right paper was among the first 30 for
+98.8% of the questions with its findings and for 76% without them (82% when no paper had any). By its best passage it is for
+99.4% (3,659 abstracts as rivals), and that is the same for every paper. On the live index the scores stayed as they were
+(hit@5 0.904, hit@10 0.934, paper@10 0.976, 669 ms); at 400,674 passages this first stage is not measured yet. The paper
+index still keeps the abstracts and findings, to compare the two on the first thousand real papers indexed ahead.
 
 ## The app
 
@@ -813,7 +821,7 @@ litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 rule (with the browser extension's one exception), MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder with pages of its own for the wiki layer of the search (indexed, searched, changed and indexed again), and needs the GPU models. Its last line reports search timings.
 
-`tests/test_retrieval.py` covers the search (92 checks) on small wikis in a temp folder, with stand-ins for both models,
+`tests/test_retrieval.py` covers the search (99 checks) on small wikis in a temp folder, with stand-ins for both models,
 so it reads and writes no real wiki and needs no GPU: the text a passage is matched by, vectors by sign, the build and
 what a run that stopped half way leaves, a knowledge base from before brought over, the paper index, filters and
 boosts, the search with and without its first stage, what agents and the app are given, the eval and the calibration.
