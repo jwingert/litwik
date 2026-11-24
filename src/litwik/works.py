@@ -46,6 +46,7 @@ class Works:
         self.by_citekey: dict[str, str] = {}
         self._db_keys: dict[str, str] = {}    # the citekeys the candidates table records
         self._indexed: set[str] = set()       # the citekeys the index holds (the papers table)
+        self._ahead: dict[str, str] = {}      # work -> the citekey reserved for it by `litwik ahead` (no source page yet)
         self._pages: tuple | None = None      # the source pages and raw files the status was last read from
         self.cites: dict[str, list[str]] = {}
         self.cited_by: dict[str, list[str]] = {}
@@ -62,7 +63,7 @@ class Works:
         again when the wiki's source pages or the files under raw/papers/ have."""
         stamp = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in (self.wiki.db_path, self._tags_file()))
         pages = pdfs.papers(self.wiki)
-        names = frozenset(pdfs._names(self.wiki.root / "raw" / "papers"))
+        names = frozenset(pdfs._names(self.wiki.root / "raw" / "papers") | pdfs._names(self.wiki.fulltext_dir))
         mark = (tuple((p["citekey"], p["openalex"], p["doi"]) for p in pages), names)
         with self._lock:
             if stamp != self._stamp:
@@ -90,6 +91,10 @@ class Works:
             if citekey not in self.by_citekey and not self.kept[key]["citekey"]:
                 self.kept[key]["citekey"] = citekey
                 self.by_citekey[citekey] = key
+        for key, citekey in self._ahead.items():  # fetched ahead of the wiki: the name reserved for the work
+            if key in self.kept and not self.kept[key]["citekey"] and citekey not in self.by_citekey:
+                self.kept[key]["citekey"] = citekey
+                self.by_citekey[citekey] = key
         on_page = {p["citekey"] for p in pages}
         for work in self.kept.values():
             citekey = work["citekey"] or ""
@@ -98,7 +103,7 @@ class Works:
 
     def _load(self) -> None:
         self.kept, self.known, self.by_edge, self.by_doi, self.by_citekey, self._db_keys = {}, {}, {}, {}, {}, {}
-        self._indexed = set()
+        self._indexed, self._ahead = set(), {}
         self.cites, self.cited_by, self.ids, self.row = {}, {}, [], {}
         self.matrix = np.zeros((0, 0), dtype="float32")
         if not self.wiki.db_path.exists():
@@ -109,6 +114,8 @@ class Works:
             return
         if "papers" in tables:
             self._indexed = {r[0] for r in conn.execute("SELECT citekey FROM papers")}
+        if "ahead" in tables:
+            self._ahead = dict(conn.execute("SELECT openalex, citekey FROM ahead WHERE citekey IS NOT NULL").fetchall())
         for r in conn.execute("SELECT openalex, doi, pmid, title, year, first_author, venue, type, cited_by, citekey, oa_status, "
                               "decision, duplicate_of FROM candidates"):
             work = dict(r)
@@ -162,7 +169,7 @@ class Works:
     def counts(self) -> dict:
         s = self._current()
         stages = {stage: sum(w.get("stage") == stage for w in s.kept.values()) for stage in status.STAGES}
-        return {"included": len(s.kept), "ingested": len(s.by_citekey), "with_embedding": len(s.ids),
+        return {"included": len(s.kept), "ingested": stages["wiki"], "with_embedding": len(s.ids),
                 "candidates": len(s.known), "stages": stages}
 
     def tag_counts(self) -> list[dict]:
@@ -191,7 +198,7 @@ class Works:
 
         def keep(w: dict) -> bool:
             return ((not want or want <= set(w["tags"])) and year_from <= (w["year"] or 0) <= year_to
-                    and (ingested is None or bool(w["citekey"]) == ingested) and (not kind or w["type"] == kind)
+                    and (ingested is None or (w.get("stage") == "wiki") == ingested) and (not kind or w["type"] == kind)
                     and (need is None or w["citekey"] in need) and (stage not in status.STAGES or w.get("stage") == stage)
                     and (not needle or needle in f"{w['title']} {w['first_author']} {w['venue']}".lower())
                     and (not who or who in (w["first_author"] or "").lower()))

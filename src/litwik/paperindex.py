@@ -9,7 +9,9 @@ papers join its candidates (search.py, "two stages"). The whole corpus stays in 
 these documents miss is still found by its passages.
 
 The index also holds each paper's tags, read from its source page (`tags:` in the frontmatter, set from the full
-text): what search filters and boosts go by.
+text): what search filters and boosts go by. A paper indexed ahead of the wiki (ahead.py) has no source page yet; its
+tags are the provisional ones kept in the table `ahead`, until a page takes over. The filter `in_wiki` keeps a search
+to the papers that have a source page, or to those that have none.
 
 Only papers whose title, abstract or verified findings changed are done again (--all does every paper). It is brought up
 to date by `litwik build` and `litwik claims publish`; run it by hand after importing claims without publishing.
@@ -79,6 +81,20 @@ def page_tags(path: Path) -> list[str]:
     return sorted({t.strip().strip("\"'") for t in m.group(1).split(",") if t.strip().strip("\"'")}) if m else []
 
 
+def tags_of(conn: sqlite3.Connection, citekey: str, sources: Path) -> list[str]:
+    """A paper's tags: its source page's, or, for a paper indexed ahead of the wiki, the provisional ones in `ahead`."""
+    path = sources / f"{citekey}.md"
+    if path.exists():
+        return page_tags(path)
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ahead'").fetchone():
+        return []
+    row = conn.execute("SELECT tags FROM ahead WHERE citekey = ?", (citekey,)).fetchone()
+    try:
+        return sorted({str(t) for t in json.loads(row[0] or "[]")}) if row else []
+    except ValueError:
+        return []
+
+
 def drop(conn: sqlite3.Connection, citekey: str) -> None:
     """Take a paper out of the index (its tags too)."""
     if not exists(conn):
@@ -143,7 +159,7 @@ def update(citekeys: list[str] | None = None, force: bool = False, embed: bool =
         for key in papers:  # tags are cheap to read: always brought up to date
             if wanted is None or key in wanted:
                 conn.execute("DELETE FROM paper_tags WHERE citekey = ?", (key,))
-                conn.executemany("INSERT OR IGNORE INTO paper_tags VALUES (?, ?)", [(key, t) for t in page_tags(SOURCES / f"{key}.md")])
+                conn.executemany("INSERT OR IGNORE INTO paper_tags VALUES (?, ?)", [(key, t) for t in tags_of(conn, key, SOURCES)])
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('paperdoc_embed_model', ?)", (model_now,))
         vectors.stamp(conn, SPACE)
     return {"papers": len(papers), "indexed": len(todo), "unchanged": unchanged, "removed": len(removed),
@@ -195,6 +211,7 @@ class FilterError(ValueError):
 
 
 YEARS = ("year_from", "year_to")
+IN_WIKI = "in_wiki"  # a filter, not a tag: true keeps the papers that have a source page, false those that have none
 
 
 def fields(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
@@ -214,10 +231,43 @@ def years(conn: sqlite3.Connection) -> tuple[int, int] | None:
     return (int(row[0]), int(row[1])) if row and row[0] is not None else None
 
 
+def in_wiki(asked: dict | None) -> bool | None:
+    """What a filter says about source pages: True (only papers that have one), False (only papers that have none),
+    None (it does not say)."""
+    for field, wanted in (asked or {}).items():
+        if str(field).strip().lower() == IN_WIKI and wanted not in (None, "", [], ()):
+            if isinstance(wanted, bool):
+                return wanted
+            word = str(wanted).strip().lower()
+            if word in ("true", "1", "yes"):
+                return True
+            if word in ("false", "0", "no"):
+                return False
+            raise FilterError(f"{IN_WIKI} is true or false, not {wanted!r}")
+    return None
+
+
+def only_in_wiki(asked: dict | None) -> bool:
+    """Whether a filter asks for the papers that have a source page and for nothing else. Such a search still has
+    the wiki's own pages in it; any other filter is about papers' tags and years, which pages do not have."""
+    rest = [k for k, v in (asked or {}).items() if str(k).strip().lower() != IN_WIKI and v not in (None, "", [], ())]
+    return in_wiki(asked) is True and not rest
+
+
+def wiki_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """How many papers of the index have a source page, and how many were indexed ahead of the wiki."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(papers)")}
+    if "source_page" not in cols:
+        return {"true": conn.execute("SELECT count(*) FROM papers").fetchone()[0] if cols else 0, "false": 0}
+    row = conn.execute("SELECT sum(coalesce(source_page, '') != ''), sum(coalesce(source_page, '') = '') FROM papers").fetchone()
+    return {"true": int(row[0] or 0), "false": int(row[1] or 0)}
+
+
 def parse(conn: sqlite3.Connection, asked: dict | None) -> tuple[dict[str, set[str]], int | None, int | None]:
     """A filter or boost as asked for ({'species': ['mouse'], 'year_from': 2015}) as (tags by field, first year, last
     year). A value may be written with its field ('species/mouse') and in any case. An unknown field or tag is an error
-    that lists what there is: a filter that silently matches nothing looks like an empty corpus."""
+    that lists what there is: a filter that silently matches nothing looks like an empty corpus. (`in_wiki` is read
+    apart, by in_wiki().)"""
     known = fields(conn)
     tags: dict[str, set[str]] = {}
     bounds: dict[str, int | None] = {"year_from": None, "year_to": None}
@@ -225,6 +275,8 @@ def parse(conn: sqlite3.Connection, asked: dict | None) -> tuple[dict[str, set[s
         if wanted in (None, "", [], ()):
             continue
         field = str(field).strip().lower()
+        if field == IN_WIKI:
+            continue
         if field in YEARS:
             try:
                 bounds[field] = int(wanted)
@@ -232,7 +284,7 @@ def parse(conn: sqlite3.Connection, asked: dict | None) -> tuple[dict[str, set[s
                 raise FilterError(f"{field} is a year, not {wanted!r}") from None
             continue
         if field not in known:
-            raise FilterError(f"no filter field '{field}': use {', '.join([*known, *YEARS]) or 'none: no paper has tags'}")
+            raise FilterError(f"no filter field '{field}': use {', '.join([*known, *YEARS, IN_WIKI])}")
         for value in [wanted] if isinstance(wanted, str) else list(wanted):
             name = str(value).strip().lower().removeprefix(f"{field}/")
             if name not in known[field]:
@@ -245,10 +297,13 @@ def matching(conn: sqlite3.Connection, asked: dict | None) -> set[str] | None:
     """The papers a filter lets through: at least one of the tags asked for in every field, and the years. None: no
     filter was asked for, so every paper is."""
     tags, first, last = parse(conn, asked)
-    if not tags and first is None and last is None:
+    paged = in_wiki(asked)
+    if not tags and first is None and last is None and paged is None:
         return None
     papers = {r[0] for r in conn.execute("SELECT citekey FROM papers WHERE coalesce(year, 0) BETWEEN ? AND ?", (first or 0, last or 9999))} \
         if first is not None or last is not None else {r[0] for r in conn.execute("SELECT citekey FROM papers")}
+    if paged is not None:
+        papers &= {r[0] for r in conn.execute(f"SELECT citekey FROM papers WHERE coalesce(source_page, '') {'!=' if paged else '='} ''")}
     for field, values in tags.items():
         names = [f"{field}/{v}" for v in values]
         papers &= {r[0] for r in conn.execute(f"SELECT citekey FROM paper_tags WHERE tag IN ({','.join('?' * len(names))})", names)}
@@ -258,6 +313,8 @@ def matching(conn: sqlite3.Connection, asked: dict | None) -> set[str] | None:
 def boosted(conn: sqlite3.Connection, asked: dict | None) -> dict[str, float]:
     """How well each paper fits a boost: the share of the fields asked for (and of the years) that it matches, for the
     papers that match any."""
+    if in_wiki(asked) is not None:
+        raise FilterError(f"{IN_WIKI} is a filter, not a boost: it leaves papers out, it does not put them forward")
     tags, first, last = parse(conn, asked)
     parts = len(tags) + (1 if first is not None or last is not None else 0)
     share: dict[str, float] = {}

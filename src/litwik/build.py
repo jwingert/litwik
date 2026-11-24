@@ -3,6 +3,8 @@
 Usage:
   litwik build                 rebuild every paper with a source page; remove papers whose page is gone
                                            or whose page's version has no XML (PDF-only papers are not indexed yet)
+                               A paper indexed ahead of the wiki (ahead.py: no source page, `source_page` empty) is
+                               left as it is; `litwik ahead index` builds those.
   litwik build <citekey> ...   rebuild only these papers
   litwik build --no-embed      skip embeddings (text search only)
   litwik build --index-only    parse nothing: bring the full-text index, the vectors and the paper index up to date with
@@ -62,6 +64,9 @@ CREATE TABLE IF NOT EXISTS claims (
 CREATE TABLE IF NOT EXISTS claim_relations (
   claim_a INTEGER, claim_b INTEGER, relation TEXT, score REAL, evidence TEXT, source TEXT, created TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+-- a reference is resolved to the paper that has its DOI or PMID: with thousands of papers, not by reading them all
+CREATE INDEX IF NOT EXISTS papers_doi ON papers(doi);
+CREATE INDEX IF NOT EXISTS papers_pmid ON papers(pmid);
 {vectors.ddl("passage")}""" + CANDIDATES_DDL
 
 
@@ -116,6 +121,34 @@ def paper_row(citekey: str, paper: Paper) -> dict:
         "source_page": f"wiki/sources/{citekey}.md", "built": time.strftime("%Y-%m-%d %H:%M"),
         "version": paper.version, "parsed_file": paper.xml,
     }
+
+
+def put_paper(conn, key: str, row: dict, paper: Paper) -> None:
+    """Replace a paper's rows: its `papers` row, its passages with their full-text entries, and its references. The
+    caller holds the transaction. The vectors are made afterwards (embed_paper, or finish for all that are missing)."""
+    delete_paper(conn, key)
+    context = paper_context(row["title"], row["cite"], row["species"], row["areas"])
+    conn.execute(f"INSERT INTO papers ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
+    for order, p in enumerate(paper.passages):
+        cur = conn.execute(
+            "INSERT INTO passages (pid, citekey, kind, section, label, text, image, ord) VALUES (?,?,?,?,?,?,?,?)",
+            (p.pid, key, p.kind, p.section, p.label, p.text, p.image, order))
+        conn.execute("INSERT INTO passages_fts(rowid, text, section, label, context) VALUES (?, ?, ?, ?, ?)",
+                     (cur.lastrowid, p.text, p.section, p.label, context))
+        anchor = p.pid.split(".")[0]  # chunk -> paragraph
+        conn.executemany("INSERT INTO passage_refs VALUES (?, ?, ?)", [(anchor, key, r) for r in p.refs])
+        conn.executemany("INSERT INTO passage_figs VALUES (?, ?, ?)", [(anchor, key, f) for f in p.figs])
+    conn.executemany(
+        "INSERT OR REPLACE INTO refs (citekey, ref_id, doi, pmid, title, year, source, text) VALUES (?,?,?,?,?,?,?,?)",
+        [(key, r.ref_id, r.doi, r.pmid, r.title, r.year, r.source, r.text) for r in paper.references])
+
+
+def resolve_refs(conn) -> None:
+    """Citation edges inside the corpus: each reference's `target` is the paper that has its DOI, else its PMID."""
+    with conn:
+        conn.execute("UPDATE refs SET target = (SELECT p.citekey FROM papers p WHERE p.doi != '' AND p.doi = refs.doi)")
+        conn.execute("UPDATE refs SET target = (SELECT p.citekey FROM papers p WHERE p.pmid != '' AND p.pmid = refs.pmid) "
+                     "WHERE target IS NULL AND pmid != ''")
 
 
 def delete_paper(conn, citekey: str) -> None:
@@ -224,15 +257,17 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
     from . import claims as claim_checks  # here, not at import: claims.py imports this module
     claim_cfg = claim_checks.settings()  # a broken claims file stops the build here, before any paper is touched
     claim_checks.migrate(conn)
-    if full:
-        citekeys = sorted({*citekeys, *(r[0] for r in conn.execute("SELECT citekey FROM papers"))})
+    if full:  # (a paper indexed ahead of the wiki has no source page and never had one: `litwik ahead` keeps those)
+        citekeys = sorted({*citekeys, *(r[0] for r in conn.execute("SELECT citekey FROM papers WHERE coalesce(source_page, '') != ''"))})
     forget_stale(conn, embed)
     skipped = []
     for key in citekeys:
-        old = conn.execute("SELECT version FROM papers WHERE citekey = ?", (key,)).fetchone()
+        old = conn.execute("SELECT version, source_page FROM papers WHERE citekey = ?", (key,)).fetchone()
         old_version = (old["version"] or "published") if old else None  # rows built before 2026-11-21 are published
         if not (SOURCES / f"{key}.md").exists():
-            if old:
+            if old and not (old["source_page"] or ""):
+                print(f"  {key}: indexed ahead of the wiki, left as it is (litwik ahead index --all rebuilds those)")
+            elif old:
                 remove_paper(conn, key, old_version, "its source page no longer exists")
             else:
                 skipped.append(key)
@@ -248,22 +283,7 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
             if old and old_version != paper.version:
                 n = drop_claims(conn, key)
                 print(f"  {key}: version changed ({old_version} -> {paper.version}); {n} claims dropped")
-            delete_paper(conn, key)
-            row = paper_row(key, paper)
-            context = paper_context(row["title"], row["cite"], row["species"], row["areas"])
-            conn.execute(f"INSERT INTO papers ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
-            for order, p in enumerate(paper.passages):
-                cur = conn.execute(
-                    "INSERT INTO passages (pid, citekey, kind, section, label, text, image, ord) VALUES (?,?,?,?,?,?,?,?)",
-                    (p.pid, key, p.kind, p.section, p.label, p.text, p.image, order))
-                conn.execute("INSERT INTO passages_fts(rowid, text, section, label, context) VALUES (?, ?, ?, ?, ?)",
-                             (cur.lastrowid, p.text, p.section, p.label, context))
-                anchor = p.pid.split(".")[0]  # chunk -> paragraph
-                conn.executemany("INSERT INTO passage_refs VALUES (?, ?, ?)", [(anchor, key, r) for r in p.refs])
-                conn.executemany("INSERT INTO passage_figs VALUES (?, ?, ?)", [(anchor, key, f) for f in p.figs])
-            conn.executemany(
-                "INSERT OR REPLACE INTO refs (citekey, ref_id, doi, pmid, title, year, source, text) VALUES (?,?,?,?,?,?,?,?)",
-                [(key, r.ref_id, r.doi, r.pmid, r.title, r.year, r.source, r.text) for r in paper.references])
+            put_paper(conn, key, paper_row(key, paper), paper)
         # Same version, re-indexed: its claims' spans must still be in their passages (a parser change can move text).
         n_claims, failing = claim_checks.recheck(conn, key, claim_cfg)
         if failing:
@@ -275,10 +295,8 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
     if skipped:
         print(f"  not indexed ({len(skipped)}): no source page, or no XML for the version its page was read from: "
               f"{', '.join(skipped)}")
-    with conn:  # resolve citation edges inside the corpus (by DOI, then PMID)
-        conn.execute("UPDATE refs SET target = (SELECT p.citekey FROM papers p WHERE p.doi != '' AND p.doi = refs.doi)")
-        conn.execute("UPDATE refs SET target = (SELECT p.citekey FROM papers p WHERE p.pmid != '' AND p.pmid = refs.pmid) "
-                     "WHERE target IS NULL AND pmid != ''")
+    resolve_refs(conn)
+    with conn:
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('built', ?)", (time.strftime("%Y-%m-%d %H:%M"),))
     finish(conn, None if full else citekeys, embed, encode)
     stats = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages", "refs")}

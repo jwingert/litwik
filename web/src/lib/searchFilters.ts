@@ -8,12 +8,16 @@ export interface SearchFilters {
   prefer: string[];
   from?: number;
   to?: number;
+  /** only papers that have a source page: leaves out the papers indexed ahead of the wiki */
+  wikiOnly?: boolean;
 }
 
 /** What the service says a search can be limited to: for each field, its tags with how many papers carry each. */
 export interface FilterChoices {
   fields: Record<string, Record<string, number>>;
   years: [number, number] | null;
+  /** how many indexed papers have a source page ("true") and how many were indexed ahead of the wiki ("false") */
+  in_wiki?: { true: number; false: number };
 }
 
 export type FilterMode = 'prefer' | 'only';
@@ -34,17 +38,19 @@ export function readFilters(params: URLSearchParams): SearchFilters {
     prefer: [...new Set(params.getAll('prefer'))].filter((t) => !only.includes(t)),
     ...(from ? { from } : {}),
     ...(to ? { to } : {}),
+    ...(params.get('in_wiki') === '1' ? { wikiOnly: true } : {}),
   };
 }
 
 /** The address's parameters with these filters in place of those it had; the query and anything else stays. */
 export function writeFilters(params: URLSearchParams, filters: SearchFilters): URLSearchParams {
   const next = new URLSearchParams(params);
-  for (const key of ['tag', 'prefer', 'from', 'to']) next.delete(key);
+  for (const key of ['tag', 'prefer', 'from', 'to', 'in_wiki']) next.delete(key);
   filters.only.forEach((t) => next.append('tag', t));
   filters.prefer.forEach((t) => next.append('prefer', t));
   if (filters.from) next.set('from', String(filters.from));
   if (filters.to) next.set('to', String(filters.to));
+  if (filters.wikiOnly) next.set('in_wiki', '1');
   return next;
 }
 
@@ -62,7 +68,7 @@ export function limits(filters: SearchFilters): boolean {
 }
 
 export function countOf(filters: SearchFilters): number {
-  return filters.only.length + filters.prefer.length + (filters.from ? 1 : 0) + (filters.to ? 1 : 0);
+  return filters.only.length + filters.prefer.length + (filters.from ? 1 : 0) + (filters.to ? 1 : 0) + (filters.wikiOnly ? 1 : 0);
 }
 
 /** The fields in a steady order, each with its tags, most papers first. */
@@ -94,6 +100,7 @@ export function describeFilters(filters: SearchFilters): string {
     filters.from && filters.to ? `from ${filters.from} to ${filters.to}` : filters.from ? `from ${filters.from}` : filters.to ? `up to ${filters.to}` : '';
   const parts: string[] = [];
   if (tagged || years) parts.push(`Only papers ${[tagged ? `tagged ${tagged}` : '', years].filter(Boolean).join(', ')}.`);
+  if (filters.wikiOnly) parts.push('Only papers the wiki has a page for.');
   if (filters.prefer.length) parts.push(`Papers tagged ${names(filters.prefer, 'and')} a little forward.`);
   return parts.join(' ');
 }

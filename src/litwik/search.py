@@ -276,7 +276,7 @@ def hydrate(conn, ids: list[int]) -> list[dict]:
     out = []
     for rid in ids:
         r = conn.execute(
-            "SELECT p.*, pa.cite, pa.title, pa.journal, pa.year, pa.doi, pa.species, pa.areas FROM passages p "
+            "SELECT p.*, pa.cite, pa.title, pa.journal, pa.year, pa.doi, pa.species, pa.areas, pa.source_page FROM passages p "
             "JOIN papers pa ON pa.citekey = p.citekey WHERE p.id = ?", (rid,)).fetchone()
         anchor = r["pid"].split(".")[0]
         refs = conn.execute(
@@ -289,6 +289,8 @@ def hydrate(conn, ids: list[int]) -> list[dict]:
             "year": r["year"], "doi": r["doi"], "kind": r["kind"], "section": r["section"],
             "label": r["label"], "text": r["text"], "image": r["image"] or None,
             "context": paper_context(r["title"], r["cite"], r["species"], r["areas"]),
+            # False: indexed ahead of the wiki (ahead.py). The paper has no source page, so the wiki's pages cannot cite it
+            "in_wiki": bool(r["source_page"]),
             "figures_mentioned": figs,
             "cites": [{"ref": x["ref_id"], "doi": x["doi"], "title": x["title"], "year": x["year"],
                        "in_corpus": x["target"]} for x in refs],
@@ -401,7 +403,8 @@ def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[st
     contributes half as many candidates as the papers, and all of them are reranked together.
 
     `filters` keeps the search to papers with these tags ({"species": ["mouse"], "area": ["a1"], "year_from": 2015}:
-    any of the values in a field, all of the fields). `boost` takes the same and only puts such papers a little
+    any of the values in a field, all of the fields; {"in_wiki": true} keeps it to papers that have a source page, false
+    to those indexed ahead of the wiki). `boost` takes the same, without in_wiki, and only puts such papers a little
     forward. Neither is ever applied unless asked for. An unknown field or tag raises paperindex.FilterError."""
     if layer not in ("paper", "wiki", "both"):
         raise ValueError("layer is 'paper', 'wiki' or 'both'")
@@ -409,11 +412,13 @@ def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[st
     rerank_model = wiki.rerank_model if wiki else RERANK_MODEL
     conn = conn or (connect(wiki.db_path) if wiki else connect())
     papers = paperindex.matching(conn, filters) if filters else None
+    # "only papers that have a source page" (in_wiki) leaves the wiki's own pages in the search; a filter by tag or year does not
+    wiki_too = (papers is None or paperindex.only_in_wiki(filters)) and not paper
     if paper:
         papers = set(paper) if papers is None else papers & set(paper)
     share = paperindex.boosted(conn, boost) if boost else None
     want_paper = layer != "wiki"
-    want_wiki = layer != "paper" and has_wiki_layer(conn) and (layer == "wiki" or not (papers is not None or kind))
+    want_wiki = layer != "paper" and has_wiki_layer(conn) and (layer == "wiki" or (wiki_too and not kind))
     vec = None
     if (want_paper and has_vectors(conn)) or (
             want_wiki and (conn.execute("SELECT value FROM meta WHERE key = 'wiki_embed_model'").fetchone() or ["none"])[0] == embed_model):

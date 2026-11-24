@@ -379,7 +379,9 @@ lookup = kb.Kb(wiki)
 got = lookup.search_literature("firing during treadmill bouts", k=3, layer="paper", boost={"area": ["v1"]})
 check(got and "context" not in got[0] and got[0]["boosted"] == 1.0, "a hit says it was boosted, and carries the passage only")
 check("use mouse" in lookup.search_literature("x", filters={"species": ["unicorn"]})[0]["error"], "an unknown tag comes back as an error that lists the tags")
-check(lookup.search_filters() == {"fields": paperindex.fields(conn), "years": [2014, 2021]}, "the filters there are")
+n_papers = conn.execute("SELECT count(*) FROM papers").fetchone()[0]
+check(lookup.search_filters() == {"fields": paperindex.fields(conn), "years": [2014, 2021], "in_wiki": {"true": n_papers, "false": 0}},
+      "the filters there are: tags by field, the years, and how many papers have a source page")
 stats = lookup.corpus_stats()
 check(stats["passages_without_vectors"] == 0 and stats["search_filters"]["species"]["mouse"] == 2 and not any(k.startswith("vectors:") for k in stats), "corpus_stats lists the tags and any passage without a vector")
 draft = lookup.check_draft("The drop in firing was twenty percent during treadmill bouts in mouse auditory cortex.")

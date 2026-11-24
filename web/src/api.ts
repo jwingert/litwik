@@ -57,6 +57,8 @@ export interface Hit {
   figures_mentioned?: string[];
   /** how much of what the search prefers (tags, years) the hit's paper has, 0 to 1 */
   boosted?: number;
+  /** false, and only then sent: the paper was indexed ahead of the wiki and has no source page */
+  in_wiki?: boolean;
 }
 
 /** One section of one of the wiki's own pages: the wiki's synthesis, not a source. */
@@ -114,6 +116,8 @@ export interface Paper extends PaperRow {
   cited_by_in_corpus: string[];
   work: string | null;
   pdf: string | null;
+  /** false: indexed ahead of the wiki, with no source page. Absent from a service older than the app. */
+  in_wiki?: boolean;
 }
 
 export interface Passage {
@@ -269,7 +273,7 @@ export const api = {
     signal?: AbortSignal,
   ) =>
     get<SearchResult>(
-      `${wikiBase(wiki)}/search${query({ q, k: options.k ?? 10, rerank: options.rerank === false ? 0 : 1, paper: options.paper, kind: options.kind, layer: options.layer, tag: options.filters?.only, prefer: options.filters?.prefer, year_from: options.filters?.from, year_to: options.filters?.to })}`,
+      `${wikiBase(wiki)}/search${query({ q, k: options.k ?? 10, rerank: options.rerank === false ? 0 : 1, paper: options.paper, kind: options.kind, layer: options.layer, tag: options.filters?.only, prefer: options.filters?.prefer, year_from: options.filters?.from, year_to: options.filters?.to, in_wiki: options.filters?.wikiOnly ? 1 : undefined })}`,
       signal,
     ),
   /** the tags and years a search can be limited to, or put forward */

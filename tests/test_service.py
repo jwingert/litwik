@@ -232,6 +232,12 @@ check(call(f"{SEARCH}?q=generatedtablemarker&layer=wiki&rerank=0")[1]["hits"] ==
       and call(f"{SEARCH}?q=arousal&layer=everything")[0] == 400
       and {h["layer"] for h in call(f"{SEARCH}?q=pupil%20arousal&layer=both&rerank=0&paper={MINI_KEYS[0]}")[1]["hits"]} == {"paper"},
       "generated text is not found; page types can be asked for; a search limited to a paper stays with the papers; an unknown layer is refused")
+paged = call(f"{SEARCH}?q=pupil%20arousal%20tone%20detection&layer=both&rerank=0&k=20&in_wiki=1")[1]["hits"]
+unpaged = call(f"{SEARCH}?q=pupil%20arousal%20tone%20detection&layer=both&rerank=0&k=20&in_wiki=0")
+check({h["layer"] for h in paged} == {"paper", "wiki"} and all("in_wiki" not in h for h in paged) and unpaged[0] == 200 and unpaged[1]["hits"] == []
+      and call(f"{SEARCH}?q=arousal&in_wiki=perhaps")[0] == 400,
+      "in_wiki=1 keeps a search to the papers that have a source page and leaves the wiki's pages in; in_wiki=0 finds the papers indexed "
+      "ahead of the wiki, none here; another value is refused")
 status, ac_both, _ = call("/api/wikis/ac/search?q=locomotion%20suppresses%20tone%20responses&layer=both&rerank=0&k=5")
 check(status == 200 and len(ac_both["hits"]) == 5 and all(h["layer"] in ("paper", "wiki") for h in ac_both["hits"]),
       "a knowledge base with or without wiki pages indexed answers a search of both layers")

@@ -1,0 +1,308 @@
+"""Tests for full text ahead of the wiki (ahead.py): papers in the search that have no source page.
+
+Run:  litwik's Python, with LITWIK_WIKI naming the AC wiki:  python tests/test_ahead.py
+
+The fixtures are real JATS XML files in that wiki's raw/papers, which are only read. Everything else happens in a temp
+wiki with its own database and full-text store; the download from PMC and the embedding model are stood in for. Nothing
+is fetched and no model is loaded. Exit code 0 when every check passes.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+import zlib
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+from litwik import config  # noqa: E402
+
+REAL = config.load(config.find(os.environ.get("LITWIK_WIKI", "ac"))).root / "raw" / "papers"  # read only
+T = Path(tempfile.mkdtemp(prefix="litwik_ahead_test_"))
+ROOT = T / "wiki"
+os.environ.update({"LITWIK_WIKI": str(ROOT), "LITWIK_DOCUMENTS": str(T / "documents"), "HF_HUB_OFFLINE": "1", "LITWIK_NO_WIKIINDEX": "1"})
+for name in ("LITWIK_KB_DIR", "LITWIK_DB"):
+    os.environ.pop(name, None)
+RESULTS: list[tuple[bool, str]] = []
+
+
+def check(cond, msg: str) -> None:
+    RESULTS.append((bool(cond), msg))
+    print(("  ok    " if cond else "  FAIL  ") + msg, flush=True)
+
+
+def quiet(fn, *args, **kwargs):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        result = fn(*args, **kwargs)
+    return result, out.getvalue()
+
+
+for sub in ("raw/papers", "raw/inbox", "raw/assets", "wiki/sources", "wiki/concepts", "discovery", "kb"):
+    (ROOT / sub).mkdir(parents=True)
+(ROOT / "wiki.toml").write_text(f'name = "ah"\ntitle = "Ahead test"\n[kb]\ndir = "{(ROOT / "kb").as_posix()}"\n', encoding="utf-8")
+
+import numpy as np  # noqa: E402
+
+from litwik import ahead, batch, build, common, paperindex, search, status  # noqa: E402  (after LITWIK_WIKI names the temp wiki)
+from litwik.kb import Kb, _brief  # noqa: E402
+from litwik.works import Works  # noqa: E402
+
+W = common.WIKI
+STORE = W.fulltext_dir
+assert str(W.db_path).startswith(str(T)) and str(STORE).startswith(str(T)), (W.db_path, STORE)
+
+
+def encode(texts: list[str]) -> np.ndarray:
+    """Stands in for the embedding model: a fixed random vector per text."""
+    return np.vstack([np.random.default_rng(zlib.crc32(t.encode())).normal(size=common.EMBED_DIM).astype("float32") for t in texts]) \
+        if texts else np.zeros((0, common.EMBED_DIM), dtype="float32")
+
+
+# four real articles: a DOI, a title, an author and body text each
+FIX: list[dict] = []
+for path in sorted(REAL.glob("*.xml")):
+    if path.stem.endswith("-preprint") or "-supp-" in path.stem:
+        continue
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError:
+        continue
+    meta = ahead.front(root)
+    if meta["doi"] and meta["title"] and meta["authors"] and meta["year"] and root.find("body") is not None \
+            and not ahead.identity(root)["preprint"] and meta["doi"] not in {f["doi"] for f in FIX}:
+        FIX.append(meta | {"path": path, "bytes": path.read_bytes()})
+    if len(FIX) == 4:
+        break
+if len(FIX) < 4:
+    print("skipped: the wiki named by LITWIK_WIKI has fewer than four XML files to use as fixtures")
+    sys.exit(0)
+A, B, C, D = FIX
+
+db = sqlite3.connect(W.db_path)
+db.executescript(common.CANDIDATES_DDL)
+rows = [  # openalex, doi, pmcid, title, year, first_author, cited_by, decision, duplicate_of, citekey
+    ("WA", A["doi"], "PMC0000001", A["title"], 2020, A["authors"][0], 900, "include", None, None),      # its DOI matches
+    ("WB", "10.1101/a.preprint.of.b", "8000002", "A preprint of B", 2015, B["authors"][0], 80, "include", None, None),
+    ("WB2", B["doi"], None, B["title"], B["year"], B["authors"][0], 5, "include", "WB", None),              # the same work's other record
+    ("WC", None, "PMC0000003", C["title"].upper(), 2015, C["authors"][0], 60, "include", None, None),    # no DOI: the titles agree
+    ("WD", "10.9999/something.else", "PMC0000004", "An unrelated study of something else", 2020, "Nobody N", 30, "include", None, None),
+    ("WE", "10.9999/no.pmc", None, "No PMC id", 2019, "Nobody N", 20, "include", None, None),
+    ("WF", "10.9999/in.the.wiki", "PMC0000006", "Already in the wiki", 2018, "Reader R", 10, "include", None, "reader-2018-wiki"),
+    ("WG", "10.9999/being.ingested", "PMC0000007", "Being ingested", 2021, "Batch B", 10, "include", None, "batch-2021-ingested"),
+    ("WH", "10.9999/excluded", "PMC0000008", "Excluded", 2021, "Out O", 99, "exclude", None, None),
+    ("WI", "10.9999/not.open", "PMC0000009", "Not in the open dataset", 2022, "Closed C", 60, "include", None, None),
+    ("WJ", "10.9999/did.not.come", "PMC0000010", "The download fails", 2022, "Flaky F", 55, "include", None, None)]
+db.executemany("INSERT INTO candidates (openalex, doi, pmcid, title, year, first_author, cited_by, decision, duplicate_of, citekey) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+db.commit()
+db.close()
+(ROOT / "wiki" / "sources" / "reader-2018-wiki.md").write_text(
+    "---\ntype: source\ntitle: Already in the wiki\ncitekey: reader-2018-wiki\nauthors: [Reader R]\nyear: 2018\njournal: J\n"
+    "doi: 10.9999/in.the.wiki\nopenalex: WF\nraw: none (read from PMC full text)\nfigures: none\ntags: [species/rat]\n---\n\n# x\n", encoding="utf-8")
+(ROOT / "raw" / "papers" / "batch-2021-ingested.xml").write_bytes(b"x")  # WG: a batch has fetched its files
+(ROOT / "discovery" / "facet-tags.jsonl").write_text(
+    json.dumps({"openalex": "WA", "tags": {"species/mouse": 1.0, "area/a1": 0.9, "area/basal-forebrain": 0.8, "state/arousal": 0.9},
+                "fields": {"methods": ["two-photon"]}}) + "\n" + json.dumps({"openalex": "WB", "tags": {"species/ferret": 1.0}}) + "\n", encoding="utf-8")
+
+SERVED = {"PMC0000001": A, "PMC8000002": B, "PMC0000003": C, "PMC0000004": D}
+ASKED: list[str] = []
+
+
+def get(pmcid: str):
+    """Stands in for the download from PMC."""
+    ASKED.append(pmcid)
+    if pmcid in SERVED:
+        return "fetched", SERVED[pmcid]["bytes"], ""
+    if pmcid == "PMC0000010":
+        return "failed", None, f"{pmcid}: the XML did not come (HTTP 503)"
+    return "no-xml", None, f"{pmcid} is not in PMC's open dataset (or the listing did not answer)"
+
+
+print("\n== 1. What the XML says, and which record it is")
+check(A["authors"][0].split()[-1].isupper() and " " in A["authors"][0] and isinstance(A["year"], int) and A["journal"],
+      f"a JATS file's own front matter gives its title, authors as 'Surname IN', year and journal ({A['authors'][0]}, {A['year']}, {A['journal'][:30]})")
+check(ahead.same_work([A["doi"]], A["title"], {A["doi"]}, "") == "" and ahead.same_work(["10.7554/elife.12345.3"], "", {"10.7554/elife.12345"}, "") == ""
+      and "not a DOI of this work" in ahead.same_work([A["doi"]], A["title"], {"10.1/other"}, A["title"])
+      and ahead.same_work([A["doi"]], A["title"], set(), A["title"].upper()) == "" and "titles differ" in ahead.same_work([], "One thing", set(), "Another matter"),
+      "a PMC record is this work when its XML names one of the work's DOIs; with no DOI to compare, when the titles agree")
+key = ahead.name_for(A, set())
+check(key.count("-") >= 2 and key.split("-")[1] == str(A["year"]) and ahead.name_for(A, {key}) != key and ahead.name_for(A, {key}) not in {key}
+      and ahead._surname("Schneider DM") == "schneider" and ahead._surname("David M. Schneider") == "schneider"
+      and ahead._surname("van der Heijden M") == "van-der-heijden",
+      f"a citekey is made as batch keys makes them, and a taken name gets another ({key})")
+check(ahead.tag_words(["area/a1", "area/basal-forebrain", "species/mouse"], "area") == "[A1, basal forebrain]"
+      and ahead.tag_words(["species/mouse", "species/rat"], "species") == "[mouse, rat]" and ahead.tag_words(["species/mouse"], "area") == "",
+      "a work's provisional tags become the words a source page would give: [A1, basal forebrain]")
+
+print("\n== 2. Plan and fetch")
+_, said = quiet(ahead.cmd_plan, 3)
+_, told = quiet(ahead.cmd_status)
+conn = ahead.open_db(write=False)
+check(said.startswith("ahead plan: 6 works could be fetched from PMC") and "6  could be fetched next" in told and not ahead._has(conn, "ahead")
+      and not STORE.exists(), "the plan and the status report without writing anything: not even the empty table")
+conn = ahead.open_db()
+todo, left = ahead.eligible(conn)
+check([r["openalex"] for r in todo] == ["WA", "WI", "WJ", "WB", "WC", "WD"] and left["in the wiki"] == 1 and left["without a PMC id"] == 1
+      and left["being ingested (their files are under raw/)"] == 1,
+      f"a fetch would take the kept works with a PMC id and no source page, the most cited for their age first; the rest are left with the reason: {left}")
+_, said = quiet(ahead.cmd_plan, 3)
+check(said.startswith("ahead plan: 6 works could be fetched from PMC") and not STORE.exists() and not ASKED, "the plan says so and fetches nothing")
+_, said = quiet(ahead.cmd_fetch, 0, False, get)
+got = {r["openalex"]: dict(r) for r in conn.execute("SELECT * FROM ahead")}
+check({k: v["state"] for k, v in got.items()} == {"WA": "fetched", "WB": "fetched", "WC": "fetched", "WD": "mismatch", "WI": "no-xml", "WJ": "failed"}
+      and sorted(ASKED) == ["PMC0000001", "PMC0000003", "PMC0000004", "PMC0000009", "PMC0000010", "PMC8000002"],
+      "fetch asks PMC for each by its PMC id and records what came: three kept, one mismatch, one not in the dataset, one failed download")
+ka, kb_, kc = got["WA"]["citekey"], got["WB"]["citekey"], got["WC"]["citekey"]
+check(sorted(p.name for p in STORE.glob("*")) == sorted(f"{k}.xml" for k in (ka, kb_, kc)) and (STORE / f"{ka}.xml").read_bytes() == A["bytes"]
+      and [p.name for p in (ROOT / "raw" / "papers").glob("*")] == ["batch-2021-ingested.xml"] and got["WA"]["version"] == "published" and got["WA"]["doi"] == A["doi"],
+      "the XML goes to the full-text store beside the database, named by the reserved citekey; nothing is written under raw/")
+check(got["WB"]["doi"] == B["doi"] and "not a DOI of this work" in got["WD"]["note"] and got["WD"]["citekey"] is None and got["WD"]["file"] is None
+      and got["WC"]["state"] == "fetched",
+      "a record is kept when its XML names a DOI of any record of the work, or its title when there is no DOI; another article's file is not kept")
+check(conn.execute("SELECT count(*) FROM candidates WHERE citekey IS NOT NULL").fetchone()[0] == 2
+      and batch.reserved(conn) == {"WA": ka, "WB": kb_, "WC": kc} and {ka, kb_, kc} <= batch.taken_keys()
+      and json.loads(got["WA"]["tags"]) == ["area/a1", "area/basal-forebrain", "species/mouse", "state/arousal"],
+      "no citekey is written on a candidates row: the names are reserved in `ahead`, where batch keys reads them, with the work's tags")
+found = status.read(W)
+check(found["works"]["WA"]["stage"] == "fulltext" and found["works"]["WA"]["citekey"] == ka and found["works"]["WA"]["fulltext"] == "xml"
+      and found["works"]["WD"]["stage"] == "scope" and found["counts"] == {"scope": 4, "fulltext": 4, "search": 0, "wiki": 1} and not found["to_record"]
+      and not found["out_of_step"],
+      f"the status counts a fetched work as full text on disk, under its reserved name: {found['counts']}")
+ASKED.clear()
+quiet(ahead.cmd_fetch, 0, False, get)
+again = len(ASKED)
+quiet(ahead.cmd_fetch, 0, True, get)
+check(again == 0 and sorted(ASKED) == ["PMC0000009", "PMC0000010"],
+      "a second fetch has nothing to do; --retry asks again for the ones that failed or were not in the dataset, never for a mismatch")
+
+print("\n== 3. Index")
+_, said = quiet(ahead.cmd_index, 0, True, False, encode)
+conn = ahead.open_db()
+conn.row_factory = sqlite3.Row
+pa = {r["citekey"]: dict(r) for r in conn.execute("SELECT * FROM papers")}
+n_pass = dict(conn.execute("SELECT citekey, count(*) FROM passages GROUP BY citekey").fetchall())
+check(set(pa) == {ka, kb_, kc} and all(pa[k]["source_page"] == "" and pa[k]["evidence_basis"] == ahead.BASIS for k in pa)
+      and pa[ka]["openalex"] == "WA" and pa[ka]["doi"] == A["doi"] and pa[ka]["title"] == A["title"] and pa[ka]["parsed_file"] == f"fulltext/{ka}.xml"
+      and all(n_pass[k] > 10 for k in pa),
+      f"each fetched paper is indexed with an empty source_page, its record's key and what its XML says of itself ({n_pass[ka]} passages for {ka})")
+check(pa[ka]["species"] == "[mouse]" and pa[ka]["areas"] == "[A1, basal forebrain]" and pa[ka]["state_variables"] == "[arousal]"
+      and pa[ka]["methods"] == "[two-photon]" and pa[ka]["cite"].endswith(str(A["year"])) and pa[ka]["authors"].startswith("[" + A["authors"][0]),
+      f"its species, areas and methods are the work's provisional tags in words, for the paper's line in the search ({pa[ka]['cite']}; {pa[ka]['areas']})")
+vec = conn.execute("SELECT count(*) FROM passages p JOIN passage_codes c ON c.id = p.id").fetchone()[0]
+ctx = conn.execute("SELECT count(*) FROM passages_fts WHERE passages_fts MATCH 'context: \"basal forebrain\"'").fetchone()[0]
+check(vec == sum(n_pass.values()) and ctx == n_pass[ka] and conn.execute("SELECT count(*) FROM passages WHERE pid LIKE ?", (f"{ka}#p%",)).fetchone()[0] > 5
+      and {r[0] for r in conn.execute("SELECT state FROM ahead WHERE citekey IS NOT NULL")} == {"indexed"},
+      "every passage has its vector and its paper's line in the full-text index; paragraph IDs are <citekey>#p<N>")
+tags = {r[0] for r in conn.execute("SELECT tag FROM paper_tags WHERE citekey = ?", (ka,))}
+check(tags == {"area/a1", "area/basal-forebrain", "species/mouse", "state/arousal"} and paperindex.fields(conn)["species"] == {"ferret": 1, "mouse": 1}
+      and conn.execute("SELECT count(*) FROM paper_docs WHERE citekey = ?", (ka,)).fetchone()[0] == 1
+      and conn.execute("SELECT value FROM meta WHERE key = 'status_synced'").fetchone() is not None,
+      "the paper index has the paper with its provisional tags, so filters and boosts work for it; the status table was written")
+found = status.read(W)
+lib = Works(W)
+check(found["works"]["WA"]["stage"] == "search" and found["works"]["WA"]["indexed"] and found["works"]["WA"]["passages"] == n_pass[ka]
+      and found["counts"] == {"scope": 4, "fulltext": 1, "search": 3, "wiki": 1} and not found["out_of_step"]
+      and lib.counts()["stages"] == found["counts"] and lib.counts()["ingested"] == 1
+      and sorted(w["citekey"] for w in lib.listing(stage="search")["items"]) == sorted((ka, kb_, kc))
+      and [w["id"] for w in lib.listing(ingested=True)["items"]] == ["WF"],
+      f"the status and the Library show them as searchable, not in the wiki: {found['counts']}")
+
+print("\n== 4. What agents and the search are told")
+kb = Kb(W)
+paper, stats = kb.get_paper(ka), kb.corpus_stats()
+check(paper["in_wiki"] is False and paper["wiki_page"] is None and paper["abstract"] and stats["papers"] == 0 and stats["papers_ahead"] == 3
+      and stats["passages_ahead"] == stats["passages"] == sum(n_pass.values()),
+      "get_paper says the paper has no source page; corpus_stats counts papers of the wiki and papers ahead of it apart")
+check(kb.list_papers() == [] and sorted(p["citekey"] for p in kb.list_papers(in_wiki=False)) == sorted((ka, kb_, kc))
+      and kb.search_filters()["in_wiki"] == {"true": 0, "false": 3},
+      "list_papers lists the wiki's papers unless asked for those ahead; the search's filters say how many there are of each")
+hit = search.hydrate(conn, [conn.execute("SELECT id FROM passages WHERE citekey = ? AND kind = 'body' LIMIT 1", (ka,)).fetchone()[0]])[0]
+check(hit["in_wiki"] is False and _brief(hit)["in_wiki"] is False and "in_wiki" not in _brief(hit | {"in_wiki": True})
+      and hit["context"].startswith(A["title"][:20]) and "A1" in hit["context"],
+      "a hit from such a paper says in_wiki false (a hit from a paper of the wiki says nothing), and carries its paper's line")
+check(paperindex.matching(conn, {"in_wiki": False}) == {ka, kb_, kc} and paperindex.matching(conn, {"in_wiki": True}) == set()
+      and paperindex.matching(conn, {"in_wiki": "true", "species": ["mouse"]}) == set() and paperindex.matching(conn, {"species": ["mouse"]}) == {ka}
+      and paperindex.matching(conn, None) is None,
+      "the filter in_wiki keeps a search to the papers that have a source page, or to those that have none")
+errors = []
+for bad in (lambda: paperindex.boosted(conn, {"in_wiki": True}), lambda: paperindex.matching(conn, {"in_wiki": "maybe"}),
+            lambda: paperindex.matching(conn, {"nofield": ["x"]})):
+    try:
+        bad()
+        errors.append("")
+    except paperindex.FilterError as exc:
+        errors.append(str(exc))
+check("not a boost" in errors[0] and "true or false" in errors[1] and "in_wiki" in errors[2],
+      "in_wiki is refused as a boost and must be true or false; an unknown field's error names it among the fields")
+
+print("\n== 5. A build of the wiki leaves them alone")
+(ROOT / "raw" / "papers" / "reader-2018-wiki.xml").write_bytes(D["bytes"])
+_, said = quiet(build.build, ["reader-2018-wiki"], True, True, encode)  # as `litwik build`: every source page, full
+conn = ahead.open_db()
+conn.row_factory = sqlite3.Row
+check({r[0]: r[1] for r in conn.execute("SELECT citekey, source_page FROM papers")} ==
+      {ka: "", kb_: "", kc: "", "reader-2018-wiki": "wiki/sources/reader-2018-wiki.md"} and "removed from the knowledge base" not in said
+      and dict(conn.execute("SELECT citekey, count(*) FROM passages GROUP BY citekey").fetchall()).get(ka) == n_pass[ka],
+      "a full build indexes the paper that has a source page and neither rebuilds nor removes the papers indexed ahead")
+_, said = quiet(build.build, [ka], True, False, encode)
+check("indexed ahead of the wiki, left as it is" in said and conn.execute("SELECT source_page FROM papers WHERE citekey = ?", (ka,)).fetchone()[0] == "",
+      "naming one in a build leaves it too, and says who rebuilds it")
+check(paperindex.matching(conn, {"in_wiki": True}) == {"reader-2018-wiki"} and Kb(W).corpus_stats()["papers"] == 1
+      and {r[0] for r in conn.execute("SELECT tag FROM paper_tags WHERE citekey = 'reader-2018-wiki'")} == {"species/rat"},
+      "the wiki's own paper takes its tags from its source page and is the one in_wiki keeps")
+
+print("\n== 6. The paper is ingested: the wiki takes over")
+shutil.copy(STORE / f"{ka}.xml", ROOT / "raw" / "papers" / f"{ka}.xml")
+(ROOT / "wiki" / "sources" / f"{ka}.md").write_text(
+    f"---\ntype: source\ntitle: Read now\ncitekey: {ka}\nauthors: [Alpha A, Beta B, Gamma G]\nyear: {A['year']}\njournal: J\ndoi: {A['doi']}\n"
+    f"openalex: WA\nraw: raw/papers/{ka}.xml\nfigures: none\nspecies: [mouse]\nareas: [A1]\ntags: [species/mouse, area/a1, state/locomotion]\n---\n\n# x\n",
+    encoding="utf-8")
+_, said = quiet(ahead.cmd_tidy, True)
+check("0 would be taken out" in said, "with the page written and the build not yet run, tidy leaves the store's copy: the search still needs it")
+ids_before = [r[0] for r in conn.execute("SELECT pid FROM passages WHERE citekey = ? AND pid LIKE '%#p%' ORDER BY ord", (ka,))]
+quiet(build.build, [ka], True, False, encode)
+row = conn.execute("SELECT source_page, title, parsed_file FROM papers WHERE citekey = ?", (ka,)).fetchone()
+ids_after = [r[0] for r in conn.execute("SELECT pid FROM passages WHERE citekey = ? AND pid LIKE '%#p%' ORDER BY ord", (ka,))]
+check(tuple(row) == (f"wiki/sources/{ka}.md", "Read now", f"raw/papers/{ka}.xml") and ids_before == ids_after and ids_after
+      and {r[0] for r in conn.execute("SELECT tag FROM paper_tags WHERE citekey = ?", (ka,))} == {"species/mouse", "area/a1", "state/locomotion"},
+      "litwik build then replaces the paper's rows from raw/ under the same citekey: the paragraph IDs are the same, the tags are the page's")
+_, said = quiet(ahead.cmd_tidy)
+check("1 taken out" in said and not (STORE / f"{ka}.xml").exists() and conn.execute("SELECT count(*) FROM ahead WHERE openalex = 'WA'").fetchone()[0] == 0
+      and conn.execute("SELECT count(*) FROM passages WHERE citekey = ?", (ka,)).fetchone()[0] >= len(ids_after)
+      and status.read(W)["works"]["WA"]["stage"] == "wiki",
+      "tidy then drops the store's copy and the row, and leaves the wiki's index entry: the work is in the wiki")
+
+print("\n== 7. A work leaves scope, or is taken out by hand")
+conn.execute("UPDATE candidates SET decision = 'exclude' WHERE openalex = 'WB'")
+conn.commit()
+out = [o for o in status.read(W)["out_of_step"] if o["citekey"] == kb_]
+check(len(out) == 1 and out[0]["what"] == "indexed ahead, but no longer wanted" and "litwik ahead tidy" in out[0]["detail"],
+      "the status reports a paper indexed ahead whose work is no longer in scope, and names the tool")
+_, said = quiet(ahead.cmd_tidy)
+check("1 taken out" in said and conn.execute("SELECT count(*) FROM papers WHERE citekey = ?", (kb_,)).fetchone()[0] == 0
+      and conn.execute("SELECT count(*) FROM passages WHERE citekey = ?", (kb_,)).fetchone()[0] == 0
+      and conn.execute("SELECT count(*) FROM paper_tags WHERE citekey = ?", (kb_,)).fetchone()[0] == 0 and not (STORE / f"{kb_}.xml").exists()
+      and not status.read(W)["out_of_step"] and kb_ not in batch.taken_keys(),
+      "tidy takes it out of the index, the paper index and the store, and frees its name")
+code, said = quiet(ahead.cmd_drop, [kc, "no-such-paper"])
+check(code == 1 and "not known here: no-such-paper" in said and conn.execute("SELECT count(*) FROM papers WHERE citekey = ?", (kc,)).fetchone()[0] == 0
+      and not list(STORE.glob("*.xml")) and conn.execute("SELECT count(*) FROM papers WHERE citekey = ?", (ka,)).fetchone()[0] == 1,
+      "drop takes named papers out again and says which names it does not know; a paper of the wiki is never touched")
+quiet(ahead.cmd_fetch, 0, False, get)
+check({r[0]: r[1] for r in conn.execute("SELECT openalex, state FROM ahead WHERE state = 'fetched'")} == {"WC": "fetched"}
+      and conn.execute("SELECT citekey FROM ahead WHERE openalex = 'WC'").fetchone()[0] == kc,
+      "a dropped work can be fetched again and gets the same name; one in the wiki or out of scope is not fetched")
+
+passed = sum(ok for ok, _ in RESULTS)
+print(f"\n{passed}/{len(RESULTS)} checks passed")
+conn.close()
+shutil.rmtree(T, ignore_errors=True)
+sys.exit(0 if passed == len(RESULTS) else 1)

@@ -118,9 +118,23 @@ STEPS: list[dict] = [
                  "backend": {"kind": "choice", "choices": ["", "mock"], "label": "Practice run with made-up answers (sends nothing)", "flag": "--backend"}}},
     {"id": "tags", "stage": "tags", "label": "Assign the tags", "argv": ["facets", "tags"], "calls": [],
      "about": "Turns the answers into tags (discovery/facet-tags.jsonl). An ingested paper keeps the tags of its source page."},
+    {"id": "ahead-plan", "stage": "index", "label": "See what could be fetched ahead of the wiki", "argv": ["ahead", "plan"], "calls": [],
+     "about": "The works in scope whose full text PMC gives as XML and that have no source page: how many, which come first (the most "
+              "cited for their age), and why the others are left. Fetches nothing."},
+    {"id": "ahead-fetch", "stage": "index", "label": "Fetch full text ahead of the wiki", "argv": ["ahead", "fetch"], "calls": ["PMC (AWS)"],
+     "about": "Each work's JATS XML from PMC's open dataset, into the full-text store beside the database (outside the wiki's folder), "
+              "under a citekey reserved for the work. No figure images, no PDFs. A file is kept only when its own XML names this work.",
+     "options": {"limit": {"kind": "int", "min": 1, "max": 100000, "label": "At most this many works", "flag": "--limit"}}},
+    {"id": "ahead-index", "stage": "index", "label": "Index what was fetched", "argv": ["ahead", "index"], "calls": [],
+     "about": "Parses the fetched papers into passages and figure legends and puts them in the search, with embeddings: about 100 "
+              "passages a paper, on this computer's graphics card. They can then be searched and quoted; the wiki's pages still "
+              "cite only papers that have a source page.",
+     "options": {"limit": {"kind": "int", "min": 1, "max": 100000, "label": "At most this many papers", "flag": "--limit"}}},
+    {"id": "ahead-tidy", "stage": "index", "label": "Take out what no longer belongs", "argv": ["ahead", "tidy"], "calls": [],
+     "about": "Drops a paper indexed ahead whose work has left scope, or that the wiki has since read and indexed from its own files."},
     {"id": "build", "stage": "index", "label": "Rebuild the knowledge base", "argv": ["build"], "calls": [],
      "about": "Parses every paper with a source page again and rebuilds the search index: passages, figure legends, embeddings. Run it "
-              "after papers are added or the embedding model changes."},
+              "after papers are added or the embedding model changes. Papers indexed ahead of the wiki are left as they are."},
     {"id": "cutoff", "stage": "index", "label": "Set the cutoff for \"nothing close in the corpus\"", "argv": ["calibrate"], "calls": [],
      "about": "The writer's Check and the agents' draft check say a sentence is not covered when no passage scores above a cutoff. This "
               "sets it from the wiki's calibration statements (config/calibration.json: statements the corpus covers, and ones from the "
@@ -170,8 +184,9 @@ STAGES = [
     ("duplicates", "Duplicates", "A work can enter as a preprint and as its published article, or be indexed twice. Its records are grouped so "
                                  "that each work is ingested once, from its version of record."),
     ("tags", "Tags", "The decision model answers the tag questions for included works; the full text corrects them at ingest."),
-    ("index", "Index", "The papers on disk are parsed into passages and figure legends and indexed for search. Today a paper is indexed "
-                       "once it has a source page; indexing straight from the fetched files, which a search-only wiki needs, is being built."),
+    ("index", "Index", "Full text is parsed into passages and figure legends and indexed for search. A paper of the wiki is indexed from "
+                       "its files under raw/ once it has a source page. Any other work in scope can be fetched and indexed ahead of "
+                       "the wiki, from PMC's open XML: that is how a search-only wiki is filled."),
     ("ingest", "Ingest", "An agent fetches each included paper, reads it, writes its source page and updates the wiki's topic pages."),
     ("checks", "Checks", "Reports and health checks. They change nothing but their own output files."),
 ]
@@ -335,6 +350,7 @@ def pipeline(wiki: Wiki, jobs: Jobs, name: str) -> dict:
     """The stages, how far each has come, and what can be started."""
     c = builder.counts(wiki)
     pages = len(pdfs.papers(wiki))  # the source pages themselves: the candidates table can be behind (status.py)
+    ahead = builder.one_count(wiki, "SELECT count(*) FROM papers WHERE coalesce(source_page, '') = ''")  # indexed ahead of the wiki
     status, decision = c.get("by_status", {}), c.get("by_decision", {})
     facets = builder.facets(wiki)
     screen = [q for q in facets["sets"].get("screen", []) if q in facets["questions"]]
@@ -351,7 +367,8 @@ def pipeline(wiki: Wiki, jobs: Jobs, name: str) -> dict:
                   ("borderline", decision.get("borderline", 0))],
         "tags": [("tag questions", len(tag_questions)), ("tags", len(facets["tag_map"])),
                  ("works with every tag answer", min((facets["questions"][q]["answered"] for q in tag_questions), default=0))],
-        "index": [("included", c.get("included", 0)), ("searchable papers", c.get("papers", 0)), ("passages", c.get("passages", 0))],
+        "index": [("included", c.get("included", 0)), ("searchable papers", c.get("papers", 0)), ("of them ahead of the wiki", ahead),
+                  ("passages", c.get("passages", 0))],
         "ingest": [("included", c.get("included", 0)), ("with a source page", pages)],
         "checks": [],
     }

@@ -98,6 +98,13 @@ class Wiki:
         return any(True for sub in ("sources", "concepts", "circuits", "methods", "debates", "syntheses", "hubs")
                    for _ in (self.root / "wiki" / sub).glob("*.md"))
 
+    @property
+    def fulltext_dir(self) -> Path:
+        """Where full text fetched ahead of the wiki is kept (ahead.py): beside the database, outside the wiki's
+        folder. It is the publishers' XML, which can be fetched again, and thousands of files of it do not belong
+        in a synced folder. raw/ holds the files of the papers the wiki has read."""
+        return self.kb_dir / "fulltext"
+
     def seat(self, job: str) -> dict:
         """The model or agent in a seat (decision, reading, chat), with the defaults for what wiki.toml leaves out."""
         return DEFAULT_SEATS.get(job, {}) | {k: v for k, v in self.seats.get(job, {}).items() if v not in ("", None)}

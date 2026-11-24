@@ -45,6 +45,8 @@ def _brief(hit: dict, chars: int | None = None) -> dict:
         out["cites"] = hit["cites"]
     if hit.get("boosted"):
         out["boosted"] = hit["boosted"]
+    if hit.get("in_wiki") is False:  # said only when it is so: the paper was indexed ahead of the wiki (ahead.py)
+        out["in_wiki"] = False
     return out
 
 
@@ -108,6 +110,10 @@ class Kb:
         it when a hit outside is useless, since papers' tags can be incomplete, and search again without it before
         saying that nothing was found. Neither is applied unless you ask. Fields are species, area, state, cell,
         mod and method; corpus_stats lists the tags, and an unknown one is an error that lists them.
+        A hit with "in_wiki": false is from a paper indexed ahead of the wiki: its text is the paper's own and can
+        be quoted and cited by passage ID, but the paper has no source page, no verified claims and no place in the
+        wiki's pages. When writing or checking a wiki page, which may cite only papers that have a source page, pass
+        filters={"in_wiki": true}; {"in_wiki": false} gives only the papers the wiki has not read.
         Absence here means absent from this corpus only.
         """
         if layer not in ("both", "paper", "wiki"):
@@ -120,10 +126,12 @@ class Kb:
         return [_brief(h) for h in hits]
 
     def search_filters(self) -> dict:
-        """What a search can be limited to or boosted by: {"fields": {field: {tag: papers}}, "years": [first, last]}."""
+        """What a search can be limited to or boosted by: {"fields": {field: {tag: papers}}, "years": [first, last],
+        "in_wiki": {"true": papers with a source page, "false": papers indexed ahead of the wiki}}."""
         conn = self.conn()
         first_last = paperindex.years(conn)
-        return {"fields": paperindex.fields(conn), "years": list(first_last) if first_last else None}
+        return {"fields": paperindex.fields(conn), "years": list(first_last) if first_last else None,
+                "in_wiki": paperindex.wiki_counts(conn)}
 
     def get_passage(self, pid: str, context: int = 1) -> list[dict]:
         """A passage by ID plus `context` neighboring passages on each side, in document order. A wiki
@@ -147,7 +155,9 @@ class Kb:
         return [_brief(h) | {"target": h["pid"] == pid} for h in hydrate(conn, ids)]
 
     def get_paper(self, citekey: str) -> dict:
-        """Bibliographic data, abstract, figure list, wiki page and in-corpus citation links for one paper."""
+        """Bibliographic data, abstract, figure list, wiki page and in-corpus citation links for one paper.
+        "in_wiki": false and no "wiki_page" mean the paper was indexed ahead of the wiki: its text can be searched
+        and quoted, but no source page has been written about it."""
         conn = self.conn()
         p = conn.execute("SELECT * FROM papers WHERE citekey = ?", (citekey,)).fetchone()
         if p is None:
@@ -161,8 +171,8 @@ class Kb:
         cited_by = [r[0] for r in conn.execute("SELECT DISTINCT citekey FROM refs WHERE target = ?", (citekey,))]
         n_refs = conn.execute("SELECT count(*) FROM refs WHERE citekey = ?", (citekey,)).fetchone()[0]
         return {**{k: p[k] for k in p.keys()}, "abstract": abstract, "figures": figs, "n_references": n_refs,
-                "cites_in_corpus": cites, "cited_by_in_corpus": cited_by,
-                "wiki_page": str(self.wiki.root / p["source_page"])}
+                "cites_in_corpus": cites, "cited_by_in_corpus": cited_by, "in_wiki": bool(p["source_page"]),
+                "wiki_page": str(self.wiki.root / p["source_page"]) if p["source_page"] else None}
 
     def get_figure(self, figure_id: str) -> list:
         """A figure's legend and image, by ID such as 'schneider-2014-corollary-discharge#fig2' or '#figS4'.
@@ -264,24 +274,35 @@ class Kb:
                 "shared_references": [{"citekey": r["citekey"], "shared": r["shared"]} for r in coupling]}
 
     def list_papers(self, contains: str = "", species: str = "", area: str = "", state: str = "",
-                    year_from: int = 0, year_to: int = 9999) -> list[dict]:
-        """Papers in the corpus, optionally filtered (substring match on title/authors and metadata fields)."""
+                    year_from: int = 0, year_to: int = 9999, in_wiki: bool = True) -> list[dict]:
+        """Papers in the corpus, optionally filtered (substring match on title/authors and metadata fields). These
+        are the papers of the wiki: read in full, each with a source page. `in_wiki=false` lists instead the papers
+        indexed ahead of the wiki (searchable, no source page; their species and areas are provisional tags)."""
         conn = self.conn()
         rows = conn.execute(
             "SELECT citekey, cite, title, journal, year, species, areas, state_variables, evidence_basis, figures_status "
             "FROM papers WHERE (title LIKE ? OR authors LIKE ?) AND species LIKE ? AND areas LIKE ? "
-            "AND state_variables LIKE ? AND year BETWEEN ? AND ? ORDER BY year",
+            f"AND state_variables LIKE ? AND year BETWEEN ? AND ? AND coalesce(source_page, '') {'!=' if in_wiki else '='} '' ORDER BY year",
             (f"%{contains}%", f"%{contains}%", f"%{species}%", f"%{area}%", f"%{state}%", year_from, year_to)).fetchall()
         return [dict(r) for r in rows]
 
     def corpus_stats(self) -> dict:
         """Size of the corpus, models in use, last build time and the latest retrieval-accuracy scores.
 
+        "papers" counts the papers of the wiki (read in full, each with a source page). "papers_ahead" counts the
+        papers indexed ahead of the wiki: searchable, with no source page and no claims; "passages" includes theirs
+        ("passages_ahead").
         "claims" counts only the claims that passed both checks (the span is in the paper, and a second reader found
         that it supports the claim): the ones the wiki and answers may use. "claims_flagged" counts the rest, which
         failed a check or have not been checked yet."""
         conn = self.conn()
         stats = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages", "refs")}
+        ahead = paperindex.wiki_counts(conn)["false"]
+        if ahead:
+            stats["papers"] -= ahead
+            stats["papers_ahead"] = ahead
+            stats["passages_ahead"] = conn.execute("SELECT count(*) FROM passages p JOIN papers pa ON pa.citekey = p.citekey "
+                                                   "WHERE coalesce(pa.source_page, '') = ''").fetchone()[0]
         # the condition is on the table, not the verified_claims view: every claims table has these two columns,
         # and the view exists only in a knowledge base where claim extraction has been set up
         stats["claims"] = conn.execute(f"SELECT count(*) FROM claims WHERE {VERIFIED_CLAIM}").fetchone()[0]

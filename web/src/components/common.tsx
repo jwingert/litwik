@@ -62,9 +62,10 @@ export function Empty({ children }: { children: ReactNode }): JSX.Element {
   return <div className="empty">{children}</div>;
 }
 
-/** Where a work opens: the reader when it is ingested, its own page otherwise. */
-export function workPath(wiki: string, work: Pick<Work, 'id' | 'citekey'>): string {
-  return work.citekey ? `/${wiki}/paper/${work.citekey}` : `/${wiki}/work/${encodeURIComponent(work.id)}`;
+/** Where a work opens: the reader when its text is indexed, its own page otherwise. (A work whose full text is on
+    disk but not indexed has a citekey and nothing for the reader to show.) */
+export function workPath(wiki: string, work: Pick<Work, 'id' | 'citekey'> & { stage?: string }): string {
+  return work.citekey && work.stage !== 'fulltext' ? `/${wiki}/paper/${work.citekey}` : `/${wiki}/work/${encodeURIComponent(work.id)}`;
 }
 
 /** How far a work has come: in the wiki, searchable, full text on disk, or known by its title and abstract. */

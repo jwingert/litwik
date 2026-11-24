@@ -1,0 +1,576 @@
+"""Full text ahead of the wiki: papers the search reads before any source page is written about them.
+
+Usage:
+  litwik ahead                       where it stands: what could be fetched, is fetched, is indexed (also: status)
+  litwik ahead plan [--limit N]      the works a fetch would take next, and why the others are left; fetches nothing
+  litwik ahead fetch [--limit N] [--retry]
+                                     fetch each work's JATS XML from PMC into the full-text store, under a citekey
+                                     reserved for it
+  litwik ahead index [--limit N] [--no-embed] [--all]
+                                     parse and index what was fetched (--all: every paper of the store again)
+  litwik ahead tidy [--dry-run]      drop what no longer belongs here (below)
+  litwik ahead drop CITEKEY ... | --all
+                                     take papers out of the index and the store again
+
+A wiki's knowledge is built in layers (status.py): scope, full text, search, wiki. The wiki layer costs an agent's
+reading of every paper; the search layer costs a download and this computer's graphics card. This tool fills the
+search layer without the wiki layer, for every work in scope whose full text PMC gives as XML: a search-only wiki is
+filled this way, and a wiki that builds pages has the rest of its literature searchable long before an agent gets to it.
+
+What it keeps, and where.
+- The text goes to the full-text store, `<kb dir>/fulltext/<citekey>.xml` (a preprint's: `<citekey>-preprint.xml`),
+  outside the wiki's folder: it is the publisher's XML, fetched again at any time, and thousands of files do not
+  belong in a synced folder. No figure images and no PDF are fetched. raw/ stays what it was: the files of the papers
+  the wiki has read.
+- The table `ahead` has one row per work tried: its kept record (`openalex`), the citekey reserved for it, the DOI the
+  XML names, the PMC id, the version, the file, the work's provisional tags, and a state:
+    fetched    the XML is in the store
+    indexed    its passages are in the search
+    no-xml     PMC's open dataset has no XML for it (most often: not in the open-access subset)
+    mismatch   the PMC record is another article than this work: nothing was kept
+    no-text    the XML has no body text, only front matter: kept, not indexed
+    failed     the download did not come through; `fetch --retry` tries these and the no-xml ones again
+- Its row in `papers` has `source_page = ''`. That is how every tool tells a paper indexed ahead from a paper of the
+  wiki: no source page, so no claims, no findings, and nothing the wiki's own pages may cite.
+- It never writes `candidates.citekey`. Several tools read a citekey there as "this work has been ingested" (dedupe,
+  lookup, the run's queue). The reserved name lives in `ahead` only; `litwik batch keys` gives the work that name when
+  it is ingested, and no other paper gets it.
+
+The name. A citekey is `<first author>-<year>-<two title words>`, as `litwik batch keys` makes them, from the XML's own
+front matter. Passage IDs carry it (`<citekey>#p12`), and a document written in the app cites by it, so it must not
+change when the paper is later ingested: the same XML then gives the same paragraph numbers.
+
+Which record a PMC file is. A PMC record is the article its own XML names, whatever a database attached it to. The
+file is kept only when the XML names a DOI of this work (the kept record's, or one of the records dedupe grouped
+under it), or, when neither side has a DOI to compare, when the titles agree. The XML's own word decides the version:
+PMC marks preprints 'status: preprint'.
+
+When a paper indexed ahead is ingested, nothing here has to run first: `litwik fetch_paper <citekey>` files the full
+set under raw/, the source page is written, and `litwik build <citekey>` replaces the paper's rows from raw/ the
+ordinary way. `tidy` then drops the store's copy and the row. `tidy` also takes out a paper whose work has left scope
+(excluded, or now another record's duplicate) or was ingested under another name.
+
+Requests name the tool honestly (fetch_paper.UA) and go to PMC's open dataset on AWS, which is there for programs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sqlite3
+import sys
+import time
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import fetch_paper, status
+from .common import SOURCES, VAULT, WIKI, connect, short_cite
+from .parse import parse_jats, text_of
+
+STORE = WIKI.fulltext_dir
+KEPT = status.KEPT
+DDL = """CREATE TABLE IF NOT EXISTS ahead (
+    openalex TEXT PRIMARY KEY,  -- the work's kept record in candidates
+    citekey TEXT UNIQUE,        -- the name reserved for the work; NULL when nothing was kept of it
+    doi TEXT,                   -- the DOI the XML names
+    pmcid TEXT,
+    version TEXT,               -- 'published' or 'preprint', as the XML declares
+    file TEXT,                  -- the file's name in the full-text store
+    tags TEXT,                  -- JSON list: the work's provisional tags, which the search's filters go by
+    state TEXT NOT NULL,        -- fetched, indexed, no-xml, mismatch, no-text, failed (the module's head)
+    note TEXT,
+    fetched TEXT,
+    indexed TEXT
+)"""
+HELD = ("fetched", "indexed", "no-text")  # states in which a file is in the store
+AGAIN = ("failed", "no-xml")              # states `fetch --retry` tries again
+WORKERS = 4                               # downloads at a time
+EMBED_BATCH = 25                          # papers whose vectors are written together (each write makes searches re-read)
+BASIS = "not read: indexed ahead of the wiki"
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def open_db(write: bool = True) -> sqlite3.Connection:
+    """The wiki's database. A step that only reports (plan, status) asks for write=False and creates nothing in it."""
+    conn = connect()
+    if write:
+        conn.execute(DDL)
+    return conn
+
+
+def _has(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is not None
+
+
+# ------------------------------------------------------------------------------------------------- what the XML says
+def front(root: ET.Element) -> dict:
+    """A JATS article's own front matter: title, authors as 'Surname IN', year, journal and identifiers."""
+    meta = root.find(".//article-meta")
+    meta = root if meta is None else meta
+    authors = []
+    for contrib in meta.iter("contrib"):
+        if contrib.get("contrib-type", "author") != "author":
+            continue
+        name = contrib.find("name")
+        if name is None:
+            name = contrib.find(".//name")
+        surname = text_of(name.find("surname")) if name is not None else ""
+        if surname:
+            given = text_of(name.find("given-names"))
+            authors.append(f"{surname} {''.join(w[0] for w in re.split(r'[^A-Za-zÀ-ÿ]+', given) if w).upper()}".strip())
+        elif contrib.find("collab") is not None:
+            authors.append(text_of(contrib.find("collab")))
+    years = [int(y.text) for date in meta.iter("pub-date") for y in date.iter("year") if (y.text or "").strip().isdigit()]
+    ids: dict[str, str] = {}
+    for e in meta.iter("article-id"):
+        if e.get("specific-use") != "version":
+            ids.setdefault(e.get("pub-id-type") or "", (e.text or "").strip())
+    return {"title": text_of(meta.find(".//article-title")), "authors": [a.replace(",", " ") for a in authors if a],
+            "year": min(years) if years else None, "journal": text_of(root.find(".//journal-title")),
+            "doi": fetch_paper.norm_doi(ids.get("doi")), "pmid": ids.get("pmid", ""),
+            "pmcid": fetch_paper.norm_pmcid(ids.get("pmcid") or ids.get("pmc")) or ""}
+
+
+def identity(root: ET.Element) -> dict:
+    """The DOIs a PMC record's XML names, and whether it calls itself a preprint (as fetch_paper.pmc_identity)."""
+    meta = root.find(".//article-meta")
+    dois = [fetch_paper.norm_doi(e.text) for e in (meta.iter("article-id") if meta is not None else []) if e.get("pub-id-type") == "doi"]
+    states = {e.get("article-version-type"): (e.text or "").strip().lower() for e in root.iter("article-version")}
+    return {"dois": [d for d in dois if d], "preprint": states.get("status") == "preprint"}
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) > 2}
+
+
+def same_work(named: list[str], title: str, dois: set[str], cand_title: str) -> str:
+    """'' when a PMC record is this work, else why not. `dois`: every DOI the work's records carry."""
+    stems = {fetch_paper.elife_stem(d) for d in dois}
+    if named and dois:
+        if any(d in dois or fetch_paper.elife_stem(d) in stems for d in named):
+            return ""
+        return f"the PMC record names {', '.join(named)}, not a DOI of this work ({', '.join(sorted(dois))})"
+    a, b = _words(title), _words(cand_title)
+    if a and b and len(a & b) / len(a | b) >= 0.6:
+        return ""
+    return f"no DOI to compare, and the titles differ: the PMC record is '{title[:90]}'"
+
+
+# ------------------------------------------------------------------------------------------------------------ names
+def _surname(first: str) -> str:
+    from .batch import _ascii
+
+    name = (first or "").strip()
+    if not name:
+        return "anon"
+    if re.search(r"consortium|laborator|collaboration|group|network", name, re.I):
+        return "".join(w[0] for w in re.findall(r"[A-Z][a-z]+", name)).lower() or "group"
+    parts = name.split()
+    if len(parts) > 1 and re.fullmatch(r"[A-Z]{1,4}", parts[-1]):  # 'Schneider DM', the XML's form: the surname comes first
+        name = " ".join(parts[:-1])
+    elif len(parts) > 1:                                           # 'David M. Schneider', a display name: it comes last
+        name = parts[-1]
+    return re.sub(r"[^a-z-]", "", re.sub(r"\s+", "-", _ascii(name).lower())).strip("-") or "anon"
+
+
+def name_for(meta: dict, used: set[str]) -> str:
+    """A citekey for a work, as `litwik batch keys` makes them: surname, year, two title words; a third word, then a
+    letter, when the name is taken."""
+    from .batch import title_words
+
+    words = title_words(meta["title"])
+    stem = f"{_surname(meta['authors'][0] if meta['authors'] else '')}-{meta['year'] or 0}"
+    key = f"{stem}-{'-'.join(words[:2]) or 'paper'}"
+    if key in used and len(words) > 2:
+        key = f"{stem}-{'-'.join(words[:3])}"
+    base, n = key, 0
+    while key in used:
+        n += 1
+        key = f"{base}-{chr(ord('a') + n)}"
+    return key
+
+
+def used_names(conn: sqlite3.Connection) -> set[str]:
+    """Every citekey that is taken: the wiki's pages and files, the candidates table, the names reserved here, the index."""
+    from .batch import taken_keys
+
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    names = taken_keys() | {r[0] for r in conn.execute("SELECT citekey FROM ahead WHERE citekey IS NOT NULL")}
+    return names | ({r[0] for r in conn.execute("SELECT citekey FROM papers")} if "papers" in tables else set())
+
+
+# ------------------------------------------------------------------------------------------------------------- tags
+def work_tags() -> dict[str, dict]:
+    """Each work's provisional tags (discovery/facet-tags.jsonl): {key: {"tags": [...], "methods": [...]}}."""
+    path = VAULT / "discovery" / "facet-tags.jsonl"
+    out: dict[str, dict] = {}
+    if path.exists():
+        with path.open(encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    rec = json.loads(line)
+                    out[rec.get("openalex", "")] = {"tags": sorted(rec.get("tags") or {}),
+                                                    "methods": list((rec.get("fields") or {}).get("methods") or [])}
+    return out
+
+
+def tag_words(tags: list[str], prefix: str) -> str:
+    """Tags of one kind as the words a source page's frontmatter would give: ['area/a1', 'area/basal-forebrain'] ->
+    '[A1, basal forebrain]'. An area's short code is written in capitals (A1, IC, MGB); a species is not (rat)."""
+    names = [t.split("/", 1)[1].replace("-", " ") for t in tags if t.startswith(prefix + "/")]
+    return "[" + ", ".join(n.upper() if prefix == "area" and len(n) <= 3 else n for n in names) + "]" if names else ""
+
+
+def paper_row(citekey: str, meta: dict, work: sqlite3.Row, tags: dict, version: str, file: str) -> dict:
+    """The `papers` row of a paper indexed ahead: what its XML says of itself, the work's record where the XML is
+    silent, and its provisional tags as words. `source_page` is empty: that is what marks it."""
+    authors = "[" + ", ".join(meta["authors"]) + "]" if meta["authors"] else f"[{work['first_author'] or ''}]"
+    year = meta["year"] or work["year"]
+    return {
+        "citekey": citekey, "title": meta["title"] or work["title"] or "", "authors": authors, "year": year,
+        "journal": meta["journal"] or work["venue"] or "", "doi": meta["doi"] or (work["doi"] or "").lower(),
+        "pmid": meta["pmid"] or work["pmid"] or "", "pmcid": meta["pmcid"] or fetch_paper.norm_pmcid(work["pmcid"]) or "",
+        "openalex": work["openalex"], "cite": short_cite(authors, year or ""),
+        "species": tag_words(tags.get("tags", []), "species"), "areas": tag_words(tags.get("tags", []), "area"),
+        "state_variables": tag_words(tags.get("tags", []), "state"),
+        "methods": "[" + ", ".join(tags.get("methods", [])) + "]" if tags.get("methods") else "",
+        "evidence_basis": BASIS, "figures_status": "none", "source_page": "", "built": time.strftime("%Y-%m-%d %H:%M"),
+        "version": version, "parsed_file": f"fulltext/{file}",
+    }
+
+
+# ------------------------------------------------------------------------------------------------- what to fetch
+def eligible(conn: sqlite3.Connection, retry: bool = False) -> tuple[list[sqlite3.Row], dict[str, int]]:
+    """The works a fetch would take, the most cited for their age first, and how many are left and why."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "candidates" not in tables:
+        return [], {}
+    found = status.read(WIKI)["works"]
+    state = dict(conn.execute("SELECT openalex, state FROM ahead").fetchall()) if "ahead" in tables else {}
+    left = {"in the wiki": 0, "being ingested (their files are under raw/)": 0, "without a PMC id": 0,
+            "in the store already": 0, "tried, and PMC had nothing to keep": 0}
+    out = []
+    for r in conn.execute("SELECT openalex, doi, pmid, pmcid, title, year, venue, first_author, cited_by, citekey "
+                          f"FROM candidates WHERE {KEPT}"):
+        work, was = found.get(r["openalex"], {}), state.get(r["openalex"])
+        if work.get("wiki"):
+            left["in the wiki"] += 1
+        elif r["citekey"]:
+            left["being ingested (their files are under raw/)"] += 1
+        elif was in HELD:
+            left["in the store already"] += 1
+        elif was is not None and not (retry and was in AGAIN):
+            left["tried, and PMC had nothing to keep"] += 1
+        elif not fetch_paper.norm_pmcid(r["pmcid"]):
+            left["without a PMC id"] += 1
+        else:
+            out.append(r)
+    this_year = int(time.strftime("%Y"))
+    out.sort(key=lambda r: (-(r["cited_by"] or 0) / max(1, this_year + 1 - (r["year"] or this_year)), r["openalex"]))
+    return out, left
+
+
+def work_dois(conn: sqlite3.Connection, key: str, doi: str | None) -> set[str]:
+    """Every DOI the work's records carry: the kept record's, and those of the records dedupe grouped under it."""
+    found = {fetch_paper.norm_doi(doi)} | {fetch_paper.norm_doi(r[0]) for r in conn.execute(
+        "SELECT doi FROM candidates WHERE duplicate_of = ?", (key,))}
+    return found - {""}
+
+
+def download(pmcid: str) -> tuple[str, bytes | None, str]:
+    """A work's XML from PMC's open dataset: (state, body, note)."""
+    files = fetch_paper.pmc_files(pmcid)
+    if not files:
+        return "no-xml", None, f"{pmcid} is not in PMC's open dataset (or the listing did not answer)"
+    version = next(iter(files)).split("/")[0]
+    key = f"{version}/{version}.xml"
+    if key not in files:
+        return "no-xml", None, f"{pmcid}: the PMC record has no XML"
+    code, body = fetch_paper.request(f"{fetch_paper.S3}/{key}")
+    if code != 200 or not body:
+        return "failed", None, f"{pmcid}: the XML did not come (HTTP {code or 'no response'})"
+    return "fetched", body, ""
+
+
+def cmd_fetch(limit: int, retry: bool = False, get=download) -> int:
+    """`get` (pmcid -> (state, body, note)) stands in for the download, for tests."""
+    conn = open_db()
+    todo, _ = eligible(conn, retry)
+    todo = todo[:limit] if limit else todo
+    if not todo:
+        print("ahead fetch: nothing to fetch")
+        return 0
+    tags = work_tags()
+    used = used_names(conn)
+    STORE.mkdir(parents=True, exist_ok=True)
+    counts: dict[str, int] = {}
+    print(f"ahead fetch: {len(todo)} works, into {STORE}", flush=True)
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        got = pool.map(lambda r: get(fetch_paper.norm_pmcid(r["pmcid"])), todo)
+        for n, (r, (state, body, note)) in enumerate(zip(todo, got), 1):
+            pmcid = fetch_paper.norm_pmcid(r["pmcid"])
+            row = {"openalex": r["openalex"], "citekey": None, "doi": None, "pmcid": pmcid, "version": None, "file": None,
+                   "tags": json.dumps(tags.get(r["openalex"], {}).get("tags", [])), "state": state, "note": note,
+                   "fetched": now(), "indexed": None}
+            if body is not None:
+                try:
+                    root = ET.fromstring(body)
+                except ET.ParseError as exc:
+                    root, row["state"], row["note"] = None, "failed", f"{pmcid}: the XML does not parse ({exc})"
+                if root is not None:
+                    meta, said = front(root), identity(root)
+                    why = same_work(said["dois"], meta["title"], work_dois(conn, r["openalex"], r["doi"]), r["title"] or "")
+                    if why:
+                        row |= {"state": "mismatch", "note": why}
+                    else:
+                        version = "preprint" if said["preprint"] else "published"
+                        citekey = name_for(meta | {"year": meta["year"] or r["year"],
+                                                   "authors": meta["authors"] or [r["first_author"] or ""]}, used)
+                        used.add(citekey)
+                        file = f"{citekey}{'-preprint' if version == 'preprint' else ''}.xml"
+                        (STORE / file).write_bytes(body)
+                        row |= {"citekey": citekey, "doi": meta["doi"] or None, "version": version, "file": file}
+            with conn:
+                conn.execute("INSERT OR REPLACE INTO ahead VALUES (:openalex, :citekey, :doi, :pmcid, :version, :file, :tags, :state, "
+                             ":note, :fetched, :indexed)", row)
+            counts[row["state"]] = counts.get(row["state"], 0) + 1
+            if n % 50 == 0 or n == len(todo):
+                print(f"  {n} of {len(todo)}: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())), flush=True)
+    print("ahead fetch done: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())) + ". Next: litwik ahead index")
+    return 0
+
+
+# ----------------------------------------------------------------------------------------------------------- index
+def _embed(conn: sqlite3.Connection, keys: list[str], encode=None) -> int:
+    """Vectors for the passages of these papers, written in one go."""
+    from . import vectors
+    from .passagetext import embed_text, paper_context
+
+    if encode is None:
+        from .search import encode_passages as encode
+    ids, texts = [], []
+    for key in keys:
+        pa = conn.execute("SELECT title, cite, species, areas FROM papers WHERE citekey = ?", (key,)).fetchone()
+        context = paper_context(pa["title"], pa["cite"], pa["species"], pa["areas"])
+        for r in conn.execute("SELECT id, section, label, text FROM passages WHERE citekey = ? ORDER BY id", (key,)):
+            ids.append(r["id"])
+            texts.append(embed_text(r, context))
+    if ids:
+        vecs = encode(texts)
+        with conn:
+            vectors.put(conn, "passage", ids, vecs)
+    return len(ids)
+
+
+def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=None) -> int:
+    """Parse and index the fetched papers. `encode` (texts -> vectors) stands in for the embedding model, for tests."""
+    from . import build
+
+    conn = open_db()
+    conn.executescript(build.SCHEMA)
+    build.migrate_papers(conn)
+    build.migrate_index(conn)
+    build.forget_stale(conn, embed)
+    states = HELD if everything else ("fetched",)
+    rows = conn.execute(f"SELECT * FROM ahead WHERE state IN ({','.join('?' * len(states))}) AND file IS NOT NULL ORDER BY fetched, openalex",
+                        states).fetchall()
+    rows = rows[:limit] if limit else rows
+    if not rows:
+        print("ahead index: nothing to index (litwik ahead fetch gets the text)")
+        return 0
+    tags = work_tags()
+    done, counts, waiting = [], {"indexed": 0, "no-text": 0, "left to the wiki": 0, "no file": 0, "not kept": 0}, []
+    print(f"ahead index: {len(rows)} papers into {WIKI.db_path}", flush=True)
+    for n, a in enumerate(rows, 1):
+        key, path = a["citekey"], STORE / a["file"]
+        work = conn.execute(f"SELECT * FROM candidates WHERE openalex = ? AND {KEPT}", (a["openalex"],)).fetchone()
+        if work is None:
+            counts["not kept"] += 1  # tidy takes it out
+        elif (SOURCES / f"{key}.md").exists():
+            counts["left to the wiki"] += 1  # it has a source page now: litwik build indexes it from raw/
+        elif not path.exists():
+            counts["no file"] += 1
+            with conn:
+                conn.execute("UPDATE ahead SET state = 'failed', note = ? WHERE openalex = ?", (f"{a['file']} is not in the store", a["openalex"]))
+        else:
+            paper = parse_jats(key, path, a["version"] == "preprint")
+            paper.version, paper.xml = a["version"], f"fulltext/{a['file']}"
+            if not any(p.kind == "body" for p in paper.passages):
+                counts["no-text"] += 1
+                with conn:
+                    conn.execute("UPDATE ahead SET state = 'no-text', note = 'the XML has no body text' WHERE openalex = ?", (a["openalex"],))
+            else:
+                mine = tags.get(a["openalex"]) or {"tags": json.loads(a["tags"] or "[]"), "methods": []}
+                row = paper_row(key, front(ET.parse(path).getroot()), work, mine, a["version"], a["file"])
+                with conn:
+                    build.put_paper(conn, key, row, paper)
+                    conn.execute("UPDATE ahead SET state = 'indexed', indexed = ?, tags = ?, note = NULL WHERE openalex = ?",
+                                 (now(), json.dumps(mine["tags"]), a["openalex"]))
+                done.append(key)
+                waiting.append(key)
+                counts["indexed"] += 1
+        if embed and (len(waiting) >= EMBED_BATCH or (n == len(rows) and waiting)):
+            _embed(conn, waiting, encode)
+            waiting = []
+        if n % 25 == 0 or n == len(rows):
+            print(f"  {n} of {len(rows)}: " + ", ".join(f"{v} {k}" for k, v in counts.items() if v), flush=True)
+    if done:
+        build.resolve_refs(conn)
+        build.finish(conn, done, embed, encode)
+        build.write_status()
+    print("ahead index done: " + ", ".join(f"{v} {k}" for k, v in counts.items() if v))
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------- taking things out
+def _remove(conn: sqlite3.Connection, a: sqlite3.Row, forget: bool = True) -> None:
+    """Take one paper out of the index (only while its row is still the one made here) and out of the store; with
+    `forget`, its row in `ahead` too, which frees its name."""
+    from . import build, paperindex
+
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    with conn:
+        if a["citekey"] and "papers" in tables:
+            row = conn.execute("SELECT source_page FROM papers WHERE citekey = ?", (a["citekey"],)).fetchone()
+            if row is not None and not (row[0] or ""):
+                build.delete_paper(conn, a["citekey"])
+                paperindex.drop(conn, a["citekey"])
+        if forget:
+            conn.execute("DELETE FROM ahead WHERE openalex = ?", (a["openalex"],))
+    if a["file"] and (STORE / a["file"]).exists():
+        (STORE / a["file"]).unlink()
+
+
+def cmd_tidy(dry_run: bool = False) -> int:
+    conn = open_db()
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    kept = {r[0]: r[1] for r in conn.execute(f"SELECT openalex, citekey FROM candidates WHERE {KEPT}")} if "candidates" in tables else {}
+    found = status.read(WIKI)["works"]
+    out = []
+    for a in conn.execute("SELECT * FROM ahead").fetchall():
+        key, work = a["openalex"], found.get(a["openalex"])
+        if key not in kept:
+            out.append((a, "its work is no longer in scope (excluded, or another record of its work is kept)", True))
+        elif work and work["wiki"] and work["citekey"] != a["citekey"]:
+            out.append((a, f"its work is in the wiki as {work['citekey']}", True))
+        elif work and work["wiki"]:
+            row = conn.execute("SELECT source_page FROM papers WHERE citekey = ?", (a["citekey"],)).fetchone() if "papers" in tables else None
+            if row is not None and (row[0] or ""):
+                out.append((a, "the wiki has indexed it from raw/: the store's copy is not needed", True))
+            # else: the page is written and `litwik build <citekey>` has not run yet: the search keeps this copy until then
+    for a, why, _ in out:
+        print(f"  {a['citekey'] or a['openalex']}: {why}")
+        if not dry_run:
+            _remove(conn, a)
+    if out and not dry_run:
+        from . import build
+
+        build.write_status()
+    print(f"ahead tidy: {len(out)} {'would be ' if dry_run else ''}taken out")
+    return 0
+
+
+def cmd_drop(citekeys: list[str], everything: bool = False) -> int:
+    conn = open_db()
+    rows = (conn.execute("SELECT * FROM ahead").fetchall() if everything
+            else [r for k in citekeys for r in conn.execute("SELECT * FROM ahead WHERE citekey = ?", (k,)).fetchall()])
+    unknown = sorted(set(citekeys) - {r["citekey"] for r in rows})
+    for a in rows:
+        _remove(conn, a)
+    if rows:
+        from . import build
+
+        build.write_status()
+    print(f"ahead drop: {len(rows)} taken out of the index and the store" + (f"; not known here: {', '.join(unknown)}" if unknown else ""))
+    return 1 if unknown else 0
+
+
+# ----------------------------------------------------------------------------------------------------------- report
+def summary(wiki=WIKI) -> dict:
+    """Where the work stands, for `litwik ahead` and the app."""
+    store = wiki.fulltext_dir
+    files = [p for p in store.glob("*.xml")] if store.is_dir() else []
+    out = {"store": str(store), "files": len(files), "megabytes": round(sum(p.stat().st_size for p in files) / 1e6, 1), "states": {}}
+    if not wiki.db_path.is_file():
+        return out
+    conn = sqlite3.connect(f"file:{wiki.db_path.as_posix()}?mode=ro", uri=True, timeout=30)
+    try:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ahead'").fetchone():
+            out["states"] = dict(conn.execute("SELECT state, count(*) FROM ahead GROUP BY state").fetchall())
+    finally:
+        conn.close()
+    return out
+
+
+def cmd_plan(limit: int, retry: bool = False) -> int:
+    conn = open_db(write=False)
+    todo, left = eligible(conn, retry)
+    print(f"ahead plan: {len(todo)} works could be fetched from PMC" + (f"; the next {min(limit, len(todo))}:" if limit and todo else ""))
+    for r in todo[:limit]:
+        print(f"  {fetch_paper.norm_pmcid(r['pmcid'])}  {r['year'] or ''}  {(r['first_author'] or '')[:24]}: {(r['title'] or '')[:90]}")
+    for why, n in left.items():
+        if n:
+            print(f"  left: {n} {why}")
+    return 0
+
+
+def cmd_status() -> int:
+    s = summary()
+    conn = open_db(write=False)
+    todo, left = eligible(conn)
+    print(f"{WIKI.name}: full text ahead of the wiki")
+    print(f"  store: {s['store']} ({s['files']} files, {s['megabytes']} MB)")
+    for state in ("indexed", "fetched", "no-text", "no-xml", "mismatch", "failed"):
+        if s["states"].get(state):
+            print(f"  {s['states'][state]:>6}  {state}")
+    print(f"  {len(todo):>6}  could be fetched next (litwik ahead plan)")
+    for why, n in left.items():
+        if n and why not in ("in the store already",):
+            print(f"  {n:>6}  {why}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="litwik ahead", description="Full text ahead of the wiki: papers in the search "
+                                     "that have no source page yet.")
+    sub = parser.add_subparsers(dest="step")
+    sub.add_parser("status")
+    p = sub.add_parser("plan")
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--retry", action="store_true")
+    p = sub.add_parser("fetch")
+    p.add_argument("--limit", type=int, default=0, help="at most this many works (default: all that could be fetched)")
+    p.add_argument("--retry", action="store_true", help="also the works a fetch failed for, or PMC had no XML for")
+    p = sub.add_parser("index")
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--no-embed", action="store_true", help="full text only: no vectors are made")
+    p.add_argument("--all", action="store_true", help="every paper of the store again, not only the newly fetched")
+    p = sub.add_parser("tidy")
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("drop")
+    p.add_argument("citekeys", nargs="*")
+    p.add_argument("--all", action="store_true")
+    args = parser.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8")
+    if args.step == "plan":
+        return cmd_plan(args.limit, args.retry)
+    if args.step == "fetch":
+        return cmd_fetch(args.limit, args.retry)
+    if args.step == "index":
+        return cmd_index(args.limit, embed=not args.no_embed, everything=args.all)
+    if args.step == "tidy":
+        return cmd_tidy(args.dry_run)
+    if args.step == "drop":
+        if not args.citekeys and not args.all:
+            parser.error("name the citekeys to take out, or --all")
+        return cmd_drop(args.citekeys, args.all)
+    return cmd_status()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

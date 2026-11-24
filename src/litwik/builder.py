@@ -145,6 +145,19 @@ def forget_counts(db_path) -> None:
         _KEPT.pop(key, None)
 
 
+def one_count(wiki: Wiki, sql: str) -> int:
+    """One number from the wiki's database; 0 when there is no database, or the table or column is not there yet."""
+    if not wiki.db_path.is_file():
+        return 0
+    conn = sqlite3.connect(f"file:{wiki.db_path.as_posix()}?mode=ro", uri=True, timeout=30)
+    try:
+        return int(conn.execute(sql).fetchone()[0] or 0)
+    except sqlite3.OperationalError:
+        return 0
+    finally:
+        conn.close()
+
+
 def counts(wiki: Wiki) -> dict:
     """Sizes read straight from the knowledge base, without loading anything: {} when there is none yet."""
     return copy.deepcopy(_kept("counts", wiki, lambda: _counts(wiki)))

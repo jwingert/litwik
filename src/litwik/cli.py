@@ -23,6 +23,7 @@ TOOLS = {
     "jats_text": "readable text from a paper's JATS XML",
     "parse": "show how a paper splits into passages",
     "build": "build or rebuild the knowledge base from the wiki",
+    "ahead": "full text ahead of the wiki: fetch PMC's XML for works in scope and index it (plan, fetch, index, tidy, drop)",
     "claims": "each paper's claims with verbatim span anchors: prepare, check, import, show, report, publish",
     "findings": "links between general findings across papers: candidates, import, show",
     "topics": "topic pages, hubs and the root index: route, import, publish, compile, index",

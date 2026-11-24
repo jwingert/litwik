@@ -16,6 +16,18 @@ describe('search filters in the address', () => {
   it('take only years that can be one', () => {
     expect(readFilters(new URLSearchParams('from=soon&to=20'))).toEqual({ only: [], prefer: [] });
   });
+  it('can keep a search to the papers the wiki has a page for', () => {
+    const params = new URLSearchParams('q=tone&in_wiki=1&tag=species/mouse');
+    const filters = readFilters(params);
+    expect(filters).toEqual({ only: ['species/mouse'], prefer: [], wikiOnly: true });
+    expect(writeFilters(params, filters).toString()).toBe('q=tone&tag=species%2Fmouse&in_wiki=1');
+    expect(writeFilters(params, { ...filters, wikiOnly: false }).toString()).toBe('q=tone&tag=species%2Fmouse');
+    expect(countOf({ only: [], prefer: [], wikiOnly: true })).toBe(1);
+    // it leaves papers out, not the wiki's own pages: only a tag or a year does that
+    expect(limits({ only: [], prefer: [], wikiOnly: true })).toBe(false);
+    expect(describeFilters({ only: [], prefer: [], wikiOnly: true })).toBe('Only papers the wiki has a page for.');
+    expect(readFilters(new URLSearchParams('in_wiki=0'))).toEqual({ only: [], prefer: [] });
+  });
 });
 
 describe('choosing tags', () => {

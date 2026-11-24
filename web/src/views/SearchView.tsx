@@ -15,7 +15,7 @@ export function SearchView(): JSX.Element {
   const [params, setParams] = useSearchParams();
   const q = (params.get('q') ?? '').trim();
   const filters = readFilters(params);
-  const filterKey = [filters.only.join(','), filters.prefer.join(','), filters.from ?? '', filters.to ?? ''].join('|');
+  const filterKey = [filters.only.join(','), filters.prefer.join(','), filters.from ?? '', filters.to ?? '', filters.wikiOnly ? 'w' : ''].join('|');
   const fast = useQuery({
     queryKey: ['search', wiki.name, q, filterKey, 'fast'],
     queryFn: ({ signal }) => api.search(wiki.name, q, { k: 12, rerank: false, layer: 'both', filters }, signal),
@@ -66,7 +66,12 @@ export function SearchView(): JSX.Element {
         // (a service started before the filters existed answers without them)
         <p className="muted">The litwik service is older than the app. Restart it to use these filters.</p>
       ) : (
-        <FilterRow choices={choices.data} filters={filters} onChange={(next) => setParams(writeFilters(params, next), { replace: true })} />
+        <FilterRow
+          choices={choices.data}
+          filters={filters}
+          hasWiki={wiki.has_wiki !== false}
+          onChange={(next) => setParams(writeFilters(params, next), { replace: true })}
+        />
       )}
       <IdentifierHits wiki={wiki.name} text={q} />
       {fast.isLoading && full.isLoading ? <Spinner label="Searching" /> : null}
@@ -81,7 +86,7 @@ export function SearchView(): JSX.Element {
       {shown && shown.hits.length > 0 ? (
         <div className="card rows">
           {shown.hits.map((h) => (
-            h.layer === 'wiki' ? <WikiHitCard key={h.pid} wiki={wiki.name} hit={h} q={q} /> : <HitCard key={h.pid} wiki={wiki.name} hit={h} q={q} />
+            h.layer === 'wiki' ? <WikiHitCard key={h.pid} wiki={wiki.name} hit={h} q={q} /> : <HitCard key={h.pid} wiki={wiki.name} hit={h} q={q} hasWiki={wiki.has_wiki !== false} />
           ))}
         </div>
       ) : null}
@@ -106,12 +111,24 @@ export function SearchView(): JSX.Element {
 
 /** The filters of a search: which tags to prefer or keep to, and from which year to which. Closed until asked for; what
     is chosen always shows, in words and as tags to click away. */
-function FilterRow({ choices, filters, onChange }: { choices: FilterChoices | undefined; filters: SearchFilters; onChange: (next: SearchFilters) => void }): JSX.Element | null {
+function FilterRow({
+  choices,
+  filters,
+  hasWiki,
+  onChange,
+}: {
+  choices: FilterChoices | undefined;
+  filters: SearchFilters;
+  hasWiki: boolean;
+  onChange: (next: SearchFilters) => void;
+}): JSX.Element | null {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<FilterMode>('prefer');
   const groups = choiceGroups(choices);
   const chosen = countOf(filters);
-  if (!groups.length && !choices?.years && !chosen) return null;
+  // papers indexed ahead of the wiki have no source page; a wiki that builds pages can keep a search to those that have one
+  const ahead = hasWiki ? (choices?.in_wiki?.false ?? 0) : 0;
+  if (!groups.length && !choices?.years && !chosen && !ahead) return null;
   const year = (key: 'from' | 'to', text: string): void => {
     const next: SearchFilters = { ...filters };
     delete next[key];
@@ -136,6 +153,17 @@ function FilterRow({ choices, filters, onChange }: { choices: FilterChoices | un
               is required
             </button>
           </>
+        ) : null}
+        {ahead || filters.wikiOnly ? (
+          <button
+            className="btn toggle"
+            type="button"
+            aria-pressed={filters.wikiOnly === true}
+            onClick={() => onChange({ ...filters, wikiOnly: !filters.wikiOnly })}
+            title={`${ahead.toLocaleString('en-US')} papers are searchable ahead of the wiki: indexed, with no source page yet. This leaves them out.`}
+          >
+            Only papers in the wiki
+          </button>
         ) : null}
         {chosen ? (
           <button className="btn" type="button" onClick={() => onChange({ only: [], prefer: [] })}>
@@ -202,7 +230,7 @@ function WikiHitCard({ wiki, hit, q }: { wiki: string; hit: WikiHit; q: string }
   );
 }
 
-function HitCard({ wiki, hit, q }: { wiki: string; hit: Hit; q: string }): JSX.Element {
+function HitCard({ wiki, hit, q, hasWiki = true }: { wiki: string; hit: Hit; q: string; hasWiki?: boolean }): JSX.Element {
   const citekey = hit.pid.split('#')[0] ?? '';
   const isFigure = hit.kind === 'figure' || hit.kind === 'table';
   const to = `/${wiki}/paper/${citekey}?p=${encodeURIComponent(hit.pid)}${isFigure ? '&tab=figures' : ''}`;
@@ -216,6 +244,11 @@ function HitCard({ wiki, hit, q }: { wiki: string; hit: Hit; q: string }): JSX.E
         {hit.boosted ? (
           <span className="badge accent" title="Put a little forward: its paper has tags or a year you prefer">
             preferred
+          </span>
+        ) : null}
+        {hasWiki && hit.in_wiki === false ? (
+          <span className="badge" title="Indexed ahead of the wiki: its text can be searched and quoted, but no source page has been written about it">
+            not in the wiki yet
           </span>
         ) : null}
         {hit.relevance !== undefined ? <span className="muted">· relevance {hit.relevance.toFixed(2)}</span> : null}

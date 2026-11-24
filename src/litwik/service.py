@@ -226,12 +226,14 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             return fail(400, "layer is paper, wiki or both")
         # tag=species/mouse (repeated) and year_from, year_to: only papers that match; prefer=area/a1: such papers a little forward
         years = {name: number(request, name, 0, 0, 9999) for name in ("year_from", "year_to") if name in request.query_params}
+        # in_wiki=1: only papers that have a source page; in_wiki=0: only the papers indexed ahead of the wiki
+        paged = {"in_wiki": request.query_params["in_wiki"]} if request.query_params.get("in_wiki", "") != "" else {}
         started = time.perf_counter()
         try:
             hits = kb.search(query, k=number(request, "k", 8, 1, 50), paper=request.query_params.getlist("paper") or None,
                              kind=request.query_params.getlist("kind") or None, rerank=rerank, layer=layer,
                              page_type=request.query_params.getlist("page_type") or None,
-                             filters=tags_to_fields(request.query_params.getlist("tag"), years.get("year_from"), years.get("year_to")),
+                             filters=tags_to_fields(request.query_params.getlist("tag"), years.get("year_from"), years.get("year_to")) | paged,
                              boost=tags_to_fields(request.query_params.getlist("prefer")))
         except FilterError as exc:
             return fail(400, str(exc))
@@ -250,7 +252,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         return JSONResponse(kb.list_papers(contains=q.get("contains", ""), species=q.get("species", ""),
                                            area=q.get("area", ""), state=q.get("state", ""),
                                            year_from=number(request, "year_from", 0, 0, 9999),
-                                           year_to=number(request, "year_to", 9999, 0, 9999)))
+                                           year_to=number(request, "year_to", 9999, 0, 9999),
+                                           in_wiki=q.get("in_wiki", "1").lower() not in ("0", "false", "no")))
 
     CITEKEY = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 

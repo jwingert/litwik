@@ -10,9 +10,13 @@ Usage:
 A wiki's knowledge is built in layers, and a work can be in some and not in others:
 
   scope      screened into scope: a row of the candidates table, known by title, abstract and tags (the Library)
-  full text  its text is on disk: raw/papers/<citekey>.xml or .pdf (a preprint's: <citekey>-preprint.*)
+  full text  its text is on disk: raw/papers/<citekey>.xml or .pdf (a preprint's: <citekey>-preprint.*), or, for a
+             work fetched ahead of the wiki (ahead.py), <kb dir>/fulltext/<citekey>.xml
   search     indexed: its passages and figure legends can be searched and quoted (the papers and passages tables)
   wiki       it has a source page, wiki/sources/<citekey>.md, which the topic pages build on
+
+A work reaches "search" before "wiki" when `litwik ahead` has fetched and indexed it: it then has a citekey, reserved
+in the table `ahead`, and no source page.
 
 `stage` is the furthest of these four a work has reached. Beside it the status says what else there is: how many
 passages are indexed, how many verified findings and claims were extracted, and whether its PDF is filed, waiting in
@@ -154,6 +158,8 @@ def read(wiki: config.Wiki) -> dict:
     # taken out of the wiki, or one whose removal is not finished
     excluded = {r["citekey"]: r["openalex"] for r in others if r["decision"] == "exclude" and r["duplicate_of"] is None}
     indexed = {r["citekey"]: r["version"] for r in conn.execute("SELECT citekey, version FROM papers")} if "papers" in tables else {}
+    # the names reserved for works fetched ahead of the wiki (ahead.py); candidates.citekey does not carry them
+    ahead = dict(conn.execute("SELECT citekey, openalex FROM ahead WHERE citekey IS NOT NULL").fetchall()) if "ahead" in tables else {}
     passages = _counts(conn, tables, "passages")
     findings = _counts(conn, tables, "general_findings", VERIFIED_FINDING)
     claims = _counts(conn, tables, "claims", VERIFIED_CLAIM)
@@ -171,7 +177,7 @@ def read(wiki: config.Wiki) -> dict:
     pages = pdfs.papers(wiki)
     page_of = {p["citekey"]: p for p in pages}
     placed, lost, doubtful = place(pages, {key: r["doi"] or "" for key, r in kept.items()})
-    names = pdfs._names(wiki.root / "raw" / "papers")
+    names = pdfs._names(wiki.root / "raw" / "papers") | pdfs._names(wiki.fulltext_dir)  # the store's files are named alike
 
     key_of = dict(held)  # citekey -> work: what the table records, then what the pages say
     for citekey, key in placed.items():
@@ -200,6 +206,10 @@ def read(wiki: config.Wiki) -> dict:
     citekey_of = {}
     for citekey, key in key_of.items():
         citekey_of.setdefault(key, citekey)
+    for citekey, key in ahead.items():  # a work known by no other name takes the one reserved for it
+        if key in kept and key not in citekey_of and citekey not in key_of:
+            key_of[citekey] = key
+            citekey_of[key] = citekey
     for key in kept:
         citekey = citekey_of.get(key, "")
         page = page_of.get(citekey)
@@ -215,7 +225,13 @@ def read(wiki: config.Wiki) -> dict:
             out.append({"what": "citekey with nothing behind it", "citekey": citekey,
                         "detail": f"{key} carries it in the table, but there is no page, no file and no index entry"})
     for citekey in sorted(set(indexed) - set(key_of) - set(excluded)):
-        out.append({"what": "indexed, but of no kept work", "citekey": citekey, "detail": "the index holds it; no kept record carries its citekey"})
+        if citekey in ahead:
+            out.append({"what": "indexed ahead, but no longer wanted", "citekey": citekey,
+                        "detail": (f"{ahead[citekey]} is no longer in scope" if ahead[citekey] not in kept
+                                   else f"its work is in the wiki as {citekey_of.get(ahead[citekey], 'another paper')}")
+                                  + ": `litwik ahead tidy` takes it out"})
+        else:
+            out.append({"what": "indexed, but of no kept work", "citekey": citekey, "detail": "the index holds it; no kept record carries its citekey"})
     for citekey, key in sorted(excluded.items()):
         left = (["its source page"] if citekey in page_of else []) + left_of.get(citekey, [])
         if left:

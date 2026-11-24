@@ -478,7 +478,7 @@ A wiki's knowledge is built in layers. A work can be in some and not in others, 
 | Layer | What it holds | Where it lives | What shows it |
 |---|---|---|---|
 | Scope | every work screened in, by title, abstract and tags | the `candidates` table | the Library |
-| Full text | the paper's text and figures | `raw/papers/`, `raw/assets/` | the reader |
+| Full text | the paper's text and figures | `raw/papers/`, `raw/assets/`; fetched ahead of the wiki: `<kb dir>/fulltext/` | the reader |
 | Search | passages and figure legends, with embeddings | the `papers` and `passages` tables | Search, the citation tools, the chat's "The papers" |
 | Wiki | a source page per paper, and the topic pages built on them | `wiki/` | Wiki pages, the chat's "The wiki" |
 
@@ -503,8 +503,8 @@ were extracted, and whether its PDF is filed, waiting or missing.
 | Layer | Builds it | Checks it |
 |---|---|---|
 | Scope | `discover` (find, prefilter, import decisions), `snowball` (citations), `facets` (verdict and tags), `dedupe` (one record per work) | `tag_audit`, `discover report` |
-| Full text | `fetch_paper`, `pdfs` (the PDFs still to get, and filing the ones that arrive), `figures` | `jats_text` and `parse` show what was read |
-| Search | `build` (passages, legends, embeddings), `calibrate` (the cutoff for "nothing close in the corpus") | `eval` (the gold set), `search` |
+| Full text | `fetch_paper`, `pdfs` (the PDFs still to get, and filing the ones that arrive), `figures`; `ahead fetch` (ahead of the wiki) | `jats_text` and `parse` show what was read |
+| Search | `build` (passages, legends, embeddings), `ahead index` (ahead of the wiki), `calibrate` (the cutoff for "nothing close in the corpus") | `eval` (the gold set), `search` |
 | Wiki | `batch`, `claims`, `findings`, `topics` (source pages, findings, topic pages, hubs), `wikiindex` (the pages in the search), `removal` | `lint` |
 | All of them | `status` (where each work stands), `runs` (the weekly run), `service` and `server` (the app and agents) | |
 
@@ -547,9 +547,50 @@ wiki = true    # false: search only. Papers are found, screened and indexed; no 
   and in the pipeline the Ingest stage and the check of the pages. `/api/wikis` says so as `has_wiki`.
 - Turning the layer off deletes nothing. Pages already written stay in `wiki/` and come back when it is turned on.
 
-Today a paper is indexed only once it has a source page, so the search and the wiki cover the same papers, and a
-search-only wiki can find and screen its works but not yet fill its index. Indexing straight from the fetched files
-is the next step; the status and the choice above are the ground for it.
+**Full text ahead of the wiki** (`litwik ahead`, `ahead.py`). The search layer does not wait for the wiki layer. For
+every work in scope that has a PMC id and no source page, `litwik ahead` fetches the article's JATS XML from PMC's
+open dataset and indexes it. A search-only wiki is filled this way; a wiki that builds pages has the rest of its
+literature searchable long before an agent reads it.
+
+```
+litwik ahead                    what could be fetched, is fetched, is indexed
+litwik ahead plan               the works a fetch would take next (the most cited for their age first); fetches nothing
+litwik ahead fetch --limit 300  the XML of each, into the full-text store, under a citekey reserved for the work
+litwik ahead index              parse and index what was fetched (about 100 passages a paper, on the graphics card)
+litwik ahead tidy               drop what no longer belongs: a work that left scope, a paper the wiki has since read
+litwik ahead drop KEY ... | --all
+```
+
+- **Where the text goes.** `<kb dir>/fulltext/<citekey>.xml`, beside the database and outside the wiki's folder: it is
+  the publisher's XML, which can be fetched again, and thousands of files of it do not belong in a synced folder. No
+  figure images and no PDFs are fetched. `raw/` stays what it was: the files of the papers the wiki has read.
+- **Which record a file is.** A PMC record is the article its own XML names. The file is kept only when the XML names
+  a DOI of the work (the kept record's, or one of the records dedupe grouped under it) or, with no DOI to compare,
+  when the titles agree; else the work is marked `mismatch` and nothing is kept. The XML's own word decides whether
+  it is a preprint.
+- **What marks such a paper.** Its row in `papers` has an empty `source_page`. It has passages and vectors like any
+  paper, and no claims, no findings and no place in the wiki's pages. Its title, authors, year and journal are the
+  XML's own; its species, areas and tags are the work's provisional tags from screening, which a source page
+  replaces when one is written.
+- **The name.** A citekey is reserved for the work in the table `ahead`, made as `litwik batch keys` makes them
+  (first author, year, two title words). `candidates.citekey` is not written: several tools read a citekey there as
+  "ingested". `batch keys` gives the work its reserved name when it is ingested, so its passage IDs, and what a
+  document cites, stay the same.
+- **When the paper is ingested**, nothing here has to run first: `fetch_paper` files the full set under `raw/`, the
+  page is written, and `litwik build <citekey>` replaces the paper's rows from `raw/`. `ahead tidy` then drops the
+  store's copy. A full `litwik build` neither rebuilds nor removes the papers indexed ahead.
+- **What agents and the app are told.** A search hit from such a paper carries `"in_wiki": false`, and the app shows
+  "not in the wiki yet". `filters={"in_wiki": true}` (the app: "Only papers in the wiki") keeps a search to the papers
+  that have a source page, which is what an agent writing a wiki page wants, since a page may cite only those; the
+  wiki's own pages stay in such a search. `corpus_stats` counts `papers` (of the wiki) and `papers_ahead` apart,
+  `list_papers` lists the wiki's papers unless asked for the others, and `get_paper` says `in_wiki`. The status and
+  the Library show these works as searchable, not in the wiki.
+- **Running it on a large corpus.** Fetch and index in steps (a few hundred, a thousand, the rest), and after each
+  run `litwik calibrate` and `litwik eval`: more papers bring the closest wrong passage nearer, so the cutoff and
+  the accuracy move. One job on the graphics card at a time. PMC's open dataset holds the open-access subset only; a
+  work it does not have is marked `no-xml` and stays known by title and abstract.
+- **Known limit.** Some publishers put the peer-review file in the article's XML (a `sub-article`, or sections named
+  "Author Response"). The parser indexes it with the paper, here as for the wiki's papers.
 
 ## PDFs the scripts cannot fetch
 
@@ -683,9 +724,10 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   6. Duplicates: a work's preprint, published article and other records are grouped, so each work is ingested
      once (`discovery/dedupe-report.md`). Uncertain pairs go to two blind checkers.
   7. Tags.
-  8. Index: the papers on disk are parsed into passages and figure legends and indexed (`litwik build`), the cutoff
-     for "nothing close in the corpus" is set again (`litwik calibrate`, after the corpus has grown), and each
-     work's status is written to the database (`litwik status sync`).
+  8. Index: works in scope can be fetched and indexed ahead of the wiki (`litwik ahead plan`, `fetch`, `index`,
+     `tidy`: Layers, above); the papers of the wiki are parsed into passages and figure legends and indexed
+     (`litwik build`); the cutoff for "nothing close in the corpus" is set again (`litwik calibrate`, after the
+     corpus has grown); and each work's status is written to the database (`litwik status sync`).
   9. Ingest (a wiki that builds its pages only), 10. Checks.
 
   The stages are shown under the layer they build (Layers, above): 1 to 7 under Scope, 8 under Search, 9 under
@@ -777,6 +819,11 @@ boosts, the search with and without its first stage, what agents and the app are
 ```
 litwik's Python:  python tests/test_retrieval.py
 ```
+
+`tests/test_ahead.py` covers full text ahead of the wiki (32 checks) in a temp wiki, with stand-ins for the download
+and the embedding model; its fixtures are four real JATS XML files of the AC wiki's `raw/papers`, which are only read.
+It covers which PMC record is kept, the reserved names, the index rows, what agents and the search are told, a build
+of the wiki leaving these papers alone, the takeover when a paper is ingested, and taking papers out again.
 
 `tests/test_documents.py` covers the writer (101 checks): the document format, documents in a temp folder, page
 setup, an earlier Markdown draft, citations and figures from the AC corpus, the sentence check, what could be cited

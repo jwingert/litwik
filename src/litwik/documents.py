@@ -442,8 +442,8 @@ class Documents:
             w = self.works.get(work)
             if w is None:
                 raise DocumentError(f"no work {work}", 404)
-            if w.get("citekey"):
-                return self.cite(doc, citekey=w["citekey"])
+            if w.get("citekey") and connect(self.wiki.db_path).execute("SELECT 1 FROM papers WHERE citekey = ?", (w["citekey"],)).fetchone():
+                return self.cite(doc, citekey=w["citekey"])  # (a work with a name but no index entry is cited as a work)
             known = {"title": w["title"], "author": [{"literal": w["first_author"]}] if w.get("first_author") else [],
                      "issued": {"date-parts": [[w["year"]]]}, "container-title": w.get("venue") or "", "DOI": w.get("doi") or "",
                      "type": "article-journal"}
