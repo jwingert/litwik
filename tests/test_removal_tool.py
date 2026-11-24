@@ -238,7 +238,9 @@ CHECKLIST = page("pdf-checklist.md", {"type": "meta", "title": "PDF checklist", 
                                             + json.dumps({"q": "Do tones fall?", "citekey": KEEP, "must": "lowered"}) + "\n", encoding="utf-8")
 (ROOT / "log.md").write_text(f"## [2026-11-01] ingest | Gone 2021\n- Created: [[{GONE}]]\n", encoding="utf-8")
 
-from litwik import build, claims, common, config, discover, findings, lint, removal, status, topics, wikiindex  # noqa: E402
+import numpy as np  # noqa: E402
+
+from litwik import build, claims, common, config, discover, findings, lint, removal, status, topics, vectors, wikiindex  # noqa: E402
 
 assert common.VAULT == ROOT and common.DB_PATH.is_relative_to(T) and removal.WORK == KB / "removal", (common.VAULT, common.DB_PATH)
 W = config.load(config.find(str(ROOT)))
@@ -257,9 +259,9 @@ def quiet(fn, *args, **how):
 
 def fake_vectors(conn) -> None:
     """Made-up embeddings for the passages that have none (the model is never loaded)."""
-    for (i,) in conn.execute("SELECT id FROM passages").fetchall():
-        if not conn.execute("SELECT count(*) FROM passages_vec WHERE rowid = ?", (i,)).fetchone()[0]:
-            conn.execute("INSERT INTO passages_vec (rowid, embedding) VALUES (?, ?)", (i, b"\0\0\x80\x3f" * common.EMBED_DIM))
+    missing = [i for (i,) in conn.execute("SELECT p.id FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE c.id IS NULL")]
+    if missing:
+        vectors.put(conn, "passage", missing, np.ones((len(missing), common.EMBED_DIM)))
     conn.commit()
 
 
@@ -344,7 +346,7 @@ def text_rows() -> dict[str, list[tuple]]:
            "refs": sorted(tuple(map(str, r)) for r in c.execute("SELECT * FROM refs")),
            "passage_refs": sorted(tuple(r) for r in c.execute("SELECT * FROM passage_refs")),
            "passage_figs": sorted(tuple(r) for r in c.execute("SELECT * FROM passage_figs")),
-           "vectors": [(c.execute("SELECT count(*) FROM passages_vec").fetchone()[0], c.execute("SELECT count(*) FROM passages").fetchone()[0])],
+           "vectors": [(c.execute("SELECT count(*) FROM passage_codes").fetchone()[0], c.execute("SELECT count(*) FROM passages").fetchone()[0])],
            "found": sorted(r[0] for r in c.execute("SELECT p.pid FROM passages_fts f JOIN passages p ON p.id = f.rowid WHERE passages_fts MATCH 'rebound'"))}
     c.close()
     return out
@@ -768,7 +770,7 @@ check(code == 2 and s["steps"][-1] == "rows" and all(has(t) == 0 for t in ("clai
       "3 rows: its claims, general findings and index rows are gone")
 check(n("SELECT count(*) FROM refs WHERE target = ?", GONE) == 0 and n("SELECT count(*) FROM refs WHERE target = ?", KEEP) == 1 and n("SELECT count(*) FROM claim_relations") == 0,
       "so are the citation edges to it and the relations of its claims; other papers' edges stay")
-check(n("SELECT count(*) FROM passages_vec") == n("SELECT count(*) FROM passages") == 12 and text_rows()["found"] and not any(p.startswith(f"{GONE}#") for p in text_rows()["found"]),
+check(n("SELECT count(*) FROM passage_codes") == n("SELECT count(*) FROM passage_vecs") == n("SELECT count(*) FROM passages") == 12 and text_rows()["found"] and not any(p.startswith(f"{GONE}#") for p in text_rows()["found"]),
       "and its embeddings and full-text entries")
 check(included(s) and s["work"]["stage"] == "wiki" and not s["work"]["indexed"] and s["work"]["claims"] == 0 and s["work"]["wiki"],
       "the work is included, with a page and nothing behind it: visibly incomplete")

@@ -120,9 +120,17 @@ def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
 
 
 def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch_size: int = 32):
-    """Cross-encoder relevance (0-1) of each (query, text) pair."""
+    """Cross-encoder relevance (0-1) of each (query, text) pair. When the GPU runs out of memory (several litwik
+    processes share it), the pairs are done again a few at a time."""
+    import torch
+
     with _GPU:
-        return reranker(model).predict(pairs, batch_size=batch_size, show_progress_bar=False)
+        for size in (batch_size, 8, 2):
+            try:
+                return reranker(model).predict(pairs, batch_size=size, show_progress_bar=False)
+            except torch.cuda.OutOfMemoryError:
+                torch.cuda.empty_cache()
+        return reranker(model).predict(pairs, batch_size=1, show_progress_bar=False)
 
 
 def relevance(query: str, hits: list[dict], model: str = RERANK_MODEL) -> list[float]:

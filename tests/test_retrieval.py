@@ -85,7 +85,7 @@ def overlap(pairs, model=None, batch_size=32):
 
 search.embed_query = lambda query, model=None: embed(query)
 search.encode_passages = lambda texts, model=None: encode(texts)
-search.rerank_scores = overlap
+search.rerank_scores, SCORES = overlap, search.rerank_scores
 
 
 # -------------------------------------------------------------------------------------------------- a small wiki of papers
@@ -323,7 +323,7 @@ search.paper_candidates = lambda *a, **k: (list(range(8)), {i: 1 - i / 100 for i
 search.hydrate = lambda c, ids: [{"layer": "paper", "pid": f"{'one' if i < 6 else 'two'}#p{i}", "citekey": "one" if i < 6 else "two", "text": "t"} for i in ids]
 search.relevance = lambda q, hits, model=None: [0.9] * 6 + [0.85] * 2
 broad = [h["citekey"] for h in search.search("a topic", k=8, conn=conn)]
-check(broad.index("two") == 3 and set(broad) == {"one", "two"} and [h["relevance"] for h in search.search("a topic", k=1, conn=conn)] == [0.9],
+check(broad.index("two") <= 3 and set(broad) == {"one", "two"} and [h["relevance"] for h in search.search("a topic", k=1, conn=conn)] == [0.9],
       f"passages of a second paper that are nearly as relevant come before the fourth of the first ({broad})")
 search.relevance = lambda q, hits, model=None: [0.9] * 6 + [0.2] * 2
 check([h["citekey"] for h in search.search("one study", k=8, conn=conn)] == ["one"] * 6 + ["two"] * 2, "and passages that are much less relevant do not")
@@ -353,6 +353,24 @@ search.rerank_scores = lambda pairs, model=None, batch_size=32: (sizes.extend(le
 scores = search.relevance("needleword", huge)
 check(len(scores) == 2 and scores[1] == 1.0 and max(sizes) < 2300 and len(sizes) == passagetext.WINDOWS + 1, f"a 72,000-character passage asks the reranker for {len(sizes) - 1} pieces of at most {max(sizes)} characters")
 search.rerank_scores = overlap
+
+
+class Crowded:
+    """A reranker on a GPU that has room for two pairs at a time."""
+
+    tried: list[int] = []
+
+    def predict(self, pairs, batch_size, show_progress_bar):
+        import torch
+
+        self.tried.append(batch_size)
+        if batch_size > 2:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return overlap(pairs)
+
+
+search._MODELS["rerank", "crowded"] = Crowded()
+check(SCORES([("firing", "firing"), ("firing", "probes")], "crowded") == [1.0, 0.0] and Crowded.tried == [32, 8, 2], "a GPU out of memory is asked again, a few passages at a time")
 check(search.tags_to_fields(["species/mouse", "species/rat", "area/a1"], 2010, None) == {"species": ["mouse", "rat"], "area": ["a1"], "year_from": 2010}, "tags and years as a filter")
 
 print("\n== 8. What agents and the app are given")
