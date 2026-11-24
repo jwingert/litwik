@@ -1,7 +1,7 @@
 """The local service: one process that keeps the models loaded and serves every wiki on this machine.
 
 Usage:
-  litwik service [--port 8765] [--only NAME ...] [--open] [--online]
+  litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES]
 
 It serves, on this computer only (127.0.0.1):
   /api/...          JSON for the app: wikis, search, papers, passages, figures, wiki pages, citation checks,
@@ -111,6 +111,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     from .common import frontmatter
     from .kb import Kb, _brief
     from .paperindex import FilterError
+    from . import search as search_mod
     from .search import embedder, reranker, tags_to_fields
     from . import agents as agent_mod
     from . import builder as builder_mod
@@ -183,7 +184,10 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
                 "chat": {k: v for k, v in wiki.seat("chat").items() if k in ("agent", "model")}}
 
     def health(request):
-        return JSONResponse({"status": "ok", "version": __version__, "models": dict(MODELS), "wikis": list(wikis)})
+        # a model that was loaded and has since been let go (idle) is "idle": the next search loads it again
+        states = {name: "idle" if state == "loaded" and not search_mod.is_loaded(name) else state for name, state in MODELS.items()}
+        return JSONResponse({"status": "ok", "version": __version__, "models": states, "wikis": list(wikis),
+                             "idle_minutes": search_mod.IDLE_MINUTES})
 
     def list_wikis(request):
         return JSONResponse([describe(name) for name in wikis])
@@ -873,6 +877,8 @@ def main() -> int:
     parser.add_argument("--only", action="append", metavar="NAME", help="serve only this wiki (repeatable)")
     parser.add_argument("--open", action="store_true", help="open the app in the default browser once the service is up")
     parser.add_argument("--online", action="store_true", help="allow downloading a model that is not in the cache")
+    parser.add_argument("--idle", type=float, metavar="MINUTES",
+                        help="let the models go after this many minutes without a search (default 10; 0 keeps them loaded)")
     parser.add_argument("--no-filing", action="store_true",
                         help="leave PDFs that land in a wiki's raw/inbox/ where they are (default: file them as they arrive)")
     args = parser.parse_args()
@@ -882,6 +888,10 @@ def main() -> int:
     import uvicorn
 
     app = create_app(wikis, args.port, file_inbox=not args.no_filing)
+    if args.idle is not None:
+        from . import search as search_mod
+
+        search_mod.IDLE_MINUTES = max(0.0, args.idle)
     print(f"litwik service {__version__} on http://127.0.0.1:{args.port}  (wikis: {', '.join(wikis)})", flush=True)
     for name in wikis:
         print(f"  MCP for {name}: http://127.0.0.1:{args.port}/mcp/{name}/", flush=True)

@@ -51,11 +51,11 @@ Every other tool follows the same pattern: the module's name is the command.
 ## The local service
 
 ```
-litwik service [--port 8765] [--only NAME ...] [--open] [--online]
+litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES]
 ```
 
-One process keeps the embedding and reranking models loaded and serves every wiki registered on this machine,
-on this computer only (127.0.0.1):
+One process holds the embedding and reranking models and serves every wiki registered on this machine, on this
+computer only (127.0.0.1):
 
 - `/api/...`: JSON for an app. `/api/wikis` lists the wikis; under `/api/wikis/<wiki>/` are `stats`, `search`,
   `papers`, `papers/<citekey>` (with `/related` and `/passages`), `passage`, `figure`, `figure/image`, `pages`,
@@ -67,6 +67,15 @@ on this computer only (127.0.0.1):
   agent that connects here shares the loaded models instead of starting its own copy.
 
 - `/`: the app (below), when it has been built.
+
+**Models are held only while they are used.** A process loads the two models at its first search (the service at
+its start, so the app's first search is quick) and lets them go after ten minutes without one: their memory on the
+graphics card and in the process is given back, and the next search loads them again, which takes about six
+seconds. `--idle MINUTES` sets the wait for the service and `LITWIK_IDLE_MINUTES` for any tool; 0 keeps them
+loaded. `/api/health` says `loaded`, `idle` or `loading` for each model, and the app shows it in its rail.
+`litwik server`, the MCP server each Claude session starts for a wiki, loads nothing when it starts: most sessions
+never search, and five idle servers once held 17.7 GB on a 16 GB machine. A server lives as long as its session is
+open; what it holds while idle is now the graphics driver's own share for a process and no model.
 
 Beyond the ingested corpus, `/api/wikis/<wiki>/works` serves every work screened into scope from the candidates
 table (`works.py`): a filtered or similarity-ranked list, one work in full, `similar`, and `citations`. A paper

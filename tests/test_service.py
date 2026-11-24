@@ -411,6 +411,22 @@ check(call("/api/pdfs/match?doi=10.1016/j.neuron.2015.05.038", headers=OTHER)[0]
       and call("/api/pdfs/match", headers={"Origin": pdfs.EXTENSION_ORIGIN + "x"})[0] == 403 and call("/api/wikis", headers=OTHER)[0] == 403,
       "another extension's origin is refused everywhere, the two routes included")
 
+print("\n== 6c. Idle models are let go, and the next search loads them again")
+from litwik import search as search_mod  # noqa: E402
+
+call(f"{SEARCH}?q=pupil%20arousal&k=1")  # (in use: had this run sat idle past the wait, they would be loaded again now)
+status, before_health, _ = call("/api/health")
+let_go = search_mod.release()
+status, idle_health, _ = call("/api/health")
+status, after, _ = call(f"{SEARCH}?q=pupil%20arousal%20tone%20detection&k=3")
+status2, back, _ = call("/api/health")
+check(let_go and set(before_health["models"].values()) == {"loaded"} and set(idle_health["models"].values()) == {"idle"}
+      and before_health["idle_minutes"] == 10 and status == 200 and after["hits"] and "relevance" in after["hits"][0]
+      and "loaded" in back["models"].values() and set(back["models"].values()) <= {"loaded", "idle"},
+      "the service says its models are idle once they were let go; a search then loads what it needs again and answers as before "
+      f"({let_go}, {sorted(set(before_health['models'].values()))} -> {sorted(set(idle_health['models'].values()))} -> "
+      f"{sorted(set(back['models'].values()))}, {len(after.get('hits', []))} hits)")
+
 print("\n== 7. MCP over HTTP, one server per wiki")
 from mcp import ClientSession  # noqa: E402
 from litwik.works import LibraryTools  # noqa: E402

@@ -459,6 +459,20 @@ before_runs = evaluate.HISTORY.read_text(encoding="utf-8").count("\n")
 quiet(evaluate.main)
 check(evaluate.HISTORY.read_text(encoding="utf-8").count("\n") == before_runs, "a run on part of the questions is not kept")
 
+print("\n== Models are let go when idle")
+import time as _time  # noqa: E402
+
+search._MODELS.clear()
+search._MODELS["embed", "stand-in"] = object()
+search._USED[0] = _time.monotonic()
+kept_while_used = search.release(60) is False and search.is_loaded("stand-in")
+search._USED[0] = _time.monotonic() - 120
+before = search.RELEASED[0]
+check(kept_while_used and search.release(60) is True and not search.is_loaded("stand-in") and not search._MODELS
+      and search.RELEASED[0] == before + 1 and search.release() is False,
+      "a model used a moment ago is kept; one idle past the wait is let go, once, and the next use loads it again")
+check(search.IDLE_MINUTES == 10 and callable(search._watch), "ten idle minutes is the wait unless LITWIK_IDLE_MINUTES says otherwise")
+
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")
 conn.close()

@@ -26,9 +26,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import gc
+import os
 import re
 import sys
 import threading
+import time
 
 # Imported here, by the thread that starts the process, before any worker thread exists. Opening the database
 # imports sqlite_vec, which imports numpy; loading a model imports torch, which imports numpy too. When a tool
@@ -64,10 +67,58 @@ _GPU = threading.Lock()
 _LOADING = threading.Lock()
 _MODELS: dict[tuple[str, str], object] = {}
 
+# A model is loaded when it is first needed and let go when none has been used for a while. A process that serves
+# searches (the MCP server of every open Claude session, the app's service) otherwise holds graphics and system memory
+# for as long as it lives, used or not: five idle servers held 17.7 GB on a 16 GB machine (2026-11-23). The next
+# search loads the models again, which takes some seconds. LITWIK_IDLE_MINUTES sets the wait; 0 keeps them loaded.
+IDLE_MINUTES = float(os.environ.get("LITWIK_IDLE_MINUTES", "") or 10)
+RELEASED = [0]            # how many times this process has let its models go
+_USED = [0.0]             # when a model was last asked for (time.monotonic)
+_WATCHING: list[threading.Thread] = []
+
+
+def _use() -> None:
+    """Note that a model is being asked for, and start the watch that lets idle models go. Called under _LOADING."""
+    _USED[0] = time.monotonic()
+    if not _WATCHING:
+        _WATCHING.append(threading.Thread(target=_watch, name="litwik-idle-models", daemon=True))
+        _WATCHING[0].start()
+
+
+def _watch() -> None:
+    while True:
+        time.sleep(20)
+        if IDLE_MINUTES > 0:
+            release(IDLE_MINUTES * 60)
+
+
+def is_loaded(model: str) -> bool:
+    """Whether this model is in memory now (it is loaded at its first use, and again after it was let go)."""
+    return any(name == model for _, name in list(_MODELS))
+
+
+def release(idle_seconds: float = 0.0) -> bool:
+    """Let the models go when none was used for `idle_seconds` (0: now): their memory on the graphics card and in the
+    process is given back, and the next call loads them again. Returns whether anything was let go. A GPU call that
+    is running finishes first. (The graphics driver's own share for the process stays until the process ends.)"""
+    with _GPU:  # the order every caller takes them in: _GPU, then _LOADING
+        with _LOADING:
+            if not _MODELS or time.monotonic() - _USED[0] < idle_seconds:
+                return False
+            _MODELS.clear()
+        gc.collect()
+        with contextlib.suppress(Exception):
+            import torch
+
+            torch.cuda.empty_cache()
+    RELEASED[0] += 1
+    return True
+
 
 def embedder(model: str | None = None):
     model = model or EMBED_MODEL
     with _LOADING:
+        _use()
         if ("embed", model) not in _MODELS:
             from sentence_transformers import SentenceTransformer
             _MODELS["embed", model] = SentenceTransformer(model, device="cuda")
@@ -77,6 +128,7 @@ def embedder(model: str | None = None):
 def reranker(model: str | None = None):
     model = model or RERANK_MODEL
     with _LOADING:
+        _use()
         if ("rerank", model) not in _MODELS:
             import torch
             from sentence_transformers import CrossEncoder

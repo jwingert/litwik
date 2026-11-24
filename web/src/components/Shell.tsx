@@ -47,6 +47,8 @@ export function Shell(): JSX.Element {
   };
   const states = Object.values(health.data?.models ?? {});
   const ready = states.length > 0 && states.every((s) => s === 'loaded');
+  // let go after a while without a search, to give the graphics card back: the next search loads them again
+  const idle = !ready && states.length > 0 && states.every((s) => s === 'loaded' || s === 'idle');
   const failed = health.isError || states.some((s) => s.startsWith('failed'));
 
   const beside = agentOpen && !onDocument; // the chat's own column; with a document open the writer holds the chat
@@ -91,8 +93,8 @@ export function Shell(): JSX.Element {
           </NavLink>
         </nav>
         <div className="foot">
-          <span className={`dot ${failed ? 'bad' : ready ? 'ok' : ''}`} />
-          {failed ? 'Service problem' : ready ? 'Models loaded' : 'Loading models'}
+          <span className={`dot ${failed ? 'bad' : ready || idle ? 'ok' : ''}`} />
+          {failed ? 'Service problem' : ready ? 'Models loaded' : idle ? 'Models idle (load on the next search)' : 'Loading models'}
           {current ? (
             <div style={{ marginTop: 4 }}>
               <FileText size={11} /> {current.papers ?? 0} papers with full text

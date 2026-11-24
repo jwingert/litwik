@@ -3,18 +3,20 @@
 `litwik server` runs it over stdio for one wiki (what a wiki's .mcp.json starts). The HTTP service
 (service.py) mounts the same server once for every wiki it serves. The tools are the methods of kb.Kb (the papers'
 text, and the wiki's pages in the search) and of works.LibraryTools (every work in scope, read or not).
+
+A session's server loads no model when it starts: most sessions never search, and each loaded server held 1.3 GB of the
+graphics card and 3.5 GB of memory for as long as its session stayed open. The first search loads the models (some
+seconds), and they are let go again after ten idle minutes (search.py, LITWIK_IDLE_MINUTES).
 """
 
 from __future__ import annotations
 
 import re
-import threading
 
 from mcp.server.mcpserver import MCPServer
 
 from .config import Wiki
 from .kb import Kb
-from .search import embedder
 from .works import LibraryTools, Works
 
 
@@ -34,15 +36,7 @@ def make_server(wiki: Wiki, works: Works | None = None) -> MCPServer:
     return mcp
 
 
-def _warm(wiki: Wiki) -> None:
-    try:
-        embedder(wiki.embed_model)
-    except Exception:  # noqa: BLE001 - warm-up is best effort; first query loads it otherwise
-        pass
-
-
 if __name__ == "__main__":
     from .common import WIKI
 
-    threading.Thread(target=_warm, args=(WIKI,), daemon=True).start()
     make_server(WIKI).run()
