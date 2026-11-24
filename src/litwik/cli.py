@@ -18,6 +18,7 @@ TOOLS = {
     "fetch_paper": "fetch a paper's PDF, XML and figures into raw/",
     "pdfs": "the papers whose PDF is still needed, most cited first (the browser extension saves them)",
     "status": "where every work stands: in scope, full text on disk, searchable, in the wiki (sync writes it to the database)",
+    "removal": "take a paper out of the wiki after a full-text exclusion: plan, check, apply, undo, status",
     "figures": "name a paper's figure images by their labels; --list prints a Figures section",
     "jats_text": "readable text from a paper's JATS XML",
     "parse": "show how a paper splits into passages",

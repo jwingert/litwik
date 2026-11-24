@@ -381,8 +381,9 @@ were extracted, and whether its PDF is filed, waiting or missing.
 The paper leaves the wiki first, and its record is excluded last, so that a run which stops half way leaves a paper
 that is still included and visibly incomplete, never an excluded one whose claims are still in the tables:
 
-1. the weekly run's removal step edits the topic pages that cite it, drops its topic memberships and finding links
-   and recompiles, drops its claims, findings and index rows, and archives its source page (`removal.py`);
+1. `litwik removal` (`plan`, `check`, `apply`, `undo`, `status`) replaces the topic pages that cite it with edited
+   ones, drops its topic memberships and finding links and recompiles, drops its claims, findings and index rows,
+   and archives its source page. It is run on the human's word; the weekly run only plans a removal and lists it;
 2. `litwik discover import` then records the exclusion. For a work that carries a citekey it applies only a decision
    made on the full text (`screened_by: fulltext`), and an exclusion only once `wiki/sources/<citekey>.md` is gone.
    Until then it names the paper as still in the wiki and changes nothing. A decision from title and abstract, and a

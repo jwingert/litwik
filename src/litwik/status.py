@@ -219,7 +219,7 @@ def read(wiki: config.Wiki) -> dict:
         left = (["its source page"] if citekey in page_of else []) + left_of.get(citekey, [])
         if left:
             out.append({"what": "excluded, but not out of the wiki", "citekey": citekey,
-                        "detail": f"{key} is excluded; still there: {', '.join(left)}. The removal is not finished (the weekly run's removal step)"})
+                        "detail": f"{key} is excluded; still there: {', '.join(left)}. The removal is not finished (`litwik removal status`)"})
         else:
             fulltext, version = files_of(names, citekey)
             removed[key] = {"citekey": citekey, "fulltext": fulltext, "version": version}

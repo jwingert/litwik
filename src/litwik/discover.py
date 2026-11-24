@@ -555,9 +555,9 @@ def cmd_import(conn, files: list[str]) -> None:
     by title and abstract never changes such a work. A decision made on its full text (`screened_by` beginning
     "fulltext") does:
       include   is recorded, and the citekey stays. This is also how a removed paper comes back.
-      exclude   is recorded only once the paper is out of the wiki: once wiki/sources/<citekey>.md is gone (the
-                weekly run's removal step takes it out of the topic pages, the tables and the index first, and
-                archives the page last). Until then nothing changes, and the paper is named as still in the wiki.
+      exclude   is recorded only once the paper is out of the wiki: once wiki/sources/<citekey>.md is gone
+                (`litwik removal` takes it out of the topic pages, the tables and the index first, and archives the
+                page last). Until then nothing changes, and the paper is named as still in the wiki.
                 The record keeps its citekey, because its files under raw/ keep their names.
     Any other decision for such a work is skipped. What was skipped or held back is counted and named apart, never
     as imported."""
@@ -603,8 +603,8 @@ def cmd_import(conn, files: list[str]) -> None:
         return ", ".join(keys[:12]) + (f" and {len(keys) - 12} more" if len(keys) > 12 else "")
     if held:
         print(f"import: {len(set(held))} full-text exclusion{'' if len(set(held)) == 1 else 's'} NOT recorded, the paper is still in the "
-              f"wiki: {names(held)}. Take it out of the wiki first (the weekly run's removal step: topic pages, tables and "
-              "index, then the source page), then import the decision again.")
+              f"wiki: {names(held)}. Take it out of the wiki first (`litwik removal`: topic pages, tables and index, then the "
+              "source page), then import the decision again.")
     if skipped:
         print(f"import: {len(skipped)} decision{'' if len(skipped) == 1 else 's'} skipped, the work is already in the corpus and the "
               f"decision was not made on its full text: {names(skipped)}")
