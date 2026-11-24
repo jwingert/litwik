@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Passage } from '../api';
-import { authorLine, figureLabel, highlight, listField, plural, sections, shortCite, splitTag , wikiText } from './text';
+import { authorLine, authorsShort, figureLabel, highlight, listField, plural, sections, shortCite, splitTag , wikiText } from './text';
 
 const passage = (pid: string, section: string, kind = 'body'): Passage => ({
   pid,
@@ -30,6 +30,16 @@ describe('text helpers', () => {
   it('shortens a long author list and keeps a short one', () => {
     expect(authorLine('[McGinley MJ, David SV, McCormick DA]')).toBe('McGinley MJ, David SV, McCormick DA');
     expect(authorLine('A, B, C, D, E, F, G, H', 4)).toBe('A, B, C … H');
+  });
+
+  it("shows a work's authors in a row: all of a few, else the first two, the last and how many", () => {
+    expect(authorsShort({ authors: ['Schneider DM', 'Nelson A', 'Mooney R'], n_authors: 3 })).toBe('Schneider DM, Nelson A, Mooney R');
+    expect(authorsShort({ authors: ['A', 'B', 'C', 'D', 'E'], n_authors: 5 })).toBe('A, B … E (5)');
+    // a long list arrives cut to its first nine and its last, with the count of all
+    expect(authorsShort({ authors: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'Z'], n_authors: 40 })).toBe('A, B … Z (40)');
+    // the first author alone is already in the short citation; a service older than the app sends no list
+    expect(authorsShort({ authors: ['Only A'], n_authors: 1 })).toBe('');
+    expect(authorsShort({})).toBe('');
   });
 
   it('makes a short citation from either name order', () => {

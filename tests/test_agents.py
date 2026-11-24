@@ -243,16 +243,19 @@ check(over["works_in_scope"] == sum(over["by_stage"].values()) > 0 and set(over[
       and over["tags"] and over["years"][0] <= over["years"][1],
       f"the Library's overview counts the works in scope by the stage each has reached ({over['works_in_scope']} works: {over['by_stage']})")
 some = kt.library.list_works(stage="wiki", sort="year", limit=5)
-name = (some["items"][0]["first_author"] or "").split()[-1] if some["items"] else ""
+from litwik.works import name_words  # noqa: E402
+
+name = max(name_words(some["items"][0]["authors"].split(",")[0].split(" ... ")[0]), key=len) if some["items"] else ""  # a surname
 by_author = kt.library.list_works(author=name, limit=40)
 check(some["total"] == over["by_stage"]["wiki"] and len(some["items"]) == 5 and all(w["stage"] == "wiki" and w["citekey"] for w in some["items"])
       and [w["year"] for w in some["items"]] == sorted((w["year"] for w in some["items"]), reverse=True)
-      and set(some["items"][0]) == {"id", "citekey", "title", "first_author", "year", "venue", "cited_by", "stage", "tags"},
-      "list_works lists the works at a stage, newest first when asked, each with its id, citekey, stage and tags and no text of the paper")
-check(name and by_author["total"] >= 1 and all(name.lower() in (w["first_author"] or "").lower() for w in by_author["items"])
+      and set(some["items"][0]) == {"id", "citekey", "title", "authors", "year", "venue", "cited_by", "stage", "tags"},
+      "list_works lists the works at a stage, newest first when asked, each with its id, citekey, authors, stage and tags and no text of the paper")
+check(name and by_author["total"] >= 1
+      and all(any(word.startswith(name) for a in kt.library.get_work(w["id"])["authors"] for word in name_words(a)) for w in by_author["items"])
       and kt.library.list_works(contains="zzzznotaword")["total"] == 0 and "note" in kt.library.list_works(stage="read")
       and len(kt.library.list_works(limit=500)["items"]) == 40,
-      f"it finds the works of a first author ({by_author['total']} for {name}), says when nothing matches or a stage is not one, and gives 40 at most")
+      f"it finds the works of an author ({by_author['total']} for {name}), says when nothing matches or a stage is not one, and gives 40 at most")
 unread = kt.library.search_works("pupil-linked arousal and sound-evoked responses", k=5, stage="scope")
 ok_l, listed_works = kt.call("list_works", {"author": name, "limit": 3}, knowledge="papers")
 ok_o, _ = kt.call("library_overview", {}, knowledge="wiki")

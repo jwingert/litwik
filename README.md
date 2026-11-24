@@ -77,15 +77,33 @@ ask what is in scope, not only what has been read:
 
 - `library_overview`: how many works are in scope and how many stand at each stage (in scope only, full text on
   disk, searchable, in the wiki), the tags in use and the years covered;
-- `list_works`: the works matching words in the title, first author or journal, a first author's name, tags, years
-  or a stage, sorted by citations, year or title, with the number that match. The candidates table records the first
-  author only;
+- `list_works`: the works matching words in the title or journal, the name of any author, tags, years or a stage,
+  sorted by citations, year or title, with the number that match;
 - `search_works`: works ranked by how close their title and abstract are to a question, which finds work the
   full-text search cannot see yet; it can be kept to a stage, such as the works not read;
-- `get_work` (abstract, tags, links, how it was screened) and `similar_works`.
+- `get_work` (every author, abstract, tags, links, how it was screened) and `similar_works`.
 
 Every row carries the work's stage, and the descriptions say that a work known by title and abstract only can be
 named but not quoted.
+
+**Authors.** The candidates table has room for a work's first author. Every author is kept in the table
+`work_authors` (one row per record: a JSON list of names in the paper's order, and the source it came from), so a
+work is found by any of them: the Library has an Author box, `works?author=` and `list_works(author=...)` take a
+name, and a work's row shows the first two authors, the last and how many there are.
+
+- A record brings its authors with it from now on: OpenAlex and Europe PMC both send the whole list with a record,
+  and `discover.py` stores it when the record is inserted (or found again without one).
+- `litwik discover authors` fills in the lists that are missing, for the works in scope (`--all`: every candidate
+  record; `--limit N`; `--retry` asks again about the works no source had a list for). In order: a paper read in
+  full has its own list in the index; Europe PMC answers by PubMed id, preprint id and DOI (free, no key); OpenAlex
+  is asked for the few left. It is a step of the pipeline's first stage.
+- A name is matched by the start of its words, accents aside and in any order: "schneider" or "schneider d" finds
+  both "Schneider DM" and "David M. Schneider", which is how the two sources write one person; "li" finds Li and
+  Lin and not Oliver.
+- Names are text, not people. Nothing merges two spellings of one author or separates two authors who share a
+  name, so there are no author pages and no counts per author. OpenAlex gives the first hundred names of a longer
+  list. A work whose list has not been filled in is found by its first author only; `library_overview` says for how
+  many works every author is recorded.
 
 `/api/agents` and `/api/agent/...` serve the app's chat pane (`agents.py`). Two kinds of agent answer through
 one interface:
@@ -723,7 +741,8 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   run that makes answers up and sends nothing. The stages an agent does (screening the calibration sample, the
   LLM check of the shortlist, checking uncertain duplicate pairs, ingest) put a prepared request into the chat pane.
   The stages, in order:
-  1. Find candidates: the sources' queries, and the citations of what is already included.
+  1. Find candidates: the sources' queries, and the citations of what is already included; missing abstracts and
+     missing author lists are filled in.
   2. Prefilter: a local score against the probes.
   3. Decision-model verdict: an in-scope probability for each undecided candidate.
   4. Calibration: a random sample of the undecided candidates, drawn within rank strata and screened twice and
@@ -834,6 +853,10 @@ litwik's Python:  python tests/test_retrieval.py
 and the embedding model; its fixtures are four real JATS XML files of the AC wiki's `raw/papers`, which are only read.
 It covers which PMC record is kept, the reserved names, the index rows, what agents and the search are told, a build
 of the wiki leaving these papers alone, the takeover when a paper is ingested, and taking papers out again.
+
+`tests/test_authors.py` covers author lists (17 checks) in a temp wiki with stand-ins for Europe PMC and OpenAlex:
+what each source gives, a new record bringing its authors, the fill-in and what it asks of whom, and finding a work by
+any author.
 
 `tests/test_documents.py` covers the writer (101 checks): the document format, documents in a temp folder, page
 setup, an earlier Markdown draft, citations and figures from the AC corpus, the sentence check, what could be cited

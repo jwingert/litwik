@@ -2,7 +2,7 @@ import type { CSSProperties, JSX, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
 import type { Work } from '../api';
-import { shortCite, splitTag } from '../lib/text';
+import { authorsShort, shortCite, splitTag } from '../lib/text';
 import { QueueButton } from './QueueButton';
 
 const TAG_COLOR: Record<string, string> = {
@@ -113,6 +113,7 @@ export function WorkRow({ wiki, work, extra }: { wiki: string; work: Work; extra
         </Link>
         <div className="meta">
           {shortCite(work)}
+          {authorsShort(work) ? ` · ${authorsShort(work)}` : ''}
           {work.venue ? ` · ${work.venue}` : ''}
           {work.type && work.type !== 'article' ? ` · ${work.type}` : ''}
         </div>

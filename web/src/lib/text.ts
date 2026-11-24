@@ -25,6 +25,16 @@ export function authorLine(authors: string, max = 6): string {
   return `${names.slice(0, max - 1).join(', ')} … ${names[names.length - 1] ?? ''}`;
 }
 
+/** A work's authors in a row: all of up to four, else the first two and the last (often the senior author) with
+    the number in all. '' when only the first author is known, which the short citation already gives. */
+export function authorsShort(work: Pick<Work, 'authors' | 'n_authors'>): string {
+  const names = work.authors ?? [];
+  const total = work.n_authors ?? names.length;
+  if (total < 2 || names.length < 2) return '';
+  if (total <= 4 && names.length === total) return names.join(', ');
+  return `${names.slice(0, 2).join(', ')} … ${names[names.length - 1] ?? ''} (${total})`;
+}
+
 /** 'Carsen Stringer' + 2019 -> 'Stringer 2019'; a 'Surname AB' form keeps the surname. */
 export function shortCite(work: Pick<Work, 'first_author' | 'year'>): string {
   const author = (work.first_author ?? '').trim();

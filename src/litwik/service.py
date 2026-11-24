@@ -423,7 +423,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     def work_list(request, w):
         q = request.query_params
         return JSONResponse(w.listing(
-            q=q.get("q", ""), contains=q.get("contains", ""), tags=q.getlist("tag"), kind=q.get("kind", ""),
+            q=q.get("q", ""), contains=q.get("contains", ""), author=q.get("author", ""), tags=q.getlist("tag"), kind=q.get("kind", ""),
             year_from=number(request, "year_from", 0, 0, 9999), year_to=number(request, "year_to", 9999, 0, 9999),
             ingested=flag(request, "ingested"), sort=q.get("sort", ""), pdf=q.get("pdf", ""), stage=q.get("stage", ""),
             limit=number(request, "limit", 50, 1, 200), offset=number(request, "offset", 0, 0, 10_000_000)))

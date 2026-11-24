@@ -39,7 +39,7 @@ from pathlib import Path
 
 from . import sources
 from .config import shared_key_file
-from .common import (CANDIDATES_DDL, DISCOVERY, KB_DIR, LINKS_DDL, QUERY_STYLE, SOURCES, VAULT, WIKI, connect,
+from .common import (AUTHORS_DDL, CANDIDATES_DDL, DISCOVERY, KB_DIR, LINKS_DDL, QUERY_STYLE, SOURCES, VAULT, WIKI, connect,
                      frontmatter, migrate_candidates)
 
 API = "https://api.openalex.org"
@@ -161,11 +161,47 @@ def abstract(inv: dict | None) -> str:
     return " ".join(pos[i] for i in sorted(pos))
 
 
+# ------------------------------------------------------------------------------------------------------------ authors
+# Both sources send a record's whole author list; the candidates table keeps the first name only. row() and epmc_row()
+# note the list of each record they read here, and upsert() and add_row() store it for the records they insert, so no
+# caller has to carry it.
+SEEN_AUTHORS: dict[str, tuple[list[str], str]] = {}
+_authors_table = [False]
+
+
+def openalex_authors(w: dict) -> list[str]:
+    """A work's authors as OpenAlex names them, in order (it gives the first hundred of a longer list)."""
+    return [name for a in w.get("authorships") or [] if (name := ((a.get("author") or {}).get("display_name") or "").strip())]
+
+
+def epmc_authors(res: dict) -> list[str]:
+    """A record's authors as Europe PMC names them ('Schneider DM'), in order; a consortium by its own name."""
+    return [name for a in (res.get("authorList") or {}).get("author") or []
+            if (name := (a.get("fullName") or a.get("collectiveName") or "").strip())]
+
+
+def put_authors(conn, key: str, names: list[str], source: str, replace: bool = False) -> None:
+    """Record a work's author list. A list already there is left alone unless `replace`."""
+    if not _authors_table[0]:
+        conn.execute(AUTHORS_DDL)
+        _authors_table[0] = True
+    conn.execute(f"INSERT OR {'REPLACE' if replace else 'IGNORE'} INTO work_authors VALUES (?, ?, ?, ?)",
+                 (key, json.dumps(names, ensure_ascii=False), source, now()))
+
+
+def keep_authors(conn, key: str) -> None:
+    """Store the list noted for a record that was just inserted."""
+    names, source = SEEN_AUTHORS.pop(key, ([], ""))
+    if names:
+        put_authors(conn, key, names, source)
+
+
 def row(w: dict) -> dict:
     loc = w.get("primary_location") or {}
     oa = w.get("open_access") or {}
     ids = w.get("ids") or {}
     auth = (w.get("authorships") or [{}])[0].get("author") or {}
+    SEEN_AUTHORS[w["id"].rsplit("/", 1)[-1]] = (openalex_authors(w), "openalex")
     return {
         "openalex": w["id"].rsplit("/", 1)[-1], "doi": (w.get("doi") or "").replace("https://doi.org/", "").lower(),
         "pmid": (ids.get("pmid") or "").rsplit("/", 1)[-1], "pmcid": (ids.get("pmcid") or "").rsplit("/", 1)[-1],
@@ -188,9 +224,11 @@ def upsert(conn, works: list[dict], via: str, rnd: int, status: str = "harvested
         if old:
             vias = set(filter(None, (old[0] or "").split(";"))) | {via}
             conn.execute("UPDATE candidates SET found_via = ? WHERE openalex = ?", (";".join(sorted(vias)), r["openalex"]))
+            keep_authors(conn, r["openalex"])  # (a record found before its authors were kept gets them now)
             continue
         r |= {"found_via": via, "round": rnd, "status": status, "updated": now()}
         conn.execute(f"INSERT INTO candidates ({','.join(r)}) VALUES ({','.join('?' * len(r))})", list(r.values()))
+        keep_authors(conn, r["openalex"])
         new += 1
     conn.commit()
     return new
@@ -360,6 +398,7 @@ def epmc_row(res: dict) -> dict | None:
         return None
     pmid, source = res.get("pmid") or "", res.get("source", "")
     authors = ((res.get("authorList") or {}).get("author") or [{}])
+    SEEN_AUTHORS[f"PMID:{pmid}" if pmid else f"{source}:{res.get('id')}"] = (epmc_authors(res), "europepmc")
     return {
         "openalex": f"PMID:{pmid}" if pmid else f"{source}:{res.get('id')}", "doi": (res.get("doi") or "").lower(),
         "pmid": pmid, "pmcid": res.get("pmcid") or "", "title": res.get("title") or "",
@@ -379,9 +418,11 @@ def add_row(conn, r: dict, via: str, rnd: int) -> bool:
     if old:
         vias = set(filter(None, (old["found_via"] or "").split(";"))) | {via}
         conn.execute("UPDATE candidates SET found_via = ? WHERE openalex = ?", (";".join(sorted(vias)), old["openalex"]))
+        SEEN_AUTHORS.pop(r["openalex"], None)  # (the same work under another key: its record's own list stands)
         return False
     r = r | {"found_via": via, "round": rnd, "status": "harvested", "updated": now()}
     conn.execute(f"INSERT INTO candidates ({','.join(r)}) VALUES ({','.join('?' * len(r))})", list(r.values()))
+    keep_authors(conn, r["openalex"])
     return True
 
 
@@ -453,6 +494,84 @@ def cmd_abstracts(conn) -> None:
         rows = conn.execute("SELECT openalex, pmid, doi FROM candidates WHERE (abstract IS NULL OR abstract = '') "
                             "AND status IN ('pending', 'parked', 'harvested')").fetchall()
     print(f"abstracts: filled {filled} from Europe PMC; {len(rows)} candidates still without an abstract")
+
+
+def cmd_authors(conn, limit: int = 0, retry: bool = False, everything: bool = False) -> None:
+    """Fill in the author lists that are missing: for the works in scope, or with `everything` for every candidate.
+
+    In order: a paper read in full has its own list in the index; Europe PMC answers for PubMed records, its preprint
+    records and DOIs (free, no key); OpenAlex for what is left that it knows. A record no source had a list for is
+    marked, and asked about again only with `retry`."""
+    conn.execute(AUTHORS_DDL)
+    have = dict(conn.execute("SELECT openalex, source FROM work_authors").fetchall())
+    where = "1" if everything else "decision = 'include' AND duplicate_of IS NULL"
+    left = {r["openalex"]: r for r in conn.execute(f"SELECT openalex, pmid, doi FROM candidates WHERE {where} ORDER BY openalex")
+            if r["openalex"] not in have or (retry and have[r["openalex"]] == "none")}
+    if limit:
+        left = dict(list(left.items())[:limit])
+    asked, counts = len(left), {}
+    print(f"authors: {asked} {'records' if everything else 'works in scope'} without an author list", flush=True)
+
+    def keep(key: str | None, names: list[str], source: str) -> None:
+        if key in left and names:
+            put_authors(conn, key, names, source, replace=True)
+            del left[key]
+            counts[source] = counts.get(source, 0) + 1
+
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "papers" in tables and left:  # read in full: the paper's own list ('[Schneider DM, Nelson A]')
+        by_doi_ = {(r["doi"] or "").lower(): key for key, r in left.items() if r["doi"]}
+        for p in conn.execute("SELECT openalex, doi, authors FROM papers WHERE coalesce(authors, '') != ''").fetchall():
+            names = [a.strip() for a in (p["authors"] or "").strip().strip("[]").split(",") if a.strip()]
+            keep(p["openalex"] if p["openalex"] in left else by_doi_.get((p["doi"] or "").lower()), names, "paper")
+    unanswered: set[str] = set()  # works a source was asked about and gave no answer for (not: answered, and had none)
+
+    def epmc(query: str, keys: list[str]) -> list[dict]:
+        res = epmc_get("/search", {"query": query, "resultType": "core", "format": "json", "pageSize": 100})
+        if not res:
+            unanswered.update(keys)
+        return (res.get("resultList") or {}).get("result") or []
+
+    pmids = {r["pmid"]: key for key, r in left.items() if r["pmid"]}
+    for n in range(0, len(pmids), 40):
+        chunk = list(pmids)[n:n + 40]
+        for res in epmc(f"EXT_ID:({' OR '.join(chunk)}) AND SRC:MED", [pmids[p] for p in chunk]):
+            keep(pmids.get(res.get("pmid") or ""), epmc_authors(res), "europepmc")
+        if (n // 40) % 10 == 9 or n + 40 >= len(pmids):
+            conn.commit()
+            print(f"  Europe PMC, by PubMed id: {min(n + 40, len(pmids))} of {len(pmids)} asked, {counts.get('europepmc', 0)} lists", flush=True)
+    preprints = {key.split(":", 1)[1]: key for key in left if key.startswith("PPR:")}
+    for n in range(0, len(preprints), 40):
+        chunk = list(preprints)[n:n + 40]
+        for res in epmc(f"EXT_ID:({' OR '.join(chunk)}) AND SRC:PPR", [preprints[i] for i in chunk]):
+            keep(preprints.get(str(res.get("id") or "")), epmc_authors(res), "europepmc")
+    dois = {r["doi"].lower(): key for key, r in left.items() if r["doi"]}
+    for n in range(0, len(dois), 40):
+        chunk = list(dois)[n:n + 40]
+        for res in epmc("DOI:(" + " OR ".join(f'"{d}"' for d in chunk) + ")", [dois[d] for d in chunk]):
+            keep(dois.get((res.get("doi") or "").lower()), epmc_authors(res), "europepmc")
+    conn.commit()
+    known = [key for key in left if key.startswith("W")]
+    if known:
+        print(f"  OpenAlex, by its id: {len(known)} asked", flush=True)
+        for w in by_ids(known):
+            keep(w["id"].rsplit("/", 1)[-1], openalex_authors(w), "openalex")
+    dois = {r["doi"].lower(): key for key, r in left.items() if r["doi"]}
+    if dois:
+        print(f"  OpenAlex, by DOI: {len(dois)} asked", flush=True)
+        for w in by_doi(list(dois)):
+            keep(dois.get((w.get("doi") or "").replace("https://doi.org/", "").lower()), openalex_authors(w), "openalex")
+    again = unanswered & set(left)
+    for key in left:  # asked everywhere, nothing found: said so, so that the next run does not ask again
+        if key not in again:
+            put_authors(conn, key, [], "none", replace=True)
+    conn.commit()
+    SEEN_AUTHORS.clear()
+    got = ", ".join(f"{n} from {'the papers read in full' if s == 'paper' else 'Europe PMC' if s == 'europepmc' else 'OpenAlex'}"
+                    for s, n in counts.items())
+    print(f"authors: filled {asked - len(left)} of {asked}" + (f" ({got})" if got else "")
+          + f"; {len(left) - len(again)} have no list at any source"
+          + (f"; {len(again)} were not answered for by Europe PMC and are asked about again on the next run" if again else ""))
 
 
 def cmd_prefilter(conn) -> None:
@@ -746,22 +865,28 @@ def cmd_map(conn) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Map the field via OpenAlex.")
-    parser.add_argument("step", choices=["seed", "query", "snowball", "abstracts", "prefilter", "batches", "import", "embed", "report", "map"])
+    parser.add_argument("step", choices=["seed", "query", "snowball", "abstracts", "authors", "prefilter", "batches", "import", "embed", "report",
+                                         "map"])
     parser.add_argument("files", nargs="*")
     parser.add_argument("--size", type=int, default=80)
     parser.add_argument("--prefix", default="batch")
     parser.add_argument("--borderline", action="store_true", help="batch the borderline decisions for adjudication")
     parser.add_argument("--source", choices=["openalex", *sources.SEARCH], help="query: run only this source's searches")
+    parser.add_argument("--limit", type=int, default=0, help="authors: at most this many records")
+    parser.add_argument("--retry", action="store_true", help="authors: ask again about the records no source had a list for")
+    parser.add_argument("--all", action="store_true", help="authors: every candidate record, not only the works in scope")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     conn = connect()
-    conn.executescript(CANDIDATES_DDL + META_DDL)  # a wiki that has never been built has no meta table yet
+    conn.executescript(CANDIDATES_DDL + META_DDL + AUTHORS_DDL)  # a wiki that has never been built has no meta table yet
     migrate_candidates(conn)
     {"seed": cmd_seed, "snowball": cmd_snowball, "abstracts": cmd_abstracts,
      "prefilter": cmd_prefilter, "embed": cmd_embed,
      "report": cmd_report, "map": cmd_map}.get(args.step, lambda c: None)(conn)
     if args.step == "query":
         cmd_query(conn, args.source)
+    if args.step == "authors":
+        cmd_authors(conn, args.limit, args.retry, args.all)
     if args.step == "batches":
         cmd_batches(conn, args.size, args.prefix, args.borderline)
     if args.step == "import":

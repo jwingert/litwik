@@ -30,6 +30,7 @@ export function LibraryView(): JSX.Element {
   const kind = params.get('kind') ?? '';
   const sort = params.get('sort') ?? '';
   const stage = params.get('stage') ?? '';
+  const author = params.get('author') ?? '';
   const pdf = params.get('pdf') === 'missing';
   const yearFrom = Number(params.get('from') ?? '') || undefined;
   const yearTo = Number(params.get('to') ?? '') || undefined;
@@ -64,7 +65,7 @@ export function LibraryView(): JSX.Element {
   });
   const missing = pdfs.data?.counts.missing ?? 0;
   const list = useQuery({
-    queryKey: ['works', wiki.name, q, tags.join(','), kind, sort, stage, yearFrom, yearTo, shown, pdf ? missing : -1],
+    queryKey: ['works', wiki.name, q, tags.join(','), kind, sort, stage, author, yearFrom, yearTo, shown, pdf ? missing : -1],
     queryFn: ({ signal }) =>
       api.works(
         wiki.name,
@@ -75,6 +76,7 @@ export function LibraryView(): JSX.Element {
           sort,
           ...(pdf ? { pdf: 'missing' } : {}),
           ...(stage ? { stage } : {}),
+          ...(author.trim() ? { author: author.trim() } : {}),
           ...(yearFrom ? { year_from: yearFrom } : {}),
           ...(yearTo ? { year_to: yearTo } : {}),
           limit: shown,
@@ -140,6 +142,15 @@ export function LibraryView(): JSX.Element {
           <option value="review">Reviews</option>
           <option value="preprint">Preprints</option>
         </select>
+        <input
+          className="input"
+          style={{ width: 150 }}
+          placeholder="Author"
+          value={author}
+          onChange={(e) => set({ author: e.target.value || undefined })}
+          aria-label="Author"
+          title="A name of any author of the work, first to last. A surname is safest: sources write given names differently (Schneider DM, David M. Schneider)."
+        />
         <input
           className="input"
           style={{ width: 92 }}

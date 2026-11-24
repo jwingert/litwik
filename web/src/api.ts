@@ -135,6 +135,10 @@ export interface Work {
   id: string;
   title: string;
   first_author: string | null;
+  /** every author in order, as the source spells them; in a list the first nine and the last of a longer one. Absent
+      from a service older than the app. */
+  authors?: string[];
+  n_authors?: number;
   year: number | null;
   venue: string | null;
   type: string | null;
@@ -249,6 +253,8 @@ const seg = encodeURIComponent;
 export interface WorkFilters {
   q?: string;
   contains?: string;
+  /** part of the name of any author of the work */
+  author?: string;
   tags?: string[];
   kind?: string;
   ingested?: boolean;
@@ -288,7 +294,7 @@ export const api = {
     get<Reference[]>(`${wikiBase(wiki)}/papers/${seg(citekey)}/references`, signal),
   works: (wiki: string, f: WorkFilters, signal?: AbortSignal) =>
     get<WorkList>(
-      `${wikiBase(wiki)}/works${query({ q: f.q, contains: f.contains, tag: f.tags, kind: f.kind, ingested: f.ingested === undefined ? undefined : f.ingested ? 1 : 0, year_from: f.year_from, year_to: f.year_to, sort: f.sort, pdf: f.pdf, stage: f.stage, limit: f.limit ?? 50, offset: f.offset ?? 0 })}`,
+      `${wikiBase(wiki)}/works${query({ q: f.q, contains: f.contains, author: f.author, tag: f.tags, kind: f.kind, ingested: f.ingested === undefined ? undefined : f.ingested ? 1 : 0, year_from: f.year_from, year_to: f.year_to, sort: f.sort, pdf: f.pdf, stage: f.stage, limit: f.limit ?? 50, offset: f.offset ?? 0 })}`,
       signal,
     ),
   workTags: (wiki: string, signal?: AbortSignal) => get<{ counts: WorkCounts; tags: TagCount[] }>(`${wikiBase(wiki)}/works/tags`, signal),

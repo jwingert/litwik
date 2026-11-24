@@ -48,6 +48,13 @@ CREATE INDEX IF NOT EXISTS candidates_status ON candidates(status);
 # audit = 1 marks a random sample drawn below a screening cut; audit_of names the cut: 'prefilter' (embedding
 # prefilter, discover.py) or 'jev' (Jev in-scope verdict, facets.py shortlist; score holds Jev's probability).
 
+# Every author of a candidate record, in the paper's order and as the source spells them (the candidates table itself has
+# room for the first author only). `authors` is a JSON list of names. `source` says where the list is from: openalex,
+# europepmc, paper (the paper's own list, from its index entry), or none (asked, and no source had one). Names are text,
+# not people: nothing here says that two spellings are one author, or that one spelling is two.
+AUTHORS_DDL = """CREATE TABLE IF NOT EXISTS work_authors (openalex TEXT PRIMARY KEY, authors TEXT NOT NULL, source TEXT,
+  updated TEXT);"""
+
 # Preprint -> published-version links. Sources: 'epmc' and 'crossref' (publisher links), 'openalex' (the preprint DOI
 # is filed under its published version's work: DOI only), 'openalex-copy' (filed under another server's copy, which is
 # not a published version), 'openalex-upgrade' (our ingested preprint is itself the merged work: flags the page), all

@@ -7,7 +7,7 @@ import { api, type WikiInfo } from '../api';
 import { ErrorNote, Spinner, StatusBadge, Tags } from '../components/common';
 import { QueueButton } from '../components/QueueButton';
 import { RelatedPanel } from '../components/RelatedPanel';
-import { shortCite } from '../lib/text';
+import { authorLine, shortCite } from '../lib/text';
 
 const LINK_NAMES: Record<string, string> = {
   doi: 'Publisher (DOI)',
@@ -33,6 +33,7 @@ export function WorkView(): JSX.Element {
       <div className="reader__main">
         <header className="paperhead" style={{ paddingBottom: 14 }}>
           <h1>{w.title}</h1>
+          {(w.authors ?? []).length > 1 ? <div className="authors">{authorLine((w.authors ?? []).join(', '), 40)}</div> : null}
           <div className="authors">
             {shortCite(w)}
             {w.venue ? ` · ${w.venue}` : ''}

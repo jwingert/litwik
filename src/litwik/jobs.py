@@ -42,6 +42,10 @@ STEPS: list[dict] = [
      "about": "Records and abstracts for linked works that are not candidates yet."},
     {"id": "abstracts", "stage": "find", "label": "Fill in missing abstracts", "argv": ["discover", "abstracts"], "calls": [EPMC],
      "about": "Abstracts OpenAlex lacks, from Europe PMC."},
+    {"id": "authors", "stage": "find", "label": "Fill in missing authors", "argv": ["discover", "authors"], "calls": [EPMC, OPENALEX],
+     "about": "Every author of each work in scope, so that the Library and the chat find a work by any of them. New records bring "
+              "their authors with them; this fills in the ones found earlier: from the papers read in full, from Europe PMC, and "
+              "from OpenAlex for the few left. Names are kept as each source spells them."},
     {"id": "prefilter", "stage": "prefilter", "label": "Score against the scope probes", "argv": ["discover", "prefilter"], "calls": [],
      "about": "The local embedding model scores each new abstract against the probes. Low scorers are parked, apart from a small audit sample."},
     {"id": "screen-cost", "stage": "verdict", "label": "Estimate the cost", "argv": ["facets", "dry", "--set", "screen", "--sample", "pool"], "calls": [],

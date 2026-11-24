@@ -7,13 +7,19 @@ database is never written.
 
 A work is named by its key in the candidates table (`openalex`: an OpenAlex ID such as W2937274403, or PMID:..., or
 PPR:... for some preprints). An ingested work also has a citekey.
+
+Authors. The candidates table records a work's first author; the table `work_authors` holds every author, in order and
+as the source spells them (`litwik discover authors` fills it). A work is found by any of them. Names are text, not
+people: "Dombeck DA" and "Daniel A. Dombeck" are both found by "Dombeck", and nothing merges or separates them.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
+import unicodedata
 
 import numpy as np
 
@@ -24,7 +30,20 @@ from .search import embed_query
 
 KEPT = "decision = 'include' AND duplicate_of IS NULL"  # one record per included work (dedupe.py)
 BRIEF = ("openalex", "title", "first_author", "year", "venue", "type", "cited_by", "doi", "pmid", "citekey", "oa_status", "stage")
+SHOWN_AUTHORS = 10  # names a list gives of a work: the first nine and the last of a longer list; one work in full gives all
 SORTS = {"cited": lambda w: -(w["cited_by"] or 0), "year": lambda w: -(w["year"] or 0), "title": lambda w: (w["title"] or "").lower()}
+
+
+def name_words(text: str) -> list[str]:
+    """A name as the words it is matched by: lower case, accents aside ('Jürgens U' -> ['jurgens', 'u'])."""
+    plain = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    return re.findall(r"[a-z0-9]+", plain)
+
+
+def names_match(authors: list[list[str]], asked: list[str]) -> bool:
+    """Whether one of these authors has, for every word asked for, a word of the name that starts with it: 'schneider d'
+    finds 'Schneider DM' and 'David M. Schneider'; 'li' finds Li and Lin, and not Oliver."""
+    return any(all(any(word.startswith(t) for word in words) for t in asked) for words in authors)
 
 
 def edge_key(row) -> str | None:
@@ -106,6 +125,7 @@ class Works:
         self._indexed, self._ahead = set(), {}
         self.cites, self.cited_by, self.ids, self.row = {}, {}, [], {}
         self.matrix = np.zeros((0, 0), dtype="float32")
+        self.with_authors = 0
         if not self.wiki.db_path.exists():
             return
         conn = connect(self.wiki.db_path)
@@ -131,6 +151,19 @@ class Works:
                     self._db_keys[r["openalex"]] = r["citekey"]
         for r in conn.execute("SELECT openalex, doi FROM candidates WHERE doi != ''"):  # a kept record wins a shared DOI
             self.by_doi.setdefault(r["doi"].lower(), r["openalex"])
+        if "work_authors" in tables:  # every author of a work, where the first author is all the candidates table has
+            for key, names in conn.execute("SELECT openalex, authors FROM work_authors"):
+                if key in self.kept:
+                    try:
+                        self.kept[key]["authors"] = [str(n) for n in json.loads(names or "[]")]
+                    except ValueError:
+                        pass
+        for work in self.kept.values():
+            if work.get("authors"):
+                self.with_authors += 1
+            else:
+                work["authors"] = [work["first_author"]] if work["first_author"] else []
+            work["_names"] = [name_words(name) for name in work["authors"]]  # what a search by author reads
         if self._tags_file().exists():
             with self._tags_file().open(encoding="utf-8") as f:
                 for line in f:
@@ -159,6 +192,9 @@ class Works:
         out = {k: work.get(k) for k in BRIEF}
         out["id"] = out.pop("openalex")
         out["tags"] = work.get("tags", [])
+        names = work.get("authors") or ([work["first_author"]] if work.get("first_author") else [])
+        out["authors"] = names if len(names) <= SHOWN_AUTHORS else [*names[:SHOWN_AUTHORS - 1], names[-1]]
+        out["n_authors"] = len(names)
         out["status"] = ("included" if work.get("decision") == "include" and work.get("duplicate_of") is None
                          else "duplicate" if work.get("duplicate_of") else work.get("decision") or "not screened")
         if score is not None:
@@ -170,7 +206,7 @@ class Works:
         s = self._current()
         stages = {stage: sum(w.get("stage") == stage for w in s.kept.values()) for stage in status.STAGES}
         return {"included": len(s.kept), "ingested": stages["wiki"], "with_embedding": len(s.ids),
-                "candidates": len(s.known), "stages": stages}
+                "candidates": len(s.known), "stages": stages, "with_authors": s.with_authors}
 
     def tag_counts(self) -> list[dict]:
         s, counts = self._current(), {}
@@ -185,23 +221,25 @@ class Works:
         """Included works, filtered. With `q` they are ranked by how close their title and abstract are to it
         (embedding similarity); otherwise sorted by `sort`: cited (default), year or title.
 
-        `contains` keeps the works with these words in the title, first author or journal; `author` the works whose
-        first author's name has them (the only author the table records).
+        `contains` keeps the works with this text in the title or the journal, or with an author of that name;
+        `author` the works with an author whose name has, for each word given, a word starting with it, accents aside
+        (any author once `litwik discover authors` has filled the lists in; the first author until then).
 
         `stage` keeps the works that stand at one stage (status.py): scope, fulltext, search or wiki.
         `pdf="missing"` keeps the papers read in full text whose PDF the wiki does not have yet (pdfs.py). Each comes
         with `pdf`: the links to get it and whether its figures are images already. Unless another order is asked
         for, the papers the topic pages cite most come first: the PDFs the wiki would gain most from."""
         s = self._current()
-        needle, want, who = contains.strip().lower(), set(tags or []), author.strip().lower()
+        needle, want, who = contains.strip().lower(), set(tags or []), name_words(author)
+        named = name_words(contains)
         need = pdfs.library(self.wiki) if pdf == "missing" else None
 
         def keep(w: dict) -> bool:
             return ((not want or want <= set(w["tags"])) and year_from <= (w["year"] or 0) <= year_to
                     and (ingested is None or (w.get("stage") == "wiki") == ingested) and (not kind or w["type"] == kind)
                     and (need is None or w["citekey"] in need) and (stage not in status.STAGES or w.get("stage") == stage)
-                    and (not needle or needle in f"{w['title']} {w['first_author']} {w['venue']}".lower())
-                    and (not who or who in (w["first_author"] or "").lower()))
+                    and (not needle or needle in f"{w['title']} {w['venue']}".lower() or (named and names_match(w["_names"], named)))
+                    and (not who or names_match(w["_names"], who)))
 
         def brief(w: dict, score: float | None = None) -> dict:
             return self._brief(w, score) | ({} if need is None else {"pdf": need[w["citekey"]]})
@@ -238,6 +276,7 @@ class Works:
         if r["oa_pdf"]:
             links["open_access_pdf"] = r["oa_pdf"]
         return self._brief(work) | {
+            "authors": work.get("authors") or ([work["first_author"]] if work.get("first_author") else []),
             "abstract": r["abstract"] or "", "pmcid": r["pmcid"], "links": links, "basis": work.get("basis", ""),
             "screening": {"decision": r["decision"], "reason": r["reason"], "by": r["screened_by"], "themes": r["themes"],
                           "duplicate_of": r["duplicate_of"], "relation": r["dup_relation"]},
@@ -303,7 +342,15 @@ STAGE_MEANS = {
     "search": "its full text is indexed: search_literature finds its passages, and they can be quoted",
     "wiki": "it has a source page in the wiki (and its full text is indexed when the page was read from XML)",
 }
-ROW = ("id", "citekey", "title", "first_author", "year", "venue", "cited_by", "stage", "tags")  # what a list gives of a work
+ROW = ("id", "citekey", "title", "authors", "year", "venue", "cited_by", "stage", "tags")  # what a list gives of a work
+
+
+def author_line(names: list[str], total: int | None = None) -> str:
+    """Authors in one line: all of up to four, else the first two, the last (often the senior author) and how many."""
+    total = total or len(names)
+    if total <= 4 and len(names) == total:
+        return ", ".join(names)
+    return f"{', '.join(names[:2])} ... {names[-1]} ({total} authors)" if names else ""
 
 
 class LibraryTools:
@@ -321,31 +368,37 @@ class LibraryTools:
 
     @staticmethod
     def _row(work: dict) -> dict:
-        return {k: work.get(k) for k in ROW} | ({"score": work["score"]} if "score" in work else {})
+        row = {k: work.get(k) for k in ROW} | ({"score": work["score"]} if "score" in work else {})
+        return row | {"authors": author_line(work.get("authors") or [], work.get("n_authors"))}
 
     def library_overview(self) -> dict:
         """THE LIBRARY. How many works are in scope and how far each has come: known by title and abstract only, full
         text on disk, searchable, in the wiki. Also the tags in use with how many works carry each, and the years
         covered. Best for: how big the literature in scope is, how much of it has been read, and which tags
         list_works and search_works can be narrowed by. The Library is wider than the papers the search reads: most
-        works in it are known by title and abstract only."""
+        works in it are known by title and abstract only. `with_all_authors` says for how many works every author
+        is recorded; the others are found by their first author only."""
         counts = self.works.counts()
         years = self.works.years()
         return {"works_in_scope": counts["included"], "by_stage": counts["stages"], "stages": STAGE_MEANS,
                 "years": list(years) if years else None, "tags": self.works.tag_counts(),
-                "records_screened": counts["candidates"]}
+                "with_all_authors": counts["with_authors"], "records_screened": counts["candidates"]}
 
     def list_works(self, contains: str = "", author: str = "", tags: list[str] | None = None, year_from: int = 0,
                    year_to: int = 9999, stage: str = "", sort: str = "cited", limit: int = 20, offset: int = 0) -> dict:
-        """THE LIBRARY. List the works in scope by what is recorded about them: `contains` (words in the title, the
-        first author's name or the journal), `author` (the first author's name; later authors are not recorded),
-        `tags` (all of them, such as ['species/mouse', 'state/arousal']), `year_from` and `year_to`, and `stage`: one
-        of scope (known by title and abstract only), fulltext (text on disk, not indexed), search (indexed, its
-        passages can be searched), wiki (has a source page). Sorted by `sort`: cited (most cited first), year (newest
-        first) or title. Returns `total`, the number that match, and up to `limit` of them (40 at most) from `offset`:
-        id, citekey when it has one, title, first author, year, journal, citations, stage and tags. Best for: which
-        works by an author or in a journal are in scope, how many there are on something, what has not been read
-        yet. It matches words exactly; to find works by topic use search_works. It returns no text of a paper."""
+        """THE LIBRARY. List the works in scope by what is recorded about them: `contains` (words in the title, an
+        author's name or the journal), `author` (a name of any of its authors, first to last: each word given must
+        start a word of the name, accents aside, so 'schneider' or 'schneider d' finds both 'Schneider DM' and 'David
+        M. Schneider', which is how two sources write one person; a surname alone is the safe thing to give), `tags` (all
+        of them, such as ['species/mouse', 'state/arousal']), `year_from` and `year_to`, and `stage`: one of scope
+        (known by title and abstract only), fulltext (text on disk, not indexed), search (indexed, its passages can
+        be searched), wiki (has a source page). Sorted by `sort`: cited (most cited first), year (newest first) or
+        title. Returns `total`, the number that match, and up to `limit` of them (40 at most) from `offset`: id,
+        citekey when it has one, title, authors (all of up to four, else the first two, the last and the count; get_work
+        gives every name), year, journal, citations, stage and tags. Best for: which works by an author, a lab's
+        senior author or a journal are in scope, how many there are on something, what has not been read yet. It
+        matches words exactly, and a name is text: two people who share a surname are both found. To find works by
+        topic use search_works. It returns no text of a paper."""
         found = self.works.listing(contains=contains, author=author, tags=tags, year_from=year_from, year_to=year_to,
                                    stage=stage if stage in status.STAGES else "", sort=sort,
                                    limit=max(1, min(int(limit), 40)), offset=max(0, int(offset)))
@@ -365,8 +418,8 @@ class LibraryTools:
         return [self._row(w) for w in found["items"]]
 
     def get_work(self, work_id: str) -> dict:
-        """THE LIBRARY. One work in scope by the id list_works or search_works returns: abstract, tags, stage, links
-        and how it was screened. The abstract is all there is to read of a work that is not indexed."""
+        """THE LIBRARY. One work in scope by the id list_works or search_works returns: every author, abstract, tags,
+        stage, links and how it was screened. The abstract is all there is to read of a work that is not indexed."""
         return self.works.get(work_id) or {"error": f"no work {work_id}"}
 
     def similar_works(self, work_id: str, k: int = 10) -> list[dict]:
