@@ -1070,11 +1070,10 @@ def cmd_reread_cites(batch: str) -> int:
             continue
         path = b / "cites" / f"{k}.json"
         save(path, {"citekey": k, "corrections": c["corrections"], "findings": findings, "items": items, "lines": lines})
-        papers.append({"citekey": k, "input": str(path), "lines": len(lines), "page": str(CLAIMS_OUT / f"{k}.page.md"),
-                       "text": str(CLAIMS / "input" / f"{k}.txt"), "edits": str(b / "cites" / f"{k}.edits.json"),
-                       "checked": str(b / "cites" / f"{k}.checked.json")})
+        papers.append({"citekey": k, "lines": len(lines)})
         print(f"  {k}: {len(items)} items and {len(findings)} general findings changed; {len(lines)} citing lines")
-    save(b / "cites-args.json", {"wiki": str(SOURCES.parent), "root": str(b / "cites"), "papers": papers})
+    save(b / "cites-args.json", {"wiki": str(SOURCES.parent), "root": str(b / "cites"), "out": str(CLAIMS_OUT),
+                                 "input": str(CLAIMS / "input"), "papers": papers})
     print(f"{len(papers)} papers; workflow args in {b / 'cites-args.json'}")
     return 0
 
@@ -1087,11 +1086,12 @@ def cmd_reread_apply(batch: str, date: str, dry_run: bool) -> int:
     edits: dict[str, list[dict]] = {}
     refused = []
     for p in load(b / "cites-args.json")["papers"]:
-        if not Path(p["edits"]).exists():
+        proposed, checked = (b / "cites" / f"{p['citekey']}.{x}.json" for x in ("edits", "checked"))
+        if not proposed.exists():
             print(f"  {p['citekey']}: no edits file")
             continue
-        verdicts = {v["n"]: v for v in load(Path(p["checked"]))} if Path(p["checked"]).exists() else {}
-        for n, e in enumerate(load(Path(p["edits"]))):
+        verdicts = {v["n"]: v for v in load(checked)} if checked.exists() else {}
+        for n, e in enumerate(load(proposed)):
             v = verdicts.get(n)
             if not v or not v.get("ok"):
                 refused.append(f"{p['citekey']} on {e.get('page')}: not accepted ({(v or {}).get('note', 'not judged')})")

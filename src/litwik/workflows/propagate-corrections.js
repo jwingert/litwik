@@ -9,7 +9,9 @@ export const meta = {
 }
 
 // args (litwik batch reread-cites writes them to <kb dir>/ingest/<batch>/cites-args.json):
-//   { wiki, root, papers: [{ citekey, input, lines, page, text, edits, checked }], model?, effort? }
+//   { wiki, root, out, input, papers: [{ citekey, lines }], model?, effort? }
+const PAPERS = args.papers.map((p) => ({ ...p, input: `${args.root}\\${p.citekey}.json`, page: `${args.out}\\${p.citekey}.page.md`,
+  text: `${args.input}\\${p.citekey}.txt`, edits: `${args.root}\\${p.citekey}.edits.json`, checked: `${args.root}\\${p.citekey}.checked.json` }))
 const MODEL = args.model || 'opus'
 const EFFORT = args.effort || 'medium'
 const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only.`
@@ -66,9 +68,9 @@ async function once(prompt, o, usable) {
   return second && usable(second) ? second : null
 }
 
-log(`${args.papers.length} papers; ${MODEL}, effort ${EFFORT}`)
+log(`${PAPERS.length} papers; ${MODEL}, effort ${EFFORT}`)
 const results = await pipeline(
-  args.papers,
+  PAPERS,
   (p) => once(editPrompt(p), { label: `edit:${p.citekey}`, phase: 'Edit', schema: EDITED, model: MODEL, effort: EFFORT }, (x) => x.lines_read > 0),
   async (edited, p) => {
     if (!edited) return { citekey: p.citekey, edited: null }

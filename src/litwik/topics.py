@@ -20,6 +20,8 @@ theirs in `hub_tags`. This module writes only between `<!-- litwik:generated sta
 Usage, from inside the wiki:
   litwik topics route <citekey> ...   affected pages' inputs and the integrate-topics workflow's args
   litwik topics import [<page> ...]   store membership from <kb dir>/topics/out/<page>.members.jsonl
+  litwik topics add <file>            add memberships decided outside an integration (JSON lines: page, citekey, gid, note,
+                                      accept), such as findings first verified by a re-read; then compile those pages
   litwik topics publish <page> ...    install <kb dir>/topics/out/<page>.md in the wiki, then compile it
   litwik topics compile [<page> ...]  regenerate evidence tables (default: every topic page with members)
   litwik topics index                 regenerate the hubs' lists and the root index.md
@@ -281,6 +283,45 @@ def cmd_import(conn, names: list[str]) -> int:
         print(f"  {name}: {len(rows)} members" + (f"; {len(bad)} lines refused: {' | '.join(bad[:3])}" if bad else ""))
         code = code or (1 if bad else 0)
     return code
+
+
+def cmd_add(conn, path: str) -> int:
+    """Add memberships without rewriting a page or touching its other members. A line with accept: false is skipped; one
+    that names no topic page, or no verified general finding, is refused; one already a member is left as it is."""
+    known = {(r[0], r[1]) for r in conn.execute("SELECT citekey, gid FROM verified_findings")}
+    topics = {name for name, page in pages().items() if page["type"] in TOPIC_TYPES}
+    have = {tuple(r) for r in conn.execute("SELECT page, citekey, gid FROM topic_members")}
+    now = time.strftime("%Y-%m-%d %H:%M")
+    rows, refused, skipped, there = [], [], 0, 0
+    for n, line in enumerate(Path(path).read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            d = json.loads(line)
+        except json.JSONDecodeError:
+            refused.append(f"line {n}: not JSON")
+            continue
+        if d.get("accept") is False:
+            skipped += 1
+            continue
+        key = (str(d.get("page", "")), str(d.get("citekey", "")), str(d.get("gid", "")))
+        if key[0] not in topics:
+            refused.append(f"line {n}: {key[0]} is not a topic page")
+        elif key[1:] not in known:
+            refused.append(f"line {n}: {key[1]} {key[2]} is not a verified general finding")
+        elif key in have:
+            there += 1
+        else:
+            rows.append((*key, str(d.get("note", ""))[:300], now))
+            have.add(key)
+    with conn:
+        conn.executemany("INSERT OR REPLACE INTO topic_members (page, citekey, gid, note, created) VALUES (?,?,?,?,?)", rows)
+    touched = sorted({r[0] for r in rows})
+    print(f"{len(rows)} memberships added on {len(touched)} pages; {skipped} rejected, {there} already there"
+          + (f"; {len(refused)} lines refused: {' | '.join(refused[:3])}" if refused else ""))
+    if touched:
+        print(f"next: litwik topics compile {' '.join(touched)}")
+    return 1 if refused else 0
 
 
 def _cell(text) -> str:
@@ -1067,6 +1108,8 @@ def main() -> int:
     p.add_argument("--findings", help="JSON file with a list of [citekey, gid]: route these findings only")
     p = sub.add_parser("import", help="store membership decisions")
     p.add_argument("pages", nargs="*")
+    p = sub.add_parser("add", help="add memberships decided outside an integration")
+    p.add_argument("file")
     p = sub.add_parser("publish", help="install rewritten pages in the wiki, then compile them")
     p.add_argument("pages", nargs="+")
     p = sub.add_parser("compile", help="regenerate evidence tables")
@@ -1092,6 +1135,8 @@ def main() -> int:
         return cmd_route(conn, args.citekeys, args.pages, allow)
     if args.cmd == "import":
         return cmd_import(conn, args.pages)
+    if args.cmd == "add":
+        return cmd_add(conn, args.file)
     if args.cmd == "publish":
         return cmd_publish(conn, args.pages)
     if args.cmd == "compile":

@@ -176,6 +176,21 @@ check(code == 1 and conn.execute("SELECT count(*) FROM topic_members").fetchone(
 code, out = run(topics, ["litwik topics", "route", A])
 check(not (topics.WORK / "input" / "locomotion-suppression.json").read_text(encoding="utf-8").count('"G1"') > 2
       or "routed to 0" in out, "members are not routed again")
+adds = T / "adds.jsonl"
+adds.write_text("".join(json.dumps(d) + "\n" for d in (
+    {"page": "pupil-gain", "citekey": B, "gid": "G2", "note": "pupil and gain", "accept": True},
+    {"page": "pupil-gain", "citekey": A, "gid": "G1", "note": "another question", "accept": False},
+    {"page": "locomotion-suppression", "citekey": A, "gid": "G1", "note": "already there"},
+    {"page": "no-such-page", "citekey": A, "gid": "G1"},
+    {"page": "pupil-gain", "citekey": "gamma-2022-x", "gid": "G9"})), encoding="utf-8")
+code, out = run(topics, ["litwik topics", "add", str(adds)])
+held = [tuple(r) for r in conn.execute("SELECT page, citekey, gid, note FROM topic_members ORDER BY page, citekey")]
+check(code == 1 and ("pupil-gain", B, "G2", "pupil and gain") in held and len(held) == 3
+      and "1 memberships added on 1 pages; 1 rejected, 1 already there; 2 lines refused" in out,
+      f"add stores an accepted membership, keeps the others, and refuses an unknown page or finding ({out.strip()[:120]})")
+check(("locomotion-suppression", A, "G1", "sub-claim 1") in held, "and leaves an existing member's note as it was")
+conn.execute("DELETE FROM topic_members WHERE page = 'pupil-gain'")
+conn.commit()
 code, out = run(topics, ["litwik topics", "compile"])
 text = (WIKI / "concepts" / "locomotion-suppression.md").read_text(encoding="utf-8")
 check("<!-- litwik:generated start: findings -->" in text and f"[[{A}\\|" in text and text.count("| mouse |") == 2,

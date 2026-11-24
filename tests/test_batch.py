@@ -299,7 +299,7 @@ topic.write_bytes(TOPIC.replace("\n", "\r\n").encode("utf-8"))  # a page with Wi
 batch.save(B / "reread-changes.json", [{"citekey": K, "corrections": ["Fig. 2b -> Fig. 2c"], "findings": [], "cited_on": ["a1-movement"]}])
 quiet(batch.cmd_reread_cites, "p1")
 cites = batch.load(B / "cites-args.json")["papers"]
-seen = batch.load(Path(cites[0]["input"]))["lines"]
+seen = batch.load(B / "cites" / f"{K}.json")["lines"]
 check(len(cites) == 1 and [x["page"] for x in seen] == ["a1-movement"] * 3 and not any(x["text"].startswith("|") for x in seen),
       f"the three citing lines outside the generated table are listed ({len(seen)})")
 check(seen[0]["text"].startswith("**Summary:**") and TOPIC.split("\n")[seen[0]["line"] - 1] == seen[0]["text"], "with their line numbers")
@@ -308,8 +308,8 @@ edits = [{"page": "a1-movement", "line": 13, "old": f"- Responses fell by 20% ([
          {"page": "a1-movement", "line": 10, "old": "; [[other-2019-x|Other 2019]]).", "new": ").", "why": "would drop another paper"},
          {"page": "a1-movement", "line": 10, "old": "Running lowers", "new": "Running raises", "why": "not accepted by the checker"},
          {"page": "a1-movement", "line": 22, "old": "| Responses fell by 20% |", "new": "| Responses rose |", "why": "a generated row"}]
-batch.save(Path(cites[0]["edits"]), edits)
-batch.save(Path(cites[0]["checked"]), [{"n": i, "ok": i != 3, "note": ""} for i in range(5)])
+batch.save(B / "cites" / f"{K}.edits.json", edits)
+batch.save(B / "cites" / f"{K}.checked.json", [{"n": i, "ok": i != 3, "note": ""} for i in range(5)])
 said = io.StringIO()
 with contextlib.redirect_stdout(said):
     batch.cmd_reread_apply("p1", "2026-11-23", True)
