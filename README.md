@@ -704,12 +704,22 @@ litwik ahead drop KEY ... | --all
 - **PDFs, where there is no XML.** PMC's open dataset holds the open-access subset only. On the AC wiki about a
   quarter of the works with a PMC id are not in it, most of them J Neurosci and PNAS articles, whose publishers do
   not allow the XML to be downloaded; and half of the works in scope have no PMC copy at all. For those the full
-  text is a PDF, and it reaches the store in two ways:
+  text is a PDF, and it reaches the store in three ways:
   - `litwik ahead fetch --pdf` asks the open-access address the work's record names, once, for the works whose XML
     was tried and not had, or that have no PMC id. What comes back is kept only if it is a PDF: a site that answers
     a program with a web page or a refusal is left alone, and the work is marked `no-pdf` with the site's name.
+    After three refusals in a row the rest of that site's addresses are not asked in that run. On the AC wiki most
+    publishers' sites, and PMC's own pages, refuse a program; bioRxiv does not.
   - `litwik ahead add FILE.pdf` takes a PDF you downloaded yourself, for the work in scope whose DOI it names. The
     file is copied; a PDF of a paper that is already in the wiki is sent to `raw/inbox` instead.
+  - The browser extension, with one click on the paper's page: for the works a program cannot fetch, which is most
+    of them. Its button sends the PDF, fetched with your own browser session, to the running service. When the page's
+    DOI is no source page's but is a work in scope, the service keeps the PDF in `<kb dir>/fulltext/inbox/` (never in
+    `raw/`), and some minutes after the last one arrived it starts `litwik ahead index`, which takes the waiting PDFs
+    into the store and indexes them. `LITWIK_AHEAD_QUIET` gives the minutes (3); 0 leaves the indexing to the Build
+    page and the weekly run. A preprint's page is taken too, as the work's preprint, and the answer says where the
+    published paper is; a conference abstract's or a correction's page is not the work's text and is refused. So is a
+    supplement, and a paper whose text the search already has.
 
   Either way the file is kept only when it names a DOI of the work as its own or, naming none, shows the work's
   title on its first page. A PDF states nothing of itself the way XML does, so the paper's title, authors and year
@@ -754,7 +764,10 @@ The PDF itself comes through your own browser, one paper at a time, when you cli
   It then saves the PDF as `raw/inbox/<citekey>.pdf` in each wiki that needs it, and never overwrites a file. The
   citekey always comes from the match, never from the request. A preprint of a paper whose published version the wiki
   wants is refused, with the DOI it does want. So is a file that gives another of the wiki's papers as its own.
-- `GET /api/pdfs/match?doi=` tells the extension which paper a page is, and whether the wiki still needs it.
+- `GET /api/pdfs/match?doi=` tells the extension which paper a page is, and whether the wiki still needs it. A DOI
+  that is no page's but is a work in scope that the wiki has not read comes back under `scope`, with whether its PDF
+  is wanted for the search (above, "PDFs, where there is no XML"); `POST /api/pdfs/inbox` then answers with kind
+  `ahead`.
 - The service lets the extension's exact origin (`chrome-extension://njhaofimhealchhomadlbilkmijmgcfg`, fixed by the
   `key` in its manifest) through on those two routes only. Every other route still refuses any origin that is not
   local.
@@ -968,13 +981,14 @@ boosts, the search with and without its first stage, what agents and the app are
 litwik's Python:  python tests/test_retrieval.py
 ```
 
-`tests/test_ahead.py` covers full text ahead of the wiki (55 checks) in a temp wiki, with stand-ins for the downloads
+`tests/test_ahead.py` covers full text ahead of the wiki (57 checks) in a temp wiki, with stand-ins for the downloads
 and the embedding model; its fixtures are four real JATS XML files of the AC wiki's `raw/papers`, which are only read,
 and PDFs made on the spot (`tests/paperpdf.py`). It covers which PMC record is kept, the reserved names, the index
 rows, what agents and the search are told, a build of the wiki leaving these papers alone, the takeover when a paper
 is ingested, taking papers out again, and PDFs: which works an open PDF is asked for, which file is kept and why
 not, a PDF added from disk, its index rows from the work's record, the kept reading, and dropping it; and an
-index run that stops half way, which leaves the papers it had done whole.
+index run that stops half way, which leaves the papers it had done whole; a site that refuses programs being
+left alone; and a PDF the browser extension handed over being taken in by the index step.
 
 `tests/test_pdftext.py` covers reading a paper from its PDF (22 checks), on a three-page paper made on the spot:
 what each block is taken for (abstract, paragraphs, headings, legends, references; running heads, page numbers, a
@@ -1015,7 +1029,7 @@ each parses and that the screening prompts name the wiki's topic. It makes no re
 litwik's Python:  python tests/test_builder.py
 ```
 
-`tests/test_pdfs.py` covers the PDFs a wiki needs, the extension's hand-over and filing (74 checks), in three small wikis
+`tests/test_pdfs.py` covers the PDFs a wiki needs, the extension's hand-over and filing (108 checks), in small wikis
 in a temp folder, so it reads and writes no real wiki and needs no GPU:
 - DOIs read from links and addresses;
 - the ranked list and each paper's links;
@@ -1028,7 +1042,11 @@ in a temp folder, so it reads and writes no real wiki and needs no GPU:
 - PDFs dropped in by hand under names of their own: known by their DOI or title, or listed with why;
 - filing: a dry run, figure pages found by their legends, images in the format their names ask for, kept images,
   `figures:` raised and never lowered, Windows line endings kept, supplements and preprints under their own names, the
-  checklist, the run's JSON report, its `log.md` entry and the command.
+  checklist, the run's JSON report, its `log.md` entry and the command;
+- a paper the wiki has not read: its DOI found as a work in scope, its PDF kept for the search and nothing put in
+  `raw/inbox`, the refusals (another paper's PDF, a supplement, a conference abstract, a text the search has), a
+  preprint kept as the preprint, the take-in into the store, and the service starting the indexing after a quiet
+  while.
 
 ```
 litwik's Python:  python tests/test_pdfs.py

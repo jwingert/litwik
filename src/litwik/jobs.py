@@ -136,7 +136,8 @@ STEPS: list[dict] = [
               "you downloaded yourself is added with litwik ahead add.",
      "options": {"limit": {"kind": "int", "min": 1, "max": 100000, "label": "At most this many works", "flag": "--limit"}}},
     {"id": "ahead-index", "stage": "index", "label": "Index what was fetched", "argv": ["ahead", "index"], "calls": [],
-     "about": "Parses the fetched papers (XML, or a PDF read with Poppler) into passages and figure legends and puts them in the search, with embeddings: about 100 "
+     "about": "Takes in the PDFs the browser extension handed over, then parses the fetched papers (XML, or a PDF read with Poppler) into "
+              "passages and figure legends and puts them in the search, with embeddings: about 100 "
               "passages a paper, on this computer's graphics card. They can then be searched and quoted; the wiki's pages still "
               "cite only papers that have a source page.",
      "options": {"limit": {"kind": "int", "min": 1, "max": 100000, "label": "At most this many papers", "flag": "--limit"}}},

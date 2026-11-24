@@ -53,6 +53,12 @@ export function MissingPdfs({ wiki, needs }: { wiki: string; needs: PdfNeeds }):
         <ExtensionLink url={extension.url} />
       </div>
       {counts.waiting ? <div className="pdfstrip__line">Filing {plural(counts.waiting, 'PDF')}…</div> : null}
+      {needs.for_search ? (
+        <div className="pdfstrip__line">
+          {plural(needs.for_search, 'PDF')} saved for papers the wiki has not read {needs.for_search === 1 ? 'waits' : 'wait'} to be indexed for the
+          search. The service starts that a few minutes after the last one arrives.
+        </div>
+      ) : null}
       {recent.length ? (
         <div className="pdfstrip__line">
           <span>

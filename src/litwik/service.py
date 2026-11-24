@@ -247,6 +247,62 @@ class LocalOnly:
         await self.app(scope, receive, send)
 
 
+class HandedOver:
+    """PDFs handed over for papers a wiki has not read wait in its full-text store's inbox (pdfs.py). Some minutes after
+    the last one came, the step that takes them in and indexes them is started (`litwik ahead index`, the Build page's
+    "Index what was fetched"), so a paper saved with the browser extension becomes searchable by itself. While
+    another step runs on that wiki it waits, and looks again later. LITWIK_AHEAD_QUIET gives the minutes (3); 0 leaves
+    the indexing to the Build page and the weekly run."""
+
+    def __init__(self, wikis: dict[str, config.Wiki], jobs, quiet: float | None = None):
+        self.wikis, self.jobs = wikis, jobs
+        try:
+            minutes = float(os.environ.get("LITWIK_AHEAD_QUIET", "") or 3) if quiet is None else quiet
+        except ValueError:
+            minutes = 3.0
+        self.quiet = max(0.0, minutes) * 60
+        self.started: list[dict] = []  # the steps it started, newest last
+        self._timers: dict[str, threading.Timer] = {}
+        self._lock = threading.Lock()
+
+    def came(self, names) -> None:
+        """A PDF was kept for the search in these wikis: (re)start the wait."""
+        if not self.quiet:
+            return
+        for name in names:
+            self._arm(name)
+
+    def _arm(self, name: str) -> None:
+        with self._lock:
+            old = self._timers.pop(name, None)
+            if old is not None:
+                old.cancel()
+            timer = threading.Timer(self.quiet, self._go, [name])
+            timer.daemon = True
+            self._timers[name] = timer
+            timer.start()
+
+    def _go(self, name: str) -> None:
+        from . import jobs as jobs_mod
+
+        with self._lock:
+            self._timers.pop(name, None)
+        wiki = self.wikis.get(name)
+        if wiki is None or not pdfs.staged(wiki):
+            return
+        try:
+            self.started.append(self.jobs.start(name, wiki, "ahead-index"))
+        except jobs_mod.JobError as exc:
+            if exc.status == 409:  # another step is running on this wiki: after it
+                self._arm(name)
+
+    def stop(self) -> None:
+        with self._lock:
+            for timer in self._timers.values():
+                timer.cancel()
+            self._timers.clear()
+
+
 def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inbox: bool = False):
     """The ASGI app. Imports the query code here, after the process's first wiki is settled (common.py reads it)."""
     from starlette.applications import Starlette
@@ -276,6 +332,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     # PDFs that land in a wiki's raw/inbox/ are filed as they arrive (pdfs.Watcher). Only the service started by
     # `litwik service` does this: an app made for a test, or by another program, files nothing unless it asks to.
     inbox = pdfs.Watcher(wikis) if file_inbox else None
+    handed = HandedOver(wikis, jobs)
 
     def adopt(name: str, wiki: config.Wiki) -> None:
         """Serve a wiki made or registered while the service runs, or one whose settings changed. Its MCP server
@@ -854,6 +911,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             finally:
                 if inbox is not None:
                     inbox.stop()
+                handed.stop()
                 jobs.stop_all()
                 await chats.close_all()
 
@@ -1041,7 +1099,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     ]
     routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/"))
                for name, server in servers.items()]
-    routes += pdfs.routes(wikis, inbox)  # the PDFs a wiki needs, and the browser extension's hand-over (pdfs.py)
+    routes += pdfs.routes(wikis, inbox, handed.came)  # the PDFs a wiki needs, and the browser extension's hand-over (pdfs.py)
     routes += runs.routes(wikis)  # the scheduled weekly run: its limits, its discovery schedule, what it did (runs.py)
     routes += lookup.routes(wikis)  # a work found by its PMID, DOI, PMC id or OpenAlex id, as typed in a search (lookup.py)
     routes += [Route("/api/{rest:path}", lambda request: fail(404, "no such route")),

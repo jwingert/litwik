@@ -25,6 +25,7 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 T = Path(tempfile.mkdtemp(prefix="litwik_pdfs_test_"))
 for name in [k for k in os.environ if k.startswith("LITWIK_")]:
     del os.environ[name]
@@ -182,7 +183,7 @@ check(not pre["matches"] and pre["related"][0]["relation"] == "preprint" and pre
       "the preprint of a paper is no match: it is named as related, with the DOI the wiki wants")
 check([x["citekey"] for x in pdfs.match(WIKIS, "10.9999/epsilon-copy")["matches"]] == ["e-2014-epsilon"]
       and pdfs.match(WIKIS, "10.1000/alpha.1.correction")["related"][0]["relation"] == "correction"
-      and pdfs.match(WIKIS, "10.5555/unknown") == {"doi": "10.5555/unknown", "matches": [], "related": []},
+      and pdfs.match(WIKIS, "10.5555/unknown") == {"doi": "10.5555/unknown", "matches": [], "related": [], "scope": []},
       "the same document under a second DOI is a match; a correction is not; an unknown DOI matches nothing")
 
 print("\n== 4. Receiving a PDF")
@@ -652,6 +653,140 @@ if POPPLER:
     other.stop()
 else:
     print("  skipped: Poppler is not installed, so filing by itself was not tried")
+
+print("\n== 10. A paper the wiki has not read: its PDF goes to the search")
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+import paperpdf  # noqa: E402  (a paper as a PDF, made here)
+
+from litwik import ahead, jobs as jobs_mod  # noqa: E402  (LITWIK_WIKI names wiki one)
+
+db = sqlite3.connect(W1.db_path)
+db.execute(ahead.DDL)
+db.executemany("INSERT INTO candidates (openalex, doi, title, year, first_author, type, decision, duplicate_of, dup_relation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+    ("S1", "10.7000/scope.1", "A study the wiki has not read at all", 2021, "Sam Scope", "article", "include", None, None),
+    ("S2", "10.1101/2021.02.02.222222", "A study the wiki has not read at all", 2021, "Sam Scope", "preprint", "include", "S1", "preprint"),
+    ("S3", "10.7000/scope.1.abstract", "A study, as a poster", 2020, "Sam Scope", "article", "include", "S1", "conference-abstract"),
+    ("S4", "10.7000/excluded.4", "A study out of scope", 2021, "Out O", "article", "exclude", None, None),
+    ("S5", "10.7000/stored.5", "A study whose text the search has", 2020, "Kept K", "article", "include", None, None),
+    ("S6", "10.7000/scope.6", "A second study nobody has read so far", 2022, "Tess Two", "article", "include", None, None),
+    ("S7", "10.7000/scope.7", "A third study with a preprint of its own", 2023, "Una Three", "article", "include", None, None),
+    ("S8", "10.1101/2023.03.03.333333", "A third study with a preprint of its own", 2023, "Una Three", "preprint", "include", "S7", "preprint")])
+db.execute("INSERT INTO ahead (openalex, citekey, state) VALUES ('S5', 'kept-2020-study-whose', 'indexed')")
+db.commit()
+db.close()
+scope1 = pdfs.match(WIKIS, "https://doi.org/10.7000/SCOPE.1", scope=True)["scope"]
+check(len(scope1) == 1 and {k: scope1[0][k] for k in ("wiki", "openalex", "doi", "cite", "relation", "version", "status")} ==
+      {"wiki": "one", "openalex": "S1", "doi": "10.7000/scope.1", "cite": "Scope 2021", "relation": "", "version": "published", "status": "wanted"}
+      and "dois" not in scope1[0] and pdfs.match(WIKIS, "10.7000/scope.1")["scope"] == [],
+      "a DOI that is no page's but is a work in scope is found as such, and its PDF is wanted; only when asked for")
+pre = pdfs.match(WIKIS, "10.1101/2021.02.02.222222", scope=True)["scope"]
+check(pre[0]["openalex"] == "S1" and pre[0]["relation"] == "preprint" and pre[0]["version"] == "preprint" and pre[0]["status"] == "wanted"
+      and pre[0]["wanted_link"] == "https://doi.org/10.7000/scope.1",
+      "the work's preprint is named as that, with where the published paper is: its PDF is taken, as the preprint")
+other = pdfs.match(WIKIS, "10.7000/scope.1.abstract", scope=True)["scope"]
+stored = pdfs.match(WIKIS, "10.7000/stored.5", scope=True)["scope"]
+check(other[0]["status"] == "other" and stored[0]["status"] == "stored" and stored[0]["stored_as"] == "kept-2020-study-whose"
+      and pdfs.match(WIKIS, "10.7000/excluded.4", scope=True)["scope"] == []
+      and pdfs.match(WIKIS, "10.1000/alpha.1", scope=True)["scope"] == [] and pdfs.match(WIKIS, "10.1101/2009.01.01.111", scope=True)["scope"] == [],
+      "a conference abstract is not the work's text, a work whose text is in the store wants nothing, and a work out of scope or a "
+      "paper of the wiki is not listed")
+status, found = call("/api/pdfs/match?doi=10.7000/scope.1")
+check(status == 200 and found["matches"] == [] and found["scope"][0]["openalex"] == "S1" and found["scope"][0]["wiki_title"] == "Wiki one",
+      "the match route tells the extension so")
+if POPPLER:
+    S1 = paperpdf.article(doi="10.7000/scope.1", title="A study the wiki has not read at all")
+    waiting_before = sorted(q.name for q in (ONE / "raw" / "inbox").iterdir())
+    status, got = call("/api/pdfs/inbox?doi=10.7000/scope.1&source=https://journal.example.com/doi/pdf/10.7000/scope.1?token=secret", S1)
+    held = W1.fulltext_dir / "inbox" / "S1.pdf"
+    check(status == 200 and got["kind"] == "ahead" and got["doi"] == "10.7000/scope.1" and got["saved"][0] | {"bytes": 0} ==
+          {"wiki": "one", "citekey": "", "cite": "Scope 2021", "title": "A study the wiki has not read at all", "kind": "ahead",
+           "path": "the search's inbox", "bytes": 0, "pages": 3, "version": "published"}
+          and held.read_bytes() == S1 and sorted(q.name for q in (ONE / "raw" / "inbox").iterdir()) == waiting_before,
+          "its PDF is kept for the search, beside the database, and nothing is put in raw/inbox")
+    logged = [json.loads(line) for line in (W1.kb_dir / "pdf-inbox.jsonl").read_text(encoding="utf-8").splitlines()][-1]
+    check(logged["kind"] == "ahead" and logged["work"] == "S1" and logged["file"] == "fulltext/inbox/S1.pdf" and logged["source"] == "journal.example.com"
+          and "secret" not in json.dumps(logged),
+          "the save is logged with the host it came from, never the address")
+    status, again = call("/api/pdfs/inbox?doi=10.7000/scope.1", S1)
+    check(status == 409 and "already waiting for the search" in again["error"]
+          and pdfs.match(WIKIS, "10.7000/scope.1", scope=True)["scope"][0]["status"] == "waiting"
+          and call("/api/wikis/one/pdfs")[1]["for_search"] == 1,
+          "a second save of it is refused; the work is then waiting, and the app's list counts it")
+    wrong = paperpdf.article(doi="10.5555/another.paper", title="Another paper altogether")
+    status, bad = call("/api/pdfs/inbox?doi=10.7000/scope.6", wrong)
+    check(status == 409 and "not a DOI of this work" in bad["error"] and not (W1.fulltext_dir / "inbox" / "S6.pdf").exists(),
+          "a PDF that names another paper's DOI is not kept for this work")
+    status, no_doi = call("/api/pdfs/inbox", paperpdf.article(doi="10.7000/scope.6", title="A second study nobody has read so far"))
+    check(status == 200 and no_doi["matched_by"] == "the DOI printed in the PDF" and (W1.fulltext_dir / "inbox" / "S6.pdf").is_file(),
+          "from a tab that shows the PDF itself, the DOI the PDF prints names the work")
+    status, sup = call("/api/pdfs/inbox?doi=10.7000/scope.7", make_pdf("Supplementary Materials for", "A third study", "doi:10.7000/scope.7"))
+    status2, abstract = call("/api/pdfs/inbox?doi=10.7000/scope.1.abstract", S1)
+    status3, have = call("/api/pdfs/inbox?doi=10.7000/stored.5", paperpdf.article(doi="10.7000/stored.5", title="A study whose text the search has"))
+    check((status, status2, status3) == (409, 409, 409) and "supplement" in sup["error"] and "not its text" in abstract["error"]
+          and "in the search already, as kept-2020-study-whose" in have["error"],
+          "a supplement, a conference abstract's page and a work whose text the search has are each refused, with the reason")
+    status, prep = call("/api/pdfs/inbox?doi=10.1101/2023.03.03.333333",
+                        paperpdf.article(doi="10.1101/2023.03.03.333333", title="A third study with a preprint of its own"))
+    check(status == 200 and prep["saved"][0]["version"] == "preprint" and "kept for the search as the preprint" in prep["warnings"][0]
+          and "https://doi.org/10.7000/scope.7" in prep["warnings"][0],
+          "a preprint's PDF is kept as the preprint, and the answer says where the published paper is")
+    status, _ = call("/api/pdfs/inbox?doi=10.7000/scope.1", S1, {"Origin": pdfs.EXTENSION_ORIGIN})
+    check(status == 409 and call("/api/pdfs/match?doi=10.7000/scope.1", headers={"Origin": pdfs.EXTENSION_ORIGIN})[0] == 200,
+          "the extension's origin reaches both routes for such a paper as for one of the wiki")
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = ahead.cmd_add([], "", True)
+    conn = sqlite3.connect(W1.db_path)
+    conn.row_factory = sqlite3.Row
+    rows = {r["openalex"]: dict(r) for r in conn.execute("SELECT * FROM ahead WHERE openalex IN ('S1', 'S6', 'S7')")}
+    check(code == 0 and "3 taken in" in out.getvalue() and pdfs.staged(W1) == []
+          and all(rows[k]["state"] == "fetched" and rows[k]["note"] == "a PDF saved with the browser extension" for k in rows)
+          and (W1.fulltext_dir / rows["S1"]["file"]).read_bytes() == S1 and rows["S1"]["citekey"].startswith("scope-2021-"),
+          "`litwik ahead add --staged` takes what waits into the store, each under a name reserved for its work")
+    check(rows["S7"]["version"] == "preprint" and rows["S7"]["file"].endswith("-preprint.pdf") and rows["S7"]["doi"] == "10.1101/2023.03.03.333333"
+          and rows["S1"]["version"] == "published",
+          "a PDF that goes by the preprint's DOI is the work's preprint, whatever its kept record is")
+    stray = W1.fulltext_dir / "inbox" / "S4.pdf"  # (a work that left scope after its PDF was handed over)
+    stray.write_bytes(S1)
+    with contextlib.redirect_stdout(io.StringIO()):
+        ahead.cmd_add([], "", True)
+    check(not stray.exists() and stray.with_name("S4.pdf.refused").is_file() and conn.execute("SELECT count(*) FROM ahead WHERE openalex = 'S4'").fetchone()[0] == 0
+          and pdfs.match(WIKIS, "10.7000/scope.1", scope=True)["scope"][0]["status"] == "stored",
+          "a waiting PDF whose work has left scope is set aside, not taken in; a work taken in wants nothing more")
+    conn.close()
+
+    class FakeJobs:
+        """Stands in for the service's job runner: the first start finds another step running."""
+        def __init__(self):
+            self.calls: list[tuple] = []
+
+        def start(self, name, wiki, step, options=None):
+            self.calls.append((name, step))
+            if len(self.calls) == 1:
+                raise jobs_mod.JobError("a step is already running on this wiki", 409)
+            return {"id": "j1", "step": step}
+
+    (W1.fulltext_dir / "inbox" / "S6.pdf").write_bytes(S1)  # something waits again
+    fake = FakeJobs()
+    handed = service.HandedOver(WIKIS, fake, quiet=0.002)
+    handed.came(["one", "two"])
+    deadline = time.time() + 10
+    while time.time() < deadline and len(fake.calls) < 2:
+        time.sleep(0.05)
+    time.sleep(0.5)
+    check(fake.calls == [("one", "ahead-index"), ("one", "ahead-index")] and handed.started == [{"id": "j1", "step": "ahead-index"}],
+          "after a quiet while the service starts the step that indexes what was handed over; while another step runs it waits and tries again; "
+          "a wiki with nothing waiting is left alone")
+    off = service.HandedOver(WIKIS, fake, quiet=0)
+    off.came(["one"])
+    time.sleep(0.3)
+    handed.stop()
+    check(len(fake.calls) == 2, "with the wait set to 0 the service starts nothing: the Build page and the weekly run index")
+else:
+    print("  skipped: Poppler is not installed, so no PDF could be checked")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

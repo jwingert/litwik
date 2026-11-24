@@ -10,6 +10,7 @@ Usage:
                                      for the works PMC gives no XML for: the open PDF their record names
   litwik ahead add FILE.pdf ... [--work ID]
                                      a PDF you have, for the work in scope it belongs to (found by the DOI it names)
+  litwik ahead add --staged          the PDFs the browser extension handed over (index does this by itself)
   litwik ahead index [--limit N] [--no-embed] [--all]
                                      parse and index what was fetched (--all: every paper of the store again)
   litwik ahead tidy [--dry-run]      drop what no longer belongs here (below)
@@ -64,9 +65,15 @@ of itself the way XML does, so the paper's title, authors and year are the recor
 record's. It is read by pdftext.py (paragraphs, legends, references), and the reading is kept beside it as
 `<file>.json`: the paper's passage IDs stay what they were however the reader changes later.
 
+A third way needs no command: the browser extension. On a paper's page, its button sends the PDF, fetched with your
+own browser session, to the running service, which keeps it in `<kb dir>/fulltext/inbox/<work>.pdf` when the paper is
+a work in scope that the wiki has not read (pdfs.py). `litwik ahead index` takes what waits there into the store
+first, by the same rule as `add`, and the service starts that step a few minutes after the last PDF came.
+
 Requests name the tool honestly (fetch_paper.UA). XML comes from PMC's open dataset on AWS, which is there for
 programs; a PDF from the address the record gives, once, and a site that answers a program with a web page or a
-refusal is left alone (no-pdf).
+refusal is left alone (no-pdf): after three refusals in a row the rest of that site's addresses are not asked in
+that run.
 """
 
 from __future__ import annotations
@@ -78,6 +85,7 @@ import json
 import re
 import sqlite3
 import sys
+import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -107,6 +115,8 @@ HELD = ("fetched", "indexed", "no-text")  # states in which a file is in the sto
 AGAIN = ("failed", "no-xml")              # states `fetch --retry` tries again
 NO_XML = ("no-xml", "mismatch", "failed")  # states in which PMC's XML is not to be had: an open PDF is the next thing to try
 MAX_PDF = 80 * 1024 * 1024                # a larger file is not a paper
+REFUSALS = 3                              # after this many refusals in a row, a site's other addresses are not asked in that run
+RESOLVERS = ("doi.org", "dx.doi.org", "hdl.handle.net", "linkinghub.elsevier.com")  # they pass on to many sites: never given up on
 WORKERS = 4                               # downloads at a time
 EMBED_BATCH = 25                          # papers whose vectors are written together (each write makes searches re-read)
 BASIS = "not read: indexed ahead of the wiki"
@@ -203,18 +213,8 @@ def pdf_is(conn: sqlite3.Connection, work: sqlite3.Row, data: bytes) -> tuple[st
         return "Poppler is not installed, so a PDF cannot be checked", ""
     if not read.get("readable") or not read.get("pages"):
         return f"Poppler cannot open it ({(read.get('why') or 'no pages')[:120]})", ""
-    dois = work_dois(conn, work["openalex"], work["doi"])
-    stems = {fetch_paper.elife_stem(d) for d in dois}
-    own = [fetch_paper.norm_doi(d) for d in read["own"]]
-    if own and dois:
-        for d in own:
-            if d in dois or fetch_paper.elife_stem(d) in stems:
-                return "", d
-        return f"the PDF names {', '.join(own[:3])}, not a DOI of this work ({', '.join(sorted(dois))})", ""
-    title = _words(work["title"] or "")
-    if len(title) >= 4 and len(title & _words(read["page1"])) >= 0.8 * len(title):
-        return "", fetch_paper.norm_doi(work["doi"])
-    return "the PDF names no DOI, and its first page does not show the work's title", ""
+    why, doi = pdfs.pdf_names(read, work_dois(conn, work["openalex"], work["doi"]), work["title"] or "")
+    return why, "" if why else (doi or fetch_paper.norm_doi(work["doi"]))
 
 
 def same_work(named: list[str], title: str, dois: set[str], cand_title: str) -> str:
@@ -458,7 +458,12 @@ def keep_pdf(conn: sqlite3.Connection, work: sqlite3.Row, data: bytes, where: st
     why, doi = pdf_is(conn, work, data)
     if why:
         return row | {"note": f"{where}: {why}"}
-    version = "preprint" if (work["type"] or "") == "preprint" else "published"
+    # the version is the record's whose DOI the PDF goes by: a published paper's open copy is often its preprint
+    named = conn.execute("SELECT type, dup_relation FROM candidates WHERE lower(doi) = ? AND (openalex = ? OR duplicate_of = ?)",
+                         (doi, work["openalex"], work["openalex"])).fetchone() if doi else None
+    preprint = (named["type"] or "") == "preprint" or (named["dup_relation"] or "").startswith("preprint") if named is not None \
+        else (work["type"] or "") == "preprint"
+    version = "preprint" if preprint else "published"
     citekey = name_for(record_meta(conn, work), used)
     used.add(citekey)
     file = f"{citekey}{'-preprint' if version == 'preprint' else ''}.pdf"
@@ -482,9 +487,22 @@ def cmd_fetch_pdf(limit: int, retry: bool = False, get=download_pdf) -> int:
         print("ahead fetch --pdf: no work is waiting for an open PDF")
         return 0
     tags, used, counts = work_tags(), used_names(conn), {}
+    refused: dict[str, int] = {}
+    guard = threading.Lock()
+
+    def ask(r: sqlite3.Row) -> tuple[str, bytes | None, str]:
+        host = urllib.parse.urlsplit(r["oa_pdf"]).hostname or ""
+        with guard:
+            if host not in RESOLVERS and refused.get(host, 0) >= REFUSALS:
+                return "no-pdf", None, f"{host} refuses programs: not asked"
+        state, body, note = get(r["oa_pdf"])
+        with guard:
+            refused[host] = 0 if body is not None else refused.get(host, 0) + 1
+        return state, body, note
+
     print(f"ahead fetch --pdf: {len(todo)} works, into {STORE}", flush=True)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        got = pool.map(lambda r: get(r["oa_pdf"]), todo)
+        got = pool.map(ask, todo)
         for n, (r, (state, body, note)) in enumerate(zip(todo, got), 1):
             if body is None:
                 row = {"openalex": r["openalex"], "citekey": None, "doi": None, "pmcid": fetch_paper.norm_pmcid(r["pmcid"]),
@@ -500,12 +518,51 @@ def cmd_fetch_pdf(limit: int, retry: bool = False, get=download_pdf) -> int:
     return 0
 
 
-def cmd_add(files: list[str], work_id: str = "") -> int:
+def take_staged(conn: sqlite3.Connection) -> dict[str, int]:
+    """The PDFs the browser extension handed over (pdfs.py keeps them in the store's inbox, named by their work) go into
+    the store, by the same rule as a PDF added by hand. One that is not kept is set aside as `<name>.refused`, with the
+    reason in its row."""
+    from . import pdfs
+
+    folder = pdfs.staged_dir(WIKI)
+    files = sorted(folder.glob("*.pdf")) if folder.is_dir() else []
+    counts: dict[str, int] = {}
+    if not files:
+        return counts
+    found = status.read(WIKI)["works"]
+    tags, used = work_tags(), used_names(conn)
+    for path in files:
+        work = conn.execute(f"SELECT * FROM candidates WHERE openalex = ? AND {KEPT}", (path.stem,)).fetchone()
+        was = conn.execute("SELECT state FROM ahead WHERE openalex = ?", (path.stem,)).fetchone()
+        if work is None or found.get(path.stem, {}).get("wiki") or work["citekey"]:
+            what = "not for a work the search is waiting for"  # it left scope, or the wiki has read it since
+            path.replace(path.with_name(path.name + ".refused"))
+        elif was is not None and was["state"] in HELD:
+            what = "in the store already"
+            path.unlink()
+        else:
+            row = keep_pdf(conn, work, path.read_bytes(), "a PDF saved with the browser extension", used, tags)
+            _put(conn, row)
+            if row["state"] == "fetched":
+                what = "taken in"
+                path.unlink()
+            else:
+                what = "not kept"
+                path.replace(path.with_name(path.name + ".refused"))
+        counts[what] = counts.get(what, 0) + 1
+    return counts
+
+
+def cmd_add(files: list[str], work_id: str = "", staged: bool = False) -> int:
     """PDFs from disk, each for the work in scope it belongs to: the one named, or the one whose DOI the PDF gives as
-    its own. The file is copied; yours stays where it is."""
+    its own. The file is copied; yours stays where it is. `staged`: the PDFs the browser extension handed over."""
     from . import pdfs
 
     conn = open_db()
+    if staged:
+        counts = take_staged(conn)
+        print("ahead add --staged: " + (", ".join(f"{v} {k}" for k, v in sorted(counts.items())) or "no PDF is waiting") + ". Next: litwik ahead index")
+        return 0
     found = status.read(WIKI)["works"]
     tags, used, bad = work_tags(), used_names(conn), 0
     for name in files:
@@ -576,6 +633,9 @@ def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=N
     build.migrate_papers(conn)
     build.migrate_index(conn)
     build.forget_stale(conn, embed)
+    taken = take_staged(conn)
+    if taken:
+        print("ahead index: PDFs handed over by the browser extension: " + ", ".join(f"{v} {k}" for k, v in sorted(taken.items())), flush=True)
     states = HELD if everything else ("fetched",)
     rows = conn.execute(f"SELECT * FROM ahead WHERE state IN ({','.join('?' * len(states))}) AND file IS NOT NULL ORDER BY fetched, openalex",
                         states).fetchall()
@@ -723,7 +783,8 @@ def summary(wiki=WIKI) -> dict:
     """Where the work stands, for `litwik ahead` and the app."""
     store = wiki.fulltext_dir
     files = [p for p in store.iterdir() if p.suffix.lower() in (".xml", ".pdf")] if store.is_dir() else []
-    out = {"store": str(store), "files": len(files), "megabytes": round(sum(p.stat().st_size for p in files) / 1e6, 1), "states": {}}
+    out = {"store": str(store), "files": len(files), "megabytes": round(sum(p.stat().st_size for p in files) / 1e6, 1), "states": {},
+           "staged": len(list((store / "inbox").glob("*.pdf"))) if (store / "inbox").is_dir() else 0}
     if not wiki.db_path.is_file():
         return out
     conn = sqlite3.connect(f"file:{wiki.db_path.as_posix()}?mode=ro", uri=True, timeout=30)
@@ -761,6 +822,8 @@ def cmd_status() -> int:
     todo, left = eligible(conn)
     print(f"{WIKI.name}: full text ahead of the wiki")
     print(f"  store: {s['store']} ({s['files']} files, {s['megabytes']} MB)")
+    if s["staged"]:
+        print(f"  {s['staged']:>6}  PDFs handed over by the browser extension, waiting (litwik ahead index takes them in)")
     for state in ("indexed", "fetched", "no-text", "no-xml", "no-pdf", "mismatch", "failed"):
         if s["states"].get(state):
             print(f"  {s['states'][state]:>6}  {state}")
@@ -787,8 +850,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--retry", action="store_true", help="also the works a fetch failed for, or PMC had no XML for")
     p.add_argument("--pdf", action="store_true", help="for the works PMC gives no XML for: the open PDF their record names")
     p = sub.add_parser("add")
-    p.add_argument("files", nargs="+", help="PDFs you have, each for a work in scope")
+    p.add_argument("files", nargs="*", help="PDFs you have, each for a work in scope")
     p.add_argument("--work", default="", help="the work's ID (W...), when the PDF names no DOI")
+    p.add_argument("--staged", action="store_true", help="the PDFs the browser extension handed over")
     p = sub.add_parser("index")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--no-embed", action="store_true", help="full text only: no vectors are made")
@@ -805,7 +869,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.step == "fetch":
         return cmd_fetch_pdf(args.limit, args.retry) if args.pdf else cmd_fetch(args.limit, args.retry)
     if args.step == "add":
-        return cmd_add(args.files, args.work)
+        if not args.files and not args.staged:
+            parser.error("name the PDFs to add, or --staged")
+        return cmd_add(args.files, args.work, args.staged)
     if args.step == "index":
         return cmd_index(args.limit, embed=not args.no_embed, everything=args.all)
     if args.step == "tidy":

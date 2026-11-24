@@ -420,6 +420,29 @@ else:
     check(s8["files"] == len([q for q in STORE.iterdir() if q.suffix in (".xml", ".pdf")]) and s8["files"] >= 3 and s8["states"].get("no-pdf") == 1,
           "the summary counts the store's XML files and PDFs, not the readings kept beside them")
 
+if pdftext.poppler() is not None:
+    conn.executemany("INSERT INTO candidates (openalex, doi, title, year, first_author, cited_by, decision, type, oa_pdf) VALUES (?, ?, ?, ?, ?, ?, 'include', 'article', ?)",
+                     [(f"WR{n}", f"10.9999/refused.{n}", f"Refused number {n}", 2018, "Shut S", 9 - n, f"https://refuses.example.net/r{n}.pdf") for n in range(8)]
+                     + [(f"WX{n}", f"10.9999/resolver.{n}", f"Through a resolver {n}", 2018, "Pass P", 9 - n, f"https://doi.org/10.9999/resolver.{n}") for n in range(5)])
+    conn.commit()
+    WENT.clear()
+    quiet(ahead.cmd_fetch_pdf, 0, False, get_pdf)
+    asked = [u for u in WENT if "refuses.example.net" in u]
+    notes = [r[0] for r in conn.execute("SELECT note FROM ahead WHERE openalex LIKE 'WR%'")]
+    check(3 <= len(asked) <= 4 and sum("refuses programs: not asked" in n for n in notes) == 8 - len(asked)
+          and len([u for u in WENT if "doi.org" in u]) == 5 and conn.execute("SELECT count(*) FROM ahead WHERE openalex LIKE 'WR%' AND state = 'no-pdf'").fetchone()[0] == 8,
+          "a site that has refused three times in a row is not asked for its other papers in that run; a resolver, which passes on to many sites, always is")
+    conn.execute("UPDATE candidates SET abstract = ? WHERE openalex = 'WK'", (paperpdf.ABSTRACT,))
+    conn.commit()
+    (STORE / "inbox").mkdir(exist_ok=True)
+    (STORE / "inbox" / "WK.pdf").write_bytes(paperpdf.article(doi="10.9999/nothing.open", title="Nothing open at all"))
+    _, said = quiet(ahead.cmd_index, 0, True, False, encode)
+    kk = conn.execute("SELECT citekey, state, note FROM ahead WHERE openalex = 'WK'").fetchone()
+    check("PDFs handed over by the browser extension: 1 taken in" in said and tuple(kk)[1:] == ("indexed", None) and not (STORE / "inbox" / "WK.pdf").exists()
+          and (STORE / f"{kk[0]}.pdf").is_file() and conn.execute("SELECT count(*) FROM passages WHERE citekey = ?", (kk[0],)).fetchone()[0] == 9
+          and ahead.summary(W)["staged"] == 0,
+          "a PDF the browser extension handed over is taken into the store by the index step and indexed with the rest")
+
 print("\n== 9. A run that stops half way")
 keys = [r[0] for r in conn.execute("SELECT citekey FROM ahead WHERE state = 'indexed' ORDER BY fetched, openalex")]
 for k in keys:

@@ -57,6 +57,8 @@ export interface PdfNeeds {
   /** Files in raw/inbox that are not PDFs. */
   inbox_other: string[];
   extension_id: string;
+  /** PDFs handed over for papers the wiki has not read, waiting to be taken into the search (litwik ahead index). */
+  for_search?: number;
   /** The browser extension: its ID, and its page, where getting and installing it is described. */
   extension: { id: string; url: string };
   /** The service filing what lands in raw/inbox: whether it does, what it filed lately, what it had to leave. */

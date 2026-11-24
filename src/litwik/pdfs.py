@@ -28,6 +28,11 @@ once when the extension has saved a file. A PDF is filed when it has stopped cha
 wiki cannot place stays in the inbox and is tried again only when the inbox changes. Only one process files a
 wiki's inbox at a time. The PDFs filed this way on one day share one entry in log.md.
 
+A paper the wiki has not read can be handed over too. When a DOI is no source page's but is a work in scope (the
+candidates table), its PDF is not for raw/: it goes to `<kb dir>/fulltext/inbox/<work>.pdf`, where `litwik ahead index`
+takes it into the full-text store and the search (ahead.py). The file is kept only when it names a DOI of that work
+as its own or, naming none, shows the work's title on its first page.
+
 The match and inbox routes are for litwik's Chrome extension, which lives in a repository of its own (EXTENSION_URL).
 It fetches a paper's PDF with your own browser session, only when you click its button, one paper at a time. The service lets that one extension's origin
 through on those two routes and nowhere else (LocalOnly in service.py). The citekey a PDF is saved under always
@@ -418,6 +423,103 @@ def _related(wiki: config.Wiki, forms: list[str], by_doi: dict[str, dict]) -> li
             for r in rows if plain_doi(r["kept"]) in by_doi]
 
 
+# ---------------------------------------------------------------- a work in scope that the wiki has not read
+SCOPE_TAKES = ("", "same-record", "repository-copy", "preprint", "preprint-version")  # the records of a work whose PDF is its text
+STORED = ("fetched", "indexed", "no-text")  # ahead.py's states in which the work's full text is in the store
+
+
+def staged_dir(wiki: config.Wiki) -> Path:
+    """Where a PDF handed over for a work the wiki has not read waits; `litwik ahead index` takes it from there."""
+    return wiki.fulltext_dir / "inbox"
+
+
+def staged(wiki: config.Wiki) -> list[str]:
+    """The PDFs waiting there, by the work they are for."""
+    folder = staged_dir(wiki)
+    return sorted(p.stem for p in folder.glob("*.pdf")) if folder.is_dir() else []
+
+
+def _work_cite(conn: sqlite3.Connection, tables: set[str], work: sqlite3.Row) -> str:
+    names: list[str] = []
+    if "work_authors" in tables:
+        row = conn.execute("SELECT authors FROM work_authors WHERE openalex = ?", (work["openalex"],)).fetchone()
+        try:
+            names = [n for n in json.loads(row[0] or "[]") if isinstance(n, str)] if row else []
+        except ValueError:
+            names = []
+    names = names or ([work["first_author"]] if work["first_author"] else [])
+
+    def surname(name: str) -> str:
+        parts = name.replace(",", " ").split()
+        if not parts:
+            return ""
+        return " ".join(parts[:-1]) if len(parts) > 1 and re.fullmatch(r"[A-Z]{1,4}", parts[-1]) else parts[-1]
+
+    who = surname(names[0]) if names else ""
+    who += " et al." if len(names) > 2 else f" & {surname(names[1])}" if len(names) == 2 else ""
+    return f"{who} {work['year'] or ''}".strip() or (work["title"] or "")[:60]
+
+
+def scope_works(wiki: config.Wiki, forms: list[str]) -> list[dict]:
+    """The works in scope that the wiki has not read and that one of these DOIs is a record of. Each says which record
+    the DOI is (`relation`: '' for the work's kept record, else what dedupe called it), whether its PDF is wanted
+    (`status`: wanted, waiting in the inbox, stored already, or other when the DOI is a record whose PDF is not the
+    work's text, a conference abstract or a correction), and every DOI the work goes by (`dois`)."""
+    conn = _db(wiki)
+    if conn is None or not forms:
+        return []
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        waiting, out, seen = set(staged(wiki)), [], set()
+        rows: list = []
+        for form in forms:  # the DOI as it was read first, then what it may stand for: the first that is a record's decides
+            rows = conn.execute("SELECT openalex, duplicate_of, dup_relation FROM candidates WHERE lower(doi) = ?", (form,)).fetchall()
+            if rows:
+                break
+        for r in rows:
+            work = conn.execute("SELECT openalex, doi, title, year, venue, first_author, type, citekey FROM candidates "
+                                "WHERE openalex = ? AND decision = 'include' AND duplicate_of IS NULL", (r["duplicate_of"] or r["openalex"],)).fetchone()
+            if work is None or (work["citekey"] or "") or work["openalex"] in seen:
+                continue  # out of scope; or the wiki's own (it has a source page, or a batch is reading it)
+            stage = conn.execute("SELECT stage FROM work_status WHERE openalex = ?", (work["openalex"],)).fetchone() if "work_status" in tables else None
+            if stage is not None and stage[0] in ("wiki", "removed"):
+                continue
+            seen.add(work["openalex"])
+            relation = (r["dup_relation"] or "another record") if r["duplicate_of"] else ""
+            held = conn.execute("SELECT state, citekey FROM ahead WHERE openalex = ?", (work["openalex"],)).fetchone() if "ahead" in tables else None
+            dois = {plain_doi(work["doi"])} | {plain_doi(d[0]) for d in conn.execute("SELECT doi FROM candidates WHERE duplicate_of = ?", (work["openalex"],))}
+            status = ("other" if relation not in SCOPE_TAKES else "stored" if held is not None and held["state"] in STORED
+                      else "waiting" if work["openalex"] in waiting else "wanted")
+            out.append({"openalex": work["openalex"], "doi": plain_doi(work["doi"]), "title": work["title"] or "",
+                        "cite": _work_cite(conn, tables, work), "year": work["year"], "journal": work["venue"] or "", "relation": relation,
+                        "version": "preprint" if (work["type"] or "") == "preprint" or relation.startswith("preprint") else "published",
+                        "status": status, "stored_as": (held["citekey"] or "") if held is not None and held["state"] in STORED else "",
+                        "wanted_link": "https://doi.org/" + plain_doi(work["doi"]) if plain_doi(work["doi"]) else "", "dois": sorted(dois - {""})})
+        return out
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def pdf_names(read: dict, dois: set[str], title: str) -> tuple[str, str]:
+    """('', the DOI it goes by) when a PDF Poppler has read (pdf_read) is this work's, else (why not, ''). It is the
+    work's when it names one of the work's DOIs as its own; when it names none at all, when its first page shows the
+    work's title ('' is then the DOI it goes by)."""
+    known = {f for d in dois for f in doi_forms(d)}
+    own = [plain_doi(d) for d in read.get("own") or []]
+    for d in own:
+        if set(doi_forms(d)) & known:
+            return "", d
+    if own and dois:
+        return f"the PDF names {', '.join(own[:3])}, not a DOI of this work ({', '.join(sorted(dois))})", ""
+    words = {w for w in re.findall(r"[a-z0-9]+", (title or "").lower()) if len(w) > 2}
+    shown = set(re.findall(r"[a-z0-9]+", (read.get("page1") or "").lower()))
+    if len(words) >= 4 and len(words & shown) >= 0.8 * len(words):
+        return "", ""
+    return "the PDF names no DOI, and its first page does not show the work's title", ""
+
+
 Catalogue = dict[str, tuple[config.Wiki, dict[str, dict]]]
 
 
@@ -427,12 +529,14 @@ def catalogue(wikis: dict[str, config.Wiki], only: str = "") -> Catalogue:
             for name, wiki in wikis.items() if not only or name == only}
 
 
-def match(wikis: dict[str, config.Wiki], value: str, only: str = "", books: Catalogue | None = None, fill: bool = True) -> dict:
+def match(wikis: dict[str, config.Wiki], value: str, only: str = "", books: Catalogue | None = None, fill: bool = True,
+          scope: bool = False) -> dict:
     """The served wikis' papers whose DOI this is. A DOI that is another record of a paper's work (its preprint, a
     correction) is not a match: it comes back under "related", with the DOI the wiki wants. "same-record" (the same
-    document under a second DOI) is a match. `fill` adds each match's citations and links."""
+    document under a second DOI) is a match. `fill` adds each match's citations and links. `scope` adds, under
+    "scope", the works in scope that a wiki has not read and that the DOI is a record of (scope_works)."""
     doi = plain_doi(value)
-    out: dict = {"doi": doi, "matches": [], "related": []}
+    out: dict = {"doi": doi, "matches": [], "related": [], "scope": []}
     if not doi:
         return out
     forms = doi_forms(doi)
@@ -448,6 +552,9 @@ def match(wikis: dict[str, config.Wiki], value: str, only: str = "", books: Cata
                                        "wanted_link": "https://doi.org/" + rel["kept_doi"]})
         for page in (_filled(wiki, found) if fill else found):
             out["matches"].append({"wiki": name, "wiki_title": wiki.title} | page)
+        if scope and not found and not any(r["wiki"] == name for r in out["related"]):
+            for work in scope_works(wiki, forms) or scope_works(wiki, shorter(forms[-1])):  # the DOI itself before a shorter form of it
+                out["scope"].append({"wiki": name, "wiki_title": wiki.title} | {k: v for k, v in work.items() if k != "dois"})
     return out
 
 
@@ -621,7 +728,10 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
     be named by a paper's title on its first page.
 
     A supplement (its first words say "Supplementary Materials for", "Supplemental Information" ...) is saved as
-    raw/inbox/<citekey>-supp-<N>.pdf, never under the paper's own name, unless the same file is there already."""
+    raw/inbox/<citekey>-supp-<N>.pdf, never under the paper's own name, unless the same file is there already.
+
+    A DOI that is no page's but is a work in scope that the wiki has not read: the PDF is kept for the search, in
+    <kb dir>/fulltext/inbox/, when it is that work's (pdf_names). Its answer has kind "ahead"."""
     if len(data) > MAX_BYTES:
         return 413, {"error": f"the file is larger than {MAX_BYTES // 2**20} MB"}
     problem = pdf_problem(data)
@@ -641,12 +751,65 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
         return 409, {"error": f"{what} is the {r['relation']} of {r['cite']}; the wiki wants the PDF of {r['wanted_doi']}",
                      "related": related}
 
+    def to_search() -> tuple[int, dict] | None:
+        """The PDF of a work in scope that the wiki has not read: it waits for the search. None when the DOI is no such
+        work's."""
+        hits: dict[tuple[str, str], dict] = {}
+        for d in ([claimed] if claimed else own):
+            forms = doi_forms(d)
+            for name, (wiki, _) in books.items():
+                for work in scope_works(wiki, forms) or scope_works(wiki, shorter(forms[-1])):
+                    hits[name, work["openalex"]] = work
+        if not hits:
+            return None
+        if len({key[1] for key in hits}) > 1:
+            return 409, {"error": "the PDF's first page gives several DOIs (" + ", ".join(own) + "), so it is not clear which "
+                         "paper it is; save it from the paper's own page"}
+        if read is None:
+            return 409, {"error": "without Poppler the service cannot check the PDF of a paper the wiki has not read"}
+        saved, skipped, notes = [], [], []
+        for (name, _), work in hits.items():
+            row = {"wiki": name, "citekey": work["stored_as"], "cite": work["cite"], "title": work["title"], "kind": "ahead"}
+            why, _ = pdf_names(read, set(work["dois"]), work["title"])
+            if work["status"] == "other":
+                skipped.append(row | {"reason": f"this is the {work['relation']} of the paper, not its text; its PDF is at {work['wanted_link']}"})
+            elif supplement:
+                skipped.append(row | {"reason": "this is a supplement, and the wiki has not read the paper yet: only the paper itself is kept for the search"})
+            elif work["status"] == "stored":
+                skipped.append(row | {"reason": f"its full text is in the search already, as {work['stored_as']}"})
+            elif why:
+                skipped.append(row | {"reason": why})
+            else:
+                target = staged_dir(wikis[name]) / f"{work['openalex']}.pdf"
+                target.parent.parent.mkdir(parents=True, exist_ok=True)
+                problem = _write_new(target, data)
+                if problem == "exists":
+                    same = target.stat().st_size == len(data) and target.read_bytes() == data
+                    skipped.append(row | {"reason": "this PDF is already waiting for the search" if same else "another PDF is already waiting for it"})
+                elif problem:
+                    skipped.append(row | {"reason": problem})
+                else:
+                    saved.append(row | {"path": "the search's inbox", "bytes": len(data), "pages": read["pages"], "version": work["version"]})
+                    if work["relation"].startswith("preprint"):
+                        notes.append(f"This is the preprint of {work['cite']}: it is kept for the search as the preprint. "
+                                     f"The published paper is at {work['wanted_link']}.")
+                    _log(wikis[name], {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "citekey": None, "work": work["openalex"],
+                                       "file": f"fulltext/inbox/{target.name}", "kind": "ahead", "doi": work["doi"], "bytes": len(data),
+                                       "matched_by": "the DOI of the page it came from" if claimed else "the DOI printed in the PDF",
+                                       "source": _host(source), "warnings": notes})
+        work = next(iter(hits.values()))
+        body = {"doi": work["doi"], "matched_by": "the DOI of the page it came from" if claimed else "the DOI printed in the PDF",
+                "kind": "ahead", "saved": saved, "skipped": skipped, "warnings": notes}
+        if not saved:
+            return 409, body | {"error": "; ".join(f"{s['cite']}: {s['reason']}" for s in skipped) or "nothing to save"}
+        return 200, body
+
     if not found["matches"]:
         if found["related"]:
             return related_error(found["related"], claimed)
         where = f"the wiki '{only}'" if only else "the served wikis"
         if claimed and set(doi_forms(claimed)) & {f for d in own for f in doi_forms(d)}:
-            return 404, {"error": f"no paper in {where} has the DOI {claimed}, which this PDF gives as its own", "doi": claimed}
+            return to_search() or (404, {"error": f"no paper in {where} has the DOI {claimed}, which this PDF gives as its own", "doi": claimed})
         by_own = [match(wikis, d, only, books, fill=False) for d in own]
         known = [m for m in by_own if m["matches"]]
         if known and len(own) > 1:
@@ -663,11 +826,11 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
             if titled:
                 found, how = match(wikis, titled[0]["doi"], only, books), "the paper's title on the PDF's first page"
             elif claimed:
-                return 404, {"error": f"no paper in {where} has the DOI {claimed}"
-                             + ("" if read is None else ", and the PDF gives none of theirs either"), "doi": claimed}
+                return to_search() or (404, {"error": f"no paper in {where} has the DOI {claimed}"
+                                             + ("" if read is None else ", and the PDF gives none of theirs either"), "doi": claimed})
             else:
-                return 404, {"error": "no DOI came with the PDF" + (", and its first page names no paper of the wikis" if read else
-                             ", and without Poppler the service cannot look for one in the file")}
+                return to_search() or (404, {"error": "no DOI came with the PDF" + (", and its first page names no paper of the wikis" if read else
+                                             ", and without Poppler the service cannot look for one in the file")})
         else:
             found, how = match(wikis, known[0]["doi"], only, books), "the DOI printed in the PDF"
     wanted = {m["doi"] for m in found["matches"]} | set(doi_forms(found["doi"]))
@@ -1417,10 +1580,11 @@ class Watcher:
 
 
 # ---------------------------------------------------------------- the service's routes
-def routes(wikis: dict[str, config.Wiki], watcher: Watcher | None = None) -> list:
+def routes(wikis: dict[str, config.Wiki], watcher: Watcher | None = None, on_ahead=None) -> list:
     """The routes above, for service.py. `wikis` is the service's own dict, so wikis it adopts later are served too.
     `watcher` is the service's inbox watcher, when it runs one: the list says what it did, and a PDF the extension
-    hands over is filed at once."""
+    hands over is filed at once. `on_ahead` (names of wikis) is told when a PDF was kept for the search, for a paper
+    a wiki has not read: the service then sees to its indexing."""
     from starlette.concurrency import run_in_threadpool
     from starlette.responses import JSONResponse
     from starlette.routing import Route
@@ -1438,7 +1602,7 @@ def routes(wikis: dict[str, config.Wiki], watcher: Watcher | None = None) -> lis
         if wiki is None:
             return fail(404, f"no wiki '{request.path_params['wiki']}' (serving: {', '.join(wikis)})")
         filing = watcher.status(wiki.name) if watcher is not None else {"on": False}
-        return JSONResponse(await run_in_threadpool(needs, wiki) | {"filing": filing})
+        return JSONResponse(await run_in_threadpool(needs, wiki) | {"filing": filing, "for_search": len(staged(wiki))})
 
     async def wiki_one(request):
         wiki, citekey = wiki_of(request), request.path_params["citekey"]
@@ -1466,7 +1630,7 @@ def routes(wikis: dict[str, config.Wiki], watcher: Watcher | None = None) -> lis
         only = q.get("wiki", "")
         if only and only not in wikis:
             return fail(404, f"no wiki '{only}' (serving: {', '.join(wikis)})")
-        result = await run_in_threadpool(match, wikis, q.get("doi", ""), only)
+        result = await run_in_threadpool(match, wikis, q.get("doi", ""), only, None, True, True)
         return JSONResponse(result | {"service": "litwik", "version": __version__, "wikis": list(wikis)})
 
     async def inbox_route(request):
@@ -1482,8 +1646,11 @@ def routes(wikis: dict[str, config.Wiki], watcher: Watcher | None = None) -> lis
         if only and only not in wikis:
             return fail(404, f"no wiki '{only}' (serving: {', '.join(wikis)})")
         status, body = await run_in_threadpool(receive, wikis, bytes(data), q.get("doi", ""), only, q.get("source", ""))
-        if watcher is not None and body.get("saved"):
+        ahead = {s["wiki"] for s in body.get("saved") or [] if s.get("kind") == "ahead"}
+        if watcher is not None and body.get("saved") and not ahead:
             watcher.nudge(s["wiki"] for s in body["saved"])
+        if on_ahead is not None and ahead:
+            on_ahead(ahead)
         return JSONResponse(body, status_code=status)
 
     return [
