@@ -9,7 +9,8 @@ Usage:
                                the passages already there (after a change to how they are made, or a failed run)
 
 Writes the wiki's database (`[kb]` in wiki.toml; keep it outside Google Drive, because sync can corrupt a live
-SQLite file). Safe to rerun: each paper's rows are replaced as a unit.
+SQLite file). Safe to rerun: each paper's rows are replaced as a unit. A run from the command line that parses papers
+ends by writing where each work stands to the table work_status (status.py).
 
 Each paper is indexed from the version its source page was read from (parse.py); papers.version
 records it. When that version changes (a preprint page re-read from the version of record), the
@@ -285,6 +286,20 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
     print(json.dumps(stats))
 
 
+def write_status() -> None:
+    """Where each work now stands, written to the table work_status once a build has changed what is indexed
+    (status.py). Only that table: recording a citekey on a candidates row stays with `litwik status sync`."""
+    try:
+        from . import status  # here, not at import: status reads the wiki's pages and files
+        from .common import WIKI
+        done = status.sync(WIKI, record=False)
+        behind = (f"; {done['citekeys_missing']} works have a page and no citekey on their record (litwik status sync)"
+                  if done["citekeys_missing"] else "")
+        print(f"  status of {done['works']} works written to work_status{behind}")
+    except Exception as exc:  # noqa: BLE001 - the index is built; the status can be written at any time
+        print(f"  status not written ({exc.__class__.__name__}: {exc}); run litwik status sync")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build the knowledge base.")
     parser.add_argument("citekeys", nargs="*")
@@ -298,6 +313,7 @@ def main() -> int:
     keys = args.citekeys or sorted(p.stem for p in SOURCES.glob("*.md"))
     print(f"building {len(keys)} papers into {DB_PATH}")
     build(keys, embed=not args.no_embed, full=not args.citekeys)
+    write_status()
     return 0
 
 

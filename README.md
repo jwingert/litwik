@@ -213,7 +213,9 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
 - **Check** scores each sentence against the passage or paper it cites and finds a passage for uncited sentences
   the corpus covers. **Support** does the same for one claim: the passages that could be cited for it, best first,
   each with the reranker's relevance and whether that is a strong, plausible or weak fit against the calibrated
-  cutoff, and works in scope that are close by abstract.
+  cutoff, and works in scope that are close by abstract. A passage is scored as the search scores it
+  (`search.relevance`): read with its paper's line and heading, a long legend in pieces of which the best counts, so
+  the scores compare with the cutoff `litwik calibrate` sets.
 - **Versions.** A copy of the draft is kept in `history/` every ten minutes while you write, and before an agent,
   an edit tool or a review change alters it; any of them can be brought back.
 
@@ -368,7 +370,8 @@ What it has so far:
   there leads to the browser extension's own page, <https://github.com/jwingert/litwik-extension>, where getting and
   installing it is described.
 - **Search**: verbatim passages and figure legends; first-stage hits show at once and the reranked order follows.
-  **Filters** limits the search to papers with some tags or years, or (Prefer) puts them a little forward.
+  **Filters** limits the search to papers with some tags or years, or (Prefer) puts them a little forward. They
+  are kept in the address, and a new question typed into the search bar on that page keeps them.
   A paper you already know is found by its identifier, typed or pasted into the search bar or the Library's box: a
   PMID ("36967108", "PMID 36967108", "PubMed 36967108"), a DOI, a PMC id, an OpenAlex id, or a link to PubMed,
   PubMed Central, Europe PMC, doi.org or OpenAlex (`lookup.py`). It shows first, with where it stands: in the wiki,
@@ -445,7 +448,8 @@ were extracted, and whether its PDF is filed, waiting or missing.
 - The status is always read from where each layer lives, so the app is right without anything being run.
 - `litwik status sync` writes it down in the database, as the table `work_status` with one row per work, so that a
   query, an agent or another tool can use it. It replaces the whole table each time and can be run as often as
-  wanted. `--dry-run` says what it would write.
+  wanted. `--dry-run` says what it would write. `litwik build` ends by writing the table too when it has parsed
+  papers (not with `--index-only`), so the table follows the index; it records no citekey (next point).
 - `sync` also records on its `candidates` row the citekey of each work that has a source page and none in the table.
   Several tools read that column, and `discover seed` alone used to fill it. It only fills what is missing: it never
   moves or clears a citekey. What it recorded is listed in `<kb dir>/status/sync-<time>.json`.

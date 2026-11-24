@@ -28,7 +28,8 @@ step instead, and the status says what is left.
 Nothing here is a second truth. Each layer is read where it lives: the candidates table, the files under raw/, the
 index's own tables, the source pages. `read` works that out afresh, and it is what the app shows. `sync` writes it
 down, so that a query, an agent or another tool can use it without reading files: it replaces the whole work_status
-table in one transaction, and it can be run at any time, as often as wanted.
+table in one transaction, and it can be run at any time, as often as wanted. `litwik build` ends by writing the table
+too (not the citekeys below), so the table follows the index.
 
 The citekey. A work gets a citekey when its files are fetched, and everything about it on disk carries that name. The
 candidates table has a column for it, which several tools read (`discover import` leaves a work with a citekey alone,
@@ -227,13 +228,16 @@ def read(wiki: config.Wiki) -> dict:
     return {"wiki": wiki.name, "works": works, "counts": counts, "out_of_step": out, "to_record": to_record, "removed": removed}
 
 
-def sync(wiki: config.Wiki, write: bool = True) -> dict:
+def sync(wiki: config.Wiki, write: bool = True, record: bool = True) -> dict:
     """Write the status down (the module's head says what and why). Gives the counts, the citekeys recorded, what is
-    out of step, and the report's path when citekeys were recorded. With write=False nothing is written."""
+    out of step, and the report's path when citekeys were recorded. With write=False nothing is written. With
+    record=False only the table work_status is written and no citekey is recorded on a candidates row (a build ends
+    with this; `citekeys_missing` then says how many `litwik status sync` would record)."""
     found = read(wiki)
     result = {"wiki": wiki.name, "dry_run": not write, "works": len(found["works"]), "counts": found["counts"],
               "removed": len(found["removed"]),
-              "citekeys_recorded": dict(sorted(found["to_record"].items(), key=lambda kv: kv[1])), "out_of_step": found["out_of_step"]}
+              "citekeys_recorded": dict(sorted(found["to_record"].items(), key=lambda kv: kv[1])) if record else {},
+              "citekeys_missing": 0 if record else len(found["to_record"]), "out_of_step": found["out_of_step"]}
     if not write or not wiki.db_path.is_file():
         return result
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -248,7 +252,7 @@ def sync(wiki: config.Wiki, write: bool = True) -> dict:
                   w["findings"], w["claims"], int(w["wiki"]), w["pdf"] or None, w["figures"] or None, now) for key, w in found["works"].items()]
                 + [(key, r["citekey"], "removed", r["fulltext"] or None, r["version"] or None, 0, 0, 0, 0, 0, None, None, now)
                    for key, r in found["removed"].items()])
-            for key, citekey in found["to_record"].items():  # only where the table has none: never moved, never cleared
+            for key, citekey in (found["to_record"].items() if record else ()):  # only where the table has none: never moved, never cleared
                 conn.execute(f"UPDATE candidates SET citekey = ?, updated = ? WHERE openalex = ? AND (citekey IS NULL OR citekey = '') AND {KEPT}",
                              (citekey, now, key))
             conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
@@ -256,7 +260,7 @@ def sync(wiki: config.Wiki, write: bool = True) -> dict:
     finally:
         conn.close()
     result["synced"] = now
-    if found["to_record"]:
+    if record and found["to_record"]:
         folder = wiki.kb_dir / "status"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"sync-{time.strftime('%Y%m%d-%H%M%S')}.json"

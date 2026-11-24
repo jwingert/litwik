@@ -38,7 +38,12 @@ export function Shell(): JSX.Element {
   const current = wikis.data?.find((w) => w.name === wiki);
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    if (text.trim()) navigate(`/${wiki}/search?q=${encodeURIComponent(text.trim())}`);
+    const q = text.trim();
+    if (!q) return;
+    // asked from the search view, a new question keeps what the search is limited to: the filters live in the address
+    const next = new URLSearchParams(onSearch ? params : undefined);
+    next.set('q', q);
+    navigate(`/${wiki}/search?${next.toString()}`);
   };
   const states = Object.values(health.data?.models ?? {});
   const ready = states.length > 0 && states.every((s) => s === 'loaded');

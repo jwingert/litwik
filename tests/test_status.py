@@ -119,6 +119,14 @@ dry = status.sync(W, write=False)
 check((before.st_size, before.st_mtime_ns) == (W.db_path.stat().st_size, W.db_path.stat().st_mtime_ns) and dry["dry_run"]
       and dry["citekeys_recorded"] == {"W1": "a-2018-first", "W2": "b-2019-second"} and "synced" not in dry and status.synced(W) == "",
       "a dry run says what it would record and leaves the database as it was")
+quiet = status.sync(W, record=False)
+c = sqlite3.connect(W.db_path)
+check(quiet["citekeys_recorded"] == {} and quiet["citekeys_missing"] == 2 and "report" not in quiet
+      and c.execute("SELECT count(*) FROM work_status").fetchone()[0] == 11
+      and c.execute("SELECT citekey, stage FROM work_status WHERE openalex = 'W1'").fetchone() == ("a-2018-first", "wiki")
+      and dict(c.execute("SELECT openalex, citekey FROM candidates WHERE openalex IN ('W1', 'W2')")) == {"W1": None, "W2": None},
+      "sync can write the table alone (a build ends with this): each work's row is there, and no citekey is recorded on a candidate")
+c.close()
 done = status.sync(W)
 c = sqlite3.connect(W.db_path)
 rows = {r[0]: r for r in c.execute("SELECT openalex, citekey, stage, fulltext, version, indexed, passages, findings, claims, wiki, pdf, figures FROM work_status")}
@@ -141,6 +149,15 @@ c.commit()
 status.sync(W)
 check(c.execute("SELECT stage, fulltext FROM work_status WHERE openalex = 'W6'").fetchone() == ("fulltext", "xml"),
       "a work whose files have since arrived moves on at the next sync: the table is replaced, not added to")
+c.execute("DELETE FROM work_status")
+c.commit()
+from litwik import build  # noqa: E402  (after LITWIK_WIKI names the temp wiki)
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    build.write_status()
+check("status of 11 works written to work_status" in said.getvalue() and "no citekey" not in said.getvalue()
+      and c.execute("SELECT count(*) FROM work_status").fetchone()[0] == 11,
+      "a build from the command line ends by writing the table, so it follows the index")
 c.close()
 
 print("\n== 3. The Library")
