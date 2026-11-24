@@ -44,8 +44,8 @@ from .passagetext import paper_context, rerank_texts
 RRF_K = 60
 DEPTH = 50         # how far down each list of the first stage counts
 MAX_TERMS = 16     # a question of more words is matched by its rarest
-STAGE1_PAPERS = 50  # papers of the first stage whose passages join the candidates
-RERANK_WEIGHT = 3  # the cross-encoder's place in the order counts this much against the first stage's
+STAGE1_PAPERS = 30  # papers of the first stage whose passages join the candidates
+RERANK_WEIGHT = 4  # the cross-encoder's place in the order counts this much against the first stage's
 REPEAT = 0.95      # each further passage of a paper is worth this much of the one before it, so one paper does not fill a page
 BOOST = 0.15 / RRF_K  # what a paper that fits all of a boost gets, against 2 / RRF_K for a first place in every list
 BOOST_LISTS = 1000    # a boost that fits more papers than this gets no lists of its own: their passages are in the others
@@ -420,7 +420,7 @@ def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[st
         hits += found
     hits.sort(key=lambda h: h["score"], reverse=True)
     if rerank and hits:
-        # The cross-encoder's order is fused with the first-stage order, its place counting three times as much: a
+        # The cross-encoder's order is fused with the first-stage order, its place counting four times as much: a
         # passage that both find stays ahead of one the cross-encoder alone prefers (README, "Search at scale").
         for h, s in zip(hits, relevance(query, hits, rerank_model)):
             h["relevance"] = s  # cross-encoder relevance (0-1); used for coverage flags
