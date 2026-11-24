@@ -582,6 +582,16 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         # with no round in the address, the copy is filed under the round it was made from
         return d.receive(doc_id(request), int(request.path_params.get("round", 0)), str(data.get("name", "")), raw)
 
+    def document_import(d, request, data):
+        import base64
+        import binascii
+
+        try:
+            raw = base64.b64decode(data.get("data", ""), validate=True)
+        except (binascii.Error, ValueError):
+            raise DocumentError("the uploaded file is not valid base64")
+        return d.import_word(str(data.get("name", "")), raw)
+
     def document_send(d, request, data):
         sent = d.send(doc_id(request), str(data.get("note", "")), bool(data.get("tracked")))
         return sent | {"url": f"/api/wikis/{request.path_params['wiki']}/documents/{doc_id(request)}/file?path={sent['file']}&download=1"
@@ -601,6 +611,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     document_routes = [
         Route(f"{base}/documents", document_route(lambda d, r, data: {"folder": str(d.root), "documents": d.listing()})),
         Route(f"{base}/documents", document_route(lambda d, r, data: d.create(str(data.get("title", ""))), body=True), methods=["POST"]),
+        Route(f"{base}/documents/import", document_route(document_import, body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}", document_route(lambda d, r, data: d.get(doc_id(r)))),
         Route(f"{base}/documents/{{doc}}", document_route(
             lambda d, r, data: d.save(doc_id(r), None if data.get("html") is None else str(data["html"]), data.get("stamp"), data.get("title"),

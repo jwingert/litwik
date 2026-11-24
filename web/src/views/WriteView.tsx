@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, FileCode2, FileText, FolderOpen, FolderPlus, History, ImagePlus, MessageSquare, X } from 'lucide-react';
+import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, FileCode2, FileText, FolderOpen, FolderPlus, History, ImagePlus, MessageSquare, Upload, X } from 'lucide-react';
 import { type FormEvent, type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 
@@ -8,7 +8,7 @@ import { AgentPane } from '../components/AgentPane';
 import { Empty, ErrorNote, Spinner, StatusBadge } from '../components/common';
 import { ReviewPanel } from '../components/ReviewPanel';
 import { RichEditor, type RichEditorHandle } from '../components/RichEditor';
-import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type LinkedFile, type LinkedFolder, type Support } from '../documentsApi';
+import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type Imported, type LinkedFile, type LinkedFolder, type Support } from '../documentsApi';
 import { connectDocument, setPlace } from '../lib/bridge';
 import { placeContext, REWORD_REQUEST, VERIFY_REQUEST } from '../lib/chat';
 import { citeLabel, citesIn, citeValue, citeValues, noteStats, type StyledCitations, sentenceVerdict, wordCount } from '../lib/draft';
@@ -29,6 +29,8 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
   const list = useQuery({ queryKey: ['documents', wiki.name], queryFn: () => documentsApi.list(wiki.name), staleTime: 0 });
   const [title, setTitle] = useState('');
   const [error, setError] = useState<unknown>(null);
+  const [importing, setImporting] = useState('');
+  const picker = useRef<HTMLInputElement>(null);
   const create = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     try {
@@ -37,6 +39,33 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
     } catch (e) {
       setError(e);
     }
+  };
+  /** A Word file becomes a document of its own; what was not carried over is said once, on the document. */
+  const importWord = (file: File | undefined): void => {
+    if (!file) return;
+    setError(null);
+    setImporting(file.name);
+    const reader = new FileReader();
+    reader.onerror = () => {
+      setImporting('');
+      setError(new Error(`${file.name} could not be read`));
+    };
+    reader.onload = async () => {
+      try {
+        const made = await documentsApi.importWord(wiki.name, file.name, String(reader.result).split(',')[1] ?? '');
+        try {
+          sessionStorage.setItem(`${IMPORT_NOTE}${made.id}`, JSON.stringify(made.imported));
+        } catch {
+          // (no storage: the document opens without the note)
+        }
+        navigate(`/${wiki.name}/write/${made.id}`);
+      } catch (e) {
+        setError(e);
+      } finally {
+        setImporting('');
+      }
+    };
+    reader.readAsDataURL(file);
   };
   return (
     <div className="page">
@@ -50,11 +79,25 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
         <button className="btn primary" type="submit" disabled={!title.trim()}>
           New document
         </button>
+        <button className="btn" type="button" disabled={importing !== ''} onClick={() => picker.current?.click()} title="Make a document from a Word file (.docx)">
+          <Upload size={14} /> {importing ? 'Reading the file' : 'Import from Word'}
+        </button>
+        <input
+          ref={picker}
+          type="file"
+          hidden
+          accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          aria-label="A Word file to import"
+          onChange={(e) => {
+            importWord(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
       </form>
       {error ? <ErrorNote error={error} /> : null}
       {list.isLoading ? <Spinner /> : null}
       {list.isError ? <ErrorNote error={list.error} /> : null}
-      {list.data && list.data.documents.length === 0 ? <Empty>No documents yet. Give one a title above to start.</Empty> : null}
+      {list.data && list.data.documents.length === 0 ? <Empty>No documents yet. Give one a title above to start, or import a Word file.</Empty> : null}
       {list.data && list.data.documents.length > 0 ? (
         <div className="card rows">
           {list.data.documents.map((d) => (
@@ -77,6 +120,20 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
 }
 
 type SaveState = 'saved' | 'unsaved' | 'saving' | 'conflict' | 'error';
+/** Where the note of an import waits, by document, until the document is opened (this browser tab only). */
+const IMPORT_NOTE = 'litwik.imported.';
+
+/** What an import left for this document to say, read once. */
+function importNote(doc: string): Imported | null {
+  try {
+    const kept = sessionStorage.getItem(`${IMPORT_NOTE}${doc}`);
+    if (!kept) return null;
+    sessionStorage.removeItem(`${IMPORT_NOTE}${doc}`);
+    return JSON.parse(kept) as Imported;
+  } catch {
+    return null;
+  }
+}
 /** A part of the draft to check: its blocks, the text selected in them ('' for whole blocks), and when it was asked for. */
 interface CheckPart {
   blocks: string[];
@@ -101,6 +158,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const queryClient = useQueryClient();
   const editor = useRef<RichEditorHandle>(null);
   const [loaded, setLoaded] = useState<DocumentFull | null>(null);
+  const [imported, setImported] = useState<Imported | null>(() => importNote(doc));
   const [loadError, setLoadError] = useState<unknown>(null);
   const [text, setText] = useState('');
   const [state, setState] = useState<SaveState>('saved');
@@ -435,6 +493,17 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           </button>
           <button type="button" className="btn small" onClick={() => void save({}, true)}>
             Keep mine
+          </button>
+        </div>
+      ) : null}
+      {imported ? (
+        <div className="write__notice">
+          <span>
+            Made from {imported.file}; the Word file is kept in this document's folder, under imported.
+            {imported.notes.length ? ` ${imported.notes.join(' ')}` : ' Everything in it was carried over.'}
+          </span>
+          <button type="button" className="btn small" onClick={() => setImported(null)} aria-label="Close this note">
+            <X size={13} />
           </button>
         </div>
       ) : null}

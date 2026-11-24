@@ -280,6 +280,20 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   passage's own text, a long passage read in pieces, without the paper's line the search ranks with. With that line
   a passage of any paper on the topic looks close, which is wrong for asking whether the corpus covers a sentence.
   `litwik calibrate` sets the cutoff on the same score.
+- **Import from Word.** "Import from Word" on the Write page makes a new document from a .docx (`docxread.py`, the
+  reverse of the export, reading the file's XML directly). It carries over what the writer has a place for:
+  paragraphs with their alignment, indents and spacing; Title, Subtitle, Heading 1 to 3, Caption and Quote; bold,
+  italic, underline, strike-through, superscript, subscript, font, size, colour and highlight; bulleted and numbered
+  lists, nested; tables with merged cells and column widths; pictures, as figures with the caption that follows
+  them; footnotes and endnotes; links; and the page: paper, orientation, margins, body font, line spacing, a simple
+  header and footer and the page number. A style the writer does not have is read for the formatting it gives,
+  through the styles it is based on. The Word file is kept in the document's folder under `imported/`.
+  What is not carried over as it was is said once, when the document first opens, and kept beside the file as
+  `<name>.notes.txt`: tracked changes are taken as accepted and comments left out; citations a reference manager
+  put in (Zotero, Mendeley, EndNote) stay as the text Word showed and are not linked to the wiki's papers; equations
+  become plain text; text boxes become ordinary paragraphs; a table of contents is left out. An old `.doc` is
+  refused with the advice to save it as `.docx`. A reviewed copy of a document you sent out is not imported this
+  way: it goes back through the Review panel, which merges it into the draft.
 - **Versions.** A copy of the draft is kept in `history/` every ten minutes while you write, and before an agent,
   an edit tool or a review change alters it; any of them can be brought back.
 
@@ -891,6 +905,12 @@ for a claim, edits block by block, versions, header, footer, page numbers and fo
 .docx is read back for its formatting, citations are formatted with the real Pandoc, and the real Word opens the
 file, counts its footnotes, reads its header and footer, and makes the PDF. The lookup by DOI is replaced by a
 stand-in.
+
+`tests/test_docxread.py` covers the import from Word (22 checks) in a temp folder: a document the writer's own export
+wrote comes back the same (blocks, formatting, list, figure, table, footnote, page setup); a file put together from
+the XML Word writes for what the writer does not make (tracked changes, fields, style inheritance, theme fonts,
+merged cells, text boxes, endnotes, a table of contents); a document made from a file, exported and read again; files
+that are refused; and, when Word is installed, a file Word itself saved.
 
 `tests/test_review.py` covers the Word round trip (73 checks): the merge into a formatted block, reviewed copies
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking

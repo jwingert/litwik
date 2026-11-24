@@ -40,6 +40,13 @@ export interface DocumentFull {
   conflict?: boolean;
 }
 
+/** What an import from Word says: the file it was made from, and what was not carried over as it was. */
+export interface Imported {
+  file: string;
+  notes: string[];
+  pictures: number;
+}
+
 export interface LinkedFolder {
   name: string;
   path: string;
@@ -235,6 +242,8 @@ const one = (wiki: string, doc: string): string => `${root(wiki)}/${encodeURICom
 export const documentsApi = {
   list: (wiki: string) => send<{ folder: string; documents: DocumentRow[] }>(root(wiki)),
   create: (wiki: string, title: string) => send<DocumentFull>(root(wiki), 'POST', { title }),
+  /** A new document made from a Word file (.docx), sent as base64. */
+  importWord: (wiki: string, name: string, data: string) => send<DocumentFull & { imported: Imported }>(`${root(wiki)}/import`, 'POST', { name, data }),
   get: (wiki: string, doc: string) => send<DocumentFull>(one(wiki, doc)),
   /** `html` null changes only the settings (title, citation style, page setup). */
   save: (wiki: string, doc: string, html: string | null, stamp: string | null, changes: { title?: string; style?: string; page?: PageSetup; folders?: { name?: string; path: string }[] } = {}) =>

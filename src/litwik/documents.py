@@ -45,7 +45,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import docxwrite, linked, review, richdoc
+from . import docxread, docxwrite, linked, review, richdoc
 from .common import connect
 from .config import Wiki, home
 from .kb import Kb, _brief, _sentences
@@ -293,6 +293,36 @@ class Documents:
                                                           "style": "", "template": "", "page": PAGE}, indent=2) + "\n")
         self._write(folder / "refs.json", "[]\n")
         return self.get(slug)
+
+    def import_word(self, name: str, data: bytes) -> dict:
+        """A new document made from a Word file (docxread.py): its text and formatting as the draft, its pictures in
+        figures/, its page setup, and the file itself kept in imported/ for reference. Comes back as `get` gives a
+        document, with `imported`: what was not carried over, in sentences."""
+        clean = re.sub(r"[^\w .()-]", "_", Path(name.replace("\\", "/")).name).strip(" .") or "document.docx"
+        if not data:
+            raise DocumentError("the uploaded file is empty")
+        try:
+            read = docxread.read(data, clean)
+        except docxread.NotWord as exc:
+            raise DocumentError(str(exc)) from None
+        except Exception as exc:  # noqa: BLE001 - a damaged file, or XML this does not expect: said, with what went wrong
+            raise DocumentError(f"this Word file could not be read ({type(exc).__name__}: {exc})") from None
+        made = self.create(read["title"] or Path(clean).stem)
+        folder = self.root / made["id"]
+        self._write(folder / "draft.html", read["html"] + "\n")
+        for file, picture in read["pictures"].items():
+            (folder / "figures" / file).write_bytes(picture)
+        (folder / "imported").mkdir(exist_ok=True)
+        (folder / "imported" / clean).write_bytes(data)
+        # what was not carried over as it was, kept beside the file: the app says it once, when the document first opens
+        self._write(folder / "imported" / f"{Path(clean).stem}.notes.txt", "\n".join(read["notes"] or ["Everything in the file was carried over."]) + "\n")
+        meta = self._meta(folder)
+        page = dict(meta["page"])
+        for key, value in read["page"].items():  # what the Word file says; the rest keeps the writer's defaults
+            page[key] = (page[key] | value) if key in NESTED and isinstance(value, dict) else value
+        meta |= {"page": self._page(page), "imported_from": clean}
+        self._write(folder / "document.json", json.dumps(meta, indent=2) + "\n")
+        return self.get(made["id"]) | {"imported": {"file": clean, "notes": read["notes"], "pictures": len(read["pictures"])}}
 
     def get(self, doc: str) -> dict:
         folder = self.folder(doc)
