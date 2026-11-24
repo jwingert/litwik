@@ -110,6 +110,8 @@ export interface Settings {
   has_kb: boolean;
   documents_dir: string;
   models: { embed: string; rerank: string };
+  /** whether the wiki layer is built, and whether wiki.toml says so (else it is read from the folder) */
+  layers?: { wiki: boolean; chosen: boolean };
   seats: { decision: Seat; reading: Seat; chat: Seat };
   seat_notes: Record<string, string>;
   files: Record<string, { path: string; exists: boolean }>;
@@ -198,10 +200,24 @@ export interface Job {
   log?: string;
 }
 
+/** One layer of a wiki's knowledge (jobs.py LAYERS): what it holds, what shows it, what it costs, how much is in it. */
+export interface Layer {
+  id: 'scope' | 'search' | 'wiki';
+  title: string;
+  about: string;
+  shows: string;
+  cost: string;
+  /** false for the wiki layer of a search-only wiki */
+  on: boolean;
+  numbers: { label: string; value: number }[];
+}
+
 export interface Stage {
   id: string;
   title: string;
   about: string;
+  /** the layer it builds; '' for the checks, which concern all of them */
+  layer?: string;
   numbers: { label: string; value: number }[];
   steps: Step[];
   /** what to ask the chat agent, for a stage an agent does */
@@ -209,6 +225,11 @@ export interface Stage {
 }
 
 export interface Pipeline {
+  /** absent from a service older than the app */
+  builds_wiki?: boolean;
+  /** false: wiki.toml does not say, and builds_wiki was read from the folder (a wiki with pages builds them) */
+  wiki_chosen?: boolean;
+  layers?: Layer[];
   has_kb: boolean;
   counts: Counts;
   by_source: Record<string, number>;
@@ -234,7 +255,8 @@ const of = (wiki: string): string => `/api/wikis/${encodeURIComponent(wiki)}`;
 
 export const builderApi = {
   wikis: () => send<{ wikis: WikiRow[]; registry: string; default_kb: string }>('/api/builder/wikis'),
-  create: (wiki: { name: string; title: string; folder: string; topic: string; kb_dir: string }) => send<WikiRow>('/api/builder/wikis', 'POST', wiki),
+  create: (wiki: { name: string; title: string; folder: string; topic: string; kb_dir: string; wiki_layer: boolean }) =>
+    send<WikiRow>('/api/builder/wikis', 'POST', wiki),
   register: (path: string, name: string) => send<WikiRow>('/api/builder/wikis/register', 'POST', { path, name }),
   forget: (name: string) => send<{ forgotten: string; note: string }>(`/api/builder/wikis/${encodeURIComponent(name)}`, 'DELETE'),
   state: (wiki: string) => send<BuilderState>(`${of(wiki)}/builder`),

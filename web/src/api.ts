@@ -27,6 +27,9 @@ export interface WikiInfo {
   mcp: string;
   works: WorkCounts;
   documents_dir: string;
+  /** whether this wiki builds the wiki layer (pages) on top of the search; false: search only. Absent from a
+      service older than the app, which is read as true. */
+  has_wiki?: boolean;
   /** the wiki's chat seat: the agent and model the chat pane starts with when none was chosen there */
   chat?: { agent?: string; model?: string };
 }

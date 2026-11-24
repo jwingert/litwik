@@ -20,6 +20,15 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
   const place = usePlace();
   const { agent, choice, blocks, busy, wiki } = chat;
   const pages = useQuery({ queryKey: ['pages', wiki], queryFn: ({ signal }) => api.pages(wiki, signal), staleTime: 60_000 });
+  // A search-only wiki has papers and no pages: there is nothing to choose between, so the choice is not shown, and a
+  // "The wiki" left over from another wiki goes back to Auto (which then finds the papers).
+  const wikis = useQuery({ queryKey: ['wikis'], queryFn: ({ signal }) => api.wikis(signal), staleTime: 30_000 });
+  const hasWiki = wikis.data?.find((w) => w.name === wiki)?.has_wiki !== false;
+  const askedOf = chat.choice.knowledge;
+  const chooseKnowledge = chat.choose;
+  useEffect(() => {
+    if (!hasWiki && askedOf === 'wiki') chooseKnowledge({ knowledge: 'auto' });
+  }, [hasWiki, askedOf, chooseKnowledge]);
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -133,7 +142,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
       </div>
 
       <footer className="agent__compose">
-        <div className="agent__ask" role="radiogroup" aria-label="Which knowledge to ask">
+        <div className="agent__ask" role="radiogroup" aria-label="Which knowledge to ask" hidden={!hasWiki}>
           <span className="muted">Ask</span>
           {KNOWLEDGE.map((k) => (
             <button
@@ -149,7 +158,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
             </button>
           ))}
         </div>
-        {embedded ? null : <div className="agent__askhint muted">{KNOWLEDGE.find((k) => k.id === choice.knowledge)?.about}</div>}
+        {embedded || !hasWiki ? null : <div className="agent__askhint muted">{KNOWLEDGE.find((k) => k.id === choice.knowledge)?.about}</div>}
         {selected ? (
           <div className="agent__selection" title={selected}>
             <Quote size={12} /> <span>{selectionNote(selected)}</span>

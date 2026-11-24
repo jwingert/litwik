@@ -287,8 +287,10 @@ def screen_question(topic: str, rules: str) -> dict:
                          "false": ("OUT OF SCOPE" + outside).strip() if outside else "OUT OF SCOPE: the paper is not about this topic, or touches it only in passing."}}
 
 
-def create(name: str, title: str, folder: str, topic: str, kb_dir: str = "") -> Wiki:
-    """A new wiki from a topic: the folder with its manual, empty pages and starting config, registered by name."""
+def create(name: str, title: str, folder: str, topic: str, kb_dir: str = "", wiki_layer: bool = True) -> Wiki:
+    """A new wiki from a topic: the folder with its manual, empty pages and starting config, registered by name.
+    `wiki_layer` False makes it search only: the papers are found, screened and indexed, and no pages are written
+    about them. It can be turned on later (Build, Pipeline)."""
     name, title, topic = name.strip().lower(), title.strip(), " ".join(topic.split())
     if not NAME.match(name):
         raise BuilderError("a wiki's name is 2 to 31 lowercase letters, digits or hyphens, starting with a letter")
@@ -321,6 +323,9 @@ db = {tomlfile.fmt(name + ".sqlite")}
 [models]
 embed = {tomlfile.fmt(config.DEFAULT_EMBED)}
 rerank = {tomlfile.fmt(config.DEFAULT_RERANK)}
+
+[layers]                   # what is built on the works in scope: the search always; the wiki's pages when true
+wiki = {tomlfile.fmt(bool(wiki_layer))}
 
 [files]                    # topic content, relative to this folder
 scope = "config/scope.json"
@@ -384,6 +389,8 @@ def settings(wiki: Wiki) -> dict:
     return {"name": wiki.name, "title": wiki.title, "root": str(wiki.root), "config": str(wiki.config_path), "kb_dir": str(wiki.kb_dir),
             "db": str(wiki.db_path), "has_kb": wiki.db_path.is_file(), "documents_dir": str(wiki.documents_dir),
             "models": {"embed": wiki.embed_model, "rerank": wiki.rerank_model},
+            # whether the wiki layer is built on top of the search, and whether wiki.toml says so or the folder does
+            "layers": {"wiki": wiki.builds_wiki(), "chosen": isinstance(wiki.layers.get("wiki"), bool)},
             "seats": {"decision": wiki.seat("decision"), "reading": wiki.seat("reading"), "chat": wiki.seat("chat")},
             "seat_notes": SEATS,
             "files": {kind: {"path": str(path), "exists": path.is_file()} for kind, path in sorted(wiki.files.items())},
@@ -402,6 +409,10 @@ def save_settings(wiki: Wiki, changes: dict) -> Wiki:
             if not re.match(r"^[\w.-]+/[\w.-]+$", str(value).strip()):
                 raise BuilderError(f"the {key} model is named as on Hugging Face: organisation/model")
             edits.append(("models", key, str(value).strip()))
+        elif key == "wiki_layer":
+            if not isinstance(value, bool):
+                raise BuilderError("the wiki layer is on or off: true or false")
+            edits.append(("layers", "wiki", value))
         elif key == "documents_dir":
             folder = str(value).strip()
             if folder and not Path(folder).expanduser().is_absolute():

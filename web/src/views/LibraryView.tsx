@@ -53,6 +53,7 @@ export function LibraryView(): JSX.Element {
 
   const tagData = useQuery({ queryKey: ['tags', wiki.name], queryFn: ({ signal }) => api.workTags(wiki.name, signal) });
   const stages = tagData.data?.counts.stages ?? wiki.works.stages; // (the fresher count, once it has come)
+  const hasWiki = wiki.has_wiki !== false; // (a search-only wiki has no wiki stage to filter by)
   // which PDFs are missing, and what the service filed: asked again every few seconds while the filter is on, so a
   // paper leaves the list when its PDF has arrived
   const pdfs = useQuery({
@@ -95,7 +96,7 @@ export function LibraryView(): JSX.Element {
       <p className="sub">
         Every work screened into scope.{' '}
         {stages
-          ? `${stages.wiki.toLocaleString('en-US')} are in the wiki, ${(wiki.papers ?? 0).toLocaleString('en-US')} can be searched in full text`
+          ? `${hasWiki ? `${stages.wiki.toLocaleString('en-US')} are in the wiki, ` : ''}${(wiki.papers ?? 0).toLocaleString('en-US')} can be searched in full text`
           : `${wiki.works.ingested} are read in full text`}
         ; the rest are known by title, abstract and tags.
       </p>
@@ -126,9 +127,9 @@ export function LibraryView(): JSX.Element {
       <div className="filters">
         <select className="input" value={stage} onChange={(e) => set({ stage: e.target.value || undefined })} aria-label="Status">
           <option value="">All works in scope{stages ? ` (${wiki.works.included.toLocaleString('en-US')})` : ''}</option>
-          {STAGE_CHOICES.map((c) => (
+          {STAGE_CHOICES.filter((c) => hasWiki || c.value !== 'wiki').map((c) => (
             <option key={c.value} value={c.value}>
-              {c.label}
+              {hasWiki || c.value !== 'search' ? c.label : 'Searchable'}
               {stages ? ` (${stages[c.value].toLocaleString('en-US')})` : ''}
             </option>
           ))}

@@ -86,6 +86,17 @@ class Wiki:
     files: dict[str, Path] = field(default_factory=dict)
     keys: dict[str, Path] = field(default_factory=dict)
     seats: dict[str, dict] = field(default_factory=dict)  # which model or agent does each job: [seats.<job>]
+    layers: dict[str, object] = field(default_factory=dict)  # which layers this wiki builds: [layers] in wiki.toml
+
+    def builds_wiki(self) -> bool:
+        """Whether this wiki builds the wiki layer (a source page per paper, topic pages) on top of the search, or
+        is search only: `[layers] wiki = true | false` in wiki.toml. A wiki.toml that does not say is read from the
+        folder: a wiki that has pages builds them."""
+        chosen = self.layers.get("wiki")
+        if isinstance(chosen, bool):
+            return chosen
+        return any(True for sub in ("sources", "concepts", "circuits", "methods", "debates", "syntheses", "hubs")
+                   for _ in (self.root / "wiki" / sub).glob("*.md"))
 
     def seat(self, job: str) -> dict:
         """The model or agent in a seat (decision, reading, chat), with the defaults for what wiki.toml leaves out."""
@@ -196,7 +207,8 @@ def load(config_path: Path) -> Wiki:
                 db_path=db_path, hf_home=hf_home, embed_model=env("LITWIK_EMBED") or models.get("embed") or DEFAULT_EMBED,
                 rerank_model=env("LITWIK_RERANK") or models.get("rerank") or DEFAULT_RERANK, documents_dir=documents_dir,
                 files=files, keys=keys,
-                seats={job: dict(v) for job, v in cfg.get("seats", {}).items() if isinstance(v, dict)})
+                seats={job: dict(v) for job, v in cfg.get("seats", {}).items() if isinstance(v, dict)},
+                layers=dict(cfg["layers"]) if isinstance(cfg.get("layers"), dict) else {})
 
 
 def active() -> Wiki:

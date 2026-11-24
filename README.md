@@ -471,8 +471,25 @@ that is still included and visibly incomplete, never an excluded one whose claim
 A removed paper comes back by an inclusion decided on its full text: the record is included again under the same
 citekey, with its full text on disk, and `litwik batch select` and `batch keys` take it up under its own name.
 
-Today a paper is indexed only once it has a source page, so the search and the wiki cover the same papers. The
-status is the first step towards letting the search run ahead of the wiki.
+**What a wiki builds.** Every wiki has the scope and the search. The wiki layer on top is a choice, made when the
+wiki is created or later under Build, Pipeline ("This wiki builds: Search + wiki / Search only"), and kept in
+`wiki.toml`:
+
+```toml
+[layers]
+wiki = true    # false: search only. Papers are found, screened and indexed; no pages are written about them
+```
+
+- A `wiki.toml` that does not say is read from the folder: a wiki that has pages builds them, one without is search
+  only. The Pipeline tab says when the answer was read that way.
+- For a search-only wiki the app leaves out what belongs to the wiki layer: "Wiki pages" in the rail, the Overview's
+  count of pages, the "in the wiki" status in the Library, the chat's choice between the wiki and the papers,
+  and in the pipeline the Ingest stage and the check of the pages. `/api/wikis` says so as `has_wiki`.
+- Turning the layer off deletes nothing. Pages already written stay in `wiki/` and come back when it is turned on.
+
+Today a paper is indexed only once it has a source page, so the search and the wiki cover the same papers, and a
+search-only wiki can find and screen its works but not yet fill its index. Indexing straight from the fetched files
+is the next step; the status and the choice above are the ground for it.
 
 ## PDFs the scripts cannot fetch
 
@@ -542,7 +559,7 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
 `/api/wikis/<wiki>/builder`, `/pipeline` and `/jobs`.
 
 - **Wikis.** Every wiki this machine knows (`~/.litwik/wikis.toml`), with what each holds. A new wiki is made
-  from a title and a sentence about its topic: the folder gets its operating manual (CLAUDE.md, written for that
+  from a title and a sentence about its topic, as search + wiki or search only (Layers, above): the folder gets its operating manual (CLAUDE.md, written for that
   topic), empty pages, `raw/`, and a starting `config/` whose scope rules and first screening question are worded
   from the topic. A folder that is already a wiki can be added to the list; forgetting a wiki only takes it off
   the list. A wiki made or added while the service runs is served at once; agents get its knowledge-base tools
@@ -605,7 +622,14 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   5. Shortlist and LLM check: the cut makes the shortlist, an agent screens it, the decisions are imported.
   6. Duplicates: a work's preprint, published article and other records are grouped, so each work is ingested
      once (`discovery/dedupe-report.md`). Uncertain pairs go to two blind checkers.
-  7. Tags, 8. Ingest, 9. Checks.
+  7. Tags.
+  8. Index: the papers on disk are parsed into passages and figure legends and indexed (`litwik build`), and each
+     work's status is written to the database (`litwik status sync`).
+  9. Ingest (a wiki that builds its pages only), 10. Checks.
+
+  The stages are shown under the layer they build (Layers, above): 1 to 7 under Scope, 8 under Search, 9 under
+  Wiki, each layer with what it holds, where the app shows it, what it costs and how much is in it. The checks
+  come last and say which layer each concerns. A search-only wiki shows the Wiki layer as off.
 
   The screening workflows (`src/litwik/workflows/`) take the wiki's topic as `args.topic`; without it their
   prompts are the AC wiki's, for which they were first written.

@@ -844,6 +844,66 @@ button.tag {
   cursor: pointer;
 }
 
+/* Build, Pipeline: the wiki's mode, and each layer's heading above its stages */
+.layers__mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.card.layers__mode {
+  margin: 10px 0 4px;
+  padding: 10px 14px;
+}
+
+.layers__mode button {
+  padding: 5px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.layers__mode button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.layer {
+  margin-top: 22px;
+}
+
+.layer__head {
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.layer__head--off {
+  opacity: 0.7;
+}
+
+.layer__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+}
+
+.layer__title h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.layer__head p {
+  margin: 4px 0 0;
+  max-width: 860px;
+}
+
 /* a filter that is on or off, among the Library's filters */
 .btn.toggle[aria-pressed='true'] {
   border-color: var(--accent);

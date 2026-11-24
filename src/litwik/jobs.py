@@ -22,7 +22,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import builder
+from . import builder, pdfs
 from .config import Wiki
 
 OPENALEX = "OpenAlex"
@@ -118,19 +118,41 @@ STEPS: list[dict] = [
                  "backend": {"kind": "choice", "choices": ["", "mock"], "label": "Practice run with made-up answers (sends nothing)", "flag": "--backend"}}},
     {"id": "tags", "stage": "tags", "label": "Assign the tags", "argv": ["facets", "tags"], "calls": [],
      "about": "Turns the answers into tags (discovery/facet-tags.jsonl). An ingested paper keeps the tags of its source page."},
-    {"id": "build", "stage": "ingest", "label": "Rebuild the knowledge base", "argv": ["build"], "calls": [],
-     "about": "Parses every ingested paper again and rebuilds the search index. Run it after papers are added or the embedding model changes."},
+    {"id": "build", "stage": "index", "label": "Rebuild the knowledge base", "argv": ["build"], "calls": [],
+     "about": "Parses every paper with a source page again and rebuilds the search index: passages, figure legends, embeddings. Run it "
+              "after papers are added or the embedding model changes."},
+    {"id": "status", "stage": "index", "label": "Write each work's status to the database", "argv": ["status", "sync"], "calls": [],
+     "about": "Where every work stands (in scope, full text on disk, searchable, in the wiki), as the table work_status. The app reads "
+              "the status live; this is for queries, agents and the other tools."},
     {"id": "wikiindex", "stage": "ingest", "label": "Index the wiki's pages for search", "module": "litwik.wikiindex", "argv": [], "calls": [],
      "about": "Puts every page under wiki/ into the search, section by section, beside the papers' passages. Only pages that changed are "
               "done again. The chat's \"The wiki\" choice and searches of both layers read this.",
      "options": {"embed": {"kind": "choice", "choices": ["", "no"], "label": "Embeddings, or full text only (no model is loaded)", "flag": "--embed"}}},
-    {"id": "report", "stage": "checks", "label": "Write the discovery report", "argv": ["discover", "report"], "calls": [],
-     "about": "Counts by status and decision, and the audit record discovery/candidates.jsonl."},
-    {"id": "lint", "stage": "checks", "label": "Check the wiki's pages", "argv": ["lint"], "calls": [],
-     "about": "Broken links, orphans, missing frontmatter, index coverage, uncited markers."},
-    {"id": "eval", "stage": "checks", "label": "Measure retrieval accuracy", "argv": ["eval"], "calls": [],
-     "about": "Search accuracy on the wiki's gold set."},
+    {"id": "report", "stage": "checks", "layer": "scope", "label": "Write the discovery report", "argv": ["discover", "report"], "calls": [],
+     "about": "Scope: counts by status and decision, and the audit record discovery/candidates.jsonl."},
+    {"id": "eval", "stage": "checks", "layer": "search", "label": "Measure retrieval accuracy", "argv": ["eval"], "calls": [],
+     "about": "Search: how often the right passage is found for the questions of the wiki's gold set."},
+    {"id": "lint", "stage": "checks", "layer": "wiki", "label": "Check the wiki's pages", "argv": ["lint"], "calls": [],
+     "about": "Wiki: broken links, orphans, missing frontmatter, index coverage, uncited markers."},
 ]
+# What a wiki's knowledge is built of. Each stage below belongs to one layer; a search-only wiki leaves the wiki layer
+# out. (status.py reads where every work stands among them.)
+LAYERS = [
+    {"id": "scope", "title": "Scope", "shows": "the Library",
+     "about": "Which works belong. Candidates are found, screened against the scope rules, freed of duplicates and tagged. Every work "
+              "in scope is listed with its title, abstract and tags, read or not.",
+     "cost": "Low. Lookups at the literature sources, a decision model reading titles and abstracts, and an agent checking the shortlist."},
+    {"id": "search", "title": "Search", "shows": "Search, the reader, the citation tools, the chat's \"The papers\"",
+     "about": "The papers' own words. The full text is fetched, split into passages and figure legends, and indexed with embeddings. "
+              "A question is answered with the passages found for it, quoted with their IDs.",
+     "cost": "No model spend. It uses this computer's graphics card, and disk space for the full text."},
+    {"id": "wiki", "title": "Wiki", "shows": "Wiki pages, the chat's \"The wiki\"",
+     "about": "Conclusions worked out ahead of time. An agent reads each paper in full once, extracts its findings and checks them against "
+              "the text, writes its source page, and builds topic pages that set the papers side by side.",
+     "cost": "The highest. An agent reads every paper (a few dollars each on a metered model), and the pages need upkeep as papers are added."},
+]
+STAGE_LAYER = {"find": "scope", "prefilter": "scope", "verdict": "scope", "calibrate": "scope", "check": "scope", "duplicates": "scope",
+               "tags": "scope", "index": "search", "ingest": "wiki", "checks": ""}
 STAGES = [
     ("find", "Find candidates", "Each source's queries and the citations of what is already included bring in candidate records."),
     ("prefilter", "Prefilter", "A local score against the scope probes parks what is clearly off topic."),
@@ -143,7 +165,9 @@ STAGES = [
     ("duplicates", "Duplicates", "A work can enter as a preprint and as its published article, or be indexed twice. Its records are grouped so "
                                  "that each work is ingested once, from its version of record."),
     ("tags", "Tags", "The decision model answers the tag questions for included works; the full text corrects them at ingest."),
-    ("ingest", "Ingest", "An agent fetches each included paper, reads it, writes its source page and updates the wiki; then the knowledge base is rebuilt."),
+    ("index", "Index", "The papers on disk are parsed into passages and figure legends and indexed for search. Today a paper is indexed "
+                       "once it has a source page; indexing straight from the fetched files, which a search-only wiki needs, is being built."),
+    ("ingest", "Ingest", "An agent fetches each included paper, reads it, writes its source page and updates the wiki's topic pages."),
     ("checks", "Checks", "Reports and health checks. They change nothing but their own output files."),
 ]
 AGENT_REQUESTS = {
@@ -305,6 +329,7 @@ def needed_keys(wiki: Wiki) -> list[dict]:
 def pipeline(wiki: Wiki, jobs: Jobs, name: str) -> dict:
     """The stages, how far each has come, and what can be started."""
     c = builder.counts(wiki)
+    pages = len(pdfs.papers(wiki))  # the source pages themselves: the candidates table can be behind (status.py)
     status, decision = c.get("by_status", {}), c.get("by_decision", {})
     facets = builder.facets(wiki)
     screen = [q for q in facets["sets"].get("screen", []) if q in facets["questions"]]
@@ -321,16 +346,26 @@ def pipeline(wiki: Wiki, jobs: Jobs, name: str) -> dict:
                   ("borderline", decision.get("borderline", 0))],
         "tags": [("tag questions", len(tag_questions)), ("tags", len(facets["tag_map"])),
                  ("works with every tag answer", min((facets["questions"][q]["answered"] for q in tag_questions), default=0))],
-        "ingest": [("included", c.get("included", 0)), ("with a source page", c.get("ingested", 0)), ("in the knowledge base", c.get("papers", 0)),
-                   ("passages", c.get("passages", 0))],
+        "index": [("included", c.get("included", 0)), ("searchable papers", c.get("papers", 0)), ("passages", c.get("passages", 0))],
+        "ingest": [("included", c.get("included", 0)), ("with a source page", pages)],
         "checks": [],
     }
+    builds_wiki = wiki.builds_wiki()
+    covered = {"scope": [("works in scope", c.get("included", 0))],
+               "search": [("searchable papers", c.get("papers", 0)), ("passages", c.get("passages", 0))],
+               "wiki": [("source pages", pages)]}
     return {
         "has_kb": wiki.db_path.is_file(), "counts": c, "by_source": c.get("by_source", {}),
         "decision_seat": seat, "keys": needed_keys(wiki),
-        "stages": [{"id": sid, "title": title, "about": about, "numbers": [{"label": k, "value": v} for k, v in numbers[sid]],
+        # the layers this wiki builds; a search-only wiki has the wiki layer off, and its stages and steps are left out
+        # (wiki_chosen False: wiki.toml does not say, and it was read from the folder)
+        "builds_wiki": builds_wiki, "wiki_chosen": isinstance(wiki.layers.get("wiki"), bool),
+        "layers": [layer | {"on": layer["id"] != "wiki" or builds_wiki, "numbers": [{"label": k, "value": v} for k, v in covered[layer["id"]]]}
+                   for layer in LAYERS],
+        "stages": [{"id": sid, "title": title, "about": about, "layer": STAGE_LAYER[sid], "numbers": [{"label": k, "value": v} for k, v in numbers[sid]],
                     "steps": [{k: v for k, v in s.items() if k not in ("argv", "module")}
                               | {"command": (f"python -m {s['module']} " if s.get("module") else "litwik ") + " ".join(s["argv"]), "paid": bool(s.get("paid"))}
-                              for s in STEPS if s["stage"] == sid],
-                    "agent_request": AGENT_REQUESTS.get(sid, "")} for sid, title, about in STAGES],
+                              for s in STEPS if s["stage"] == sid and (builds_wiki or s.get("layer") != "wiki")],
+                    "agent_request": AGENT_REQUESTS.get(sid, "")} for sid, title, about in STAGES
+                   if builds_wiki or STAGE_LAYER[sid] != "wiki"],
         "running": jobs.running(name), "recent": jobs.listing(name)}

@@ -70,9 +70,11 @@ export function Shell(): JSX.Element {
           <NavLink to={`/${wiki}/search`}>
             <Search size={16} /> Search
           </NavLink>
-          <NavLink to={`/${wiki}/wiki`}>
-            <BookOpen size={16} /> Wiki pages
-          </NavLink>
+          {current?.has_wiki === false ? null : (
+            <NavLink to={`/${wiki}/wiki`}>
+              <BookOpen size={16} /> Wiki pages
+            </NavLink>
+          )}
           <NavLink to={`/${wiki}/write`}>
             <PenLine size={16} /> Write
           </NavLink>

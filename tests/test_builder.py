@@ -258,7 +258,7 @@ check(json.loads(facets_file.read_text(encoding="utf-8")) == on_disk, "and a ref
 
 print("\n== 7. The pipeline, and steps run from the app")
 status, pipe = call(f"{W}/pipeline")
-check(status == 200 and [s["id"] for s in pipe["stages"]] == ["find", "prefilter", "verdict", "calibrate", "check", "duplicates", "tags", "ingest", "checks"]
+check(status == 200 and [s["id"] for s in pipe["stages"]] == ["find", "prefilter", "verdict", "calibrate", "check", "duplicates", "tags", "index", "ingest", "checks"]
       and pipe["has_kb"] is False
       and pipe["running"] is None and pipe["decision_seat"]["agent"] == "fake", "the stages, in order, with the decision model in the seat")
 steps = {s["id"]: s for stage in pipe["stages"] for s in stage["steps"]}
@@ -868,6 +868,48 @@ const out = {};
           "the screening prompts name the wiki's topic when given one, and are the AC wiki's when given none")
 else:
     print("  skipped: Node.js is not installed here")
+
+print("\n== Layers: what a wiki builds")
+status, s0 = call(f"{W}/builder")
+status, p0 = call(f"{W}/pipeline")
+layer_of = {st["id"]: st["layer"] for st in p0["stages"]}
+check(s0["settings"]["layers"] == {"wiki": True, "chosen": True} and p0["builds_wiki"] is True and p0["wiki_chosen"] is True
+      and [(layer["id"], layer["on"]) for layer in p0["layers"]] == [("scope", True), ("search", True), ("wiki", True)],
+      "a new wiki builds the search and the wiki, and its wiki.toml says so")
+check(all(layer_of[s] == "scope" for s in ("find", "prefilter", "verdict", "calibrate", "check", "duplicates", "tags"))
+      and layer_of["index"] == "search" and layer_of["ingest"] == "wiki" and layer_of["checks"] == ""
+      and [st["id"] for st in p0["stages"]].index("index") < [st["id"] for st in p0["stages"]].index("ingest"),
+      "every stage of the pipeline belongs to one layer: finding, screening and tagging to the scope, indexing to the search, ingest to the wiki")
+steps0 = {st["id"]: [x["id"] for x in st["steps"]] for st in p0["stages"]}
+check(steps0["index"] == ["build", "status"] and steps0["ingest"] == ["wikiindex"] and steps0["checks"] == ["report", "eval", "lint"]
+      and all(layer["about"] and layer["shows"] and layer["cost"] and layer["numbers"] for layer in p0["layers"]),
+      "rebuilding the index and writing the status are search steps, indexing the pages a wiki step; each layer says what it holds, shows and costs")
+status, off = call(f"{W}/builder/settings", {"wiki_layer": False}, "PUT")
+status, p1 = call(f"{W}/pipeline")
+status, listed1 = call("/api/wikis")
+steps1 = {st["id"]: [x["id"] for x in st["steps"]] for st in p1["stages"]}
+check(status == 200 and off["layers"] == {"wiki": False, "chosen": True} and "[layers]" in (T / "wikis" / "sleep" / "wiki.toml").read_text(encoding="utf-8")
+      and p1["builds_wiki"] is False and [layer["on"] for layer in p1["layers"]] == [True, True, False],
+      "a wiki can be made search only: the setting is written to wiki.toml and the wiki layer is off")
+check("ingest" not in steps1 and steps1["checks"] == ["report", "eval"] and steps1["index"] == ["build", "status"]
+      and next(w for w in listed1 if w["name"] == "sleep")["has_wiki"] is False,
+      "a search-only wiki's pipeline leaves out the ingest stage and the check of the pages, and the app is told it has no wiki")
+check(call(f"{W}/builder/settings", {"wiki_layer": "yes"}, "PUT")[0] == 400, "the wiki layer is on or off, nothing else")
+call(f"{W}/builder/settings", {"wiki_layer": True}, "PUT")
+check(call(f"{W}/pipeline")[1]["builds_wiki"] is True and next(w for w in call("/api/wikis")[1] if w["name"] == "sleep")["has_wiki"] is True,
+      "and turned back on")
+quick = builder.create("quick", "Quick search", str(T / "wikis" / "quick"), TOPIC, wiki_layer=False)
+old = T / "wikis" / "old"
+for sub in ("wiki/sources", "raw/papers"):
+    (old / sub).mkdir(parents=True)
+(old / "wiki.toml").write_text('name = "old"\n', encoding="utf-8")
+before_pages = config.load(old / "wiki.toml").builds_wiki()
+(old / "wiki" / "sources" / "a-2020-b.md").write_text("---\ntype: source\n---\n", encoding="utf-8")
+check(quick.builds_wiki() is False and "wiki = false" in (T / "wikis" / "quick" / "wiki.toml").read_text(encoding="utf-8")
+      and builder.settings(quick)["layers"] == {"wiki": False, "chosen": True},
+      "a wiki can be created search only")
+check(before_pages is False and config.load(old / "wiki.toml").builds_wiki() is True and builder.settings(config.load(old / "wiki.toml"))["layers"]["chosen"] is False,
+      "a wiki.toml that does not say is read from the folder: a wiki that has pages builds them, one without is search only")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

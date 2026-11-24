@@ -179,7 +179,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             row = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages")}
         return {"name": name, "title": wiki.title, "folder": str(wiki.root), "database": has,
                 "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/" if name in servers else None, **row,
-                "works": works[name].counts(), "documents_dir": str(wiki.documents_dir),
+                "works": works[name].counts(), "documents_dir": str(wiki.documents_dir), "has_wiki": wiki.builds_wiki(),
                 "chat": {k: v for k, v in wiki.seat("chat").items() if k in ("agent", "model")}}
 
     def health(request):
@@ -698,7 +698,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
     def wiki_create(request, data, name, wiki):
         made = builder_mod.create(str(data.get("name", "")), str(data.get("title", "")), str(data.get("folder", "")), str(data.get("topic", "")),
-                                  str(data.get("kb_dir", "")))
+                                  str(data.get("kb_dir", "")), wiki_layer=data.get("wiki_layer") is not False)
         adopt(made.name, made)
         return builder_mod.describe(made) | {"registered": True, "served": True, "note": RESTART}
 

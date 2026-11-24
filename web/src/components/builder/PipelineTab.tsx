@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type JSX, useEffect, useRef, useState } from 'react';
 
-import { builderApi, type Job, type Stage, type Step } from '../../builderApi';
+import { builderApi, type Job, type Layer, type Stage, type Step } from '../../builderApi';
 import { decisionSeatLabel } from '../../lib/connections';
 import { ErrorNote, Spinner } from '../common';
 
-/** The stages from finding candidates to checks: how far each has come, the steps that can be started, and their output. */
+/** What this wiki builds, layer by layer (scope, search, wiki), and under each layer its stages: how far each has
+    come, the steps that can be started, and their output. A search-only wiki leaves the wiki layer out. */
 export function PipelineTab({ wiki }: { wiki: string }): JSX.Element {
   const queryClient = useQueryClient();
   const [watching, setWatching] = useState<string>('');
@@ -62,6 +63,19 @@ export function PipelineTab({ wiki }: { wiki: string }): JSX.Element {
       setError(e);
     }
   };
+  const setWikiLayer = async (on: boolean): Promise<void> => {
+    setError(null);
+    try {
+      await builderApi.saveSettings(wiki, { wiki_layer: on });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['pipeline', wiki] }),
+        queryClient.invalidateQueries({ queryKey: ['wikis'] }),
+        queryClient.invalidateQueries({ queryKey: ['builder', wiki] }),
+      ]);
+    } catch (e) {
+      setError(e);
+    }
+  };
   const stop = async (id: string): Promise<void> => {
     try {
       await builderApi.stop(id);
@@ -96,17 +110,62 @@ export function PipelineTab({ wiki }: { wiki: string }): JSX.Element {
         </p>
       ) : null}
 
-      {data.stages.map((stage) => (
-        <StageCard
-          key={stage.id}
-          stage={stage}
-          busy={running !== null}
-          sure={sure}
-          options={options}
-          onOption={(step, name, value) => setOptions({ ...options, [step]: { ...(options[step] ?? {}), [name]: value } })}
-          onStart={(step) => void start(step)}
-        />
+      {data.layers ? (
+        <div className="card layers__mode" role="radiogroup" aria-label="What this wiki builds">
+          <span className="muted">This wiki builds</span>
+          <button type="button" role="radio" aria-checked={data.builds_wiki === true} className={data.builds_wiki ? 'on' : ''} onClick={() => void setWikiLayer(true)}>
+            Search + wiki
+          </button>
+          <button type="button" role="radio" aria-checked={data.builds_wiki === false} className={data.builds_wiki ? '' : 'on'} onClick={() => void setWikiLayer(false)}>
+            Search only
+          </button>
+          <span className="muted small">
+            {data.builds_wiki
+              ? 'Papers are found, made searchable, and read by an agent into pages.'
+              : 'Papers are found and made searchable. No pages are written, and the app hides the wiki\u2019s parts.'}
+            {data.wiki_chosen === false
+              ? data.builds_wiki
+                ? ' Not set yet: read from the folder, which has pages.'
+                : ' Not set yet: read from the folder, which has no pages. Choose Search + wiki to build them.'
+              : ''}
+          </span>
+        </div>
+      ) : null}
+
+      {(data.layers ?? [{ id: '', title: '', about: '', shows: '', cost: '', on: true, numbers: [] } as unknown as Layer]).map((layer) => (
+        <section key={layer.id} className="layer">
+          {layer.title ? <LayerHead layer={layer} /> : null}
+          {data.stages
+            .filter((stage) => !data.layers || stage.layer === layer.id)
+            .map((stage) => (
+              <StageCard
+                key={stage.id}
+                stage={stage}
+                busy={running !== null}
+                sure={sure}
+                options={options}
+                onOption={(step, name, value) => setOptions({ ...options, [step]: { ...(options[step] ?? {}), [name]: value } })}
+                onStart={(step) => void start(step)}
+              />
+            ))}
+        </section>
       ))}
+      {data.layers
+        ? data.stages
+            .filter((stage) => !stage.layer)
+            .map((stage) => (
+              <section key={stage.id} className="layer">
+                <StageCard
+                  stage={stage}
+                  busy={running !== null}
+                  sure={sure}
+                  options={options}
+                  onOption={(step, name, value) => setOptions({ ...options, [step]: { ...(options[step] ?? {}), [name]: value } })}
+                  onStart={(step) => void start(step)}
+                />
+              </section>
+            ))
+        : null}
 
       <h2>Output</h2>
       {data.recent.length === 0 ? <p className="muted small">No step has been started since the service started. Earlier logs are in the knowledge-base folder, under jobs.</p> : null}
@@ -146,6 +205,32 @@ export function PipelineTab({ wiki }: { wiki: string }): JSX.Element {
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** One layer's heading: what it holds, what shows it in the app, what it costs, and how much is in it. */
+function LayerHead({ layer }: { layer: Layer }): JSX.Element {
+  return (
+    <div className={`layer__head${layer.on ? '' : ' layer__head--off'}`}>
+      <div className="layer__title">
+        <h2>{layer.title}</h2>
+        {layer.on ? (
+          <div className="stage__numbers">
+            {layer.numbers.map((n) => (
+              <span key={n.label}>
+                <b>{n.value.toLocaleString('en-US')}</b> {n.label}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <span className="badge">off for this wiki</span>
+        )}
+      </div>
+      <p className="small">{layer.about}</p>
+      <p className="muted small">
+        Shows in: {layer.shows}. Cost: {layer.cost}
+      </p>
     </div>
   );
 }

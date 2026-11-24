@@ -70,7 +70,7 @@ function WikisTab({ current }: { current: string }): JSX.Element {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const list = useQuery({ queryKey: ['builder-wikis'], queryFn: () => builderApi.wikis(), staleTime: 0 });
-  const [form, setForm] = useState({ name: '', title: '', folder: '', topic: '', kb_dir: '' });
+  const [form, setForm] = useState({ name: '', title: '', folder: '', topic: '', kb_dir: '', wiki_layer: true });
   const [named, setNamed] = useState(false); // the name follows the title until it is typed by hand
   const [path, setPath] = useState('');
   const [error, setError] = useState<unknown>(null);
@@ -97,7 +97,7 @@ function WikisTab({ current }: { current: string }): JSX.Element {
     event.preventDefault();
     void run(async () => {
       await done(await builderApi.create(form));
-      setForm({ name: '', title: '', folder: '', topic: '', kb_dir: '' });
+      setForm({ name: '', title: '', folder: '', topic: '', kb_dir: '', wiki_layer: true });
       setNamed(false);
     });
   };
@@ -203,6 +203,22 @@ function WikisTab({ current }: { current: string }): JSX.Element {
           <span>What it is about, in a sentence or two. The scope rules and the first screening question start from this.</span>
           <textarea className="input" rows={3} value={form.topic} placeholder="How sleep stages and replay consolidate memories in the hippocampus and neocortex." onChange={(e) => setForm({ ...form, topic: e.target.value })} />
         </label>
+        <div className="field wide">
+          <span>What it builds (it can be changed later, under Pipeline)</span>
+          <div className="layers__mode" role="radiogroup" aria-label="What the new wiki builds">
+            <button type="button" role="radio" aria-checked={form.wiki_layer} className={form.wiki_layer ? 'on' : ''} onClick={() => setForm({ ...form, wiki_layer: true })}>
+              Search + wiki
+            </button>
+            <button type="button" role="radio" aria-checked={!form.wiki_layer} className={form.wiki_layer ? '' : 'on'} onClick={() => setForm({ ...form, wiki_layer: false })}>
+              Search only
+            </button>
+            <span className="muted small">
+              {form.wiki_layer
+                ? 'Papers are found, made searchable, and read by an agent into pages. Recommended for a field you will work in for long.'
+                : 'Papers are found and made searchable; no pages are written. Quick to set up, with no reading cost.'}
+            </span>
+          </div>
+        </div>
         <label className="field wide">
           <span>Folder to make it in (full path; new or empty)</span>
           <input className="input" value={form.folder} placeholder="D:\Wikis\sleep-memory" onChange={(e) => setForm({ ...form, folder: e.target.value })} />
