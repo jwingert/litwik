@@ -438,8 +438,10 @@ print(f"\n{passed}/{len(RESULTS)} checks passed")
 conn.close()
 was.close()
 if passed == len(RESULTS):
+    import gc
     import shutil
 
+    gc.collect()  # connections left open: Windows keeps a folder whose database is open
     shutil.rmtree(T, ignore_errors=True)
 else:
     print(f"temp folder kept for inspection: {T}")
