@@ -494,8 +494,23 @@ ranks them by their best passages, because only papers the wiki has read have fi
 which those are. Among the 281 papers and the abstracts of 3,686 works in scope, the right paper was among the first 30 for
 98.8% of the questions with its findings and for 76% without them (82% when no paper had any). By its best passage it is for
 99.4% (3,659 abstracts as rivals), and that is the same for every paper. On the live index the scores stayed as they were
-(hit@5 0.904, hit@10 0.934, paper@10 0.976, 669 ms); at 400,674 passages this first stage is not measured yet. The paper
-index still keeps the abstracts and findings, to compare the two on the first thousand real papers indexed ahead.
+(hit@5 0.904, hit@10 0.934, paper@10 0.976, 669 ms).
+
+**On real papers** (2026-11-24, 2,612 papers indexed ahead beside the wiki's 281: 180,757 passages; 166 gold questions, all on
+papers of the wiki, and 423 pairs from sentences that cite a paper of the corpus, the names taken out):
+
+| first stage | hit@5 | hit@10 | paper@10 | cited paper in the first 10: of the wiki (88) / ahead (335) | median |
+|---|---|---|---|---|---|
+| best passages (as it is) | 0.831 | 0.898 | 0.964 | 0.534 / 0.570 | 669 ms |
+| abstract and findings | 0.861 | 0.904 | 0.970 | 0.568 / 0.546 | 655 ms |
+| abstracts alone | 0.843 | 0.898 | 0.970 | | 850 ms |
+| none | 0.831 | 0.892 | 0.964 | 0.545 / 0.564 | 586 ms |
+
+No first stage is better than another beyond chance here; the one that ranks papers by findings favours the wiki's, as it did
+before, and the one in use does not. Against 281 papers the growth costs hit@10 0.934 to 0.898: set v2 0.983 to 0.966 (its
+papers are all found, paper@10 1.000), set v1 0.82 to 0.74. Eleven questions dropped out of the first five, mostly behind
+passages of other papers that answer them too. A larger pool adds nothing (100 candidates: hit@10 0.904 at 992 ms); for set v2
+the answer is among the 50 candidates every time. The scripts are in `<kb dir>/archive/retrieval-scale-2026-11-23`.
 
 ## The app
 
@@ -975,7 +990,7 @@ litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 rule (with the browser extension's one exception), MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder with pages of its own for the wiki layer of the search (indexed, searched, changed and indexed again), and needs the GPU models. Its last line reports search timings.
 
-`tests/test_retrieval.py` covers the search (105 checks) on small wikis in a temp folder, with stand-ins for both models,
+`tests/test_retrieval.py` covers the search (107 checks) on small wikis in a temp folder, with stand-ins for both models,
 so it reads and writes no real wiki and needs no GPU: the text a passage is matched by, vectors by sign, the build and
 what a run that stopped half way leaves, a knowledge base from before brought over, the paper index, filters and
 boosts, the search with and without its first stage, what agents and the app are given, the eval and the calibration.

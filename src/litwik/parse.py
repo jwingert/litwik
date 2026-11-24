@@ -174,11 +174,22 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
     return Paper(citekey, passages, references)
 
 
+XPDF = Path("C:/Program Files/Git/mingw64/bin/pdftotext.exe")  # Xpdf 4, which Git for Windows brings
+
+
+def pdftotext() -> str | None:
+    """The pdftotext that supplements are read with: Xpdf's, wherever a build is started from. Under Git Bash it is the
+    first on PATH and made every supplement passage there is; a build started by the app or from PowerShell would find
+    Poppler's, which lays text out differently: a third of those passages would come out otherwise (measured 2026-11-24 on
+    24 files), and the claims that rest on them would no longer find their words."""
+    return str(XPDF) if XPDF.exists() else tool("pdftotext")
+
+
 def supplement_text(path: Path) -> str:
     """Plain text of a supplement: PDF via pdftotext, .doc via antiword, .docx as zipped XML."""
     suffix = path.suffix.lower()
-    if suffix == ".pdf" and tool("pdftotext"):
-        return subprocess.run([tool("pdftotext"), "-layout", str(path), "-"], capture_output=True,
+    if suffix == ".pdf" and pdftotext():
+        return subprocess.run([pdftotext(), "-layout", str(path), "-"], capture_output=True,
                               text=True, encoding="utf-8", errors="replace").stdout
     if suffix == ".doc" and tool("antiword"):
         return subprocess.run([tool("antiword"), "-w", "0", str(path)], capture_output=True,
