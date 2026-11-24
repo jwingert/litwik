@@ -74,8 +74,26 @@ graphics card and in the process is given back, and the next search loads them a
 seconds. `--idle MINUTES` sets the wait for the service and `LITWIK_IDLE_MINUTES` for any tool; 0 keeps them
 loaded. `/api/health` says `loaded`, `idle` or `loading` for each model, and the app shows it in its rail.
 `litwik server`, the MCP server each Claude session starts for a wiki, loads nothing when it starts: most sessions
-never search, and five idle servers once held 17.7 GB on a 16 GB machine. A server lives as long as its session is
-open; what it holds while idle is now the graphics driver's own share for a process and no model.
+never search, and five idle servers once held 17.7 GB on a 16 GB machine.
+
+**One process holds the models for every session.** While the service runs, a session's `litwik server` passes the
+tools that need the models (`search_literature`, `find_citations`, `check_draft`, `search_works`) to it, over
+`POST /api/wikis/<wiki>/tools/<name>`. The service runs the very same method and the answer comes back unchanged,
+so an agent sees no difference; everything else (passages, papers, figures, the Library's lists) the session's
+server reads from the database itself.
+
+| One session's server (measured 2026-11-23, AC wiki) | Memory committed | In RAM | Graphics card | First search |
+|---|---|---|---|---|
+| passes its searches to the service | 0.57 GB | 0.09 GB | 0 | 1.4 s |
+| searches itself, models loaded | 8.28 GB | 3.78 GB | 2.51 GB | 13.5 s |
+| searches itself, models let go after idling | 5.65 GB | 3.42 GB | 0.17 GB | 6.4 s |
+
+- A server finds the service at `LITWIK_SERVICE` (default `http://127.0.0.1:8765`; `off` turns this off) and uses it
+  only when its `/api/health` lists this wiki under the same folder and says it takes tool calls. It looks again at
+  most every half minute, so a service started or stopped while a session is open is noticed.
+- When no service answers, or a call to it fails, the server does the search itself, with models of its own as in
+  the table's second row. Nothing is lost but memory.
+- Sessions then search with the service's code and models: after an update, restart the service.
 
 Beyond the ingested corpus, `/api/wikis/<wiki>/works` serves every work screened into scope from the candidates
 table (`works.py`): a filtered or similarity-ranked list, one work in full, `similar`, and `citations`. A paper

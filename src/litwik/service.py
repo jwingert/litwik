@@ -187,7 +187,10 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         # a model that was loaded and has since been let go (idle) is "idle": the next search loads it again
         states = {name: "idle" if state == "loaded" and not search_mod.is_loaded(name) else state for name, state in MODELS.items()}
         return JSONResponse({"status": "ok", "version": __version__, "models": states, "wikis": list(wikis),
-                             "idle_minutes": search_mod.IDLE_MINUTES})
+                             "idle_minutes": search_mod.IDLE_MINUTES,
+                             # this service takes tool calls from the sessions' own servers (server.py), and how many it has
+                             # taken; a server finds its wiki here by its folder, not only by its name
+                             "tools": True, "tool_calls": TOOL_CALLS[0], "folders": {name: str(w.root) for name, w in wikis.items()}})
 
     def list_wikis(request):
         return JSONResponse([describe(name) for name in wikis])
@@ -384,6 +387,34 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             k = k if isinstance(k, int) and 1 <= k <= 20 else default_k
             return JSONResponse(await run_in_threadpool(getattr(kb, method), text, k))
         return endpoint
+
+    TOOL_CALLS = [0]
+
+    async def tool_call(request):
+        """One tool of a wiki's MCP server, run here for a session's own server (server.py), which then needs no
+        models of its own. The tool is the same method the service's MCP server runs; its result goes back as JSON."""
+        from starlette.concurrency import run_in_threadpool
+
+        from .server import FORWARDED
+        from .works import LibraryTools
+
+        name, tool = request.path_params["wiki"], request.path_params["tool"]
+        kb = kb_of(request)
+        if kb is None:
+            return fail(404, f"no wiki '{name}'")
+        if tool not in FORWARDED:
+            return fail(404, f"no tool '{tool}' is run here for another server: {', '.join(FORWARDED)}")
+        if not ready(kb):
+            return fail(409, f"wiki '{name}' has no knowledge base yet: run `litwik --wiki {name} build`")
+        method = getattr(kb, tool, None) or getattr(LibraryTools(works[name]), tool)
+        arguments = await body_of(request)
+        try:
+            result = await run_in_threadpool(lambda: method(**arguments))
+        except TypeError as exc:
+            return fail(400, f"bad arguments for {tool}: {exc}")
+        TOOL_CALLS[0] += 1
+        text = json.dumps({"result": result}, ensure_ascii=False, default=lambda o: o.item() if hasattr(o, "item") else str(o))
+        return Response(text, media_type="application/json")
 
     def page_files(wiki: config.Wiki) -> list[Path]:
         return sorted((wiki.root / "wiki").rglob("*.md"))
@@ -837,6 +868,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route(f"{base}/passage", passage),
         Route(f"{base}/figure", figure),
         Route(f"{base}/figure/image", figure_image),
+        Route(f"{base}/tools/{{tool}}", tool_call, methods=["POST"]),
         Route(f"{base}/citations", posted("statement", "find_citations", 5), methods=["POST"]),
         Route(f"{base}/check-draft", posted("text", "check_draft", 3), methods=["POST"]),
         Route(f"{base}/pages", pages),

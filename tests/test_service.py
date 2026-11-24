@@ -507,6 +507,60 @@ check(embedded.returncode == 0 and "4 of 4 pages indexed" in embedded.stdout and
       and any(h["page"] in ("pupil-linked-arousal", "overview") for h in meaning["hits"][:3]),
       "with embeddings every entry is indexed again and a search by meaning finds the page" + ("" if embedded.returncode == 0 else f": {embedded.stderr[-300:]}"))
 
+print("\n== 7c. A session's own server passes its searches to the service")
+import dataclasses  # noqa: E402
+
+from litwik import server as server_mod  # noqa: E402
+from mcp import StdioServerParameters, stdio_client  # noqa: E402
+
+QUESTION = {"query": "pupil arousal tone detection", "k": 3, "layer": "paper"}
+status, direct, _ = call("/api/wikis/mini/tools/search_literature", QUESTION)
+here = Kb(MINI).search_literature(**QUESTION)
+check(status == 200 and [h["pid"] for h in direct["result"]] == [h["pid"] for h in here] and direct["result"] == json.loads(json.dumps(here))
+      and call("/api/health")[1]["tools"] is True,
+      "the service runs a tool for another server and gives back what the method itself returns")
+check(call("/api/wikis/mini/tools/get_paper", {"citekey": MINI_KEYS[0]})[0] == 404 and call("/api/wikis/mini/tools/no_such_tool", {})[0] == 404
+      and call("/api/wikis/mini/tools/search_literature", {"nonsense": 1})[0] == 400 and call("/api/wikis/nowiki/tools/search_literature", QUESTION)[0] == 404
+      and call("/api/wikis/mini/tools/search_literature", headers=OTHER)[0] == 403,  # (asked without a body: a refusal can cut a body short)
+      "only the tools that need the models are run this way; a bad call, an unknown wiki and another site's page are refused")
+link = server_mod.Service(MINI, BASE)
+elsewhere = server_mod.Service(dataclasses.replace(MINI, root=T / "another-folder"), BASE)
+check(link.serves() and not elsewhere.serves() and not server_mod.Service(MINI, "off").serves()
+      and not server_mod.Service(MINI, "http://127.0.0.1:9").serves() and server_mod.Service(MINI, "off").call("search_literature", QUESTION) == (False, None),
+      "a server finds the service when it serves this very wiki: not one of the same name in another folder, not when told off, not a dead address")
+done, through = link.call("search_literature", QUESTION)
+gone = server_mod.Service(MINI, BASE)
+gone.found, gone.looked, gone.address = True, time.monotonic(), "http://127.0.0.1:9"  # (the service has stopped since the last look)
+check(done and through == direct["result"] and link.passed == 1 and gone.call("search_literature", QUESTION) == (False, None) and gone.found is False,
+      "a call it passes comes back as the service gave it; when the service has gone, the call is not passed and the server does it itself")
+bridged = StdioServerParameters(command=sys.executable, args=["-m", "litwik", "--wiki", str(MINI.config_path), "server"],
+                                env=env | {"HF_HUB_OFFLINE": "1", "LITWIK_SERVICE": BASE}, cwd=str(T))
+
+
+async def through_the_service() -> dict:
+    before = call("/api/health")[1]["tool_calls"]
+    async with stdio_client(bridged) as streams:
+        async with ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+            names = [t.name for t in (await session.list_tools()).tools]
+            await session.call_tool("corpus_stats", {})
+            await session.call_tool("get_paper", {"citekey": MINI_KEYS[0]})
+            mid = call("/api/health")[1]["tool_calls"]
+            hits = await session.call_tool("search_literature", QUESTION)
+            cites = await session.call_tool("find_citations", {"statement": "pupil arousal and tone detection", "k": 2})
+            return {"names": names, "read_here": mid - before, "passed": call("/api/health")[1]["tool_calls"] - mid,
+                    "pids": [json.loads(c.text)["pid"] for c in hits.content], "cites": len(cites.content)}
+
+
+try:
+    got = asyncio.run(through_the_service())
+    check(got["names"] == [*Kb.TOOLS, *LibraryTools.TOOLS] and got["read_here"] == 0 and got["passed"] == 2
+          and got["pids"] == [h["pid"] for h in direct["result"]] and got["cites"] >= 1,
+          f"a session's server started beside the service lists the same tools, reads the database itself and passes its searches on ({got['passed']} passed), "
+          "with the answer the service gives")
+except Exception as exc:  # noqa: BLE001
+    check(False, f"a session's server beside the service failed: {type(exc).__name__}: {exc}")
+
 print("\n== 8. The AC knowledge base was only read")
 after = AC.db_path.stat()
 check((after.st_size, after.st_mtime_ns) == (ac_db.st_size, ac_db.st_mtime_ns), "the AC database file is unchanged")
@@ -514,8 +568,9 @@ check((after.st_size, after.st_mtime_ns) == (ac_db.st_size, ac_db.st_mtime_ns), 
 print("\n== 9. The stdio server answers a search sent right after it starts")
 from mcp import StdioServerParameters, stdio_client  # noqa: E402
 
+# (told that there is no service: this is the server doing its own searching, with models of its own)
 stdio = StdioServerParameters(command=sys.executable, args=["-m", "litwik", "--wiki", str(AC.config_path), "server"],
-                              env=env | {"HF_HUB_OFFLINE": "1"}, cwd=str(T))
+                              env=env | {"HF_HUB_OFFLINE": "1", "LITWIK_SERVICE": "off"}, cwd=str(T))
 
 
 async def fresh_start() -> bool:
