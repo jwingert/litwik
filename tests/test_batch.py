@@ -402,6 +402,27 @@ with contextlib.redirect_stdout(io.StringIO()):
 check(len([a for a in imports if a[0] == "fetch_paper"]) == 7, "--force fetches anyway")
 batch.shutil.disk_usage = usage
 
+print("\n== 10. papers indexed ahead of the wiki")
+check(batch.reserved(conn) == {}, "a wiki without the table has none")
+conn.execute("CREATE TABLE ahead (openalex TEXT PRIMARY KEY, citekey TEXT UNIQUE)")
+cand("A1", "10.9/ahead", "91")
+conn.execute("INSERT INTO ahead VALUES ('A1', 'ahead-2020-tones')")
+conn.execute("INSERT INTO papers (citekey, doi, pmcid, openalex, source_page) VALUES ('ahead-2020-tones', '10.9/ahead', 'PMC91', 'A1', '')")
+cand("A2", "10.9/in", "92")
+conn.execute("INSERT INTO papers (citekey, doi, pmcid, openalex, source_page) VALUES ('in-2020-tones', '10.9/in', 'PMC92', 'A2', 'wiki/sources/in-2020-tones.md')")
+conn.commit()
+(VAULT / "discovery" / "facet-tags.jsonl").write_text("".join(json.dumps({"openalex": w, "facets": facets}) + "\n" for w in ("A1", "A2")), encoding="utf-8")
+(T / "kb" / "runs" / "queue.jsonl").write_text("", encoding="utf-8")
+quiet(batch.cmd_select, "t11", 20, ["primary"])
+picked = {p["openalex"] for p in batch.load(T / "kb" / "ingest" / "t11" / "selected.json")}
+check("A1" in picked and "A2" not in picked, f"a paper indexed ahead is still picked for ingest; one indexed with its page is not ({sorted(picked)})")
+batch.save(batch.bdir("t12") / "meta.json", [{**META, "openalex_candidate": "A1", "doi": "10.9/ahead", "doi_in": "10.9/ahead", "cand_pmcid": "PMC91"},
+                                             {**META, "pm_authors": ["Ahead A"], "openalex_candidate": "W1", "doi": "10.1/new", "doi_in": "10.1/new", "cand_pmcid": "PMC1"}])
+quiet(batch.cmd_keys, "t12")
+names = [x[0] for x in batch.keys_tsv(T / "kb" / "ingest" / "t12")]
+check(names[0] == "ahead-2020-tones" and names[1] != "ahead-2020-tones" and "ahead-2020-tones" in batch.taken_keys(),
+      f"it keeps its reserved name at ingest, and no other paper is given it ({names})")
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

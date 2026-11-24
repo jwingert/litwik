@@ -194,7 +194,9 @@ def cmd_select(batch: str, n: int, kinds: list[str]) -> int:
             d = json.loads(line)
             fac[d["openalex"]] = d.get("facets") or {}
     done = set()
-    for doi, pmcid, oa in conn.execute("SELECT doi, pmcid, openalex FROM papers"):
+    # a paper indexed ahead of the wiki (litwik ahead) has no source page: it is still to be ingested
+    paged = " WHERE coalesce(source_page, '') != ''" if "source_page" in {r[1] for r in conn.execute("PRAGMA table_info(papers)")} else ""
+    for doi, pmcid, oa in conn.execute(f"SELECT doi, pmcid, openalex FROM papers{paged}"):
         done |= {(doi or "").lower(), (pmcid or "").upper(), (oa or "").upper()} - {""}
     cols = "openalex, doi, pmid, pmcid, title, year, venue, cited_by, species, areas, themes, first_author, reason, " \
            "paper_kind, type, decision, citekey, duplicate_of, found_via"
@@ -409,22 +411,33 @@ def title_words(title: str) -> list[str]:
             and w != "preprint" and not w.isdigit()]
 
 
+def reserved(conn) -> dict[str, str]:
+    """OpenAlex id -> the citekey reserved for a work indexed ahead of the wiki (the table of `litwik ahead`, which a wiki
+    may not have)."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ahead'").fetchone():
+        return {}
+    return {r[0]: r[1] for r in conn.execute("SELECT openalex, citekey FROM ahead WHERE citekey IS NOT NULL")}
+
+
 def taken_keys() -> set[str]:
+    conn = connect()
     keys = {p.stem for p in SOURCES.glob("*.md")}
     keys |= {re.sub(r"(-preprint)?(-supp-\d+)?$", "", p.stem) for p in (VAULT / "raw" / "papers").glob("*")}
-    keys |= {r[0] for r in connect().execute("SELECT citekey FROM candidates WHERE citekey IS NOT NULL")}
-    return keys
+    keys |= {r[0] for r in conn.execute("SELECT citekey FROM candidates WHERE citekey IS NOT NULL")}
+    return keys | set(reserved(conn).values())
 
 
 def cmd_keys(batch: str) -> int:
     b = bdir(batch)
     meta = load(b / "meta.json")
     used, lines = taken_keys(), []
-    own = {r[0]: r[1] for r in connect().execute("SELECT openalex, citekey FROM candidates WHERE citekey IS NOT NULL")}
+    conn = connect()
+    own = reserved(conn) | {r[0]: r[1] for r in conn.execute("SELECT openalex, citekey FROM candidates WHERE citekey IS NOT NULL")}
     for m in meta:
         pmcid = m["pmcid"] or m["pm_pmc"] or m["cand_pmcid"]
         mine = own.get(m["openalex_candidate"])
-        if mine and not (SOURCES / f"{mine}.md").exists():  # removed from the wiki earlier: raw/ names are permanent
+        # removed from the wiki earlier (raw/ names are permanent), or indexed ahead of it: the work keeps its name
+        if mine and not (SOURCES / f"{mine}.md").exists():
             lines.append(f"{mine}\t{m['doi'] or m['doi_in']}\t{pmcid}")
             continue
         year = int(m["pm_year"] or m["year"] or 0)

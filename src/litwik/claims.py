@@ -609,7 +609,9 @@ def cmd_prepare(conn, citekeys: list[str], cfg: dict, keep_out: bool = False) ->
     """Write each paper's passages as the extractors read them (also split: Methods alone, and the rest), archive
     earlier output (unless keep_out: a test run writing elsewhere), and write the workflow args."""
     known = {r[0] for r in conn.execute("SELECT citekey FROM papers")}
-    keys = citekeys or sorted(known)
+    ahead = {r[0] for r in conn.execute("SELECT citekey FROM ahead")} if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ahead'").fetchone() else set()
+    keys = citekeys or sorted(known - ahead)  # a paper indexed ahead of the wiki has no page to extract for yet
     missing = [k for k in keys if k not in known]
     if missing:
         print(f"not in the knowledge base (build them first: litwik build <citekey>): {', '.join(missing)}")
