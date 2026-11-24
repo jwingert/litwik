@@ -192,6 +192,16 @@ check(len([t for t in ENCODED if "visual" in t]) == 3 + 0 and conn.execute("SELE
       and conn.execute("SELECT count(*) FROM passage_codes").fetchone()[0] == 13
       and conn.execute("SELECT count(*) FROM passages_fts WHERE passages_fts MATCH 'calcium'").fetchone()[0] == 1,
       "rebuilding one paper replaces its passages, their words and their vectors, and nothing else")
+ENCODED.clear()
+quiet(build.build, ["birch-2018-running-v1"], False, False, encode)
+hits = search.search("treadmill bouts", k=13, rerank=False, conn=conn)
+check(ENCODED == [] and search.has_vectors(conn) == "signs" and build.missing_vectors(conn) == {"birch-2018-running-v1": 3}
+      and conn.execute("SELECT value FROM meta WHERE key = 'embed_model'").fetchone()[0] == common.EMBED_MODEL
+      and conn.execute("SELECT value FROM meta WHERE key = 'paperdoc_embed_model'").fetchone()[0] == common.EMBED_MODEL
+      and conn.execute("SELECT count(*) FROM paperdoc_codes").fetchone()[0] == 4 and "birch-2018-running-v1" in {h["citekey"] for h in hits},
+      "a run without embeddings leaves the vectors there are in use: its paper is found by words meanwhile")
+quiet(build.index_only, True, encode)
+check(build.missing_vectors(conn) == {}, "and the next run with embeddings makes its vectors")
 with conn:
     conn.execute("DELETE FROM passage_codes WHERE id IN (SELECT id FROM passages WHERE citekey LIKE 'cedar%')")
 check(build.missing_vectors(conn) == {"cedar-2020-ferret-engagement": 3} and any("3 passages have no vector" in w for w in evaluate.warnings(conn)),
@@ -257,10 +267,20 @@ check(conn.execute("SELECT count(*) FROM paper_docs WHERE text LIKE '%narwhalfin
 check(paperindex.rank(conn, search.fts_query("quokkatask"), embed("quokkatask"), 5)[0] == "cedar-2020-ferret-engagement", "a paper is found by what it found")
 check(paperindex.rank(conn, search.fts_query("running in visual cortex"), None, 5)[0] == "birch-2018-running-v1", "by words alone when there is no embedding")
 check(quiet(paperindex.update, None, False, True, conn, encode)[0]["indexed"] == 0, "a second run has nothing to do")
-off, _ = quiet(paperindex.update, ["alder-2014-running-a1"], False, False, conn, encode)
-check(off["indexed"] == 4 and conn.execute("SELECT count(*) FROM paperdoc_codes").fetchone()[0] == 0
-      and paperindex.rank(conn, search.fts_query("quokkatask"), embed("quokkatask"), 5) == ["cedar-2020-ferret-engagement"], "without embeddings it ranks by words, and every paper is done")
-quiet(paperindex.update, None, False, True, conn, encode)
+codes = lambda: conn.execute("SELECT count(*) FROM paperdoc_codes").fetchone()[0]  # noqa: E731
+conn.execute("INSERT INTO general_findings (citekey, gid, statement, verified_evidence, verified_support) VALUES "
+             "('alder-2014-running-a1', 'G1', 'An axolotlword effect', 1, 1)")
+conn.commit()
+off, _ = quiet(paperindex.update, None, False, False, conn, encode)
+check(off["indexed"] == 1 and off["unchanged"] == 3 and codes() == 4 and paperindex.rank(conn, search.fts_query("axolotlword"), None, 5)[0] == "alder-2014-running-a1",
+      "a run without embeddings does the paper that changed by words, and the others keep their vectors")
+check(paperindex.rank(conn, "", embed("quokkatask"), 5)[0] == "cedar-2020-ferret-engagement", "which are still searched")
+on, _ = quiet(paperindex.update, None, False, True, conn, encode)
+check(on["indexed"] == 1 and codes() == 6, "the next run with embeddings makes what was left")
+with conn:
+    conn.execute("DELETE FROM general_findings WHERE gid = 'G1' AND citekey LIKE 'alder%'")
+    conn.execute("UPDATE meta SET value = 'none' WHERE key = 'paperdoc_embed_model'")
+check(quiet(paperindex.update, None, False, True, conn, encode)[0]["indexed"] == 4 and codes() == 5, "the first run with embeddings does every paper")
 check(paperindex.page_tags(ROOT / "nothing.md") == [] and paperindex.page_tags(ROOT / "wiki" / "sources" / "alder-2014-running-a1.md")
       == ["area/a1", "method/ephys", "species/mouse", "state/locomotion"], "tags are read from the frontmatter only, wrapped or not")
 

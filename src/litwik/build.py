@@ -6,7 +6,7 @@ Usage:
                                A paper indexed ahead of the wiki (ahead.py: no source page, `source_page` empty) is
                                left as it is; `litwik ahead index` builds those.
   litwik build <citekey> ...   rebuild only these papers
-  litwik build --no-embed      skip embeddings (text search only)
+  litwik build --no-embed      make no vectors in this run: its papers are found by their words until a run that does
   litwik build --index-only    parse nothing: bring the full-text index, the vectors and the paper index up to date with
                                the passages already there (after a change to how they are made, or a failed run)
 
@@ -216,11 +216,15 @@ def finish_vectors(conn, encode=None) -> int:
 
 
 def finish(conn, citekeys: list[str] | None, embed: bool, encode=None) -> None:
-    """What every run ends with: the vectors that are missing, and the paper index (of these papers; None: all)."""
+    """What every run ends with: the vectors that are missing, and the paper index (of these papers; None: all). A run
+    without embeddings makes none and leaves those there are in use."""
+    from .search import has_vectors  # here: building needs the search only now
+
     if embed:
         finish_vectors(conn, encode)
-    with conn:
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('embed_model', ?)", (EMBED_MODEL if embed else "none",))
+    if embed or has_vectors(conn) is None:
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('embed_model', ?)", (EMBED_MODEL if embed else "none",))
     try:
         done = paperindex.update(citekeys, embed=embed, conn=conn, encode=encode)
         print(f"  paper index: {done['indexed']} papers done, {done['documents']} documents in all")

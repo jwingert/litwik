@@ -117,7 +117,7 @@ def update(citekeys: list[str] | None = None, force: bool = False, embed: bool =
     conn.executescript(DDL)
     was = conn.execute("SELECT value FROM meta WHERE key = 'paperdoc_embed_model'").fetchone()
     model_now = EMBED_MODEL if embed else "none"
-    if was is None or was[0] != model_now:  # another model, or embeddings switched on or off: every paper again
+    if was is None or (embed and was[0] != model_now):  # the first run, another model, or the first with embeddings: every paper
         force, citekeys = True, None
     papers = [r[0] for r in conn.execute("SELECT citekey FROM papers ORDER BY citekey")]
     known = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT citekey, hash, embedded FROM paper_docs_state")}
@@ -128,7 +128,7 @@ def update(citekeys: list[str] | None = None, force: bool = False, embed: bool =
             continue
         docs = documents(conn, key)
         digest = hashlib.sha1(json.dumps(docs).encode("utf-8")).hexdigest()
-        if not force and known.get(key) == (digest, model_now):
+        if not force and (known.get(key) == (digest, model_now) or (not embed and known.get(key, ("",))[0] == digest)):
             unchanged += 1
         else:
             todo.append((key, docs, digest))
@@ -160,7 +160,8 @@ def update(citekeys: list[str] | None = None, force: bool = False, embed: bool =
             if wanted is None or key in wanted:
                 conn.execute("DELETE FROM paper_tags WHERE citekey = ?", (key,))
                 conn.executemany("INSERT OR IGNORE INTO paper_tags VALUES (?, ?)", [(key, t) for t in tags_of(conn, key, SOURCES)])
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('paperdoc_embed_model', ?)", (model_now,))
+        if embed or was is None:  # a run without embeddings leaves the vectors of the other papers in use
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('paperdoc_embed_model', ?)", (model_now,))
         vectors.stamp(conn, SPACE)
     return {"papers": len(papers), "indexed": len(todo), "unchanged": unchanged, "removed": len(removed),
             "documents": conn.execute("SELECT count(*) FROM paper_docs").fetchone()[0], "embedded": embed}
@@ -334,7 +335,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="litwik paperindex", description="The paper index: which papers a question is about, and their tags.")
     parser.add_argument("citekeys", nargs="*", help="papers to bring up to date; default: every paper")
     parser.add_argument("--all", action="store_true", help="index every paper again, changed or not")
-    parser.add_argument("--no-embed", action="store_true", help="full text only, no embeddings (no model is loaded)")
+    parser.add_argument("--no-embed", action="store_true", help="make no vectors in this run (no model is loaded); those there are stay in use")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     done = update(args.citekeys or None, force=args.all, embed=not args.no_embed)
