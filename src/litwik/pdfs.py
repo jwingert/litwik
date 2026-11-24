@@ -28,8 +28,8 @@ once when the extension has saved a file. A PDF is filed when it has stopped cha
 wiki cannot place stays in the inbox and is tried again only when the inbox changes. Only one process files a
 wiki's inbox at a time. The PDFs filed this way on one day share one entry in log.md.
 
-The match and inbox routes are for the Chrome extension in the repo's extension/ folder. It fetches a paper's PDF with your own
-browser session, only when you click its button, one paper at a time. The service lets that one extension's origin
+The match and inbox routes are for litwik's Chrome extension, which lives in a repository of its own (EXTENSION_URL).
+It fetches a paper's PDF with your own browser session, only when you click its button, one paper at a time. The service lets that one extension's origin
 through on those two routes and nowhere else (LocalOnly in service.py). The citekey a PDF is saved under always
 comes from matching its DOI against the source pages, never from the request.
 
@@ -72,12 +72,12 @@ from pathlib import Path
 
 from . import config
 
-# The extension's ID follows from the public key in extension/manifest.json ("key"), so it is the same wherever the
-# folder is loaded from. LocalOnly lets this exact origin through on EXTENSION_PATHS only.
+# The extension's ID follows from the public key in its manifest.json ("key"), so it is the same wherever its folder
+# is loaded from. LocalOnly lets this exact origin through on EXTENSION_PATHS only.
 EXTENSION_ID = "njhaofimhealchhomadlbilkmijmgcfg"
 EXTENSION_ORIGIN = f"chrome-extension://{EXTENSION_ID}"
-# The extension's own page (its repository), where the app sends people to get and install it. Were it empty, the app
-# would give the path of the folder beside src/ instead.
+# The extension's own page (its repository), where the app sends people to get and install it. litwik carries no
+# copy of the extension.
 EXTENSION_URL = "https://github.com/jwingert/litwik-extension"
 EXTENSION_PATHS = frozenset({"/api/pdfs/match", "/api/pdfs/inbox"})
 
@@ -387,17 +387,10 @@ def library(wiki: config.Wiki) -> dict[str, dict]:
                            "citations": p["citations"], "cited_on": len(p["cited_on"])} for i, p in enumerate(listed, 1)}
 
 
-def extension_folder() -> Path | None:
-    """The browser extension's folder: it comes with litwik's repository, beside src/ (an installed package has none)."""
-    folder = Path(__file__).resolve().parents[2] / "extension"
-    return folder if (folder / "manifest.json").is_file() else None
-
-
 def extension_info(wiki: config.Wiki) -> dict:
-    """What the app's link to the extension needs: its page, and the folder it can be loaded from on this computer.
-    How to install it is written on that page, not in the app."""
-    folder = extension_folder()
-    return {"id": EXTENSION_ID, "url": EXTENSION_URL, "folder": str(folder) if folder else ""}
+    """What the app's link to the extension needs: its page. How to get and install it is written there, not in the
+    app."""
+    return {"id": EXTENSION_ID, "url": EXTENSION_URL}
 
 
 def one(wiki: config.Wiki, citekey: str) -> dict | None:
@@ -1565,7 +1558,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nIn raw/inbox/ for no paper: {u['file']} ({u['why']})")
     if result["inbox_other"]:
         print(f"\nOther files in raw/inbox/ (file them with \"process inbox\"): {', '.join(result['inbox_other'])}")
-    print("\nOpen a paper's link, then save its PDF with the browser extension (extension/README.md in the litwik repo), "
+    print(f"\nOpen a paper's link, then save its PDF with the browser extension ({EXTENSION_URL}), "
           "or drop the PDF in raw/inbox/ and say \"process inbox\".")
     return 0
 

@@ -1,5 +1,5 @@
 /* The papers whose PDF a wiki still needs (pdfs.py): the Library's "Missing PDFs" filter, and the links on a paper's
-   page. A PDF reaches the wiki through the browser extension in the repo's extension/ folder, or by being dropped in
+   page. A PDF reaches the wiki through litwik's browser extension (a repository of its own), or by being dropped in
    raw/inbox/; the service files it from there by itself. */
 
 import { ApiError } from './api';
@@ -57,9 +57,8 @@ export interface PdfNeeds {
   /** Files in raw/inbox that are not PDFs. */
   inbox_other: string[];
   extension_id: string;
-  /** The browser extension: its page (empty while it has none), and the folder it can be loaded from on this
-      computer (empty when litwik was installed without it). */
-  extension: { id: string; url: string; folder: string };
+  /** The browser extension: its ID, and its page, where getting and installing it is described. */
+  extension: { id: string; url: string };
   /** The service filing what lands in raw/inbox: whether it does, what it filed lately, what it had to leave. */
   filing: InboxFiling;
 }

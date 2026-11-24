@@ -670,8 +670,9 @@ app's Library with **Missing PDFs** on.
 
 The PDF itself comes through your own browser, one paper at a time, when you click:
 
-- `extension/` is a Chrome extension (Manifest V3, loaded unpacked; its README says how). On a paper's page it reads the
-  DOI and PDF link the page declares, fetches the PDF with your session, and posts it to the service.
+- The litwik browser extension is a Chrome extension (Manifest V3, loaded unpacked) in a repository of its own,
+  <https://github.com/jwingert/litwik-extension>; its README says how to install it, and litwik carries no copy of it.
+  On a paper's page it reads the DOI and PDF link the page declares, fetches the PDF with your session, and posts it to the service.
 - `POST /api/pdfs/inbox` checks the file:
   - it must be a whole PDF that Poppler opens;
   - its DOI must match a source page's `doi`;

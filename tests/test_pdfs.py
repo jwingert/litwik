@@ -581,9 +581,9 @@ check([w["citekey"] for w in lib.listing(pdf="missing", sort="cited")["items"]][
       and lib.listing(pdf="missing", contains="sigma")["total"] == 1 and all("pdf" not in w for w in lib.listing()["items"]),
       "the filter combines with the others and with another order; without it a work carries no PDF links")
 info = pdfs.needs(W4)["extension"]
-check(info == {"id": pdfs.EXTENSION_ID, "url": pdfs.EXTENSION_URL, "folder": info["folder"]} and Path(info["folder"]).name == "extension"
-      and call("/api/extension.zip")[0] == 404,
-      "the list gives the app the extension's page and its folder on this computer; the service hands out no copy of it")
+check(info == {"id": pdfs.EXTENSION_ID, "url": pdfs.EXTENSION_URL} and pdfs.EXTENSION_URL.startswith("https://")
+      and not (Path(pdfs.__file__).resolve().parents[2] / "extension").exists() and call("/api/extension.zip")[0] == 404,
+      "the list gives the app the extension's page; litwik carries no copy of the extension, and the service hands none out")
 status, plain = call("/api/wikis/one/pdfs")
 check(status == 200 and plain["filing"] == {"on": False}, "an app made without the watcher (a test's, another program's) files nothing by itself and says so")
 

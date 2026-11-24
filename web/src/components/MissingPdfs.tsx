@@ -1,5 +1,5 @@
-import { Check, ExternalLink, Puzzle } from 'lucide-react';
-import { type JSX, useState } from 'react';
+import { ExternalLink, Puzzle } from 'lucide-react';
+import type { JSX } from 'react';
 import { Link } from 'react-router-dom';
 
 import { plural } from '../lib/text';
@@ -18,33 +18,13 @@ export function PdfLinkButtons({ links }: { links: PdfLinks }): JSX.Element {
   );
 }
 
-/** The way to the browser extension: a link to its page, where getting and installing it is described. While it
-    has no page, a hint instead: the folder to load it from, copied with a click. */
-function ExtensionLink({ url, folder }: { url: string; folder: string }): JSX.Element | null {
-  const [copied, setCopied] = useState(false);
-  if (url) {
-    return (
-      <a className="btn small" href={url} target="_blank" rel="noreferrer" title="The litwik browser extension: where to get it, and how to install it">
-        <Puzzle size={13} /> Extension <ExternalLink size={11} />
-      </a>
-    );
-  }
-  if (!folder) return null;
-  const copy = (): void => {
-    void navigator.clipboard.writeText(folder).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    });
-  };
+/** The way to the browser extension: a link to its page, where getting and installing it is described. */
+function ExtensionLink({ url }: { url: string }): JSX.Element | null {
+  if (!url) return null;
   return (
-    <button
-      type="button"
-      className="btn small"
-      onClick={copy}
-      title={`The litwik browser extension: at chrome://extensions, click Load unpacked and choose ${folder}. A click here copies that path.`}
-    >
-      {copied ? <Check size={13} /> : <Puzzle size={13} />} {copied ? 'Path copied' : 'Extension'}
-    </button>
+    <a className="btn small" href={url} target="_blank" rel="noreferrer" title="The litwik browser extension: where to get it, and how to install it">
+      <Puzzle size={13} /> Extension <ExternalLink size={11} />
+    </a>
   );
 }
 
@@ -70,7 +50,7 @@ export function MissingPdfs({ wiki, needs }: { wiki: string; needs: PdfNeeds }):
               ? "Another litwik service on this computer is filing this wiki's inbox."
               : 'PDFs in raw/inbox are not being filed: this service was started without filing.'}
         </span>
-        <ExtensionLink url={extension.url} folder={extension.folder} />
+        <ExtensionLink url={extension.url} />
       </div>
       {counts.waiting ? <div className="pdfstrip__line">Filing {plural(counts.waiting, 'PDF')}…</div> : null}
       {recent.length ? (

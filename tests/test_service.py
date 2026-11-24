@@ -386,7 +386,7 @@ check(call("/api/health", headers={"Host": "evil.example"})[0] == 403, "a reques
 check(call("/api/wikis", headers={"Origin": "https://evil.example"})[0] == 403, "a browser request from another site is refused")
 status, _, got = call("/api/wikis", headers={"Origin": "http://localhost:5173"})
 check(status == 200 and got.get("access-control-allow-origin") is None, "a local origin is served, with no cross-origin permission sent")
-# the repo's browser extension (extension/): its exact origin may use the two routes that hand a PDF to a wiki, and nothing else
+# litwik's browser extension (a repository of its own): its exact origin may use the two routes that hand a PDF to a wiki, and nothing else
 from litwik import pdfs  # noqa: E402
 
 EXT, OTHER = {"Origin": pdfs.EXTENSION_ORIGIN}, {"Origin": "chrome-extension://" + "a" * 32}

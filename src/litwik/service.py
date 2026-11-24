@@ -75,7 +75,7 @@ def _host_name(value: str) -> str:
 
 class LocalOnly:
     """Refuse requests not addressed to this computer by a local name, and browser requests from another site. The
-    one exception is the repo's own browser extension (extension/), whose exact origin may use the two routes it
+    one exception is litwik's own browser extension (pdfs.EXTENSION_URL), whose exact origin may use the two routes it
     needs to hand a PDF to a wiki (pdfs.extension_may)."""
 
     def __init__(self, app):
