@@ -308,7 +308,8 @@ litwik search "tone responses during running" --tag species/mouse --from 2015   
 in a field, every field). `/api/wikis/<wiki>/search` takes `prefer=`, `tag=`, `year_from=` and `year_to=`, and
 `/search/filters` lists what there is. The app's search page has them under **Filters**. An unknown tag is an error
 that lists the tags, never an empty answer. Papers' tags can be incomplete, so a boost is the safe choice: it leaves
-nothing out.
+nothing out. On the synthetic corpus below (hit@10): 0.910 without, 0.922 with a boost for the paper's species and area,
+0.910 with one for another species and area (hit@1 0.578 and 0.560), 0.940 with a filter on its species and area.
 
 **Keeping it up to date.** `litwik build` makes what a paper needs, finishes vectors that an earlier run left out, and
 updates the paper index; `litwik claims publish` adds the new findings and tags to it; `litwik paperindex` does it by
