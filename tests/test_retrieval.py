@@ -84,7 +84,7 @@ def overlap(pairs, model=None, batch_size=32):
 
 
 search.embed_query = lambda query, model=None: embed(query)
-search.encode_passages = lambda texts, model=None: encode(texts)
+search.encode_passages, ENCODE = (lambda texts, model=None: encode(texts)), search.encode_passages
 search.rerank_scores, SCORES = overlap, search.rerank_scores
 
 
@@ -393,6 +393,34 @@ class Crowded:
         return overlap(pairs)
 
 
+class FullCard:
+    """An embedder on a card that is full: it fails on every batch, and twice on a text alone before there is room."""
+
+    def __init__(self, error, alone: int = 2):
+        self.error, self.alone, self.batches = error, alone, []
+
+    def encode(self, texts, **options):
+        self.batches.append(len(texts))
+        if len(texts) > 1 or self.alone > 0:
+            self.alone -= len(texts) == 1
+            raise self.error
+        return np.vstack([embed(t) for t in texts])
+
+
+waited: list[float] = []
+search._pause = waited.append
+search._MODELS["embed", common.EMBED_MODEL] = full = FullCard(RuntimeError("CUDA error: out of memory"))
+made = ENCODE(["firing at rest", "probes"])
+check(np.allclose(made[0], embed("firing at rest")) and full.batches == [2, 1, 1, 1, 1] and waited == [search.WAITS[0], search.WAITS[1]],
+      "a build on a card that other programs fill does its texts one by one, and waits for room")
+search._MODELS["embed", common.EMBED_MODEL] = FullCard(RuntimeError("CUDA error: device-side assert triggered"))
+try:
+    ENCODE(["a", "b"])
+    check(False, "another error of the card should not be taken for a full one")
+except RuntimeError as exc:
+    check("assert" in str(exc), "another error of the card is not taken for a full one")
+search._pause = search.time.sleep
+del search._MODELS["embed", common.EMBED_MODEL]
 search._MODELS["rerank", "crowded"] = Crowded()
 check(SCORES([("firing", "firing"), ("firing", "probes")], "crowded") == [1.0, 0.0] and Crowded.tried == [search.RERANK_BATCH, 2], "a GPU out of memory is asked again, a few passages at a time")
 check(search.tags_to_fields(["species/mouse", "species/rat", "area/a1"], 2010, None) == {"species": ["mouse", "rat"], "area": ["a1"], "year_from": 2010}, "tags and years as a filter")

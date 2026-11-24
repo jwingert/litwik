@@ -160,9 +160,33 @@ def embed_query(query: str, model: str = EMBED_MODEL):
         return embedder(model).encode([style["prefix"] + query], normalize_embeddings=True)[0]
 
 
+def _card_full(exc: BaseException) -> bool:
+    """Whether an error means that the graphics card is full. PyTorch has two for it (torch.cuda.OutOfMemoryError, and
+    torch.AcceleratorError when the driver says so): both are RuntimeErrors that name it."""
+    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+
+
+WAITS = (5, 20, 60)  # seconds a long run waits for room on a card that other programs fill, before it gives up
+_pause = time.sleep
+
+
+def _when_there_is_room(work):
+    """What `work` returns; a full card is emptied of what this process does not need, and asked again after a wait."""
+    import torch
+
+    for wait in (*WAITS, None):
+        try:
+            return work()
+        except RuntimeError as exc:
+            if wait is None or not _card_full(exc):
+                raise
+            torch.cuda.empty_cache()
+            _pause(wait)
+
+
 def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
     """The embeddings of texts to be found, in order: texts of a length go together, long ones a few at a time. When the
-    GPU runs out of memory on a batch, its texts are done one by one."""
+    GPU runs out of memory on a batch, its texts are done one by one, waiting for room if there is none."""
     import torch
 
     out = np.zeros((len(texts), EMBED_MODELS[model][0]), dtype="float32")
@@ -177,9 +201,11 @@ def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
             try:
                 made = embedder(model).encode([texts[i] for i in batch], batch_size=size, normalize_embeddings=True,
                                               show_progress_bar=False)
-            except torch.cuda.OutOfMemoryError:
+            except RuntimeError as exc:
+                if not _card_full(exc):
+                    raise
                 torch.cuda.empty_cache()
-                made = np.vstack([embedder(model).encode([texts[i]], normalize_embeddings=True, show_progress_bar=False)
+                made = np.vstack([_when_there_is_room(lambda i=i: embedder(model).encode([texts[i]], normalize_embeddings=True, show_progress_bar=False))
                                   for i in batch])
         out[batch] = made
     return out
@@ -194,7 +220,9 @@ def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch
         for size in sorted({batch_size, RERANK_BATCH, 2}, reverse=True):
             try:
                 return reranker(model).predict(pairs, batch_size=size, show_progress_bar=False)
-            except torch.cuda.OutOfMemoryError:
+            except RuntimeError as exc:
+                if not _card_full(exc):
+                    raise
                 torch.cuda.empty_cache()
         return reranker(model).predict(pairs, batch_size=1, show_progress_bar=False)
 

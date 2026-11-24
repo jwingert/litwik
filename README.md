@@ -926,7 +926,7 @@ litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 rule (with the browser extension's one exception), MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder with pages of its own for the wiki layer of the search (indexed, searched, changed and indexed again), and needs the GPU models. Its last line reports search timings.
 
-`tests/test_retrieval.py` covers the search (99 checks) on small wikis in a temp folder, with stand-ins for both models,
+`tests/test_retrieval.py` covers the search (104 checks) on small wikis in a temp folder, with stand-ins for both models,
 so it reads and writes no real wiki and needs no GPU: the text a passage is matched by, vectors by sign, the build and
 what a run that stopped half way leaves, a knowledge base from before brought over, the paper index, filters and
 boosts, the search with and without its first stage, what agents and the app are given, the eval and the calibration.
