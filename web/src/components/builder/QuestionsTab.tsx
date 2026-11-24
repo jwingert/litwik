@@ -1,9 +1,10 @@
-import { type JSX, useMemo, useState } from 'react';
+import { type JSX, useEffect, useMemo, useState } from 'react';
 
 import { builderApi, type Facets, type Question } from '../../builderApi';
-import { answersLost, draftOf, facetsProblem, type FacetsDraft, QUESTION_NAME, removeQuestion, renameQuestion, reworded, slug, TAG_NAME, tagSources } from '../../lib/build';
+import { answersLost, draftOf, facetsProblem, type FacetsDraft, QUESTION_NAME, removeQuestion, renameQuestion, reworded, SETUP_REQUESTS, slug, TAG_NAME, tagSources } from '../../lib/build';
 import { plural } from '../../lib/text';
 import { ErrorNote } from '../common';
+import { AskChat } from './AskChat';
 
 const SET_NOTES: Record<string, string> = {
   screen: 'the in-scope verdict asked of every candidate',
@@ -13,7 +14,7 @@ const SET_NOTES: Record<string, string> = {
 };
 
 /** The questions a decision model answers about each candidate, the sets a run asks, and the tags the answers assign. */
-export function QuestionsTab({ wiki, facets, onSaved }: { wiki: string; facets: Facets; onSaved: () => void }): JSX.Element {
+export function QuestionsTab({ wiki, facets, onSaved, onDirty }: { wiki: string; facets: Facets; onSaved: () => void; onDirty?: (dirty: boolean) => void }): JSX.Element {
   const [draft, setDraft] = useState<FacetsDraft>(() => draftOf(facets));
   const [open, setOpen] = useState<string>(() => Object.keys(facets.questions)[0] ?? '');
   const [origin, setOrigin] = useState<Record<string, string>>({}); // a renamed question's saved name, by its name now
@@ -39,6 +40,10 @@ export function QuestionsTab({ wiki, facets, onSaved }: { wiki: string; facets: 
   const renamed = savedName !== open && Boolean(facets.questions[savedName]);
   const problem = facetsProblem(draft);
   const dirty = JSON.stringify(draft) !== JSON.stringify(draftOf(facets));
+  useEffect(() => {
+    onDirty?.(dirty);
+    return () => onDirty?.(false);
+  }, [dirty, onDirty]);
 
   const setQuestion = (next: Question): void => change({ ...draft, questions: { ...draft.questions, [open]: next } });
   const rename = (to: string): void => {
@@ -93,6 +98,7 @@ export function QuestionsTab({ wiki, facets, onSaved }: { wiki: string; facets: 
   return (
     <div className="build__tab">
       {error ? <ErrorNote error={error} /> : null}
+      <AskChat requests={SETUP_REQUESTS.questions} />
       <p className="muted small">
         Each question asks one literal thing about a paper's title and abstract and is answered with a probability. Answers are kept for the exact wording, so a question
         whose wording you change is asked again the next time its set runs; the others are not. Version {facets.version || '(none yet)'}.

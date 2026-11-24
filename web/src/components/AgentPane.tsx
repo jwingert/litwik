@@ -132,7 +132,9 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
           <p className="muted" style={{ margin: 0 }}>
             {chat.writing
               ? 'Ask for help with this document: draft or rewrite a passage, find support for a claim, check what you wrote, or just talk it through. The agent sees the document and what you have selected in it, and can put its text into the page.'
-              : 'Ask about the papers, a claim you want to cite, or the page you have open. Answers quote passages with their IDs, which open in the reader.'}
+              : chat.view.startsWith('The user has Build open')
+                ? 'Ask for help setting this wiki up: the scope rules, the searches of each source, the tags and their questions. The agent reads the setup, tries searches, and proposes; with the switch below on, it fills the forms in, asking before each change.'
+                : 'Ask about the papers, a claim you want to cite, or the page you have open. Answers quote passages with their IDs, which open in the reader.'}
           </p>
         ) : null}
         {blocks.map((block, i) => (

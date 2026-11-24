@@ -3898,3 +3898,46 @@ mark {
 .field.checkline input {
   flex: none;
 }
+
+/* Build: requests to put to the chat, and the first wiki */
+.askchat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 4px 0 10px;
+}
+
+.askchat > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.build .notice .btn {
+  margin: 0 4px;
+}
+
+.form-card details.more > summary,
+.firstwiki details.more > summary {
+  cursor: pointer;
+}
+
+.form-card .more__body {
+  margin-top: 10px;
+  padding: 0;
+}
+
+.firstwiki {
+  max-width: 760px;
+  margin: 0 auto;
+  padding-top: 40px;
+}
+
+.firstwiki details.more {
+  margin-top: 18px;
+}
+
+.firstwiki details.more .form-card {
+  margin-top: 10px;
+}

@@ -80,7 +80,14 @@ with edit_document, never by editing its draft.html yourself. In text for a docu
 A document can have folders of the user's own working files linked to it (figures in progress, analysis code, notes): \
 document_outline names them, and list_linked_files, read_linked_file, search_linked_files and view_linked_image read \
 them. Those files are the user's unpublished work, not the literature: say which file a statement comes from, never \
-cite them as papers, and never change them."""
+cite them as papers, and never change them. \
+The wiki's setup (what is in scope, each source's searches, the decision model's questions, the tags, the checks of \
+the search) is what the app's Build screens edit. Read it with setup_status (what is there and what is still to do), \
+read_scope and read_questions; try a search against its source with try_search; change it with save_scope, \
+save_questions and save_checks, never by editing the files under config/ yourself: the tools check a change, keep the \
+version it replaces, and the app shows the result at once. When someone is setting a wiki up, work from their own \
+account of its goal and coverage, ask about what they have not said, show what you propose before you save it, and \
+leave pipeline steps and keys to them."""
 
 OPENAI_SYSTEM = """You are a research assistant inside the litwik app, working on the literature wiki "{title}".
 
@@ -100,11 +107,21 @@ draft, write it with citations in the form [@citekey#p12], using a passage you h
 - A document can have folders of the user's own working files linked to it (figures in progress, analysis code, \
 notes); document_outline names them. list_linked_files, read_linked_file, search_linked_files and view_linked_image \
 read them. They are the user's unpublished work, not the literature: say which file a statement comes from, and \
-never cite them as papers."""
+never cite them as papers.
+- The wiki's setup is what the app's Build screens edit: what is in scope, each literature source's searches, the \
+questions a decision model answers about each candidate, the tags, and the checks of the search. setup_status says \
+what is there and what is still to do; read_scope and read_questions give a part in full; try_search asks a source \
+what a search would find. When someone is setting a wiki up, work from their own account of its goal and coverage, \
+ask about what they have not said, and show what you propose. {setup}"""
 READ_ONLY_NOTE = "You can read the wiki, the corpus and the drafts. You cannot change anything in this chat."
 EDIT_NOTE = ("In this chat you may change the user's drafts with edit_document: read document_outline first, name blocks by "
              "their ids, and keep each change as small as the request needs. The user is asked to allow every change. You "
              "cannot edit the wiki's own files.")
+SETUP_READ_NOTE = ("This chat cannot change the setup: give what you propose in your answer, and say that the user can let the "
+                   "chat make changes with the switch under the message box.")
+SETUP_EDIT_NOTE = ("In this chat you may fill the setup in with save_scope, save_questions and save_checks, after showing what you "
+                   "propose; the user is asked to allow every change. Pipeline steps and keys stay with the user.")
+BUILD_SERVER = "litwik-setup"  # the in-process tools a Claude Code chat gets for the wiki's setup (buildtools.py)
 DOCS_SERVER = "litwik-docs"  # the in-process tools a Claude Code chat gets for the user's documents
 
 # Which knowledge system a question is put to. The user chooses per message in the chat pane.
@@ -134,8 +151,9 @@ CLAUDE_TURN_NOTE = {
 # Whether a chat may change things is the user's switch in the pane, and it can be flipped between two messages.
 # Claude Code keeps its conversation, so it is told at the head of the next message.
 CLAUDE_MODE_NOTE = {
-    "edit": ("[The user has now allowed this chat to make changes: to their documents with edit_document, and to the wiki's "
-             "files. Each change is put to them to allow first.]\n\n"),
+    "edit": ("[The user has now allowed this chat to make changes: to their documents with edit_document, to the wiki's setup "
+             "with save_scope, save_questions and save_checks, and to the wiki's files. Each change is put to them to allow "
+             "first.]\n\n"),
     "read": "[The user has made this chat read-only again: change nothing.]\n\n",
 }
 # the tools of each system; a tool not listed (the corpus's size, the user's documents) is offered whatever the choice
@@ -244,7 +262,7 @@ def describe() -> list[dict]:
     for name, spec in agents().items():
         entry = {"id": name, "kind": spec["kind"], "label": spec.get("label", name), "model": spec.get("model", ""),
                  "models": list(spec.get("models", [])), "edits": True,
-                 "edit_scope": "the wiki and your documents" if spec["kind"] == "claude-code" else "your documents"}
+                 "edit_scope": "the wiki, its setup and your documents" if spec["kind"] == "claude-code" else "your documents and this wiki's setup"}
         if spec["kind"] == "claude-code":
             cli = claude_cli()
             if cli is None:
@@ -296,6 +314,11 @@ class WikiTools:
                                                self.list_linked_files, self.read_linked_file, self.search_linked_files,
                                                self.view_linked_image)}
         self.writes: dict[str, Callable[..., Any]] = {"edit_document": self.edit_document}  # offered only in a chat that may edit
+        from .buildtools import BuildTools
+
+        self.build = BuildTools(wiki)  # the wiki's setup: read by any chat, changed only by one that may edit
+        self.calls |= self.build.reads
+        self.writes |= self.build.writes
         self.seen: dict | None = None  # the picture view_linked_image last looked at, for the runtime to show the model
         self._schemas: dict[tuple[bool, str], list[dict]] = {}
 
@@ -479,6 +502,12 @@ class WikiTools:
 
         return Documents(self.wiki).describe_edit(str(arguments.get("document", "")), arguments.get("operations") or [])
 
+    def describe_change(self, name: str, arguments: dict) -> tuple[str, str]:
+        """What a tool that changes something would do, for the person asked to allow it: (title, description)."""
+        if name.endswith("edit_document"):
+            return f"Change the document {arguments.get('document', '')}", self.describe_edit(arguments)
+        return self.build.describe(name.rsplit("__", 1)[-1], arguments)
+
     async def schemas(self, may_edit: bool = False, knowledge: str = "auto") -> list[dict]:
         """The tools a turn is offered, as Chat Completions tool definitions."""
         if (may_edit, knowledge) not in self._schemas:
@@ -529,16 +558,16 @@ class OpenAIRuntime:
 
     def _system(self, knowledge: str) -> str:
         return OPENAI_SYSTEM.format(title=self.session.wiki.title, editing=EDIT_NOTE if self.may_edit else READ_ONLY_NOTE,
-                                    knowledge=KNOWLEDGE_NOTE[knowledge])
+                                    knowledge=KNOWLEDGE_NOTE[knowledge], setup=SETUP_EDIT_NOTE if self.may_edit else SETUP_READ_NOTE)
 
     async def _permit(self, name: str, arguments: dict, emit: Emit) -> bool:
-        """Ask the user to allow one change to a document; wait for the answer in the pane."""
+        """Ask the user to allow one change (to a document, or to the wiki's setup); wait for the answer in the pane."""
         request_id = uuid.uuid4().hex[:12]
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.session.pending[request_id] = future
-        description = await asyncio.to_thread(self.tools.describe_edit, arguments)
+        title, description = await asyncio.to_thread(self.tools.describe_change, name, arguments)
         emit({"type": "permission", "request_id": request_id, "tool": name, "input": arguments,
-              "title": f"Change the document {arguments.get('document', '')}", "description": description})
+              "title": title, "description": description})
         try:
             return bool(await asyncio.wait_for(future, PERMISSION_WAIT_S))
         except asyncio.TimeoutError:
@@ -765,6 +794,26 @@ class ClaudeRuntime:
 
         return create_sdk_mcp_server(DOCS_SERVER, tools=[outline, change, linked_list, linked_read, linked_search, linked_view])
 
+    async def _setup_tools(self):
+        """The wiki's setup tools as an in-process MCP server for Claude Code. Reading and trying a search are free
+        to call; a change goes through `_ask`, like any tool that is not allowed outright."""
+        from claude_agent_sdk import create_sdk_mcp_server, tool
+
+        defined = {d["function"]["name"]: d["function"] for d in await self.tools.schemas(True, "auto")}
+        made = []
+        for name, fn in (self.tools.build.reads | self.tools.build.writes).items():
+            async def run(args: dict, fn=fn, name=name) -> dict:
+                try:
+                    result = await asyncio.to_thread(fn, **args)
+                except TypeError as exc:  # arguments the tool does not take
+                    result = {"error": f"bad arguments for {name}: {exc}"}
+                failed = isinstance(result, dict) and "error" in result
+                return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, default=str)[:TOOL_RESULT_CHARS]}],
+                        "is_error": failed}
+
+            made.append(tool(name, defined[name]["description"], defined[name]["parameters"])(run))
+        return create_sdk_mcp_server(BUILD_SERVER, tools=made)
+
     def _server_name(self) -> str:
         return f"{self.session.wiki.name}-kb"
 
@@ -780,9 +829,9 @@ class ClaudeRuntime:
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.session.pending[request_id] = future
         title, description = getattr(context, "title", None) or "", getattr(context, "description", None) or ""
-        if tool_name.endswith("edit_document"):  # say in words what would change, not only the JSON
-            title = f"Change the document {input_data.get('document', '')}"
-            description = await asyncio.to_thread(self.tools.describe_edit, input_data)
+        if tool_name.endswith("edit_document") or tool_name.startswith(f"mcp__{BUILD_SERVER}__"):
+            # say in words what would change, not only the JSON
+            title, description = await asyncio.to_thread(self.tools.describe_change, tool_name, input_data)
         self.emit({"type": "permission", "request_id": request_id, "tool": tool_name, "input": input_data,
                    "title": title, "description": description})
         try:
@@ -802,14 +851,15 @@ class ClaudeRuntime:
             system_prompt={"type": "preset", "preset": "claude_code", "append": CLAUDE_APPEND},
             # the wiki's own tools come from this service, so the chat shares the loaded models
             mcp_servers={name: {"type": "http", "url": f"{self.session.service_url}/mcp/{self.session.wiki_name}/"},
-                         DOCS_SERVER: self._document_tools()},
+                         DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()},
             strict_mcp_config=True, setting_sources=["project"], include_partial_messages=True,
             # documents written in the app live outside the wiki folder: let Claude Code read (and, when the chat
             # may edit, change) them too
             add_dirs=[str(wiki.documents_dir)] if wiki.documents_dir.is_dir() else [],
             # reading is allowed outright: the wiki, the documents, and the files of the folders the user linked to one
             allowed_tools=[*READ_TOOLS, f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
-                "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image"))],
+                "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image")),
+                *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)],
             permission_mode="default",
             can_use_tool=self._ask,
             # the user's choice of knowledge system for a message is enforced here, tool call by tool call

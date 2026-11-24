@@ -8,6 +8,7 @@ import { ErrorNote, Spinner } from './components/common';
 import { Shell } from './components/Shell';
 import { AgentsView } from './views/AgentsView';
 import { BuildView } from './views/BuildView';
+import { FirstWikiView } from './views/FirstWikiView';
 import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
 import { PaperView } from './views/PaperView';
@@ -63,12 +64,5 @@ function Landing(): JSX.Element {
       </div>
     );
   const first = wikis.data?.[0];
-  return first ? (
-    <Navigate to={`/${first.name}`} replace />
-  ) : (
-    <div className="page">
-      <h1>litwik</h1>
-      <p>No wiki is registered on this machine yet.</p>
-    </div>
-  );
+  return first ? <Navigate to={`/${first.name}`} replace /> : <FirstWikiView />; // no wiki on this machine yet: make the first one
 }

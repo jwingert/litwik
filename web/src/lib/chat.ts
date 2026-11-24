@@ -57,13 +57,21 @@ export function toolName(name: string): string {
 
 /** A one-line reading of a tool's input: the query, the passage, the file, or the first value. */
 export function toolSummary(input: Record<string, unknown>): string {
-  for (const key of ['query', 'statement', 'pid', 'citekey', 'page', 'work_id', 'figure_id', 'file_path', 'pattern', 'command', 'text']) {
+  for (const key of ['query', 'statement', 'pid', 'citekey', 'page', 'work_id', 'figure_id', 'file_path', 'pattern', 'command', 'text', 'note']) {
     const value = input[key];
     if (typeof value === 'string' && value) return value.length > 120 ? `${value.slice(0, 117)}…` : value;
   }
   const first = Object.values(input).find((v) => typeof v === 'string' || typeof v === 'number');
   return first === undefined ? '' : String(first).slice(0, 120);
 }
+
+/** The Build tabs where the wiki's setup is edited, as the agent is told them. */
+const BUILD_TABS: Record<string, string> = {
+  scope: 'Scope and sources (topic, rules, probes, each source\'s searches)',
+  questions: 'Tags and questions (the decision model\'s questions and the tags they assign)',
+  pipeline: 'Pipeline (the stages from finding candidates to checks; the user starts its steps)',
+  setup: 'Setup (what this computer has of what litwik uses)',
+};
 
 /** What the user is looking at, as one sentence for the agent, from the app's address. */
 export function viewContext(pathname: string, search: string, documentsDir = ''): string {
@@ -80,6 +88,13 @@ export function viewContext(pathname: string, search: string, documentsDir = '')
     return `The user is writing the document "${name}" in the app.${where} Read it with read_document or document_outline; when this chat may `
       + 'make changes, change it with edit_document, not by editing its files; when it may not, give the new text in your answer, which the user can '
       + 'put into the page with one click. In text for it, write citations as [@citekey] or, with the supporting passage, [@citekey#p12].';
+  }
+  if (view === 'build') {
+    const tab = new URLSearchParams(search).get('tab') ?? 'wikis';
+    const at = BUILD_TABS[tab];
+    if (!at) return '';
+    return `The user has Build open, at ${at}: this wiki's setup. Read it with setup_status, read_scope and read_questions, and try a search with try_search. `
+      + 'When this chat may make changes, fill the setup in with save_scope, save_questions and save_checks, after showing what you propose; when it may not, give what you propose in your answer.';
   }
   if (view === 'search') {
     const q = new URLSearchParams(search).get('q');

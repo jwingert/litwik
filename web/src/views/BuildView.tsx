@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { type FormEvent, type JSX, useEffect, useState } from 'react';
+import { type FormEvent, type JSX, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 
 import type { WikiInfo } from '../api';
 import { type BuilderState, builderApi, type Seat, type Settings, type WikiRow } from '../builderApi';
+import { NewWikiForm } from '../components/builder/NewWikiForm';
 import { PipelineTab } from '../components/builder/PipelineTab';
 import { QuestionsTab } from '../components/builder/QuestionsTab';
 import { RunsTab } from '../components/builder/RunsTab';
@@ -12,7 +13,8 @@ import { SeatPicker } from '../components/builder/SeatPicker';
 import { SetupTab } from '../components/builder/SetupTab';
 import { Empty, ErrorNote, Spinner } from '../components/common';
 import { connectionsApi, type Use } from '../connectionsApi';
-import { settingsChanges, slug, WIKI_NAME } from '../lib/build';
+import { SETUP_START, settingsChanges } from '../lib/build';
+import { setupAddress } from './FirstWikiView';
 
 const TABS = [
   { id: 'wikis', label: 'Wikis' },
@@ -32,7 +34,30 @@ export function BuildView(): JSX.Element {
   const tab = (TABS.find((t) => t.id === params.get('tab'))?.id ?? 'wikis') as Tab;
   const state = useQuery({ queryKey: ['builder', wiki.name], queryFn: () => builderApi.state(wiki.name), staleTime: 0 });
   const queryClient = useQueryClient();
-  const reload = (): void => void queryClient.invalidateQueries({ queryKey: ['builder', wiki.name] });
+  const reload = useCallback((): void => void queryClient.invalidateQueries({ queryKey: ['builder', wiki.name] }), [queryClient, wiki.name]);
+  // what is typed in a tab and not saved yet, and whether the chat has changed the saved setup meanwhile
+  const dirty = useRef(false);
+  const setDirty = useCallback((now: boolean): void => void (dirty.current = now), []);
+  const [behind, setBehind] = useState(false);
+  useEffect(() => {
+    const onChanged = (): void => {
+      void queryClient.invalidateQueries({ queryKey: ['pipeline', wiki.name] });
+      if (dirty.current) setBehind(true); // a reload would drop what is typed: the person chooses when
+      else reload();
+    };
+    window.addEventListener('litwik:setup-changed', onChanged);
+    return () => window.removeEventListener('litwik:setup-changed', onChanged);
+  }, [queryClient, reload, wiki.name]);
+  // a wiki that has just been made opens here with the request to set it up waiting in the chat, to be read and sent
+  const asked = params.get('ask');
+  useEffect(() => {
+    if (asked !== 'setup') return;
+    const timer = window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('litwik:ask', { detail: SETUP_START }));
+      setParams({ tab }, { replace: true });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [asked, tab, setParams]);
 
   return (
     <div className="page build">
@@ -49,11 +74,27 @@ export function BuildView(): JSX.Element {
           </button>
         ))}
       </div>
+      {behind ? (
+        <p className="notice">
+          The chat changed this wiki's setup.{' '}
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => {
+              setBehind(false);
+              reload();
+            }}
+          >
+            Show it
+          </button>{' '}
+          <span className="muted small">What you have typed here and not saved is dropped.</span>
+        </p>
+      ) : null}
       {tab === 'wikis' ? <WikisTab current={wiki.name} /> : null}
       {tab !== 'wikis' && state.isLoading ? <Spinner /> : null}
       {tab !== 'wikis' && state.isError ? <ErrorNote error={state.error} /> : null}
-      {state.data && tab === 'scope' ? <ScopeTab key={state.dataUpdatedAt} wiki={wiki.name} scope={state.data.scope} onSaved={reload} /> : null}
-      {state.data && tab === 'questions' ? <QuestionsTab key={state.dataUpdatedAt} wiki={wiki.name} facets={state.data.facets} onSaved={reload} /> : null}
+      {state.data && tab === 'scope' ? <ScopeTab key={state.dataUpdatedAt} wiki={wiki.name} scope={state.data.scope} onSaved={reload} onDirty={setDirty} /> : null}
+      {state.data && tab === 'questions' ? <QuestionsTab key={state.dataUpdatedAt} wiki={wiki.name} facets={state.data.facets} onSaved={reload} onDirty={setDirty} /> : null}
       {state.data && tab === 'models' ? <ModelsTab key={state.dataUpdatedAt} wiki={wiki.name} state={state.data} onSaved={reload} /> : null}
       {tab === 'setup' ? <SetupTab wiki={wiki.name} /> : null}
       {tab === 'pipeline' ? <PipelineTab wiki={wiki.name} /> : null}
@@ -70,8 +111,6 @@ function WikisTab({ current }: { current: string }): JSX.Element {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const list = useQuery({ queryKey: ['builder-wikis'], queryFn: () => builderApi.wikis(), staleTime: 0 });
-  const [form, setForm] = useState({ name: '', title: '', folder: '', topic: '', kb_dir: '', wiki_layer: true });
-  const [named, setNamed] = useState(false); // the name follows the title until it is typed by hand
   const [path, setPath] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [made, setMade] = useState<WikiRow | null>(null);
@@ -93,13 +132,9 @@ function WikisTab({ current }: { current: string }): JSX.Element {
       setBusy(false);
     }
   };
-  const create = (event: FormEvent): void => {
-    event.preventDefault();
-    void run(async () => {
-      await done(await builderApi.create(form));
-      setForm({ name: '', title: '', folder: '', topic: '', kb_dir: '', wiki_layer: true });
-      setNamed(false);
-    });
+  const open = async (row: WikiRow): Promise<void> => {
+    await done(row);
+    navigate(setupAddress(row.name)); // its scope, with the request to set it up waiting in the chat
   };
   const register = (event: FormEvent): void => {
     event.preventDefault();
@@ -117,7 +152,6 @@ function WikisTab({ current }: { current: string }): JSX.Element {
       if (name === current) navigate('/');
     });
   };
-  const ok = WIKI_NAME.test(form.name) && form.folder.trim() !== '' && form.topic.trim().length >= 15;
 
   return (
     <div className="build__tab">
@@ -177,63 +211,7 @@ function WikisTab({ current }: { current: string }): JSX.Element {
       {list.data ? <p className="muted small">The list is kept in {list.data.registry}. Forgetting a wiki only takes it off the list.</p> : null}
 
       <h2>A new wiki</h2>
-      <form className="card form-card" onSubmit={create}>
-        <label className="field">
-          <span>Title</span>
-          <input
-            className="input"
-            value={form.title}
-            placeholder="Sleep and memory"
-            onChange={(e) => setForm({ ...form, title: e.target.value, name: named ? form.name : slug(e.target.value) })}
-          />
-        </label>
-        <label className="field">
-          <span>Short name (lowercase, used in addresses and commands)</span>
-          <input
-            className="input"
-            value={form.name}
-            placeholder="sleep-memory"
-            onChange={(e) => {
-              setNamed(true);
-              setForm({ ...form, name: e.target.value.toLowerCase() });
-            }}
-          />
-        </label>
-        <label className="field wide">
-          <span>What it is about, in a sentence or two. The scope rules and the first screening question start from this.</span>
-          <textarea className="input" rows={3} value={form.topic} placeholder="How sleep stages and replay consolidate memories in the hippocampus and neocortex." onChange={(e) => setForm({ ...form, topic: e.target.value })} />
-        </label>
-        <div className="field wide">
-          <span>What it builds (it can be changed later, under Pipeline)</span>
-          <div className="layers__mode" role="radiogroup" aria-label="What the new wiki builds">
-            <button type="button" role="radio" aria-checked={form.wiki_layer} className={form.wiki_layer ? 'on' : ''} onClick={() => setForm({ ...form, wiki_layer: true })}>
-              Search + wiki
-            </button>
-            <button type="button" role="radio" aria-checked={!form.wiki_layer} className={form.wiki_layer ? '' : 'on'} onClick={() => setForm({ ...form, wiki_layer: false })}>
-              Search only
-            </button>
-            <span className="muted small">
-              {form.wiki_layer
-                ? 'Papers are found, made searchable, and read by an agent into pages. Recommended for a field you will work in for long.'
-                : 'Papers are found and made searchable; no pages are written. Quick to set up, with no reading cost.'}
-            </span>
-          </div>
-        </div>
-        <label className="field wide">
-          <span>Folder to make it in (full path; new or empty)</span>
-          <input className="input" value={form.folder} placeholder="D:\Wikis\sleep-memory" onChange={(e) => setForm({ ...form, folder: e.target.value })} />
-        </label>
-        <label className="field wide">
-          <span>Folder for its knowledge base (optional; the search index and candidates, best kept outside a synced drive)</span>
-          <input className="input" value={form.kb_dir} placeholder={list.data ? `${list.data.default_kb}\\${form.name || '<name>'}` : ''} onChange={(e) => setForm({ ...form, kb_dir: e.target.value })} />
-        </label>
-        <div className="form-card__foot">
-          <span className="muted small">Makes the folder with its manual, empty pages and starting scope, and adds it to the list.</span>
-          <button type="submit" className="btn primary" disabled={!ok || busy}>
-            Make the wiki
-          </button>
-        </div>
-      </form>
+      <NewWikiForm onMade={open} />
 
       <h2>A wiki folder that already exists</h2>
       <form className="card form-card" onSubmit={register}>

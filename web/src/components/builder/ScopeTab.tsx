@@ -1,10 +1,11 @@
-import { type JSX, useState } from 'react';
+import { type JSX, useEffect, useState } from 'react';
 
 import { builderApi, type Scope, type TrySearch } from '../../builderApi';
-import { QUERY_NAME, slug } from '../../lib/build';
+import { QUERY_NAME, SETUP_REQUESTS, slug } from '../../lib/build';
 import { trySummary } from '../../lib/setup';
 import { plural } from '../../lib/text';
 import { ErrorNote } from '../common';
+import { AskChat } from './AskChat';
 
 interface QueryRow {
   name: string;
@@ -12,8 +13,14 @@ interface QueryRow {
 }
 
 /** The scope file: the rules screeners apply, the prefilter's probes, and each source's searches. */
-export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope; onSaved: () => void }): JSX.Element {
+export function ScopeTab({ wiki, scope, onSaved, onDirty }: { wiki: string; scope: Scope; onSaved: () => void; onDirty?: (dirty: boolean) => void }): JSX.Element {
   const [topic, setTopic] = useState(scope.topic ?? '');
+  const [brief, setBrief] = useState(scope.brief ?? '');
+  const [touched, setTouched] = useState(false); // something typed here is not saved yet
+  useEffect(() => {
+    onDirty?.(touched);
+    return () => onDirty?.(false);
+  }, [touched, onDirty]);
   const [rules, setRules] = useState(scope.rules);
   const [probes, setProbes] = useState<string[]>(scope.probes.length ? scope.probes : ['']);
   const [queries, setQueries] = useState<Record<string, QueryRow[]>>(() =>
@@ -38,7 +45,10 @@ export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope;
     }
   };
 
-  const touch = (): void => setSaved(false);
+  const touch = (): void => {
+    setSaved(false);
+    setTouched(true);
+  };
   const setRow = (source: string, index: number, change: Partial<QueryRow>): void => {
     touch();
     setQueries({ ...queries, [source]: (queries[source] ?? []).map((row, i) => (i === index ? { ...row, ...change } : row)) });
@@ -60,6 +70,7 @@ export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope;
     try {
       await builderApi.saveScope(wiki, {
         topic,
+        brief,
         rules,
         probes: probes.map((p) => p.trim()).filter(Boolean),
         queries: Object.fromEntries(Object.entries(queries).map(([source, list]) => [source, Object.fromEntries(list.filter((r) => r.query.trim()).map((r) => [r.name, r.query]))])),
@@ -67,6 +78,7 @@ export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope;
         note,
       });
       setSaved(true);
+      setTouched(false);
       setNote('');
       onSaved();
     } catch (e) {
@@ -79,6 +91,7 @@ export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope;
   return (
     <div className="build__tab">
       {error ? <ErrorNote error={error} /> : null}
+      <AskChat requests={SETUP_REQUESTS.scope} />
       <h2>Topic</h2>
       <p className="muted small">
         One sentence saying what this knowledge base is about. Screening agents are told it before they read the rules, as in "a research knowledge base on ...".
@@ -91,6 +104,19 @@ export function ScopeTab({ wiki, scope, onSaved }: { wiki: string; scope: Scope;
         onChange={(e) => {
           touch();
           setTopic(e.target.value);
+        }}
+      />
+      <h2>Goal and coverage</h2>
+      <p className="muted small">In your own words: what the wiki is for, and what to cover and leave out. The chat drafts the rules, probes, searches and tags from this.</p>
+      <textarea
+        className="input"
+        rows={3}
+        aria-label="Goal and coverage"
+        placeholder="For a review on ... Species, methods and years to cover; what to leave out."
+        value={brief}
+        onChange={(e) => {
+          touch();
+          setBrief(e.target.value);
         }}
       />
       <h2>Scope rules</h2>

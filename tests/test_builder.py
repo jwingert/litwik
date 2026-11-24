@@ -230,7 +230,11 @@ facets_file = T / "wikis" / "sleep" / "config" / "facets.json"
 first_version = fa["version"]
 check(list(fa["questions"]) == ["holistic_in_scope"] and fa["questions"]["holistic_in_scope"]["answered"] == 0 and fa["tag_map"] == {} and first_version.startswith("v1-"),
       "a new wiki has the one in-scope question and no tags")
-kept = json.loads(facets_file.read_text(encoding="utf-8"))["questions"]["holistic_in_scope"]
+before = json.loads(facets_file.read_text(encoding="utf-8"))
+kept = before["questions"]["holistic_in_scope"]
+check(before["version"].startswith("v3-") and "how sleep consolidates memories" in kept["instructions"] and kept["criteria"]["true"] == "IN SCOPE: sleep and memory consolidation."
+      and kept["criteria"]["false"] == "OUT OF SCOPE: sleep disorders without a memory measure." and (facets_file.parent / f"facets-{first_version}.json").is_file(),
+      "the in-scope question, still the one made from the topic, was worded again when the topic and then the rules changed")
 questions = {"holistic_in_scope": {k: kept[k] for k in ("type", "instructions", "criteria")},
              "sleep_recorded": {"type": "noul", "instructions": "Does the study record sleep with polysomnography or EEG?",
                                 "criteria": {"true": "Sleep is recorded and staged.", "false": "Sleep is not recorded, or only reported by the subject."}},
@@ -242,8 +246,8 @@ status, saved = call(f"{W}/builder/facets", body, "PUT")
 on_disk = json.loads(facets_file.read_text(encoding="utf-8"))
 check(status == 200 and list(on_disk["questions"]) == list(questions) and on_disk["questions"]["holistic_in_scope"] == kept and on_disk["tag_map"] == body["tag_map"]
       and on_disk["thresholds"] == {"sleep_recorded": 0.6} and saved["groups"] == ["method", "species"], "questions, sets, tags and cuts are written; a question that was not touched is written back exactly as it was")
-check(on_disk["version"].startswith("v2-") and on_disk["changes"].startswith("v2 (") and "Added the sleep recording question" in on_disk["changes"]
-      and (facets_file.parent / f"facets-{first_version}.json").is_file(), "the version moves on, the change is noted, and the version before is kept beside the file")
+check(on_disk["version"].startswith("v4-") and on_disk["changes"].startswith("v4 (") and "Added the sleep recording question" in on_disk["changes"]
+      and (facets_file.parent / f"facets-{before['version']}.json").is_file(), "the version moves on, the change is noted, and the version before is kept beside the file")
 status, same = call(f"{W}/builder/facets", body | {"note": ""}, "PUT")
 check(status == 200 and json.loads(facets_file.read_text(encoding="utf-8"))["version"] == on_disk["version"], "saving the same thing again changes nothing")
 bad = [body | {"tag_map": {"species/cat": ["species=cat"]}}, body | {"tag_map": {"method/x": ["no_such_question"]}}, body | {"tag_map": {"Method X": ["sleep_recorded"]}},

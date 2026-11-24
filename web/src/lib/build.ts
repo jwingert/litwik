@@ -129,3 +129,64 @@ export function settingsChanges(saved: Settings, now: { title: string; embed: st
   if (Object.keys(seats).length) out.seats = seats;
   return out;
 }
+
+/** A request about a wiki's setup, put to the chat with one click: it goes into the message box, to be changed or sent as it is. */
+export interface SetupRequest {
+  id: string;
+  /** what the button says, after "Ask the chat to" */
+  label: string;
+  prompt: string;
+}
+
+const SHOW_FIRST = 'Show me what you propose and why before you save anything, and save it when I agree.';
+
+/** What waits in the chat when a wiki has just been made. */
+export const SETUP_START =
+  'Help me set this wiki up. Read where its setup stands (setup_status) and my account of its goal and coverage. Ask me what you need to know that I have not said (species, methods, years, kinds of paper, what to leave out). Then work through what is still to do, one part at a time: the scope rules, the probes, the searches of each source (try each one), and the tags with their questions. ' +
+  SHOW_FIRST;
+
+/** The requests each Build tab offers. */
+export const SETUP_REQUESTS: Record<'scope' | 'questions', SetupRequest[]> = {
+  scope: [
+    {
+      id: 'rules',
+      label: 'draft the rules',
+      prompt:
+        'Draft this wiki\'s scope rules from its topic and my account of its goal and coverage (read_scope): what is in, what is out, and the borderline cases with the side each falls on. Ask me first about coverage I have not stated. ' +
+        SHOW_FIRST,
+    },
+    {
+      id: 'probes',
+      label: 'suggest probes',
+      prompt: 'Suggest ten to twenty probes for this wiki: statements a paper in scope would support, one finding each, spanning the topic (read_scope has the rules and the probes there are). ' + SHOW_FIRST,
+    },
+    {
+      id: 'searches',
+      label: 'suggest searches',
+      prompt:
+        'Suggest searches for this wiki, for each literature source that suits the field, in that source\'s own syntax (read_scope lists the sources). Try each one with try_search and tell me how many hits it brings and whether its first titles are on topic; tighten or widen one that is off. ' +
+        SHOW_FIRST,
+    },
+    { id: 'all', label: 'set it all up', prompt: SETUP_START },
+  ],
+  questions: [
+    {
+      id: 'tags',
+      label: 'suggest tags',
+      prompt:
+        'Suggest a small tag vocabulary for this wiki (groups such as species/, method/ or topic/, from its scope) and, for each tag, the question whose answer assigns it: a yes/no question for something a paper has or lacks, one choice question where exactly one option applies. Show it as a table. ' +
+        SHOW_FIRST,
+    },
+    {
+      id: 'verdict',
+      label: 'check the in-scope question',
+      prompt:
+        'Compare the in-scope question with the scope rules (read_questions, read_scope): where would its wording let in a paper the rules exclude, or keep one out that they include? Propose a better wording, and say how many stored answers a rewording would set aside.',
+    },
+  ],
+};
+
+/** Tools whose result means the setup on disk is no longer the one a Build tab shows. */
+export function changesSetup(tool: string): boolean {
+  return /(^|__)(save_scope|save_questions|save_checks)$/.test(tool);
+}

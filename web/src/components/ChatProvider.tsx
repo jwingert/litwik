@@ -5,6 +5,7 @@ import { useLocation, useParams } from 'react-router-dom';
 import { type AgentInfo, agentApi } from '../agentApi';
 import { api } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
+import { changesSetup } from '../lib/build';
 import { answerPermission, applyEvent, type Block, knowledgeOf, lastAnswer, viewContext } from '../lib/chat';
 
 const REMEMBER = 'litwik.chat'; // what was chosen in the pane, and only that
@@ -200,6 +201,8 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
           if (!current()) return;
           if (event.type === 'tool') tools.set(event.id, event.name);
           if ((event.type === 'tool_result' && changesDocuments(tools.get(event.id) ?? '')) || event.type === 'done') bridge.changed();
+          // the agent filled in part of the wiki's setup: an open Build tab shows it
+          if (event.type === 'tool_result' && event.ok && changesSetup(tools.get(event.id) ?? '')) window.dispatchEvent(new CustomEvent('litwik:setup-changed'));
           setBlocks((b) => applyEvent(b, event));
         },
         undefined,

@@ -40,8 +40,9 @@ DEFAULT_PORT = 8765
 MODELS: dict[str, str] = {}  # model name -> "loading", "loaded" or the error that stopped it
 
 
-def served_wikis(only: list[str] | None = None) -> dict[str, config.Wiki]:
-    """Registered wikis by name, plus the active one when it is not registered."""
+def served_wikis(only: list[str] | None = None, none_is_fine: bool = False) -> dict[str, config.Wiki]:
+    """Registered wikis by name, plus the active one when it is not registered. With `none_is_fine`, a machine
+    with no wiki yet gives {} (the service then offers to make the first one)."""
     wikis = {}
     for name, path in sorted(config.registry().items()):
         try:
@@ -57,10 +58,155 @@ def served_wikis(only: list[str] | None = None) -> dict[str, config.Wiki]:
         if missing:
             raise SystemExit(f"no such wiki: {', '.join(missing)} (known: {', '.join(wikis) or 'none'})")
         wikis = {n: wikis[n] for n in only}
-    if not wikis:
-        raise SystemExit(f"no wiki to serve: register one under [wikis] in {config.home() / 'wikis.toml'}, "
-                         "or start the service inside a wiki folder")
+    if not wikis and not none_is_fine:
+        raise SystemExit(f"no wiki to serve: make one with `litwik new`, register one under [wikis] in "
+                         f"{config.home() / 'wikis.toml'}, or start the service inside a wiki folder")
     return wikis
+
+
+def app_page(rel: str):
+    """A file of the built app. Any path that is not a file in it gets index.html, so the app's own addresses reload."""
+    from starlette.responses import FileResponse, PlainTextResponse
+
+    app_dir = Path(__file__).resolve().parents[2] / "web" / "dist"  # the built app, beside src/ in the repo
+    if (app_dir / "index.html").is_file():
+        target = (app_dir / rel).resolve()
+        if rel and target.is_file() and app_dir.resolve() in target.parents:
+            return FileResponse(target)
+        return FileResponse(app_dir / "index.html", headers={"Cache-Control": "no-cache"})
+    return PlainTextResponse("The litwik service is running, but the app has not been built.\n"
+                             "Build it with `npm install` and `npm run build` in the repo's web/ folder.\n"
+                             "The JSON routes are under /api/ (try /api/wikis).\n")
+
+
+class FirstRun:
+    """The service on a machine that has no wiki yet: the app's pages, and the routes that make or register the
+    first wiki. Everything else in the service is built around a wiki (the query code reads one when it is
+    imported), so the whole service is made when the first wiki exists, and takes every request from then on. No
+    restart is needed, and the new wiki's tools for agents (MCP) are there from the start."""
+
+    def __init__(self, port: int = DEFAULT_PORT, file_inbox: bool = False):
+        self.port, self.file_inbox = port, file_inbox
+        self.full = None  # the whole service, once a wiki exists
+        self._held: asyncio.Task | None = None
+        self._stop: asyncio.Event | None = None
+        self._making = asyncio.Lock()
+        self.setup = self._setup_app()
+
+    def _setup_app(self):
+        from starlette.applications import Starlette
+        from starlette.concurrency import run_in_threadpool
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        from . import builder as builder_mod
+
+        def fail(status: int, message: str):
+            return JSONResponse({"error": message}, status_code=status)
+
+        async def body_of(request) -> dict:
+            try:
+                data = await request.json()
+            except Exception:  # noqa: BLE001 - any unreadable body is the caller's error
+                return {}
+            return data if isinstance(data, dict) else {}
+
+        def health(request):
+            return JSONResponse({"status": "ok", "version": __version__, "models": {}, "wikis": [], "first_run": True})
+
+        def wiki_list(request):
+            return JSONResponse({"wikis": builder_mod.overview({}), "registry": str(config.home() / "wikis.toml"),
+                                 "default_kb": str(config.home() / "kb"), "default_root": str(builder_mod.default_root())})
+
+        def first(make):
+            """Make or register the first wiki, then hand the service over to it."""
+            async def endpoint(request):
+                data = await body_of(request)
+                async with self._making:
+                    if self.full is not None:  # two requests at once: the second goes to the whole service
+                        return fail(409, "a wiki was made a moment ago: reload the page")
+                    try:
+                        wiki, name = await run_in_threadpool(make, data)
+                        await self.take_over(name, wiki)
+                    except builder_mod.BuilderError as exc:
+                        return fail(exc.status, str(exc))
+                return JSONResponse(builder_mod.describe(wiki) | {"name": name, "registered": True, "served": True, "note": ""})
+            return endpoint
+
+        def create(data: dict):
+            wiki = builder_mod.create(str(data.get("name", "")), str(data.get("title", "")), str(data.get("folder", "")),
+                                      str(data.get("topic", "")), str(data.get("kb_dir", "")),
+                                      wiki_layer=data.get("wiki_layer") is not False, brief=str(data.get("brief", "")))
+            return wiki, wiki.name
+
+        def register(data: dict):
+            wiki = builder_mod.register(str(data.get("path", "")), str(data.get("name", "")))
+            name = next((n for n, path in config.registry().items() if config._config_file(path) == wiki.config_path), wiki.name)
+            return wiki, name
+
+        async def choose_folder(request):
+            from . import linked
+
+            data = await body_of(request)
+            try:
+                return JSONResponse({"path": await run_in_threadpool(linked.choose_folder, str(data.get("start", "")))})
+            except linked.LinkError as exc:
+                return fail(501, str(exc))
+
+        return Starlette(routes=[
+            Route("/api/health", health),
+            Route("/api/wikis", lambda request: JSONResponse([])),
+            Route("/api/builder/wikis", wiki_list),
+            Route("/api/builder/wikis", first(create), methods=["POST"]),
+            Route("/api/builder/wikis/register", first(register), methods=["POST"]),
+            Route("/api/choose-folder", choose_folder, methods=["POST"]),
+            Route("/api/{rest:path}", lambda request: fail(404, "this machine has no wiki yet: make the first one in the app")),
+            Route("/{path:path}", lambda request: app_page(request.path_params.get("path", ""))),
+        ])
+
+    async def take_over(self, name: str, wiki: config.Wiki) -> None:
+        """Build the whole service around the first wiki and start it (its lifespan runs in a task of its own, since
+        what it opens must be closed by the task that opened it)."""
+        from starlette.concurrency import run_in_threadpool
+
+        full = await run_in_threadpool(create_app, {name: wiki}, self.port, self.file_inbox)
+        inner = full.app  # the Starlette app inside LocalOnly
+        started, self._stop = asyncio.Event(), asyncio.Event()
+
+        async def hold() -> None:
+            async with inner.router.lifespan_context(inner):
+                started.set()
+                await self._stop.wait()
+
+        self._held = asyncio.create_task(hold())
+        waiting = asyncio.create_task(started.wait())
+        await asyncio.wait({self._held, waiting}, return_when=asyncio.FIRST_COMPLETED)
+        if self._held.done():  # it failed to start
+            waiting.cancel()
+            self._held.result()
+        self.full = full
+        print(f"litwik service: now serving '{name}'  (MCP: http://127.0.0.1:{self.port}/mcp/{name}/)", flush=True)
+
+    async def close(self) -> None:
+        if self._held is not None and self._stop is not None:
+            self._stop.set()
+            with contextlib.suppress(Exception):
+                await self._held
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            while True:
+                message = await receive()
+                if message["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+                elif message["type"] == "lifespan.shutdown":
+                    await self.close()
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
+        elif self.full is not None:
+            await self.full(scope, receive, send)
+        else:
+            await self.setup(scope, receive, send)
 
 
 def _host_name(value: str) -> str:
@@ -490,19 +636,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
                 return FileResponse(folder / name)
         return fail(404, "no such image")
 
-    app_dir = Path(__file__).resolve().parents[2] / "web" / "dist"  # the built app, beside src/ in the repo
-
     def app_file(request):
-        """The built app. Any path that is not a file in it gets index.html, so the app's own addresses reload."""
-        rel = request.path_params.get("path", "")
-        if (app_dir / "index.html").is_file():
-            target = (app_dir / rel).resolve()
-            if rel and target.is_file() and app_dir.resolve() in target.parents:
-                return FileResponse(target)
-            return FileResponse(app_dir / "index.html", headers={"Cache-Control": "no-cache"})
-        return PlainTextResponse("The litwik service is running, but the app has not been built.\n"
-                                 "Build it with `npm install` and `npm run build` in the repo's web/ folder.\n"
-                                 "The JSON routes are under /api/ (try /api/wikis).\n")
+        return app_page(request.path_params.get("path", ""))
 
     base = "/api/wikis/{wiki}"
 
@@ -743,11 +878,11 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
     def wiki_list(request, data, name, wiki):
         return {"wikis": builder_mod.overview(wikis), "registry": str(config.home() / "wikis.toml"),
-                "default_kb": str(config.home() / "kb")}
+                "default_kb": str(config.home() / "kb"), "default_root": str(builder_mod.default_root())}
 
     def wiki_create(request, data, name, wiki):
         made = builder_mod.create(str(data.get("name", "")), str(data.get("title", "")), str(data.get("folder", "")), str(data.get("topic", "")),
-                                  str(data.get("kb_dir", "")), wiki_layer=data.get("wiki_layer") is not False)
+                                  str(data.get("kb_dir", "")), wiki_layer=data.get("wiki_layer") is not False, brief=str(data.get("brief", "")))
         adopt(made.name, made)
         return builder_mod.describe(made) | {"registered": True, "served": True, "note": RESTART}
 
@@ -927,15 +1062,17 @@ def main() -> int:
     args = parser.parse_args()
     if not args.online:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
-    wikis = served_wikis(args.only)
+    wikis = served_wikis(args.only, none_is_fine=not args.only)
     import uvicorn
 
-    app = create_app(wikis, args.port, file_inbox=not args.no_filing)
+    # with no wiki yet, the app opens on making the first one, and the rest of the service starts when it exists
+    app = create_app(wikis, args.port, file_inbox=not args.no_filing) if wikis else LocalOnly(FirstRun(args.port, not args.no_filing))
     if args.idle is not None:
         from . import search as search_mod
 
         search_mod.IDLE_MINUTES = max(0.0, args.idle)
-    print(f"litwik service {__version__} on http://127.0.0.1:{args.port}  (wikis: {', '.join(wikis)})", flush=True)
+    print(f"litwik service {__version__} on http://127.0.0.1:{args.port}  "
+          f"(wikis: {', '.join(wikis) or 'none yet: the app opens on making the first one'})", flush=True)
     for name in wikis:
         print(f"  MCP for {name}: http://127.0.0.1:{args.port}/mcp/{name}/", flush=True)
     if args.open:

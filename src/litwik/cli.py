@@ -49,6 +49,7 @@ TOOLS = {
 def usage() -> str:
     width = max(map(len, TOOLS))
     lines = ["usage: litwik [--wiki NAME_OR_PATH] <tool> [arguments]", "",
+             "  new".ljust(width + 4) + "make a new wiki from a title and what it is about (`litwik new --help`)",
              "  wiki".ljust(width + 4) + "show the active wiki's settings",
              "  wikis".ljust(width + 4) + "list the wikis registered on this machine", ""]
     return "\n".join(lines + [f"  {name.ljust(width)}  {what}" for name, what in TOOLS.items()])
@@ -83,6 +84,54 @@ def wikis() -> int:
     return 0
 
 
+def new(argv: list[str]) -> int:
+    """`litwik new`: make a wiki's folder with its manual, empty pages and starting setup, and register it by name."""
+    import argparse
+
+    from . import builder
+
+    parser = argparse.ArgumentParser(prog="litwik new", description=(
+        "Make a new wiki: a folder with its manual, empty pages and a starting setup, added to this machine's list. "
+        "What is left out is asked for. Afterwards, `litwik service --open` shows it; under Build the chat can draft "
+        "its scope rules, searches and tags with you, or you fill them in by hand."))
+    parser.add_argument("title", nargs="?", help='its title, such as "Sleep and memory"')
+    parser.add_argument("--about", help="what it is about, in a sentence or two")
+    parser.add_argument("--coverage", help="its goal, and what to cover and leave out, in your own words (optional)")
+    parser.add_argument("--name", help="short lowercase name used in addresses and commands (default: from the title)")
+    parser.add_argument("--folder", default="", help=f"where to make it (default: {builder.default_root()}{os.sep}<name>)")
+    parser.add_argument("--kb-dir", default="", help="folder for its knowledge base (default: litwik's own folder)")
+    parser.add_argument("--search-only", action="store_true", help="find and index the papers, and write no pages about them")
+    args = parser.parse_args(argv)
+    asks = sys.stdin.isatty()
+
+    def given(value: str | None, prompt: str) -> str:
+        if value is not None or not asks:
+            return (value or "").strip()
+        try:
+            return input(prompt).strip()
+        except EOFError:  # nothing to read from after all (on Windows the null device says it is a terminal)
+            print()
+            return ""
+
+    title = given(args.title, "Title: ")
+    about = given(args.about, "What it is about, in a sentence or two: ")
+    coverage = given(args.coverage, "Its goal, and what to cover and leave out (optional, Enter to skip): ")
+    if not title or not about:
+        print("a wiki needs a title and a sentence on what it is about: litwik new \"Title\" --about \"...\"", file=sys.stderr)
+        return 2
+    try:
+        wiki = builder.create(args.name or builder.slug(title), title, args.folder, about, args.kb_dir,
+                              wiki_layer=not args.search_only, brief=coverage)
+    except builder.BuilderError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(f"Made \"{wiki.title}\" [{wiki.name}] in {wiki.root}")
+    print(f"  knowledge base  {wiki.kb_dir}")
+    print("Next: `litwik service --open`, then Build. Its scope rules, searches and tags are a first draft: the chat "
+          "there can work them out with you, or fill them in by hand.")
+    return 0
+
+
 def main() -> int:
     argv = sys.argv[1:]
     if argv[:1] == ["--wiki"]:
@@ -95,6 +144,8 @@ def main() -> int:
         print(usage())
         return 0
     name, rest = argv[0].replace("-", "_"), argv[1:]
+    if name == "new":
+        return new(rest)
     if name == "wiki":
         return show()
     if name == "wikis":

@@ -27,6 +27,45 @@ A wiki is a folder with `wiki/`, `raw/`, `discovery/` and `index.md`, plus a `wi
 ac = "G:/My Drive/AC_wiki"
 ```
 
+## Starting a new wiki
+
+A wiki starts from a title and a sentence on what it is about. Two ways, with the same result:
+
+- **In the app.** `litwik service --open`. On a machine with no wiki yet the service still starts, and the app
+  opens on a form: title, what it is about, your goal and what to cover and leave out (optional), and whether to
+  build search only or search and wiki pages. The short name follows the title and the folders have a usual place
+  (`Wikis/<name>` in your home folder, the knowledge base under `~/.litwik/kb/`); both can be changed under
+  "Name and folders". The rest of the service starts around the new wiki at once, without a restart. Later
+  wikis are made with the same form under Build, Wikis.
+- **From a terminal.** `litwik new "Sleep and memory" --about "How sleep stages and replay consolidate memories."`
+  with `--coverage`, `--name`, `--folder`, `--kb-dir` and `--search-only` as options; what is left out is asked
+  for. Then `litwik service --open`.
+
+A new wiki's setup is a first draft: scope rules made from the sentence, one probe, no searches, the one
+in-scope question, no tags. Filling it in is the real work of starting a wiki, and there are two ways to do it:
+
+- **By hand**, in the forms under Build (Scope and sources, Tags and questions), described below.
+- **With the chat.** A wiki made in the app opens on Build with a request waiting in the chat pane: to read where
+  the setup stands, ask what you have not said, and work through the rules, the probes, each source's searches
+  and the tags. Each Build tab also has one-click requests ("Ask the chat to draft the rules", "suggest probes",
+  "suggest searches", "suggest tags"). The agent has the setup as tools (`buildtools.py`):
+  - `setup_status`: what the wiki holds and what is still to do, in order, with a line on what a good version
+    of each part looks like;
+  - `read_scope`, `read_questions`: a part in full, each source with its own query syntax;
+  - `try_search`: what a search finds in its source (the count and the first titles), before it is saved;
+  - `save_scope`, `save_questions`, `save_checks`: fill a part in. Only a chat with "Let it change ..." switched
+    on is offered these, and each call is put to you first, in words: the new rules, the searches and questions
+    added, changed or removed, the stored answers a rewording would set aside, and the agent's reason. A save
+    goes through the same checks as the forms and keeps the version it replaces; an open Build tab shows the
+    result at once, unless you have typed something there that is not saved yet.
+
+  A read-only chat proposes in its answer and saves nothing. The agent starts no pipeline step and handles no
+  key: those stay with you. Your account of goal and coverage is kept in the scope file (`brief`) and shown on
+  the Scope tab, so a later request can be drafted from it again.
+
+After the setup: a key for OpenAlex (Build, Setup), a decision model (Agents, then Build, Models), and the
+stages under Build, Pipeline, from "Run the sources' queries" on.
+
 ## Running the tools
 
 ```
@@ -34,7 +73,8 @@ litwik [--wiki NAME_OR_PATH] <tool> [arguments]
 ```
 
 Without `--wiki`, the wiki is the one the current folder is inside. `litwik` alone lists the tools,
-`litwik wiki` shows the active wiki's settings, and `litwik <tool> --help` shows a tool's own arguments.
+`litwik new` makes a wiki, `litwik wiki` shows the active wiki's settings, and `litwik <tool> --help` shows a
+tool's own arguments.
 `python -m litwik ...` is the same command, for an environment where the package is on the path but not
 installed.
 
@@ -734,7 +774,8 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   topic), empty pages, `raw/`, and a starting `config/` whose scope rules and first screening question are worded
   from the topic. A folder that is already a wiki can be added to the list; forgetting a wiki only takes it off
   the list. A wiki made or added while the service runs is served at once; agents get its knowledge-base tools
-  (MCP) after a restart. A wiki with no knowledge base yet answers empty, not with an error.
+  (MCP) after a restart (the first wiki of a machine has them from the start, because the service is built
+  around it when it is made). A wiki with no knowledge base yet answers empty, not with an error.
 - **Setup.** What litwik uses on this computer and whether it is there, piece by piece: the graphics card and the
   two search models, this wiki's knowledge base, the literature sources' key, Pandoc and Word for the writer,
   Poppler for PDFs. Keys and sign-ins for models and agents are under Agents. Each line says what the piece is used for and what to do when it is missing; nothing on the screen
@@ -747,12 +788,15 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   turns down unread, a chat endpoint by its list of models. Only OpenAlex and the decision model need a key for
   the pipeline; the other literature sources need none.
 - **Scope and sources.** The topic (one sentence saying what the knowledge base is about, which the screening
-  agents are told first), the scope rules (the text screeners apply), the prefilter's probes, and the searches of
+  agents are told first), your own account of goal and coverage (what the chat drafts the rest from), the scope
+  rules (the text screeners apply), the prefilter's probes, and the searches of
   each source: OpenAlex, PubMed, Europe PMC, Crossref, arXiv, and bioRxiv and medRxiv (searched through Europe
   PMC's preprint index, because bioRxiv's own API has no keyword search). A source other than OpenAlex only says
   which works match (DOIs and PMIDs); `litwik discover query [--source NAME]` then asks OpenAlex for each record,
   so a candidate looks the same whatever found it and is found once. Requests to the sources name the tool and
-  carry no key and no contact details. A save keeps the file it replaces in `config/history/`.
+  carry no key and no contact details. A save keeps the file it replaces in `config/history/`. The in-scope
+  question a new wiki starts with is worded from its topic and rules: while nobody has reworded it and no paper
+  has an answer to it, a change of topic or rules words it again.
   "Try", beside each search, asks the source what the search would find before anything is saved or taken: the
   number of hits, how many of them a run would take under the limit, the first five titles, and (for PubMed) how
   the source read the query. It works on the text as typed, saved or not.
@@ -917,7 +961,7 @@ that are refused; and, when Word is installed, a file Word itself saved.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
-`tests/test_builder.py` covers the builder (116 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
+`tests/test_builder.py` covers the builder (126 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
 the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
 steps run as processes (a report, a practice run of the screening question), the decision seat against an
@@ -969,9 +1013,20 @@ the route through the real service app, a page from another site refused.
 litwik's Python:  python tests/test_lookup.py
 ```
 
-`tests/test_agents.py` covers the chat agents (60 checks) with a fake model endpoint and a stand-in for the Claude
+`tests/test_agents.py` covers the chat agents (72 checks) with a fake model endpoint and a stand-in for the Claude
 client, so it spends nothing and needs no sign-in. `LITWIK_TEST_CLAUDE=1` adds one real, read-only message through
 your signed-in Claude Code.
+
+`tests/test_setup.py` covers starting a wiki (59 checks) in a temp folder with its own `LITWIK_HOME`: a service
+started with no wiki, the first wiki made through it and the whole service taking over without a restart,
+`litwik new`, the setup tools (status, reading, a trial search against a stood-in source, saves with their
+merging, validation and kept versions, the in-scope question following the rules, gold questions checked against
+a paper's passages), and both kinds of chat agent: a read-only chat is offered no tool that changes the setup,
+and one that may make changes asks first, in words.
+
+```
+litwik's Python:  python tests/test_setup.py
+```
 
 ## What is still specific to the AC wiki
 

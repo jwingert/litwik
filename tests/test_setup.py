@@ -1,0 +1,439 @@
+"""Tests for setting a wiki up: `litwik new`, a service that starts with no wiki, and the Build setup as chat tools.
+
+Run:  litwik's Python:  python tests/test_setup.py
+
+Everything happens in a temp folder: litwik's own folder (LITWIK_HOME), the wikis, their knowledge bases and their
+documents. No wiki of this machine is read or written and nothing leaves the computer: the literature sources are
+stood in for by canned answers, and the chat model is a small server on this computer that asks for the tools it
+is told to. The service's search models are not needed. Exit code 0 when every check passes.
+"""
+from __future__ import annotations
+
+import asyncio
+import http.server
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+T = Path(tempfile.mkdtemp(prefix="litwik_setup_test_"))
+REAL_REGISTRY = Path.home() / ".litwik" / "wikis.toml"
+REAL_BEFORE = REAL_REGISTRY.read_bytes() if REAL_REGISTRY.is_file() else None
+os.environ.pop("LITWIK_WIKI", None)  # this suite makes its own wikis
+os.environ["LITWIK_HOME"] = str(T / "home")
+os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
+os.environ["PYTHONPATH"] = str(SRC) + os.pathsep + os.environ.get("PYTHONPATH", "")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.chdir(T)  # not inside any wiki: a service started here has none to serve
+from litwik import builder, config, service  # noqa: E402
+
+RESULTS: list[tuple[bool, str]] = []
+
+
+def check(cond, msg: str) -> None:
+    RESULTS.append((bool(cond), msg))
+    print(("  ok    " if cond else "  FAIL  ") + msg, flush=True)
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# ---------------------------------------------------------------- a chat model that asks for the tools it is told to
+PLAN: list[dict] = []  # what the fake model does next, one entry per request it gets: {"tool": name, "args": {...}} or {"say": text}
+SEEN: list[dict] = []  # the requests it got
+
+
+def sse(handler, chunks: list[dict]) -> None:
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.end_headers()
+    for chunk in chunks:
+        handler.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        handler.wfile.flush()
+    handler.wfile.write(b"data: [DONE]\n\n")
+
+
+class Fake(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        self.send_response(200 if self.path == "/v1/models" else 404)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"data": [{"id": "fake-1"}]}).encode())
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        SEEN.append(body)
+        step = PLAN.pop(0) if PLAN else {"say": "Done."}
+        if "tool" in step:
+            sse(self, [{"choices": [{"delta": {"role": "assistant", "tool_calls": [
+                {"index": 0, "id": f"call_{len(SEEN)}", "type": "function", "function": {"name": step["tool"], "arguments": json.dumps(step["args"])}}]}}]},
+                       {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}])
+        else:
+            sse(self, [{"choices": [{"delta": {"content": step["say"]}}]}])
+
+
+FAKE_PORT = free_port()
+fake = http.server.ThreadingHTTPServer(("127.0.0.1", FAKE_PORT), Fake)
+threading.Thread(target=fake.serve_forever, daemon=True).start()
+(T / "home").mkdir()
+(T / "home" / "agents.toml").write_text(
+    f'[agents.fake]\nkind = "openai-compatible"\nlabel = "Fake endpoint"\nbase_url = "http://127.0.0.1:{FAKE_PORT}/v1"\nmodel = "fake-1"\n', encoding="utf-8")
+
+
+def canned(url: str) -> bytes:
+    """Stands in for the literature sources when a search is tried."""
+    parts = urllib.parse.urlsplit(url)
+    q = dict(urllib.parse.parse_qsl(parts.query))
+    if "esearch" in parts.path:
+        if "bad[" in q["term"]:
+            return json.dumps({"esearchresult": {"ERROR": "Invalid field tag"}}).encode()
+        return json.dumps({"esearchresult": {"count": "412", "idlist": ["11", "12"], "querytranslation": '"medial geniculate"[Title/Abstract]'}}).encode()
+    if "esummary" in parts.path:
+        return json.dumps({"result": {"uids": ["11", "12"], "11": {"title": "Thalamic gating of sound.", "pubdate": "2020 Jan 3", "source": "J Neurosci"},
+                                      "12": {"title": "MGB adaptation", "pubdate": "2018", "source": "Neuron"}}}).encode()
+    raise AssertionError(f"a request left the stand-in: {url}")
+
+
+builder.FETCH_TRIAL[0] = canned
+
+# ---------------------------------------------------------------- the service, started with no wiki at all
+PORT = free_port()
+BASE = f"http://127.0.0.1:{PORT}"
+import uvicorn  # noqa: E402
+
+print("== 1. A machine with no wiki")
+check(service.served_wikis(none_is_fine=True) == {}, "with no wiki registered and none in the folder, the service is given none to serve")
+try:
+    service.served_wikis()
+    refused = ""
+except SystemExit as exc:
+    refused = str(exc)
+check("litwik new" in refused, "a caller that needs a wiki is told how to make one")
+first_run = service.FirstRun(PORT)
+server = uvicorn.Server(uvicorn.Config(service.LocalOnly(first_run), host="127.0.0.1", port=PORT, log_level="warning"))
+threading.Thread(target=server.run, daemon=True).start()
+
+
+def call(path: str, body: dict | None = None, method: str | None = None):
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if r.headers.get("content-type", "").startswith("application/json") else raw)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read() or b"{}")
+
+
+def turn(session_id: str, text: str, on_event=None, mode: str | None = None) -> list[dict]:
+    req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn", data=json.dumps({"text": text} | ({"mode": mode} if mode else {})).encode(),
+                                 headers={"Content-Type": "application/json"})
+    events = []
+    with urllib.request.urlopen(req, timeout=300) as r:
+        for raw in r:
+            line = raw.decode("utf-8").strip()
+            if line.startswith("data:"):
+                events.append(json.loads(line[5:]))
+                if on_event:
+                    on_event(events[-1])
+    return events
+
+
+deadline = time.time() + 60
+while time.time() < deadline:
+    try:
+        call("/api/health")
+        break
+    except (urllib.error.URLError, ConnectionError):
+        time.sleep(0.2)
+
+status, health = call("/api/health")
+check(status == 200 and health.get("first_run") is True and health["wikis"] == [], "the service starts, and says that it is waiting for its first wiki")
+check(call("/api/wikis") == (200, []), "it lists no wikis")
+status, listing = call("/api/builder/wikis")
+check(status == 200 and listing["wikis"] == [] and listing["default_root"] == str(Path.home() / "Wikis") and listing["default_kb"] == str(T / "home" / "kb"),
+      "it says where a new wiki and its knowledge base would be made")
+status, nothing = call("/api/wikis/any/builder")
+check(status == 404 and "no wiki yet" in nothing["error"], "every other route says that there is no wiki yet")
+status, page = call("/")
+check(status == 200, "the app's page is served, so the first wiki can be made there")
+status, bad = call("/api/builder/wikis", {"title": "T", "topic": "too short"})
+check(status == 400 and "sentence" in bad["error"] and first_run.full is None, "a first wiki without a sentence on its topic is refused, and nothing is started")
+
+print("\n== 2. The first wiki, made in the app")
+TOPIC = "How neurons of the auditory thalamus encode sound, and how brain state shapes that coding."
+BRIEF = "Medial geniculate body in any species; recordings and imaging, not clinical audiology. Reviews are fine. From 1990 on."
+ROOT = T / "wikis" / "thalamus"
+status, made = call("/api/builder/wikis", {"title": "Auditory thalamus", "topic": TOPIC, "brief": BRIEF, "folder": str(ROOT), "wiki_layer": False})
+check(status == 200 and made["name"] == "auditory-thalamus" and made["served"] is True and (ROOT / "wiki.toml").is_file(),
+      "a title, a sentence and a folder make the wiki; its short name follows the title")
+scope_file = ROOT / "config" / "scope.json"
+on_disk = json.loads(scope_file.read_text(encoding="utf-8"))
+check(on_disk["brief"] == BRIEF and BRIEF in on_disk["rules"] and on_disk["topic"] == TOPIC, "the person's own account of goal and coverage is kept, and the first rules carry it")
+status, health = call("/api/health")
+check(status == 200 and health["wikis"] == ["auditory-thalamus"] and "first_run" not in health, "the whole service has taken over, without a restart")
+status, wikis = call("/api/wikis")
+check(status == 200 and wikis[0]["name"] == "auditory-thalamus" and wikis[0]["mcp"] == "/mcp/auditory-thalamus/" and wikis[0]["has_wiki"] is False,
+      "the wiki is served, search only as asked, with its tools for agents mounted from the start")
+W = "/api/wikis/auditory-thalamus"
+status, state = call(f"{W}/builder")
+check(status == 200 and state["scope"]["brief"] == BRIEF and state["scope"]["rules"] == on_disk["rules"], "the Build screens read its scope, the brief with it")
+status, second = call("/api/builder/wikis", {"title": "Second wiki", "topic": "A second topic, to see that more wikis can be made.", "folder": str(T / "wikis" / "second")})
+check(status == 200 and second["name"] == "second-wiki" and len(call("/api/wikis")[1]) == 2, "a second wiki is made by the service that took over")
+wiki = config.load(ROOT / "wiki.toml")
+
+print("\n== 3. `litwik new` from a terminal")
+
+
+def cli(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "litwik", *args], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, cwd=str(T))
+
+
+made_cli = cli("new", "Sleep and memory (2026)", "--about", "How sleep stages and replay consolidate memories in hippocampus and neocortex.",
+               "--coverage", "Rodents and humans; no clinical sleep medicine.", "--folder", str(T / "wikis" / "sleep"))
+sleep_scope = json.loads((T / "wikis" / "sleep" / "config" / "scope.json").read_text(encoding="utf-8")) if made_cli.returncode == 0 else {}
+check(made_cli.returncode == 0 and "sleep-and-memory-2026" in made_cli.stdout and "litwik service --open" in made_cli.stdout
+      and sleep_scope.get("brief") == "Rodents and humans; no clinical sleep medicine." and "sleep-and-memory-2026" in config.registry(),
+      "it makes and registers the wiki, names it from the title, keeps the coverage, and says what to do next")
+again = cli("new", "Sleep and memory (2026)", "--about", "The same title a second time, which must be refused.", "--folder", str(T / "wikis" / "sleep2"))
+check(again.returncode == 2 and "already registered" in again.stderr and not (T / "wikis" / "sleep2").exists(), "a name already in use is refused and nothing is made")
+bare = cli("new", "Only a title")
+check(bare.returncode == 2 and "--about" in bare.stderr, "run without a terminal to ask in, it says what is missing and stops")
+check("new" in cli().stdout and "make a new wiki" in cli().stdout, "`litwik` alone lists it")
+check(builder.slug("Sleep and memory (2026)") == "sleep-and-memory-2026" and builder.slug("2026 review") == "wiki-2026-review" and builder.slug("Évolution") == "evolution"
+      and builder.slug("!!!") == "", "a short name is made from a title: plain letters, starting with a letter")
+
+print("\n== 4. The setup as the chat reads it")
+from litwik import agents, buildtools  # noqa: E402
+
+tools = buildtools.BuildTools(wiki)
+status_now = tools.setup_status()
+todo = " ".join(status_now["to_do"])
+check(status_now["brief"] == BRIEF and status_now["wiki"]["builds"].startswith("search only") and status_now["holds"]["rules_are_first_draft"]
+      and status_now["holds"]["probes"] == 1 and status_now["holds"]["searches_by_source"] == {} and status_now["holds"]["tags"] == 0,
+      "the status says what a new wiki holds: the brief, first-draft rules, one probe, no searches, no tags")
+check("first draft" in todo and "Probes: 1" in todo and "No source has a search" in todo and "No tags" in todo and "OpenAlex key" in todo
+      and todo.index("first draft") < todo.index("No source has a search") < todo.index("No tags"), "and what is still to do, in order")
+check(set(status_now["guide"]) == {"rules", "probes", "searches", "questions", "tags", "checks"} and "source_pages" not in status_now["pipeline"],
+      "it carries a line on what a good version of each part looks like; a search-only wiki has no pages to count")
+read = tools.read_scope()
+check(read["brief"] == BRIEF and [s["id"] for s in read["sources"]] == list(builder.SOURCES) and all(s["syntax"] and s["searches"] == {} for s in read["sources"]),
+      "read_scope gives the brief, the rules, and every source with its own query syntax")
+index = tools.read_questions()
+check([q["name"] for q in index["questions"]] == ["holistic_in_scope"] and index["questions"][0]["sets"] == ["screen", "scope"] and index["questions"][0]["answered"] == 0
+      and tools.read_questions(["holistic_in_scope", "nope"])["not_found"] == ["nope"]
+      and BRIEF in tools.read_questions(["holistic_in_scope"])["questions"]["holistic_in_scope"]["criteria"]["true"],
+      "read_questions lists the questions, and gives the ones named in full")
+tried = tools.try_search("PubMed", '"medial geniculate"[tiab] AND state')
+check(tried["total"] == 412 and tried["items"][0]["title"] == "Thalamic gating of sound." and tried["read_as"].startswith('"medial geniculate"'),
+      "try_search asks the source what a search finds: the count, the first titles, how the source read it")
+check("could not read" in tools.try_search("pubmed", "bad[xx]")["error"] and "no source" in tools.try_search("scholar", "x")["error"],
+      "a search the source cannot read, or an unknown source, comes back as an error the agent can act on")
+check(json.loads(scope_file.read_text(encoding="utf-8")) == on_disk, "reading and trying change nothing")
+
+print("\n== 5. The setup filled in")
+RULES = ("IN SCOPE: studies that record or image the medial geniculate body or the auditory sector of the thalamic reticular nucleus, in any species, "
+         "and measure responses to sound; reviews of such work. Borderline, in: thalamocortical slice studies of MGB neurons. "
+         "OUT OF SCOPE: clinical audiology and tinnitus treatment trials; studies of auditory cortex with no thalamic recording; visual or somatosensory thalamus.")
+PROBES = ["Neurons of the medial geniculate body adapt to repeated sounds.", "Arousal changes burst and tonic firing in auditory thalamus.",
+          "Corticothalamic feedback shapes frequency tuning in the medial geniculate body."]
+change = {"rules": RULES, "probes": [TOPIC, *PROBES], "queries": {"pubmed": {"mgb-state": '"medial geniculate"[tiab] AND (arousal[tiab] OR sleep[tiab])'},
+                                                                   "openalex": {"mgb-core": '"medial geniculate" AND (sound OR auditory)'}},
+          "limits": {"pubmed": 500}, "note": "Rules made specific; first searches."}
+title, described = tools.describe("save_scope", change)
+check(title == "Change this wiki's scope and searches" and "Scope rules, rewritten" in described and RULES[:80] in described and "Probes: 1 to 4" in described
+      and "+ pubmed / mgb-state:" in described and "+ openalex / mgb-core:" in described and "pubmed 500" in described and "Why: Rules made specific" in described,
+      "a change is put in words for the person asked to allow it: the new rules, the probes and searches added, and why")
+check(json.loads(scope_file.read_text(encoding="utf-8")) == on_disk, "describing a change writes nothing")
+facets_file = ROOT / "config" / "facets.json"
+first_question = json.loads(facets_file.read_text(encoding="utf-8"))["questions"]["holistic_in_scope"]
+saved = tools.save_scope(**change)
+now = json.loads(scope_file.read_text(encoding="utf-8"))
+check(saved.get("saved") is True and now["rules"] == RULES and now["probes"] == [TOPIC, *PROBES] and now["source_queries"]["pubmed"] == change["queries"]["pubmed"]
+      and now["queries"] == change["queries"]["openalex"] and now["source_limits"] == {"pubmed": 500} and now["brief"] == BRIEF
+      and "Rules made specific" in " ".join(now["changelog"].values()) and len(list((ROOT / "config" / "history").glob("scope-*.json"))) == 1,
+      "save_scope writes what changed, leaves the brief, notes why, and keeps the file it replaced")
+new_question = json.loads(facets_file.read_text(encoding="utf-8"))["questions"]["holistic_in_scope"]
+check(saved.get("also") and new_question != first_question and "medial geniculate body" in new_question["criteria"]["true"] and "tinnitus" in new_question["criteria"]["false"],
+      "the in-scope question, still the one made from the first rules, is worded again from the new ones")
+merged = tools.save_scope(queries={"pubmed": {"mgb-adapt": '"medial geniculate"[tiab] AND adaptation[tiab]', "mgb-state": None}, "europepmc": {"mgb": '"medial geniculate body"'}})
+now = json.loads(scope_file.read_text(encoding="utf-8"))
+check(merged.get("saved") and now["source_queries"]["pubmed"] == {"mgb-adapt": '"medial geniculate"[tiab] AND adaptation[tiab]'} and "europepmc" in now["source_queries"]
+      and now["queries"] == change["queries"]["openalex"] and now["rules"] == RULES,
+      "searches are merged: a named one is added or replaced, one given as null is removed, the rest and the other parts stay")
+check(tools.save_scope(rules=RULES) == {"saved": False, "note": "Nothing differs from what is saved."}, "saving what is already there says so and writes nothing")
+refused = tools.save_scope(queries={"scholar": {"x": "y"}})
+check("no source 'scholar'" in refused.get("error", "") and "Bad Name" in tools.save_scope(queries={"pubmed": {"Bad Name": "x"}}).get("error", "")
+      and json.loads(scope_file.read_text(encoding="utf-8")) == now, "an unknown source or a badly named search is refused with the reason, and nothing is written")
+hand = json.loads(facets_file.read_text(encoding="utf-8"))
+hand["questions"]["holistic_in_scope"]["instructions"] += " Answer for the paper as a whole."
+facets_file.write_text(json.dumps(hand, indent=1), encoding="utf-8")
+tools.save_scope(rules=RULES + " Borderline, out: cochlear implant studies.")
+check(json.loads(facets_file.read_text(encoding="utf-8"))["questions"]["holistic_in_scope"] == hand["questions"]["holistic_in_scope"],
+      "an in-scope question someone has worded themselves is left alone when the rules change")
+
+QUESTIONS = {"species": {"type": "choice", "instructions": "Which species does the study mainly record from?",
+                         "criteria": {"mouse": "Mice", "rat": "Rats", "primate": "Monkeys or humans", "other": "Any other species, or none"}},
+             "awake": {"type": "noul", "instructions": "Are the recordings made in awake animals or people?",
+                       "criteria": {"true": "At least part of the data is from awake subjects.", "false": "Only anesthetized or in vitro preparations."}}}
+TAGS = {"species/mouse": ["species=mouse"], "species/rat": ["species=rat"], "prep/awake": ["awake"]}
+title, described = tools.describe("save_questions", {"questions": QUESTIONS, "tags": TAGS, "note": "A first vocabulary."})
+check(title == "Change this wiki's questions and tags" and "+ question species (choice)" in described and "+ question awake (yes/no)" in described
+      and "+ tag species/mouse, from species=mouse" in described and "Stored answers" not in described, "new questions and tags are put in words too")
+saved = tools.save_questions(questions=QUESTIONS, tags=TAGS, cuts={"awake": 0.6}, note="A first vocabulary.")
+facets_now = json.loads(facets_file.read_text(encoding="utf-8"))
+check(saved.get("saved") and set(facets_now["questions"]) == {"holistic_in_scope", "species", "awake"} and facets_now["tag_map"] == dict(sorted(TAGS.items()))
+      and facets_now["sets"]["tags"] == ["awake", "species"] and facets_now["sets"]["screen"] == ["holistic_in_scope"] and facets_now["thresholds"] == {"awake": 0.6}
+      and facets_now["questions"]["holistic_in_scope"] == hand["questions"]["holistic_in_scope"],
+      "save_questions adds them beside the questions there are; a question a tag is assigned from joins the set asked with the tags")
+check("no option 'cat'" in tools.save_questions(tags={"species/cat": ["species=cat"]}).get("error", "")
+      and "yes/no question says" in tools.save_questions(questions={"half": {"type": "noul", "instructions": "Is this a whole question?", "criteria": {"true": "yes"}}}).get("error", "")
+      and json.loads(facets_file.read_text(encoding="utf-8")) == facets_now, "a tag from an option that does not exist, or half a question, is refused and nothing is written")
+removed = tools.save_questions(questions={"species": None})
+facets_now = json.loads(facets_file.read_text(encoding="utf-8"))
+check(removed.get("saved") and "species" not in facets_now["questions"] and facets_now["tag_map"] == {"prep/awake": ["awake"]} and facets_now["sets"]["tags"] == ["awake"],
+      "a question given as null is removed with the tags that rest on it")
+after = tools.setup_status()
+check(not after["holds"]["rules_are_first_draft"] and after["holds"]["searches_by_source"] == {"openalex": 1, "pubmed": 1, "europepmc": 1} and after["holds"]["tags"] == 1
+      and "first draft" not in " ".join(after["to_do"]) and "No candidates have been found yet" in " ".join(after["to_do"]),
+      "the status follows: the rules are no longer a first draft, and the next thing is to run the searches")
+
+print("\n== 6. The checks of the search")
+check("not a paper of this wiki's search index" in tools.save_checks(gold=[{"q": "How much did responses adapt in the thalamus?", "citekey": "antunes-2010", "must": "42%"}]).get("error", ""),
+      "a gold question on a paper that is not indexed is refused")
+wiki.kb_dir.mkdir(parents=True, exist_ok=True)
+conn = sqlite3.connect(wiki.db_path)
+conn.execute("CREATE TABLE IF NOT EXISTS passages (pid TEXT, citekey TEXT, kind TEXT, text TEXT)")
+conn.executemany("INSERT INTO passages VALUES (?, ?, ?, ?)", [
+    ("antunes-2010#p1", "antunes-2010", "abstract", "Neurons adapted strongly; the common-deviant index was high."),
+    ("antunes-2010#p9", "antunes-2010", "body", "Adaptation reduced responses by 42% in the medial division (n = 31 neurons)."),
+    ("antunes-2010#p12", "antunes-2010", "body", "The common-deviant index was high in the ventral division too.")])
+conn.commit()
+conn.close()
+gold_file, calibration_file = ROOT / "config" / "gold.jsonl", ROOT / "config" / "calibration.json"
+check("no passage of the paper contains" in tools.save_checks(gold=[{"q": "How much did responses adapt in the thalamus?", "citekey": "antunes-2010", "must": "58%"}]).get("error", "")
+      and "only in the abstract" in tools.save_checks(gold=[{"q": "Did the neurons of the thalamus adapt strongly?", "citekey": "antunes-2010", "must": "adapted strongly"}]).get("error", "")
+      and gold_file.read_text(encoding="utf-8") == "",
+      "a gold answer that is not in the paper, or only in its abstract, is refused: nothing is saved")
+saved = tools.save_checks(covered=["Neurons of the medial geniculate body adapt to repeated tones."], not_covered=["Hippocampal place cells remap in darkness."],
+                          gold=[{"q": "By how much did adaptation reduce responses in the medial division in Antunes 2010?", "citekey": "antunes-2010", "must": "42%", "kind": "results"}])
+check(saved.get("saved") and json.loads(calibration_file.read_text(encoding="utf-8")) == {"covered": ["Neurons of the medial geniculate body adapt to repeated tones."],
+                                                                                         "not_covered": ["Hippocampal place cells remap in darkness."]}
+      and json.loads(gold_file.read_text(encoding="utf-8").strip()) == {"q": "By how much did adaptation reduce responses in the medial division in Antunes 2010?",
+                                                                       "citekey": "antunes-2010", "must": "42%", "kind": "results"},
+      "save_checks adds calibration statements, and a gold question whose answer string is in the paper's body")
+more = tools.save_checks(covered=["Neurons of the medial geniculate body adapt to repeated tones.", "Adaptation is stronger in the medial division of the thalamus."],
+                         remove=["Hippocampal place cells remap in darkness."])
+check(more.get("calibration_covered") == 2 and more.get("calibration_not_covered") == 0 and more.get("gold_questions") == 1
+      and len(list((ROOT / "config" / "history").glob("calibration-*.json"))) == 1,
+      "what is on file stays unless removed; a statement given twice is kept once; the file replaced is kept")
+
+print("\n== 7. The chat: a read-only one reads and proposes, one that may edit asks first")
+check(agents.BUILD_SERVER == "litwik-setup" and set(buildtools.READS) <= set(agents.WikiTools(wiki).calls) and set(buildtools.WRITES) <= set(agents.WikiTools(wiki).writes),
+      "the setup tools sit beside the chat's other tools: reading for any chat, changing for one that may edit")
+status, listed = call("/api/agents")
+by_id = {a["id"]: a for a in listed}
+check(by_id["fake"]["edit_scope"] == "your documents and this wiki's setup" and by_id["claude"]["edit_scope"] == "the wiki, its setup and your documents",
+      "each agent says what a chat that may make changes can change")
+status, opened = call(f"{W}/agent/sessions", {"agent": "fake", "mode": "read"})
+session = opened["id"]
+PLAN[:] = [{"tool": "setup_status", "args": {}}, {"say": "Your rules are set; the searches have not run."}]
+events = turn(session, "Where does this wiki's setup stand?")
+offered = [t["function"]["name"] for t in SEEN[-1]["tools"]]
+check(all(name in offered for name in buildtools.READS) and not any(name in offered for name in buildtools.WRITES),
+      "a read-only chat is offered the tools that read the setup and try a search, and none that change it")
+result = next(e for e in events if e["type"] == "tool_result")
+check(result["ok"] and '"to_do"' not in result["summary"][:20] and any(e["type"] == "text" for e in events) and "setup_status says" in SEEN[0]["messages"][0]["content"]
+      and "cannot change the setup" in SEEN[0]["messages"][0]["content"], "it reads the status and answers; it is told what the setup tools are for, and that it cannot change it")
+before = scope_file.read_text(encoding="utf-8")
+PLAN[:] = [{"tool": "save_scope", "args": {"probes": ["A probe the chat may not save."]}}, {"say": "I cannot save that here."}]
+events = turn(session, "Save a probe.")
+check(next(e for e in events if e["type"] == "tool_result")["ok"] is False and not any(e["type"] == "permission" for e in events) and scope_file.read_text(encoding="utf-8") == before,
+      "a change asked for in a read-only chat is refused outright: nobody is asked, nothing is written")
+
+asked: list[dict] = []
+
+
+def answer(allow: bool):
+    def on_event(event: dict) -> None:
+        if event["type"] == "permission":
+            asked.append(event)
+            call(f"/api/agent/sessions/{session}/permission", {"request_id": event["request_id"], "allow": allow})
+    return on_event
+
+
+ADD = {"queries": {"pubmed": {"mgb-feedback": '"medial geniculate"[tiab] AND corticothalamic[tiab]'}}, "note": "Feedback studies were missing."}
+PLAN[:] = [{"tool": "try_search", "args": {"source": "pubmed", "query": ADD["queries"]["pubmed"]["mgb-feedback"]}}, {"tool": "save_scope", "args": ADD}, {"say": "Saved."}]
+events = turn(session, "Add a search for corticothalamic feedback.", answer(False), mode="edit")
+offered = [t["function"]["name"] for t in SEEN[-1]["tools"]]
+check(all(name in offered for name in buildtools.WRITES) and "may fill the setup in" in SEEN[-1]["messages"][0]["content"],
+      "switched to a chat that may make changes, it is offered the tools that fill the setup in")
+check(len(asked) == 1 and asked[0]["title"] == "Change this wiki's scope and searches" and "+ pubmed / mgb-feedback:" in asked[0]["description"]
+      and "Why: Feedback studies were missing." in asked[0]["description"], "the change is put to the person in words before anything is written")
+results = [e for e in events if e["type"] == "tool_result"]
+check(results[0]["ok"] and results[1]["ok"] is False and scope_file.read_text(encoding="utf-8") == before, "refused, it writes nothing; the search it tried first was only a look")
+PLAN[:] = [{"tool": "save_scope", "args": ADD}, {"say": "Saved."}]
+events = turn(session, "Go on, add it.", answer(True))
+check(len(asked) == 2 and [e for e in events if e["type"] == "tool_result"][0]["ok"]
+      and json.loads(scope_file.read_text(encoding="utf-8"))["source_queries"]["pubmed"]["mgb-feedback"] == ADD["queries"]["pubmed"]["mgb-feedback"],
+      "allowed, the search is saved")
+status, state = call(f"{W}/builder")
+check(state["scope"]["sources"][1]["queries"].get("mgb-feedback") and "Feedback studies were missing." in " ".join(state["scope"]["changelog"].values()),
+      "and the Build screen reads it back, with the reason in the change log")
+call(f"/api/agent/sessions/{session}", method="DELETE")
+
+print("\n== 8. Claude Code: the same tools, and the same question before a change")
+stand_in = types.SimpleNamespace(wiki=wiki, wiki_name="auditory-thalamus", mode="read", pending={}, model="", service_url=BASE)
+runtime = agents.ClaudeRuntime(stand_in)
+config_made = asyncio.run(runtime._setup_tools())
+check(isinstance(config_made, dict) and config_made.get("name") == agents.BUILD_SERVER, "the setup tools are made into a server of their own for Claude Code")
+shown: list[dict] = []
+runtime.emit = shown.append
+denied = asyncio.run(runtime._ask(f"mcp__{agents.BUILD_SERVER}__save_scope", ADD, None))
+check(type(denied).__name__ == "PermissionResultDeny" and not shown, "in a read-only chat a change is turned down without asking")
+
+
+async def ask_and_allow():
+    stand_in.mode = "edit"
+    task = asyncio.create_task(runtime._ask(f"mcp__{agents.BUILD_SERVER}__save_questions", {"tags": {"prep/anesthetized": ["awake"]}, "note": "Both sides of the question."}, None))
+    for _ in range(200):
+        if stand_in.pending:
+            break
+        await asyncio.sleep(0.01)
+    for future in stand_in.pending.values():
+        future.set_result(True)
+    return await task
+
+
+allowed = asyncio.run(ask_and_allow())
+check(type(allowed).__name__ == "PermissionResultAllow" and shown and shown[0]["title"] == "Change this wiki's questions and tags"
+      and "+ tag prep/anesthetized, from awake" in shown[0]["description"], "in one that may make changes, the person is asked, in words")
+check("save_scope" in agents.CLAUDE_APPEND and "never by editing the files under config/" in agents.CLAUDE_APPEND, "Claude Code is told to change the setup through the tools")
+
+server.should_exit = True
+fake.shutdown()
+time.sleep(0.5)
+check(REAL_BEFORE == (REAL_REGISTRY.read_bytes() if REAL_REGISTRY.is_file() else None), "this machine's own list of wikis was not touched")
+shutil.rmtree(T, ignore_errors=True)
+failed = [m for ok, m in RESULTS if not ok]
+print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
+sys.exit(1 if failed else 0)

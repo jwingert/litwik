@@ -300,20 +300,44 @@ def screen_question(topic: str, rules: str) -> dict:
                          "false": ("OUT OF SCOPE" + outside).strip() if outside else "OUT OF SCOPE: the paper is not about this topic, or touches it only in passing."}}
 
 
-def create(name: str, title: str, folder: str, topic: str, kb_dir: str = "", wiki_layer: bool = True) -> Wiki:
+def slug(title: str) -> str:
+    """A wiki's short name from its title: "Sleep and memory (2026)" gives "sleep-and-memory-2026"."""
+    import unicodedata
+
+    plain = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode("ascii").lower()
+    name = re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:30].strip("-")
+    return name if NAME.match(name) else ("wiki-" + name)[:30].strip("-") if name else ""
+
+
+def default_root() -> Path:
+    """Where a new wiki's folder is made when none is given: Wikis in the person's home folder."""
+    return Path.home() / "Wikis"
+
+
+def first_rules(topic: str, brief: str = "") -> str:
+    """The scope rules a new wiki starts with: a first draft from the topic sentence and the person's own brief."""
+    covers = f" What the person said it should cover: {brief.strip()}" if brief.strip() else ""
+    return (f"IN SCOPE: primary papers, reviews and methods papers about: {topic}.{covers} "
+            "OUT OF SCOPE: papers that touch this topic only in passing; editorials, corrections and meeting notices with no findings.")
+
+
+def create(name: str, title: str, folder: str, topic: str, kb_dir: str = "", wiki_layer: bool = True, brief: str = "") -> Wiki:
     """A new wiki from a topic: the folder with its manual, empty pages and starting config, registered by name.
     `wiki_layer` False makes it search only: the papers are found, screened and indexed, and no pages are written
-    about them. It can be turned on later (Build, Pipeline)."""
-    name, title, topic = name.strip().lower(), title.strip(), " ".join(topic.split())
+    about them. It can be turned on later (Build, Pipeline). `brief` is the person's own account of the goal and
+    of what to cover and leave out; it is kept in the scope file, for the rules, probes, searches and tags to be
+    drafted from. With no `folder`, the wiki is made in Wikis/<name> in the home folder."""
+    title, topic, brief = title.strip(), " ".join(topic.split()), " ".join(brief.split())
+    name = name.strip().lower() or slug(title)  # the short name follows the title unless one is given
     if not NAME.match(name):
         raise BuilderError("a wiki's name is 2 to 31 lowercase letters, digits or hyphens, starting with a letter")
     if name in config.registry():
         raise BuilderError(f"a wiki is already registered as '{name}'", 409)
     if len(topic) < 15:
         raise BuilderError("say in a sentence what the wiki is about: the scope rules and the first screening question start from it")
-    root = Path(folder.strip().strip('"')).expanduser()
-    if not folder.strip() or not root.is_absolute():
-        raise BuilderError("give the full path of the folder to make the wiki in")
+    root = Path(folder.strip().strip('"')).expanduser() if folder.strip() else default_root() / name
+    if not root.is_absolute():
+        raise BuilderError("give the full path of the folder to make the wiki in, or leave it empty for the usual place")
     if root.is_file() or (root.is_dir() and any(root.iterdir())):
         raise BuilderError(f"{root} already has files in it: choose a new or empty folder (to add a folder that is already a wiki, register it)", 409)
     title = title or name
@@ -362,15 +386,15 @@ calibration = "config/calibration.json"
                               "- [[pdf-checklist]]: ingested sources still missing a local PDF or figure images\n\n## Debates\n\n## Concepts\n\n## Methods\n\n"
                               "## Syntheses\n\n## Sources\n")
     _write(root / "log.md", f"# Log\n\n## [{today}] setup | wiki created\n- Created by litwik's builder. Topic: {topic}\n")
-    rules = (f"IN SCOPE: primary papers, reviews and methods papers about: {topic}. "
-             "OUT OF SCOPE: papers that touch this topic only in passing; editorials, corrections and meeting notices with no findings.")
+    rules = first_rules(topic, brief)
     _write_json(root / "config" / "scope.json", {
         "_doc": "Scope for discovery. 'topic' is the one sentence screening agents are told the knowledge base is about; "
+                "'brief' is the person's own account of the goal and coverage, which the rest is drafted from; "
                 "'rules' is the text screeners apply; 'probes' are statements the local embedding model scores abstracts "
                 "against for the prefilter; 'queries' are OpenAlex title/abstract searches; 'source_queries' are searches of the other sources, "
                 "by source. Edit in the app (Build, Scope and sources) or here, then run discovery again.",
         "changelog": {today: "Created with the wiki. The rules are a first draft from the topic sentence: make them specific."},
-        "topic": topic, "rules": rules, "probes": [topic], "queries": {}, "source_queries": {}}, 2)
+        "topic": topic, **({"brief": brief} if brief else {}), "rules": rules, "probes": [topic], "queries": {}, "source_queries": {}}, 2)
     _write_json(root / "config" / "facets.json", {
         "_doc": "Questions about one candidate (title and abstract), answered with probabilities by the decision model. Answers are stored "
                 "per question and per exact wording, so rewording a question means asking it again. 'sets' name the questions a run asks; "
@@ -748,7 +772,8 @@ def _word_installed() -> bool:
 def scope(wiki: Wiki) -> dict:
     data, _ = _read_json(wiki.file("scope"))
     per_source = {"openalex": dict(data.get("queries", {}))} | {s: dict(q) for s, q in data.get("source_queries", {}).items()}
-    return {"path": str(wiki.file("scope")), "exists": wiki.file("scope").is_file(), "topic": data.get("topic", ""), "rules": data.get("rules", ""),
+    return {"path": str(wiki.file("scope")), "exists": wiki.file("scope").is_file(), "topic": data.get("topic", ""),
+            "brief": data.get("brief", ""), "rules": data.get("rules", ""),
             "probes": list(data.get("probes", [])), "limits": dict(data.get("source_limits", {})),
             "sources": [{"id": s, **info, "queries": per_source.get(s, {})} for s, info in SOURCES.items()],
             "changelog": data.get("changelog", {})}
@@ -756,11 +781,20 @@ def scope(wiki: Wiki) -> dict:
 
 def save_scope(wiki: Wiki, data: dict, note: str = "") -> dict:
     """Write the scope file: topic, rules, probes and each source's queries. `data` may hold any of 'topic' (one
-    sentence: what the knowledge base is about), 'rules', 'probes', 'queries' ({source: {name: query}}) and 'limits'
-    ({source: most hits to take per query})."""
+    sentence: what the knowledge base is about), 'brief' (the person's own account of goal and coverage), 'rules',
+    'probes', 'queries' ({source: {name: query}}) and 'limits' ({source: most hits to take per query}).
+
+    The in-scope question a new wiki starts with is worded from its topic and rules. While that question is still
+    the one made that way and no paper has an answer to it, a change of topic or rules words it again."""
     path = wiki.file("scope")
     current, indent = _read_json(path)
     new = dict(current)
+    if "brief" in data:
+        brief = " ".join(str(data["brief"]).split())
+        if brief:
+            new["brief"] = brief
+        else:
+            new.pop("brief", None)
     if "topic" in data:
         topic = " ".join(str(data["topic"]).split()).rstrip(".")
         if topic:
@@ -811,7 +845,25 @@ def save_scope(wiki: Wiki, data: dict, note: str = "") -> dict:
             log[today] = (log[today] + " " if log.get(today) else "") + note.strip()
             new["changelog"] = log
         _write_json(path, new, indent)
+        _follow_rules(wiki, current, new)
     return scope(wiki)
+
+
+def _follow_rules(wiki: Wiki, before: dict, after: dict) -> bool:
+    """Word the in-scope question again from a changed topic or rules, when it is still the question made from the
+    earlier ones and nothing has been answered under it. A question someone worded, or one with answers, is left."""
+    was = (str(before.get("topic", "")), str(before.get("rules", "")))
+    now = (str(after.get("topic", "")), str(after.get("rules", "")))
+    if was == now or not all(was) or not all(now) or "facets" not in wiki.files or not wiki.file("facets").is_file():
+        return False
+    data, _ = _read_json(wiki.file("facets"))
+    made = screen_question(*was)
+    names = [n for n in data.get("sets", {}).get("screen", []) if data.get("questions", {}).get(n) == made]
+    if not names or any(_asked(wiki).get((n, qhash(made)), 0) for n in names):
+        return False
+    save_facets(wiki, {"questions": data["questions"] | {n: screen_question(*now) for n in names}},
+                "the in-scope question worded again from the changed scope rules")
+    return True
 
 
 # ------------------------------------------------------------------------------------------ questions and tags

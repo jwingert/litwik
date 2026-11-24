@@ -131,6 +131,8 @@ export interface Scope {
   path: string;
   exists: boolean;
   topic: string;
+  /** the person's own account of the goal and of what to cover and leave out; the rest is drafted from it */
+  brief?: string;
   rules: string;
   probes: string[];
   limits: Record<string, number>;
@@ -254,14 +256,15 @@ async function send<T>(path: string, method = 'GET', body?: unknown): Promise<T>
 const of = (wiki: string): string => `/api/wikis/${encodeURIComponent(wiki)}`;
 
 export const builderApi = {
-  wikis: () => send<{ wikis: WikiRow[]; registry: string; default_kb: string }>('/api/builder/wikis'),
-  create: (wiki: { name: string; title: string; folder: string; topic: string; kb_dir: string; wiki_layer: boolean }) =>
+  /** default_root: where a new wiki's folder is made when none is given (absent from a service older than the app) */
+  wikis: () => send<{ wikis: WikiRow[]; registry: string; default_kb: string; default_root?: string }>('/api/builder/wikis'),
+  create: (wiki: { name: string; title: string; folder: string; topic: string; brief?: string; kb_dir: string; wiki_layer: boolean }) =>
     send<WikiRow>('/api/builder/wikis', 'POST', wiki),
   register: (path: string, name: string) => send<WikiRow>('/api/builder/wikis/register', 'POST', { path, name }),
   forget: (name: string) => send<{ forgotten: string; note: string }>(`/api/builder/wikis/${encodeURIComponent(name)}`, 'DELETE'),
   state: (wiki: string) => send<BuilderState>(`${of(wiki)}/builder`),
   saveSettings: (wiki: string, changes: Record<string, unknown>) => send<Settings>(`${of(wiki)}/builder/settings`, 'PUT', changes),
-  saveScope: (wiki: string, scope: { topic: string; rules: string; probes: string[]; queries: Record<string, Record<string, string>>; limits: Record<string, number>; note: string }) =>
+  saveScope: (wiki: string, scope: { topic: string; brief?: string; rules: string; probes: string[]; queries: Record<string, Record<string, string>>; limits: Record<string, number>; note: string }) =>
     send<Scope>(`${of(wiki)}/builder/scope`, 'PUT', scope),
   saveFacets: (
     wiki: string,
