@@ -166,7 +166,6 @@ def abstract(inv: dict | None) -> str:
 # note the list of each record they read here, and upsert() and add_row() store it for the records they insert, so no
 # caller has to carry it.
 SEEN_AUTHORS: dict[str, tuple[list[str], str]] = {}
-_authors_table = [False]
 
 
 def openalex_authors(w: dict) -> list[str]:
@@ -182,9 +181,7 @@ def epmc_authors(res: dict) -> list[str]:
 
 def put_authors(conn, key: str, names: list[str], source: str, replace: bool = False) -> None:
     """Record a work's author list. A list already there is left alone unless `replace`."""
-    if not _authors_table[0]:
-        conn.execute(AUTHORS_DDL)
-        _authors_table[0] = True
+    conn.execute(AUTHORS_DDL)  # (per call, not once per process: a process may open several wikis' databases)
     conn.execute(f"INSERT OR {'REPLACE' if replace else 'IGNORE'} INTO work_authors VALUES (?, ?, ?, ?)",
                  (key, json.dumps(names, ensure_ascii=False), source, now()))
 
