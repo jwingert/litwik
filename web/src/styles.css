@@ -3941,3 +3941,44 @@ mark {
 .firstwiki details.more .form-card {
   margin-top: 10px;
 }
+
+/* the agent's questions to the person, in the chat */
+.askq__one {
+  margin-bottom: 10px;
+}
+
+.askq__options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+.askq__options button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.askq__options button small {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.askq__options button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.askq .input {
+  width: 100%;
+}

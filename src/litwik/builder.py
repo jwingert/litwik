@@ -779,7 +779,7 @@ def scope(wiki: Wiki) -> dict:
             "changelog": data.get("changelog", {})}
 
 
-def save_scope(wiki: Wiki, data: dict, note: str = "") -> dict:
+def save_scope(wiki: Wiki, data: dict, note: str = "", check_only: bool = False) -> dict:
     """Write the scope file: topic, rules, probes and each source's queries. `data` may hold any of 'topic' (one
     sentence: what the knowledge base is about), 'brief' (the person's own account of goal and coverage), 'rules',
     'probes', 'queries' ({source: {name: query}}) and 'limits' ({source: most hits to take per query}).
@@ -835,6 +835,8 @@ def save_scope(wiki: Wiki, data: dict, note: str = "") -> dict:
                 raise BuilderError("a source's limit is a number of hits per query, from 1 to 20000")
             limits[source] = int(n)
         new["source_limits"] = limits
+    if check_only:  # every check above has passed; nothing is written
+        return scope(wiki)
     if new != current:
         if path.is_file():
             (path.parent / "history").mkdir(exist_ok=True)
@@ -916,11 +918,12 @@ def _check_question(name: str, q: dict) -> dict:
             raise BuilderError(f"'{name}': a yes/no question says what counts as yes and what counts as no")
         criteria = {"true": criteria["true"], "false": criteria["false"]}
     elif len(criteria) < 2 or not all(criteria) or not all(criteria.values()) or not all(re.match(r"^[a-z0-9_]+$", k) for k in criteria):
-        raise BuilderError(f"'{name}': a choice needs at least two options, each a short lowercase name with a description")
+        raise BuilderError(f"'{name}': a choice needs at least two options, each with a description and a short name of lowercase letters, "
+                           "digits and underscores (non_mammalian, not non-mammalian or Non mammalian)")
     return {"type": kind, "instructions": text, "criteria": criteria}
 
 
-def save_facets(wiki: Wiki, data: dict, note: str = "", version: str = "") -> dict:
+def save_facets(wiki: Wiki, data: dict, note: str = "", version: str = "", check_only: bool = False) -> dict:
     """Write the questions file. `data` may hold 'questions' ({name: {type, instructions, criteria}}: the whole set),
     'sets', 'tag_map' and 'thresholds'. A question whose wording is unchanged keeps its stored answers; a reworded
     one is asked again the next time its set runs. The file being replaced is kept as facets-<its version>.json."""
@@ -975,6 +978,8 @@ def save_facets(wiki: Wiki, data: dict, note: str = "", version: str = "") -> di
             if not 0 < cuts[str(qname)] < 1 or qname not in questions:
                 raise BuilderError(f"the cut for '{qname}' is a probability between 0 and 1, for a question that exists")
         new["thresholds"] = cuts
+    if check_only:  # every check above has passed; nothing is written
+        return facets(wiki)
     if new != current:
         was = str(current.get("version", "")).strip()
         if path.is_file() and was:

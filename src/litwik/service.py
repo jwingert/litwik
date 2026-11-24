@@ -884,7 +884,9 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     async def agent_permission(request):
         session = chat_of(request)
         data = await body_of(request)
-        if session is None or not session.answer(str(data.get("request_id", "")), bool(data.get("allow"))):
+        answers = data.get("answers")  # the person's answers to the agent's questions; else yes or no to a change
+        given = answers if isinstance(answers, dict) else bool(data.get("allow"))
+        if session is None or not session.answer(str(data.get("request_id", "")), given):
             return fail(404, "no such request waiting for an answer")
         return JSONResponse({"ok": True})
 

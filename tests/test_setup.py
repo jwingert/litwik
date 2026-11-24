@@ -308,6 +308,20 @@ check(saved.get("saved") and set(facets_now["questions"]) == {"holistic_in_scope
 check("no option 'cat'" in tools.save_questions(tags={"species/cat": ["species=cat"]}).get("error", "")
       and "yes/no question says" in tools.save_questions(questions={"half": {"type": "noul", "instructions": "Is this a whole question?", "criteria": {"true": "yes"}}}).get("error", "")
       and json.loads(facets_file.read_text(encoding="utf-8")) == facets_now, "a tag from an option that does not exist, or half a question, is refused and nothing is written")
+BAD_OPTION = {"questions": {"group": {"type": "choice", "instructions": "Which group of animals does the study use?",
+                                      "criteria": {"mammal": "A mammal", "non-mammal": "Anything else"}}}}
+check("non_mammalian, not non-mammalian" in tools.problem("save_questions", BAD_OPTION) and tools.problem("save_questions", {"questions": QUESTIONS}) == ""
+      and "no source 'scholar'" in tools.problem("save_scope", {"queries": {"scholar": {"x": "y"}}}) and "lowercase letters, digits and hyphens" in tools.problem("save_scope", {"queries": {"pubmed": {"Bad Name": "x"}}})
+      and tools.problem("save_scope", {"queries": {"pubmed": {"good-name": "x"}}}) == "" and json.loads(facets_file.read_text(encoding="utf-8")) == facets_now
+      and "good-name" not in scope_file.read_text(encoding="utf-8"),
+      "a change is checked without writing anything: why it would be refused (an option is named in letters, digits and underscores), or that it would go through")
+many = {"queries": {"pubmed": {f"facet-{i}": f"term{i}[tiab]" for i in range(40)}}}
+check(tools.describe("save_scope", many)[1].count("+ pubmed / facet-") == 40 and "more" not in tools.describe("save_scope", many)[1],
+      "a request to allow searches lists every one of them")
+WRAPPED = "IN SCOPE:\n- Recordings from the medial geniculate body anywhere along the\n  pathway, in any species.\n- Reviews of such work.\n\nOUT OF SCOPE:\n- Clinical audiology and\n\ttinnitus trials."
+unwrapped = buildtools._unwrap(WRAPPED)
+check(unwrapped == "IN SCOPE:\n- Recordings from the medial geniculate body anywhere along the pathway, in any species.\n- Reviews of such work.\n\nOUT OF SCOPE:\n- Clinical audiology and tinnitus trials."
+      and buildtools._unwrap(RULES) == RULES, "rules written with wrapped lines are stored with each point on one line; bullets and paragraphs stay")
 removed = tools.save_questions(questions={"species": None})
 facets_now = json.loads(facets_file.read_text(encoding="utf-8"))
 check(removed.get("saved") and "species" not in facets_now["questions"] and facets_now["tag_map"] == {"prep/awake": ["awake"]} and facets_now["sets"]["tags"] == ["awake"],
@@ -391,6 +405,11 @@ check(len(asked) == 1 and asked[0]["title"] == "Change this wiki's scope and sea
       and "Why: Feedback studies were missing." in asked[0]["description"], "the change is put to the person in words before anything is written")
 results = [e for e in events if e["type"] == "tool_result"]
 check(results[0]["ok"] and results[1]["ok"] is False and scope_file.read_text(encoding="utf-8") == before, "refused, it writes nothing; the search it tried first was only a look")
+PLAN[:] = [{"tool": "save_questions", "args": BAD_OPTION}, {"say": "I will rename the option."}]
+events = turn(session, "Add a question about the group of animals.", answer(True))
+refused_result = next(e for e in events if e["type"] == "tool_result")
+check(len(asked) == 1 and refused_result["ok"] is False and "Not put to the user" in refused_result["summary"] and "non_mammalian" in refused_result["summary"],
+      "a change the checks would refuse is not put to the person: the agent gets the reason and can correct it")
 PLAN[:] = [{"tool": "save_scope", "args": ADD}, {"say": "Saved."}]
 events = turn(session, "Go on, add it.", answer(True))
 check(len(asked) == 2 and [e for e in events if e["type"] == "tool_result"][0]["ok"]
@@ -424,10 +443,49 @@ async def ask_and_allow():
     return await task
 
 
+shown.clear()
+stand_in.mode = "edit"
+unsaveable = asyncio.run(runtime._ask(f"mcp__{agents.BUILD_SERVER}__save_questions", BAD_OPTION, None))
+check(type(unsaveable).__name__ == "PermissionResultDeny" and "Not put to the user" in unsaveable.message and not shown,
+      "a change that could not be saved goes back to Claude Code with the reason, and the person is not asked")
 allowed = asyncio.run(ask_and_allow())
 check(type(allowed).__name__ == "PermissionResultAllow" and shown and shown[0]["title"] == "Change this wiki's questions and tags"
       and "+ tag prep/anesthetized, from awake" in shown[0]["description"], "in one that may make changes, the person is asked, in words")
 check("save_scope" in agents.CLAUDE_APPEND and "never by editing the files under config/" in agents.CLAUDE_APPEND, "Claude Code is told to change the setup through the tools")
+
+print("\n== 9. Claude Code asks the person something: the questions are shown, and the answers go back")
+ASKED = {"questions": [{"question": "Which species should the wiki cover?", "header": "Species", "multiSelect": True,
+                        "options": [{"label": "Rodents", "description": "Mice, rats, gerbils"}, {"label": "Humans", "description": "EEG, MEG, fMRI"}]},
+                       {"question": "Should reviews be in scope?", "header": "Reviews", "multiSelect": False,
+                        "options": [{"label": "Yes", "description": "Reviews and primary papers"}, {"label": "No", "description": "Primary papers only"}]}]}
+
+
+async def ask_questions(given):
+    shown.clear()
+    task = asyncio.create_task(runtime._ask("AskUserQuestion", ASKED, None))
+    for _ in range(200):
+        if stand_in.pending:
+            break
+        await asyncio.sleep(0.01)
+    real = agents.Session.answer  # the route hands the answer over through the session
+    ok = real(stand_in, next(iter(stand_in.pending)), given)
+    return ok, await task
+
+
+stand_in.mode = "read"
+handed, result = asyncio.run(ask_questions({"Which species should the wiki cover?": ["Rodents", "ferrets too"], "Should reviews be in scope?": "Yes"}))
+check(handed and shown and shown[0]["type"] == "question" and [q["header"] for q in shown[0]["questions"]] == ["Species", "Reviews"]
+      and shown[0]["questions"][0]["multiSelect"] is True and shown[0]["questions"][1]["options"][1] == {"label": "No", "description": "Primary papers only"},
+      "the questions are put to the person with their options, in a read-only chat too: asking changes nothing")
+check(type(result).__name__ == "PermissionResultAllow" and result.updated_input["questions"] == ASKED["questions"]
+      and result.updated_input["answers"] == {"Which species should the wiki cover?": ["Rodents", "ferrets too"], "Should reviews be in scope?": "Yes"},
+      "what was chosen and typed goes back to Claude Code as the answers, by question")
+handed, result = asyncio.run(ask_questions(False))
+check(handed and type(result).__name__ == "PermissionResultDeny" and "plain text" in result.message, "left unanswered, Claude Code is told to ask in its reply instead")
+status, opened = call(f"{W}/agent/sessions", {"agent": "fake", "mode": "read"})
+check(call(f"/api/agent/sessions/{opened['id']}/permission", {"request_id": "nothing-waiting", "answers": {"q": "a"}})[0] == 404,
+      "an answer to a question nobody is waiting on is refused")
+call(f"/api/agent/sessions/{opened['id']}", method="DELETE")
 
 server.should_exit = True
 fake.shutdown()

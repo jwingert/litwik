@@ -545,7 +545,7 @@ o = OPTIONS[-1]
 check(Path(o.cwd) == AC.root and o.model == "sonnet" and o.setting_sources == ["project"] and o.include_partial_messages,
       "Claude Code runs in the wiki's folder, with the wiki's own CLAUDE.md and the chosen model")
 check(o.mcp_servers["ac-kb"] == {"type": "http", "url": f"{BASE}/mcp/ac/"} and set(o.mcp_servers) == {"ac-kb", "litwik-docs", "litwik-setup"} and o.strict_mcp_config
-      and o.allowed_tools == ["Read", "Grep", "Glob", "mcp__ac-kb", "mcp__litwik-docs__document_outline", "mcp__litwik-docs__list_linked_files",
+      and o.allowed_tools == ["Read", "Grep", "Glob", "ToolSearch", "mcp__ac-kb", "mcp__litwik-docs__document_outline", "mcp__litwik-docs__list_linked_files",
                               "mcp__litwik-docs__read_linked_file", "mcp__litwik-docs__search_linked_files", "mcp__litwik-docs__view_linked_image",
                               "mcp__litwik-setup__setup_status", "mcp__litwik-setup__read_scope", "mcp__litwik-setup__read_questions",
                               "mcp__litwik-setup__try_search"]

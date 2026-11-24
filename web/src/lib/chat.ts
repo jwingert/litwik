@@ -1,6 +1,6 @@
 /* The chat pane's state: a list of blocks built from the agent's event stream. Pure, so it can be tested. */
 
-import type { AgentEvent } from '../agentApi';
+import type { AgentEvent, Answers, AskedQuestion } from '../agentApi';
 import { changesDocuments } from './bridge';
 
 export type Block =
@@ -8,6 +8,7 @@ export type Block =
   | { kind: 'text'; text: string }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown>; ok?: boolean; summary?: string }
   | { kind: 'permission'; requestId: string; tool: string; input: Record<string, unknown>; title?: string; description?: string; answer?: 'allow' | 'deny' }
+  | { kind: 'question'; requestId: string; questions: AskedQuestion[]; /** given: the answers; null: left unanswered; absent: waiting */ answers?: Answers | null }
   | { kind: 'error'; message: string }
   | { kind: 'done'; note: string };
 
@@ -25,6 +26,8 @@ export function applyEvent(blocks: Block[], event: AgentEvent): Block[] {
       return blocks.map((b) => (b.kind === 'tool' && b.id === event.id ? { ...b, ok: event.ok, summary: event.summary } : b));
     case 'permission':
       return [...blocks, { kind: 'permission', requestId: event.request_id, tool: event.tool, input: event.input, title: event.title ?? '', description: event.description ?? '' }];
+    case 'question':
+      return [...blocks, { kind: 'question', requestId: event.request_id, questions: event.questions }];
     case 'error':
       return [...blocks, { kind: 'error', message: event.message }];
     case 'done':
@@ -36,6 +39,33 @@ export function applyEvent(blocks: Block[], event: AgentEvent): Block[] {
 
 export function answerPermission(blocks: Block[], requestId: string, answer: 'allow' | 'deny'): Block[] {
   return blocks.map((b) => (b.kind === 'permission' && b.requestId === requestId ? { ...b, answer } : b));
+}
+
+export function answerQuestion(blocks: Block[], requestId: string, answers: Answers | null): Block[] {
+  return blocks.map((b) => (b.kind === 'question' && b.requestId === requestId ? { ...b, answers } : b));
+}
+
+/**
+ * What the person has answered so far, from the options picked and the words typed: their own words stand in for
+ * an option when one answer is asked for, and beside the options picked when several may be given.
+ */
+export function questionAnswers(questions: AskedQuestion[], picked: Record<string, string[]>, typed: Record<string, string>): { answers: Answers; ready: boolean } {
+  const answers: Answers = {};
+  let ready = questions.length > 0;
+  for (const q of questions) {
+    const own = (typed[q.question] ?? '').trim();
+    const chosen = picked[q.question] ?? [];
+    if (q.multiSelect) {
+      const all = [...chosen, ...(own ? [own] : [])];
+      if (all.length) answers[q.question] = all;
+      else ready = false;
+    } else {
+      const one = own || chosen[0] || '';
+      if (one) answers[q.question] = one;
+      else ready = false;
+    }
+  }
+  return { answers, ready };
 }
 
 function doneNote(event: Extract<AgentEvent, { type: 'done' }>): string {

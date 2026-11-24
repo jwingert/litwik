@@ -25,7 +25,8 @@ A key is read from the named environment variable or file when a request is sent
 by a route, or written anywhere.
 
 A chat is a Session. Each turn yields events (dicts with a "type"): start, text (a delta), tool, tool_result,
-permission (the agent wants to do something that needs your yes), done, error.
+permission (the agent wants to do something that needs your yes), question (the agent asks you something, with
+options to choose from; you answer in the pane), done, error.
 """
 
 from __future__ import annotations
@@ -502,6 +503,14 @@ class WikiTools:
 
         return Documents(self.wiki).describe_edit(str(arguments.get("document", "")), arguments.get("operations") or [])
 
+    def refusal(self, name: str, arguments: dict) -> str:
+        """Why a change to the wiki's setup would be refused as it stands, for the agent to correct; "" when it would
+        go through, and for any other tool. Asked before the person is, so that they are never asked to allow a
+        change that cannot be saved."""
+        short = name.rsplit("__", 1)[-1]
+        problem = self.build.problem(short, arguments) if short in self.build.writes else ""
+        return f"Not put to the user, because it would be refused as it stands: {problem} Correct it and call {short} again." if problem else ""
+
     def describe_change(self, name: str, arguments: dict) -> tuple[str, str]:
         """What a tool that changes something would do, for the person asked to allow it: (title, description)."""
         if name.endswith("edit_document"):
@@ -661,6 +670,8 @@ class OpenAIRuntime:
                 emit({"type": "tool", "id": call["id"], "name": name, "input": arguments if arguments is not None else {}})
                 if arguments is None:
                     ok, result = False, "the arguments were not valid JSON"
+                elif name in self.tools.writes and self.may_edit and (refused := await asyncio.to_thread(self.tools.refusal, name, arguments)):
+                    ok, result = False, refused
                 elif name in self.tools.writes and self.may_edit and not await self._permit(name, arguments, emit):
                     ok, result = False, "The user did not allow this change."
                 else:
@@ -817,14 +828,48 @@ class ClaudeRuntime:
     def _server_name(self) -> str:
         return f"{self.session.wiki.name}-kb"
 
+    async def _questions(self, input_data: dict) -> Any:
+        """Claude Code asks the person something (its AskUserQuestion tool): the questions go to the pane with their
+        options, and what was chosen or typed there goes back as the tool's answers. Asking changes nothing, so a
+        read-only chat may ask too."""
+        from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+
+        asked = [q for q in input_data.get("questions") or [] if isinstance(q, dict) and str(q.get("question", "")).strip()]
+        if not asked:
+            return PermissionResultDeny(message="No question was given. Ask in your reply instead.")
+        request_id = uuid.uuid4().hex[:12]
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
+        self.session.pending[request_id] = future
+        self.emit({"type": "question", "request_id": request_id, "questions": [
+            {"question": str(q["question"]), "header": str(q.get("header", "")), "multiSelect": bool(q.get("multiSelect")),
+             "options": [{"label": str(o.get("label", "")), "description": str(o.get("description", ""))}
+                         for o in q.get("options") or [] if isinstance(o, dict) and str(o.get("label", "")).strip()]} for q in asked]})
+        try:
+            given = await asyncio.wait_for(future, PERMISSION_WAIT_S)
+        except asyncio.TimeoutError:
+            given = None
+        finally:
+            self.session.pending.pop(request_id, None)
+        answers = {str(k): v for k, v in given.items() if v not in ("", [], None)} if isinstance(given, dict) else {}
+        if not answers:
+            return PermissionResultDeny(message="The user did not answer in the form. Ask your questions in plain text in your reply, "
+                                                "and go on from what they write back.")
+        return PermissionResultAllow(updated_input={"questions": input_data.get("questions", []), "answers": answers})
+
     async def _ask(self, tool_name: str, input_data: dict, context) -> Any:
         """Claude Code wants to use a tool that is not allowed outright: refuse it in a read-only chat, else ask the user."""
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
+        if tool_name == "AskUserQuestion":  # not a change: the person answers it in the pane, whatever the chat may do
+            return await self._questions(input_data)
         if self.session.mode != "edit":
             return PermissionResultDeny(message="This chat is read-only at the moment, so that tool is not available. Tell the "
                                                 "user that they can let this chat make changes with the switch in the chat "
                                                 "pane, and that nothing was changed.")
+        if tool_name.startswith(f"mcp__{BUILD_SERVER}__"):
+            refused = await asyncio.to_thread(self.tools.refusal, tool_name, input_data)
+            if refused:  # the agent corrects it first; the person is asked about a change that can be saved
+                return PermissionResultDeny(message=refused)
         request_id = uuid.uuid4().hex[:12]
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.session.pending[request_id] = future
@@ -857,7 +902,8 @@ class ClaudeRuntime:
             # may edit, change) them too
             add_dirs=[str(wiki.documents_dir)] if wiki.documents_dir.is_dir() else [],
             # reading is allowed outright: the wiki, the documents, and the files of the folders the user linked to one
-            allowed_tools=[*READ_TOOLS, f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
+            # ToolSearch only loads the definitions of tools Claude Code holds back until they are needed (ours among them)
+            allowed_tools=[*READ_TOOLS, "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
                 "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image")),
                 *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)],
             permission_mode="default",
@@ -982,11 +1028,13 @@ class Session:
         finally:
             self.busy = False
 
-    def answer(self, request_id: str, allow: bool) -> bool:
+    def answer(self, request_id: str, given: Any) -> bool:
+        """Hand the person's answer to whatever is waiting for it: yes or no to a change, or their answers to the
+        agent's questions ({question: the option chosen, a list of them, or their own words})."""
         future = self.pending.get(request_id)
         if future is None or future.done():
             return False
-        future.set_result(allow)
+        future.set_result(given)
         return True
 
     async def stop(self) -> None:

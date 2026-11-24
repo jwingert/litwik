@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { changesSetup, SETUP_REQUESTS, SETUP_START } from './build';
-import { toolSummary, viewContext } from './chat';
+import type { AskedQuestion } from '../agentApi';
+import { answerQuestion, applyEvent, type Block, questionAnswers, toolSummary, viewContext } from './chat';
 
 describe('setting a wiki up with the chat', () => {
   it('offers requests for each Build tab, each saying to show the proposal before saving', () => {
@@ -38,5 +39,39 @@ describe('setting a wiki up with the chat', () => {
   it('shows a change by its reason when it has nothing shorter to show', () => {
     expect(toolSummary({ queries: { pubmed: { a: 'x' } }, note: 'Feedback studies were missing.' })).toBe('Feedback studies were missing.');
     expect(toolSummary({ source: 'pubmed', query: '"medial geniculate"[tiab]' })).toBe('"medial geniculate"[tiab]');
+  });
+});
+
+describe("the agent's questions to the person", () => {
+  const questions: AskedQuestion[] = [
+    { question: 'Which species should the wiki cover?', header: 'Species', multiSelect: true, options: [{ label: 'Rodents', description: 'Mice, rats' }, { label: 'Humans', description: 'EEG, fMRI' }] },
+    { question: 'Should reviews be in scope?', header: 'Reviews', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] },
+  ];
+
+  it('become a block of the chat, which then holds the answers or says that none were given', () => {
+    const asked = applyEvent([], { type: 'question', request_id: 'r1', questions });
+    expect(asked).toEqual([{ kind: 'question', requestId: 'r1', questions }]);
+    const answered = answerQuestion(asked, 'r1', { 'Should reviews be in scope?': 'Yes' });
+    expect((answered[0] as Extract<Block, { kind: 'question' }>).answers).toEqual({ 'Should reviews be in scope?': 'Yes' });
+    expect((answerQuestion(asked, 'r1', null)[0] as Extract<Block, { kind: 'question' }>).answers).toBeNull();
+    expect(answerQuestion(asked, 'other', null)).toEqual(asked);
+  });
+
+  it('are ready to send once each has an option or the person\'s own words', () => {
+    expect(questionAnswers(questions, {}, {})).toEqual({ answers: {}, ready: false });
+    expect(questionAnswers(questions, { 'Which species should the wiki cover?': ['Rodents'] }, {}).ready).toBe(false);
+    const both = questionAnswers(questions, { 'Which species should the wiki cover?': ['Rodents', 'Humans'], 'Should reviews be in scope?': ['No'] }, {});
+    expect(both).toEqual({ answers: { 'Which species should the wiki cover?': ['Rodents', 'Humans'], 'Should reviews be in scope?': 'No' }, ready: true });
+  });
+
+  it('take the person\'s own words in place of one option, and beside several', () => {
+    const typed = questionAnswers(
+      questions,
+      { 'Which species should the wiki cover?': ['Rodents'], 'Should reviews be in scope?': ['No'] },
+      { 'Which species should the wiki cover?': ' ferrets too ', 'Should reviews be in scope?': 'Only reviews after 2015' },
+    );
+    expect(typed.answers).toEqual({ 'Which species should the wiki cover?': ['Rodents', 'ferrets too'], 'Should reviews be in scope?': 'Only reviews after 2015' });
+    expect(typed.ready).toBe(true);
+    expect(questionAnswers([], {}, {}).ready).toBe(false);
   });
 });

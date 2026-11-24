@@ -2,11 +2,11 @@ import { useQuery } from '@tanstack/react-query';
 import { createContext, type JSX, type MutableRefObject, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 
-import { type AgentInfo, agentApi } from '../agentApi';
+import { type AgentInfo, agentApi, type Answers } from '../agentApi';
 import { api } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
-import { answerPermission, applyEvent, type Block, knowledgeOf, lastAnswer, viewContext } from '../lib/chat';
+import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, viewContext } from '../lib/chat';
 
 const REMEMBER = 'litwik.chat'; // what was chosen in the pane, and only that
 const BEFORE = 'litwik.agent'; // earlier versions kept the whole choice here, chosen or not; its agent and model are not taken over
@@ -45,6 +45,8 @@ export interface Chat {
   /** end this conversation and start with an empty pane */
   reset: () => void;
   decide: (requestId: string, allow: boolean) => void;
+  /** answer the agent's questions; null leaves them, and the agent asks in its reply instead */
+  reply: (requestId: string, answers: Answers | null) => void;
   /** put the agent's last answer into the open document, at the cursor or in place of the selection; false when there is none to put in */
   accept: () => boolean;
   /** the block of the answer Alt+Enter already put in, so that a second press does not put it in twice; -1 for none */
@@ -240,6 +242,12 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     void agentApi.permission(session, requestId, allow).catch(() => undefined);
   };
 
+  const reply = (requestId: string, answers: Answers | null): void => {
+    if (!session) return;
+    setBlocks((b) => answerQuestion(b, requestId, answers));
+    void agentApi.answer(session, requestId, answers).catch(() => undefined);
+  };
+
   const value: Chat = {
     wiki,
     agents: agents.data,
@@ -259,6 +267,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     stop: () => void (session && agentApi.stop(session).catch(() => undefined)),
     reset,
     decide,
+    reply,
     accept,
     taken,
     attention,

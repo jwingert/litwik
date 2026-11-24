@@ -58,6 +58,12 @@ def _lines(items: list[str], most: int = 30) -> str:
     return "\n".join(shown + ([f"... and {len(items) - most} more"] if len(items) > most else []))
 
 
+def _unwrap(text: str) -> str:
+    """Text a model wrote with lines wrapped at some width, with each sentence back on one line: an indented line
+    that carries on the one before is joined to it. Bullets, blank lines and unindented lines stay as they are."""
+    return re.sub(r"[ \t]*\n[ \t]+(?![-*\u2022\d])", " ", str(text)).strip()
+
+
 def _cut(text: str, most: int = SHOWN) -> str:
     text = str(text)
     return text if len(text) <= most else text[:most].rstrip() + f" ... ({len(text) - most} more characters)"
@@ -222,15 +228,15 @@ class BuildTools:
         if brief is not None and " ".join(str(brief).split()) != scope["brief"]:
             data["brief"] = str(brief)
             said.append(f"Goal and coverage: {_cut(' '.join(str(brief).split()), 600)}")
-        if rules is not None and str(rules).strip() != scope["rules"]:
-            data["rules"] = str(rules)
-            said.append(f"Scope rules, rewritten ({len(scope['rules']):,} to {len(str(rules).strip()):,} characters):\n{_cut(str(rules).strip())}")
+        if rules is not None and _unwrap(rules) != scope["rules"]:
+            data["rules"] = _unwrap(rules)
+            said.append(f"Scope rules, rewritten ({len(scope['rules']):,} to {len(data['rules']):,} characters):\n{_cut(data['rules'])}")
         if probes is not None:
             new = [" ".join(str(p).split()) for p in probes if str(p).strip()]
             if new != scope["probes"]:
                 data["probes"] = new
                 added, dropped = [p for p in new if p not in scope["probes"]], [p for p in scope["probes"] if p not in new]
-                said.append(f"Probes: {len(scope['probes'])} to {len(new)}" + (("\n" + _lines([f"+ {p}" for p in added] + [f"- {p}" for p in dropped])) if added or dropped else " (order only)"))
+                said.append(f"Probes: {len(scope['probes'])} to {len(new)}" + (("\n" + _lines([f"+ {p}" for p in added] + [f"- {p}" for p in dropped], 200)) if added or dropped else " (order only)"))
         current = {s["id"]: dict(s["queries"]) for s in scope["sources"]}
         if queries:
             merged: dict[str, dict] = {}
@@ -252,7 +258,7 @@ class BuildTools:
                     merged[source] = now
             if merged:
                 data["queries"] = merged
-                said.append("Searches (+ new, ~ changed, - removed):\n" + _lines(lines))
+                said.append("Searches (+ new, ~ changed, - removed):\n" + _lines(lines, 500))  # every one: they are what is allowed
         if limits:
             now = dict(scope["limits"])
             for source, n in dict(limits).items():
@@ -269,7 +275,7 @@ class BuildTools:
                    queries: dict | None = None, limits: dict | None = None, note: str = "") -> dict:
         """THE WIKI'S SETUP: A CHANGE, put to the person to allow. Fill in or revise the scope. Give only what changes:
         `topic` (one sentence), `brief` (the person's own account of goal and coverage; change it only on their
-        word), `rules` (the whole rules text, 'IN SCOPE: ... OUT OF SCOPE: ...'), `probes` (the whole list, so read the
+        word), `rules` (the whole rules text, 'IN SCOPE: ... OUT OF SCOPE: ...', each point on one line), `probes` (the whole list, so read the
         present one first), `queries` ({source: {name: query}}: each named search is added or replaced, one given
         as null is removed, the others stay; a name is lowercase letters, digits and hyphens), `limits` ({source:
         most hits per search}), and `note` (a line on what changed and why, kept in the file's change log). Show
@@ -362,7 +368,7 @@ class BuildTools:
         tags they assign. Give only what changes: `questions` ({name: {"type": "noul" or "choice", "instructions":
         the question as asked, "criteria": {"true": what counts as yes, "false": what counts as no} or, for a
         choice, {option: its description, ...}}}; a question given as null is removed with the tags that rest on
-        it; names are lowercase with underscores), `tags` ({"group/name": ["question"] for a yes/no question or
+        it; question and option names are lowercase letters, digits and underscores, as in non_mammalian), `tags` ({"group/name": ["question"] for a yes/no question or
         ["question=option"] for one option of a choice}; null removes a tag), `sets` ({set: [question names]},
         replacing that set; a question a tag is assigned from joins the 'tags' set on its own), `cuts` ({question:
         probability from which its tag is assigned}), and `note` (what changed and why). Answers are stored per
@@ -469,6 +475,26 @@ class BuildTools:
             shutil.copyfile(path, path.parent / "history" / f"{path.stem}-{builder.stamp()}{path.suffix}")
 
     # ------------------------------------------------------------------------------------------ for the person asked to allow it
+    def problem(self, name: str, arguments: dict) -> str:
+        """Why a change would be refused as it stands, or "" when it would go through. It runs every check a save
+        runs and writes nothing, so that a change that cannot be saved goes back to the agent with the reason
+        and is never put to the person."""
+        a = dict(arguments or {})
+        try:
+            if name == "save_scope":
+                data, _ = self._scope_change(a.get("topic"), a.get("brief"), a.get("rules"), a.get("probes"), a.get("queries"), a.get("limits"))
+                builder.save_scope(self.wiki, data, check_only=True)
+            elif name == "save_questions":
+                data, _ = self._questions_change(a.get("questions"), a.get("sets"), a.get("tags"), a.get("cuts"))
+                builder.save_facets(self.wiki, data, check_only=True)
+            elif name == "save_checks":
+                self._checks_change(a.get("covered"), a.get("not_covered"), a.get("gold"), a.get("remove"))
+        except builder.BuilderError as exc:
+            return str(exc)
+        except (TypeError, ValueError, AttributeError) as exc:
+            return f"its arguments could not be read ({type(exc).__name__}: {exc})"
+        return ""
+
     def describe(self, name: str, arguments: dict) -> tuple[str, str]:
         """What a change would do, in words, for the person asked to allow it: (title, description)."""
         a = dict(arguments or {})

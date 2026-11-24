@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { Check, CircleAlert, Plus, Quote, Send, Square, Wrench, X } from 'lucide-react';
-import { type JSX, type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef } from 'react';
+import { type JSX, type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
+import type { Answers } from '../agentApi';
 import { api } from '../api';
 import { bridge, usePlace } from '../lib/bridge';
-import { type Block, KNOWLEDGE, lastAnswer, reportsChange, selectionNote, toolName, toolSummary, WRITING_ACTIONS } from '../lib/chat';
+import { type Block, KNOWLEDGE, lastAnswer, questionAnswers, reportsChange, selectionNote, toolName, toolSummary, WRITING_ACTIONS } from '../lib/chat';
 import { linkPassageIds, renderPage } from '../lib/markdown';
 import { useChat } from './ChatProvider';
 import { Spinner } from './common';
@@ -138,7 +139,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
           </p>
         ) : null}
         {blocks.map((block, i) => (
-          <BlockView key={i} block={block} wiki={wiki} known={known} onDecide={chat.decide} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} keyed={i === keyed && i !== chat.taken} />
+          <BlockView key={i} block={block} wiki={wiki} known={known} onDecide={chat.decide} onReply={chat.reply} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} keyed={i === keyed && i !== chat.taken} />
         ))}
         {busy ? <Spinner label="Working" /> : null}
       </div>
@@ -229,6 +230,7 @@ function BlockView({
   wiki,
   known,
   onDecide,
+  onReply,
   writing,
   replaces,
   keyed,
@@ -237,6 +239,7 @@ function BlockView({
   wiki: string;
   known: Set<string>;
   onDecide: (requestId: string, allow: boolean) => void;
+  onReply: (requestId: string, answers: Answers | null) => void;
   writing: boolean;
   /** text is selected in the open document, so text put into it takes the selection's place */
   replaces: boolean;
@@ -322,6 +325,68 @@ function BlockView({
         )}
       </div>
     );
+  if (block.kind === 'question') return <Questions block={block} onReply={onReply} />;
   if (block.kind === 'error') return <div className="error" style={{ margin: 0 }}>{block.message}</div>;
   return block.note ? <div className="muted" style={{ fontSize: 12 }}>{block.note}</div> : null;
+}
+
+/** The agent's questions to the person: options to pick, or their own words; answered together. */
+function Questions({ block, onReply }: { block: Extract<Block, { kind: 'question' }>; onReply: (requestId: string, answers: Answers | null) => void }): JSX.Element {
+  const [picked, setPicked] = useState<Record<string, string[]>>({});
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  if (block.answers !== undefined)
+    return (
+      <div className="ask askq">
+        {block.questions.map((q) => {
+          const given = block.answers?.[q.question];
+          return (
+            <div key={q.question} className="askq__one">
+              <b>{q.question}</b>
+              <div className="ask__what">{given === undefined ? 'Not answered here.' : Array.isArray(given) ? given.join(', ') : given}</div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  const { answers, ready } = questionAnswers(block.questions, picked, typed);
+  const pick = (question: string, label: string, many: boolean): void => {
+    const now = picked[question] ?? [];
+    setPicked({ ...picked, [question]: many ? (now.includes(label) ? now.filter((l) => l !== label) : [...now, label]) : [label] });
+    if (!many) setTyped({ ...typed, [question]: '' });
+  };
+  return (
+    <div className="ask askq" aria-label="The agent's questions">
+      {block.questions.map((q) => (
+        <div key={q.question} className="askq__one">
+          <b>{q.question}</b>
+          <div className="askq__options" role={q.multiSelect ? 'group' : 'radiogroup'} aria-label={q.header || q.question}>
+            {q.options.map((o) => {
+              const on = (picked[q.question] ?? []).includes(o.label) && (q.multiSelect || !(typed[q.question] ?? '').trim());
+              return (
+                <button key={o.label} type="button" role={q.multiSelect ? 'checkbox' : 'radio'} aria-checked={on} className={on ? 'on' : ''} onClick={() => pick(q.question, o.label, q.multiSelect)}>
+                  <span>{o.label}</span>
+                  {o.description ? <small>{o.description}</small> : null}
+                </button>
+              );
+            })}
+          </div>
+          <input
+            className="input"
+            aria-label={`${q.question}: in your own words`}
+            placeholder={q.multiSelect ? 'Something else, in your own words' : 'Or in your own words'}
+            value={typed[q.question] ?? ''}
+            onChange={(e) => setTyped({ ...typed, [q.question]: e.target.value })}
+          />
+        </div>
+      ))}
+      <div className="agent__actions">
+        <button type="button" className="btn small primary" disabled={!ready} onClick={() => onReply(block.requestId, answers)}>
+          Answer
+        </button>
+        <button type="button" className="btn small" title="The agent then asks in its reply, and you answer in the message box" onClick={() => onReply(block.requestId, null)}>
+          Skip
+        </button>
+      </div>
+    </div>
+  );
 }

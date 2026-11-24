@@ -26,12 +26,24 @@ export interface ChatInfo {
 /** Which knowledge system a message is put to: the wiki's pages, the papers' text, or the agent's own choice. */
 export type Knowledge = 'auto' | 'wiki' | 'papers';
 
+/** One question the agent puts to the person, with the options it offers; the person may also answer in their own words. */
+export interface AskedQuestion {
+  question: string;
+  header: string;
+  multiSelect: boolean;
+  options: { label: string; description: string }[];
+}
+
+/** The person's answers, by question: the option chosen, several of them, or their own words. */
+export type Answers = Record<string, string | string[]>;
+
 export type AgentEvent =
   | { type: 'start'; session: string; agent: string; model: string; mode: string; knowledge?: Knowledge }
   | { type: 'text'; delta: string }
   | { type: 'tool'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'tool_result'; id: string; ok: boolean; summary: string }
   | { type: 'permission'; request_id: string; tool: string; input: Record<string, unknown>; title?: string; description?: string }
+  | { type: 'question'; request_id: string; questions: AskedQuestion[] }
   | { type: 'done'; duration_ms?: number; cost_usd?: number | null; turns?: number; stopped?: boolean; usage?: Record<string, number> }
   | { type: 'error'; message: string };
 
@@ -73,6 +85,9 @@ export const agentApi = {
     send<ChatInfo>(`/api/wikis/${encodeURIComponent(wiki)}/agent/sessions`, 'POST', { agent, model, mode }),
   permission: (chat: string, requestId: string, allow: boolean) =>
     send<{ ok: boolean }>(`/api/agent/sessions/${chat}/permission`, 'POST', { request_id: requestId, allow }),
+  /** answer the agent's questions, or (null) leave them: it is then told to ask in its reply */
+  answer: (chat: string, requestId: string, answers: Answers | null) =>
+    send<{ ok: boolean }>(`/api/agent/sessions/${chat}/permission`, 'POST', answers ? { request_id: requestId, answers } : { request_id: requestId, allow: false }),
   stop: (chat: string) => send<{ ok: boolean }>(`/api/agent/sessions/${chat}/stop`, 'POST', {}),
   close: (chat: string) => send<{ ok: boolean }>(`/api/agent/sessions/${chat}`, 'DELETE'),
 
