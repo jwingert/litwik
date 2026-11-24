@@ -233,7 +233,7 @@ Paths: `<kb>` is `C:\Users\jerem\.ac_kb`; run litwik as `C:\Users\jerem\.ac_kb\v
 
 **1. Discovery, when due.** Not yet automated: until it is, record "discovery due" in the digest and skip it.
 
-**Papers indexed ahead of the wiki**, when the vault's CLAUDE.md describes them and `litwik ahead status` shows the wiki has them (skip this otherwise): after discovery and `litwik dedupe`, or in their place when discovery is not due, `litwik ahead fetch`, `litwik ahead index`, `litwik ahead tidy`, then `litwik calibrate` and `litwik eval --md` as in step 3.6. No agents and no Drive space: the text goes to `<kb>/fulltext/`. Finish it before the batch's own build (one GPU job at a time). A paper indexed this way has no source page, and `batch select` still picks it.
+**Papers indexed ahead of the wiki**, when the vault's CLAUDE.md describes them and `litwik ahead status` shows the wiki has them (skip this otherwise): after discovery and `litwik dedupe`, or in their place when discovery is not due, `litwik ahead fetch`, `litwik ahead fetch --pdf` (the open PDFs of works PMC gives no XML for; a few minutes), `litwik ahead index`, `litwik ahead tidy`, then `litwik calibrate` and `litwik eval --md` as in step 3.6. No agents and no Drive space: the text goes to `<kb>/fulltext/`. Finish it before the batch's own build (one GPU job at a time). A paper indexed this way has no source page, and `batch select` still picks it.
 
 **2. Backlog**, under "Decisions agents make" (CLAUDE.md section 6), each decision checked by a blind second agent:
 - **Page proposals** waiting in `<kb>/topics/proposals.jsonl`:
