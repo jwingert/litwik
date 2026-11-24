@@ -130,6 +130,11 @@ for source, want in {r"$65\deg $": "65°", r"}{}$\chi^2$": "χ2", r"$$\frac{a+b}
     check(got == want, f"{source} -> {got!r}")
 check(owntext.without_markup("plain words") == ["plain words"] and owntext.without_markup(f"An effect ({TEX}ηp2) was found.")[0] == "An effect (ηp2) was found.",
       "a quotation taken while passages held the source")
+path = PAPERS / "fields-2014-b-supp-1.docx"
+with zipfile.ZipFile(path, "w") as z:
+    z.writestr("word/document.xml", '<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Rates fell </w:t></w:r><w:r><w:fldChar><w:fldData xml:space="preserve">PEVuZE5vdGU+\nPENpdGU+</w:fldData></w:fldChar></w:r>'
+               "<w:r><w:t>(Smith, 2010).</w:t></w:r></w:p></w:body></w:document>")
+check(" ".join(owntext.without_fields(parse.supplement_text(path)).split()) == "Rates fell (Smith, 2010).", "nor is the data it keeps for itself")
 path = docx("fields-2014-a-supp-1.docx", ["We smoothed the maps«ADDIN CSL_CITATION { \"title\" : \"Another paper\", \"abstract\" : \"Its words\" }» (Smith, 2010) as before.", "", "Fig«SEQ Fig»ure 1"])
 text = parse.supplement_text(path)
 check("Another paper" not in owntext.without_fields(text) and "(Smith, 2010) as before." in owntext.without_fields(text), "a reference manager's data is not text")
@@ -140,6 +145,9 @@ plain = parse.windows(owntext.with_fields(marked))
 check(len(kept) == len(plain) and not any("data" in w for w in kept), f"windows stay where they were, {sum(not w for w in kept)} of {len(kept)} of them empty now")
 check(set(words(500, "own").split()) <= set(" ".join(kept).split()), "and nothing of the text is lost")
 check(all(set(a.split()) <= set(b.split()) | {"start"} for a, b in zip(kept, plain)), "each holds words of the window it was")
+for head, tail in (("", ""), ("a b ", " c d"), (words(345), ""), (words(349), " end")):  # marks at the ends count for no word
+    text = f"{head} {owntext.FIELD[0]} SEQ {owntext.FIELD[1]} {tail} {owntext.FIELD[0]}{owntext.FIELD[1]}"
+    check(len(parse.numbered_windows(text)) == len(parse.windows(owntext.with_fields(text))), f"as many windows as were numbered ({len(head.split())} words before a field)")
 
 print("\n== 3. The XML: review sections, sub-articles, formulas")
 KEY = "alder-2014-running"
@@ -167,7 +175,7 @@ check([p.pid.split("#")[1] for p in paper.passages if p.kind in ("figure", "tabl
 check([r.ref_id for r in paper.references] == ["B1"], "nor are a reply's references")
 said = [(x.where, x.what, x.passages) for x in paper.left_out]
 check(("section 'Synthesis'", "review", 2) in said and ("section 'Author Response'", "reply to the reviewers", 2) in said
-      and ("figures and tables of reviews and replies", "sub-articles", 3) in said and len(said) == 3, f"what was left out is said: {said}")
+      and ("figures and tables of reviews and replies", "peer review", 3) in said and len(said) == 3, f"what was left out is said: {said}")
 
 print("\n== 4. Supplements: what is left out keeps its numbers, legends end where they end")
 KEY2 = "birch-2018-supplements"
@@ -215,6 +223,9 @@ for lines, want, what in (
         (["The rate of the units in each of the states of the animal.", "", "Supplementary Figure 1. The rate of the units is the same in both."], ["1"], "the figure's own label again is not the next figure's"),
         (["The rate of the units in each of the states of the animal.", "", "REFERENCES", "", "1. Smith J. A paper on the subject of this work. Journal 1, 1-9 (2010)."], ["1", ""], "a reference list is not a legend")):
     check([n for n, _ in parse.split_legend("1", lines)] == want, f"{what}: {[n for n, _ in parse.split_legend('1', lines)]}")
+heads = ["The rate of the units in each of the states of the animal is shown", "", "Supplementary Information", "", "for each of the sessions, and the mean over all of them is in black."]
+check([n for n, _ in parse.split_legend("1", heads)] == ["1", ""] and [n for n, _ in parse.split_legend("1", heads, frozenset({"supplementary information"}))] == ["1"],
+      "a running head inside a legend that goes over a page is no heading")
 KEY3 = "cedar-2020-contents"
 toc = ["Contents", "", "Supplementary Figure 1. Speeds. «PAGEREF _Toc1 \\h »2", "Supplementary Figure 2. Traces of units. «PAGEREF _Toc2 \\h »3", "",
        "Supplementary Figure «SEQ Supplementary_Figure \\* ARABIC »1. Speeds. The time that the animal spent at each of the speeds in the arena, with the mean of the group.", "",

@@ -37,6 +37,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -175,7 +176,7 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
     theirs = sum(el in other and bool(text_of(el.find("caption")) or next(el.iter("tr"), None) is not None or any(
         (g.get(XLINK) or "") in by_file for g in el.iter("graphic"))) for el in floats)
     if theirs:
-        left_out.append(LeftOut("figures and tables of reviews and replies", "sub-articles", theirs))
+        left_out.append(LeftOut("figures and tables of reviews and replies", "peer review", theirs))
     for el in [el for el in floats if el not in other]:
         label = text_of(el.find("label")).rstrip(".")
         caption = text_of(el.find("caption"))
@@ -238,7 +239,8 @@ def supplement_text(path: Path) -> str:
     if suffix == ".docx":
         import zipfile
         xml = zipfile.ZipFile(path).read("word/document.xml").decode("utf-8", "replace")
-        xml = re.sub(r"(<w:instrText\b[^>]*>)([^<]*)(</w:instrText>)", lambda m: f"{m[1]}{owntext.FIELD[0]}{m[2]}{owntext.FIELD[1]}{m[3]}", xml)
+        xml = re.sub(r"(<w:(instrText|fldData)\b[^>]*>)([^<]*)(</w:\2>)", lambda m: m[1] + "\n".join(
+            f"{owntext.FIELD[0]}{x}{owntext.FIELD[1]}" for x in m[3].split("\n")) + m[4], xml)
         return re.sub(r"<[^>]+>", "", re.sub(r"</w:p>", "\n", xml))
     return ""
 
@@ -258,6 +260,7 @@ def squash(text: str) -> str:
 MIN_WORDS = 8         # a paragraph of a supplement has at least this many words
 LEGEND_CHARS = 6000   # a supplement's legend ends here at the latest (what is embedded of a passage: passagetext.py)
 SEGMENT_WORDS = 200   # text that stood in a legend: a new piece starts at a paragraph's end after this many words
+RUNNING = 4           # a line that stands this often in a file is a page's running head, not a heading
 # Where a legend in a supplement ends: at the next figure's label, the label of a table or a note, or a heading. The
 # label or heading opens a paragraph, and the paragraph before it does not break off in mid-sentence ("... (see").
 _SUPP = r"(?:supplementa(?:ry|l)|suppl?\.?|supporting|extended data)"
@@ -302,6 +305,8 @@ def numbered_windows(marked: str) -> list[str]:
             words[-1] += word
         else:
             words.append(word)
+    if len(words) > 1 and not owntext.with_fields(words[-1]):  # and one at the end to the word before it
+        words[-2:] = [words[-2] + words[-1]]
     old = windows(" ".join(words))
     if owntext.FIELD[0] not in marked:
         return old
@@ -326,9 +331,10 @@ def _prose(paragraphs: list[str]) -> int:
     return sum(word.lower() in _FUNCTION_WORDS for text in paragraphs for word in re.findall(r"[A-Za-z]+", text))
 
 
-def split_legend(number: str, lines: list[str]) -> list[tuple[str, list[str]]]:
+def split_legend(number: str, lines: list[str], running: frozenset[str] = frozenset()) -> list[tuple[str, list[str]]]:
     """The text that follows a figure's label in a supplement, cut where the legend ends: [(figure number, paragraphs),
-    ('', paragraphs of what follows), (the next figure's number, its legend), ...]. The first is the figure's own."""
+    ('', paragraphs of what follows), (the next figure's number, its legend), ...]. The first is the figure's own.
+    `running` holds the file's running heads (lower case): "Supplementary Information" on every page is no heading."""
     out: list[tuple[str, list[str]]] = [(number, [])]
     before = ""
     for at in _paragraphs(lines):
@@ -338,7 +344,7 @@ def split_legend(number: str, lines: list[str]) -> list[tuple[str, list[str]]]:
         if figure and figure.group(1) != out[-1][0]:
             out.append((figure.group(1), []))
             text = " ".join(" ".join([figure.group(2), *(lines[i] for i in at[1:])]).split())
-        elif not figure and whole and (NEXT_HEADING.match(first) or NEXT_LABEL.match(first)):
+        elif not figure and whole and first.lower() not in running and (NEXT_HEADING.match(first) or NEXT_LABEL.match(first)):
             out.append(("", []))
         elif out[-1][0] and _counts(text) and sum(len(x) + 1 for x in out[-1][1]) + len(text) > LEGEND_CHARS and out[-1][1]:
             out.append(("", []))  # longer than any legend: the rest is text
@@ -386,6 +392,7 @@ def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False,
         raw = marked.splitlines()
         tidy = lambda line: re.sub(r"\s{2,}", " ", line.strip(" |"))  # noqa: E731
         lines = [tidy(owntext.with_fields(line)) for line in raw]         # as passages are numbered
+        running = frozenset(line for line, times in Counter(line.lower() for line in lines if line).items() if times >= RUNNING)
         blocks: list[tuple[str, list[str], list[str]]] = [("", [], [])]  # a figure's number, its lines, and the same marked
         for line, marks in zip(lines, raw):
             m = SUPP_LEGEND.match(line)
@@ -401,7 +408,7 @@ def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False,
                 made += any(_counts(_join(body, at)) for at in _paragraphs(body))
                 if what:
                     continue
-                for k, (figure, paragraphs) in enumerate(split_legend(number, [tidy(owntext.without_fields(x)) for x in read])):
+                for k, (figure, paragraphs) in enumerate(split_legend(number, [tidy(owntext.without_fields(x)) for x in read], running)):
                     if paragraphs:
                         items.append({"path": path, "figure": figure, "paragraphs": paragraphs,
                                       "was": "" if k == 0 else f"{citekey}#figS{number}"})
@@ -445,8 +452,9 @@ def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False,
         figure, paragraphs = item["figure"], item["paragraphs"]
         if figure and best[figure] is item:
             image = next(iter(sorted((ASSETS / citekey).glob(f"{stem}-figS{figure}.*"))), None)
-            passages.append(Passage(f"{citekey}#figS{figure}", "figure", section, " ".join(paragraphs),
-                                    label=f"Supplementary Fig. {figure}", image=str(image) if image else "", was=item["was"]))
+            pid = f"{citekey}#figS{figure}"
+            passages.append(Passage(pid, "figure", section, " ".join(paragraphs), label=f"Supplementary Fig. {figure}",
+                                    image=str(image) if image else "", was=item["was"] if item["was"] != pid else ""))
             continue
         if figure and squash(" ".join(paragraphs)).rstrip("0123456789") in squash(" ".join(best[figure]["paragraphs"])):
             continue  # a line of a contents list: the legend says it

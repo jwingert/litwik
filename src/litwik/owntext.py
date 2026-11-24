@@ -99,7 +99,10 @@ def review_section(sec: ET.Element) -> str:
     if not named:
         return ""
     text = " ".join("".join(sec.itertext()).split())
-    if not REVIEW.search(text) and not re.search(r"\b(?:reviewer|referee|reviewing editor|eneuro)\b", text, re.I):
+    said = r"reviewer|referee|reviewing editor"
+    if named.group(2):  # a reply may speak of "the comments on our manuscript" and name nobody
+        said += r"|manuscript|revised|revision|comments?|editors?"
+    if not REVIEW.search(text) and not re.search(rf"\b(?:{said})\b", text, re.I):
         return ""
     return "reply to the reviewers" if named.group(2) else "review"
 
@@ -187,8 +190,8 @@ def tex_text(source: str) -> str:
     body = re.sub(r"\\(?:label|tag|hspace|vspace)\*?\s*\{[^{}]*\}|\\(?:kern|hskip)\s*-?[\d.]+\s*(?:em|ex|pt|mu)", " ", body)
     body = _fractions(body)
     body = body.replace("\\{", "\ue010").replace("\\}", "\ue011").replace("\\$", "\ue012").replace("\\%", "%").replace("\\&", "\ue013").replace("\\_", "\ue014")
-    body = re.sub(r"\$+|\\[\[\]()]", " ", body)
-    body = re.sub(r"\\\\(?:\[[^\]]*\])?|\\[,;:!> ]|~|&+|\\quad|\\qquad", " ", body)
+    body = re.sub(r"\\\\(?:\[[^\]]*\])?", " ", body)  # a new line, with the space it asks for
+    body = re.sub(r"\$+|\\[\[\]()]|\\[,;:!> ]|~|&+|\\quad|\\qquad", " ", body)
 
     def command(m: re.Match) -> str:
         name = m.group(1)

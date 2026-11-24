@@ -305,8 +305,9 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
         n_claims, failing = claim_checks.recheck(conn, key, claim_cfg, before)
         if failing:
             print(f"  {key}: {failing} of {n_claims} claims no longer pass the span check (litwik claims report {key})")
-        if before:
-            print(f"  {key}: {len(before)} of {n_claims} claims failed today's span check before this build too, and keep "
+        kept = set(before) & set(claim_checks.failures(conn, key, claim_cfg)) if before else set()
+        if kept:
+            print(f"  {key}: {len(kept)} of {n_claims} claims failed today's span check before this build too, and keep "
                   f"their verdict (litwik claims recheck {key} flags them)")
         if embed:
             embed_paper(conn, key, encode)
