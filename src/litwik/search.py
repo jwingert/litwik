@@ -51,6 +51,7 @@ REPEAT = 0.95      # each further passage of a paper is worth this much of the o
 BOOST = 0.15 / RRF_K  # what a paper that fits all of a boost gets, against 2 / RRF_K for a first place in every list
 BOOST_LISTS = 1000    # a boost that fits more papers than this gets no lists of its own: their passages are in the others
 MAX_TOKENS = 1024  # the reranker's input is cut here: a 139,000-character legend once filled the GPU (2026-11-23)
+RERANK_BATCH = 8   # passages the reranker reads at a time: 0.52 s a query against 0.65 s for 32, and 1.7 GB less held
 FTS_WEIGHTS = {"text": 1.0, "section": 0.3, "label": 0.5, "context": 0.6}  # columns of passages_fts, for bm25()
 STOP = set("a an and are as at be by for from has have in is it its of on or that the this to was were with "
            "which what when where who how does did do not no than then there these those into about".split())
@@ -120,13 +121,13 @@ def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
     return out
 
 
-def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch_size: int = 32):
+def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch_size: int = RERANK_BATCH):
     """Cross-encoder relevance (0-1) of each (query, text) pair. When the GPU runs out of memory (several litwik
     processes share it), the pairs are done again a few at a time."""
     import torch
 
     with _GPU:
-        for size in (batch_size, 8, 2):
+        for size in sorted({batch_size, RERANK_BATCH, 2}, reverse=True):
             try:
                 return reranker(model).predict(pairs, batch_size=size, show_progress_bar=False)
             except torch.cuda.OutOfMemoryError:

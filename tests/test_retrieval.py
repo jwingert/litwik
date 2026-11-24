@@ -394,7 +394,7 @@ class Crowded:
 
 
 search._MODELS["rerank", "crowded"] = Crowded()
-check(SCORES([("firing", "firing"), ("firing", "probes")], "crowded") == [1.0, 0.0] and Crowded.tried == [32, 8, 2], "a GPU out of memory is asked again, a few passages at a time")
+check(SCORES([("firing", "firing"), ("firing", "probes")], "crowded") == [1.0, 0.0] and Crowded.tried == [search.RERANK_BATCH, 2], "a GPU out of memory is asked again, a few passages at a time")
 check(search.tags_to_fields(["species/mouse", "species/rat", "area/a1"], 2010, None) == {"species": ["mouse", "rat"], "area": ["a1"], "year_from": 2010}, "tags and years as a filter")
 
 print("\n== 8. What agents and the app are given")
