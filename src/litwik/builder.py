@@ -51,17 +51,17 @@ KEYS = {
 }
 # where candidates can be searched for; each source finds identifiers, and OpenAlex supplies the record (sources.py)
 SOURCES = {
-    "openalex": {"label": "OpenAlex", "syntax": 'Boolean search of titles and abstracts: "auditory cortex" AND (locomotion OR arousal)',
+    "openalex": {"label": "OpenAlex", "syntax": 'Boolean search of titles and abstracts: "memory consolidation" AND (sleep OR replay)',
                  "note": "The reference index: every candidate's record comes from here, whatever source found it."},
-    "pubmed": {"label": "PubMed", "syntax": 'PubMed query: "auditory cortex"[tiab] AND (locomotion[tiab] OR arousal[tiab])',
+    "pubmed": {"label": "PubMed", "syntax": 'PubMed query: "memory consolidation"[tiab] AND (sleep[tiab] OR replay[tiab])',
                "note": "NCBI E-utilities. Biomedical journals; MeSH terms and field tags work."},
-    "europepmc": {"label": "Europe PMC", "syntax": 'Europe PMC query: (TITLE:"auditory cortex" OR ABSTRACT:"auditory cortex") AND locomotion',
+    "europepmc": {"label": "Europe PMC", "syntax": 'Europe PMC query: (TITLE:"memory consolidation" OR ABSTRACT:"memory consolidation") AND sleep',
                   "note": "Europe PMC REST search. Covers PubMed plus preprints and full-text search."},
-    "crossref": {"label": "Crossref", "syntax": "Free text, matched against titles, authors and journals: auditory cortex locomotion",
+    "crossref": {"label": "Crossref", "syntax": "Free text, matched against titles, authors and journals: memory consolidation sleep",
                  "note": "Crossref REST API. Broadest coverage, loosest matching: keep the limit low."},
-    "arxiv": {"label": "arXiv", "syntax": 'arXiv query: all:"auditory cortex" AND (all:locomotion OR all:arousal)',
+    "arxiv": {"label": "arXiv", "syntax": 'arXiv query: all:"memory consolidation" AND (all:sleep OR all:replay)',
               "note": "arXiv API. Physics, computer science, quantitative biology preprints."},
-    "biorxiv": {"label": "bioRxiv and medRxiv", "syntax": 'Europe PMC query, limited to these two servers: "auditory cortex" AND locomotion',
+    "biorxiv": {"label": "bioRxiv and medRxiv", "syntax": 'Europe PMC query, limited to these two servers: "memory consolidation" AND sleep',
                 "note": "Searched through Europe PMC's preprint index, because bioRxiv's own API has no keyword search."},
 }
 
