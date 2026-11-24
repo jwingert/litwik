@@ -213,9 +213,9 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
 - **Check** scores each sentence against the passage or paper it cites and finds a passage for uncited sentences
   the corpus covers. **Support** does the same for one claim: the passages that could be cited for it, best first,
   each with the reranker's relevance and whether that is a strong, plausible or weak fit against the calibrated
-  cutoff, and works in scope that are close by abstract. A passage is scored as the search scores it
-  (`search.relevance`): read with its paper's line and heading, a long legend in pieces of which the best counts, so
-  the scores compare with the cutoff `litwik calibrate` sets.
+  cutoff, and works in scope that are close by abstract. The score is the sentence against the passage's own text,
+  without the paper's line the search ranks with: with that line a passage of any paper on the topic looks close,
+  which is wrong for asking whether the corpus covers a sentence.
 - **Versions.** A copy of the draft is kept in `history/` every ten minutes while you write, and before an agent,
   an edit tool or a review change alters it; any of them can be brought back.
 

@@ -49,8 +49,7 @@ from . import docxwrite, linked, review, richdoc
 from .common import connect
 from .config import Wiki, home
 from .kb import Kb, _brief, _sentences
-from .passagetext import paper_context
-from .search import relevance as passage_relevance  # a passage scored as the search scores it: with its paper's line
+from .search import rerank_scores
 from .works import Works
 
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
@@ -563,19 +562,15 @@ class Documents:
                         item["flags"].append(f"{key}: not in this document's bibliography yet")
                     if key in corpus:
                         full_pid = f"{key}#{pid}" if pid else None
-                        row = conn.execute(
-                            "SELECT p.text, p.section, p.label, pa.title, pa.cite, pa.species, pa.areas FROM passages p "
-                            "JOIN papers pa ON pa.citekey = p.citekey WHERE p.pid = ?", (full_pid,)).fetchone() if full_pid else None
+                        row = conn.execute("SELECT text FROM passages WHERE pid = ?", (full_pid,)).fetchone() if full_pid else None
                         if full_pid and row is None:
                             item["flags"].append(f"{full_pid}: no such passage")
                         if row is not None:
-                            cited_passage = {"text": row["text"], "section": row["section"], "label": row["label"],
-                                             "context": paper_context(row["title"], row["cite"], row["species"], row["areas"])}
-                            entry |= {"pid": full_pid, "relevance": round(passage_relevance(plain, [cited_passage], self.wiki.rerank_model)[0], 3)}
+                            entry |= {"pid": full_pid, "relevance": round(float(rerank_scores([(plain, row["text"])], self.wiki.rerank_model)[0]), 3)}
                         else:
                             inner = self.kb.search(f"{previous} {plain}".strip(), k=3, paper=[key], rerank=False, conn=conn)
                             if inner:
-                                scores = passage_relevance(plain, inner, self.wiki.rerank_model)
+                                scores = rerank_scores([(plain, h["text"]) for h in inner], self.wiki.rerank_model)
                                 best = max(zip(inner, scores), key=lambda x: x[1])
                                 entry |= {"pid": best[0]["pid"], "relevance": round(float(best[1]), 3), "suggested": True}
                         if entry.get("relevance", 1.0) < cutoff:
@@ -587,7 +582,7 @@ class Documents:
                 if not cited:
                     pool = self.kb.search(f"{previous} {plain}".strip(), k=8, rerank=False, conn=conn)
                     if pool:
-                        scores = passage_relevance(plain, pool, self.wiki.rerank_model)
+                        scores = rerank_scores([(plain, h["text"]) for h in pool], self.wiki.rerank_model)
                         best = max(zip(pool, scores), key=lambda x: x[1])
                         if best[1] >= cutoff:
                             item["suggestion"] = _brief(best[0], 300) | {"relevance": round(float(best[1]), 3)}
@@ -763,7 +758,7 @@ class Documents:
         cutoff = self._cutoff(conn)
         listed = {r.get("id") for r in self._refs(folder)}
         pool = self.kb.search(claim[:1200], k=24, rerank=False, conn=conn)
-        scores = passage_relevance(claim[:1200], pool, self.wiki.rerank_model)
+        scores = rerank_scores([(claim[:1200], h["text"]) for h in pool], self.wiki.rerank_model) if pool else []
         passages, per_paper = [], {}
         for hit, score in sorted(zip(pool, scores), key=lambda x: x[1], reverse=True):
             key = hit["pid"].split("#")[0]
