@@ -881,9 +881,9 @@ check(all(layer_of[s] == "scope" for s in ("find", "prefilter", "verdict", "cali
       and [st["id"] for st in p0["stages"]].index("index") < [st["id"] for st in p0["stages"]].index("ingest"),
       "every stage of the pipeline belongs to one layer: finding, screening and tagging to the scope, indexing to the search, ingest to the wiki")
 steps0 = {st["id"]: [x["id"] for x in st["steps"]] for st in p0["stages"]}
-check(steps0["index"] == ["build", "status"] and steps0["ingest"] == ["wikiindex"] and steps0["checks"] == ["report", "eval", "lint"]
+check(steps0["index"] == ["build", "cutoff", "status"] and steps0["ingest"] == ["wikiindex"] and steps0["checks"] == ["report", "eval", "lint"]
       and all(layer["about"] and layer["shows"] and layer["cost"] and layer["numbers"] for layer in p0["layers"]),
-      "rebuilding the index and writing the status are search steps, indexing the pages a wiki step; each layer says what it holds, shows and costs")
+      "rebuilding the index, setting the cutoff and writing the status are search steps, indexing the pages a wiki step; each layer says what it holds, shows and costs")
 status, off = call(f"{W}/builder/settings", {"wiki_layer": False}, "PUT")
 status, p1 = call(f"{W}/pipeline")
 status, listed1 = call("/api/wikis")
@@ -891,7 +891,7 @@ steps1 = {st["id"]: [x["id"] for x in st["steps"]] for st in p1["stages"]}
 check(status == 200 and off["layers"] == {"wiki": False, "chosen": True} and "[layers]" in (T / "wikis" / "sleep" / "wiki.toml").read_text(encoding="utf-8")
       and p1["builds_wiki"] is False and [layer["on"] for layer in p1["layers"]] == [True, True, False],
       "a wiki can be made search only: the setting is written to wiki.toml and the wiki layer is off")
-check("ingest" not in steps1 and steps1["checks"] == ["report", "eval"] and steps1["index"] == ["build", "status"]
+check("ingest" not in steps1 and steps1["checks"] == ["report", "eval"] and steps1["index"] == ["build", "cutoff", "status"]
       and next(w for w in listed1 if w["name"] == "sleep")["has_wiki"] is False,
       "a search-only wiki's pipeline leaves out the ingest stage and the check of the pages, and the app is told it has no wiki")
 check(call(f"{W}/builder/settings", {"wiki_layer": "yes"}, "PUT")[0] == 400, "the wiki layer is on or off, nothing else")

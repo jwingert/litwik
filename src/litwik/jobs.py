@@ -121,6 +121,11 @@ STEPS: list[dict] = [
     {"id": "build", "stage": "index", "label": "Rebuild the knowledge base", "argv": ["build"], "calls": [],
      "about": "Parses every paper with a source page again and rebuilds the search index: passages, figure legends, embeddings. Run it "
               "after papers are added or the embedding model changes."},
+    {"id": "cutoff", "stage": "index", "label": "Set the cutoff for \"nothing close in the corpus\"", "argv": ["calibrate"], "calls": [],
+     "about": "The writer's Check and the agents' draft check say a sentence is not covered when no passage scores above a cutoff. This "
+              "sets it from the wiki's calibration statements (config/calibration.json: statements the corpus covers, and ones from the "
+              "same field it does not) and the gold questions. Run it after the corpus has grown: the more papers, the closer the "
+              "closest passage to a statement they do not cover. Loads the search models."},
     {"id": "status", "stage": "index", "label": "Write each work's status to the database", "argv": ["status", "sync"], "calls": [],
      "about": "Where every work stands (in scope, full text on disk, searchable, in the wiki), as the table work_status. The app reads "
               "the status live; this is for queries, agents and the other tools."},

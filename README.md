@@ -213,9 +213,10 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
 - **Check** scores each sentence against the passage or paper it cites and finds a passage for uncited sentences
   the corpus covers. **Support** does the same for one claim: the passages that could be cited for it, best first,
   each with the reranker's relevance and whether that is a strong, plausible or weak fit against the calibrated
-  cutoff, and works in scope that are close by abstract. The score is the sentence against the passage's own text,
-  without the paper's line the search ranks with: with that line a passage of any paper on the topic looks close,
-  which is wrong for asking whether the corpus covers a sentence.
+  cutoff, and works in scope that are close by abstract. The score is `search.coverage`: the sentence against the
+  passage's own text, a long passage read in pieces, without the paper's line the search ranks with. With that line
+  a passage of any paper on the topic looks close, which is wrong for asking whether the corpus covers a sentence.
+  `litwik calibrate` sets the cutoff on the same score.
 - **Versions.** A copy of the draft is kept in `history/` every ten minutes while you write, and before an agent,
   an edit tool or a review change alters it; any of them can be brought back.
 
@@ -647,7 +648,8 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   6. Duplicates: a work's preprint, published article and other records are grouped, so each work is ingested
      once (`discovery/dedupe-report.md`). Uncertain pairs go to two blind checkers.
   7. Tags.
-  8. Index: the papers on disk are parsed into passages and figure legends and indexed (`litwik build`), and each
+  8. Index: the papers on disk are parsed into passages and figure legends and indexed (`litwik build`), the cutoff
+     for "nothing close in the corpus" is set again (`litwik calibrate`, after the corpus has grown), and each
      work's status is written to the database (`litwik status sync`).
   9. Ingest (a wiki that builds its pages only), 10. Checks.
 

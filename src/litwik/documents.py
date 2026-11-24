@@ -49,7 +49,7 @@ from . import docxwrite, linked, review, richdoc
 from .common import connect
 from .config import Wiki, home
 from .kb import Kb, _brief, _sentences
-from .search import rerank_scores
+from .search import coverage  # a statement against a passage's own text: what the calibrated cutoff is set on
 from .works import Works
 
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
@@ -566,11 +566,11 @@ class Documents:
                         if full_pid and row is None:
                             item["flags"].append(f"{full_pid}: no such passage")
                         if row is not None:
-                            entry |= {"pid": full_pid, "relevance": round(float(rerank_scores([(plain, row["text"])], self.wiki.rerank_model)[0]), 3)}
+                            entry |= {"pid": full_pid, "relevance": round(coverage(plain, [{"text": row["text"]}], self.wiki.rerank_model)[0], 3)}
                         else:
                             inner = self.kb.search(f"{previous} {plain}".strip(), k=3, paper=[key], rerank=False, conn=conn)
                             if inner:
-                                scores = rerank_scores([(plain, h["text"]) for h in inner], self.wiki.rerank_model)
+                                scores = coverage(plain, inner, self.wiki.rerank_model)
                                 best = max(zip(inner, scores), key=lambda x: x[1])
                                 entry |= {"pid": best[0]["pid"], "relevance": round(float(best[1]), 3), "suggested": True}
                         if entry.get("relevance", 1.0) < cutoff:
@@ -582,7 +582,7 @@ class Documents:
                 if not cited:
                     pool = self.kb.search(f"{previous} {plain}".strip(), k=8, rerank=False, conn=conn)
                     if pool:
-                        scores = rerank_scores([(plain, h["text"]) for h in pool], self.wiki.rerank_model)
+                        scores = coverage(plain, pool, self.wiki.rerank_model)
                         best = max(zip(pool, scores), key=lambda x: x[1])
                         if best[1] >= cutoff:
                             item["suggestion"] = _brief(best[0], 300) | {"relevance": round(float(best[1]), 3)}
@@ -758,7 +758,7 @@ class Documents:
         cutoff = self._cutoff(conn)
         listed = {r.get("id") for r in self._refs(folder)}
         pool = self.kb.search(claim[:1200], k=24, rerank=False, conn=conn)
-        scores = rerank_scores([(claim[:1200], h["text"]) for h in pool], self.wiki.rerank_model) if pool else []
+        scores = coverage(claim[:1200], pool, self.wiki.rerank_model)
         passages, per_paper = [], {}
         for hit, score in sorted(zip(pool, scores), key=lambda x: x[1], reverse=True):
             key = hit["pid"].split("#")[0]
