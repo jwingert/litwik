@@ -19,6 +19,9 @@ records it. When that version changes (a preprint page re-read from the version 
 paper's claims are dropped, because passage IDs then point at different text. When the page's
 version has no XML, the paper's old rows are removed rather than left serving the other version.
 
+Only a paper's own text is indexed: the run says, paper by paper, which of its files and sections were
+left out and as what (a peer-review file, a reply to the reviewers, a reporting form: parse.py).
+
 A passage is indexed for full-text search and embedded with a line saying which paper it is from (passagetext.py). Its
 vector is kept by vectors.py. Every run ends by making the vectors that are missing (a run that stopped half way, or
 another model or text since) and by bringing the paper index (paperindex.py) up to date.
@@ -43,7 +46,7 @@ CREATE TABLE IF NOT EXISTS papers (
   evidence_basis TEXT, figures_status TEXT, source_page TEXT, built TEXT, version TEXT, parsed_file TEXT);
 CREATE TABLE IF NOT EXISTS passages (
   id INTEGER PRIMARY KEY, pid TEXT UNIQUE, citekey TEXT, kind TEXT, section TEXT, label TEXT,
-  text TEXT, image TEXT, ord INTEGER);
+  text TEXT, image TEXT, ord INTEGER, was TEXT);
 CREATE INDEX IF NOT EXISTS passages_citekey ON passages(citekey);
 CREATE VIRTUAL TABLE IF NOT EXISTS passages_fts USING fts5(
   text, section, label, context, content='', contentless_delete=1, tokenize='porter unicode61');
@@ -71,11 +74,13 @@ CREATE INDEX IF NOT EXISTS papers_pmid ON papers(pmid);
 
 
 def migrate_papers(conn) -> None:
-    """Add papers columns introduced after the table was first created (2026-11-21: version, parsed_file)."""
-    have = {r[1] for r in conn.execute("PRAGMA table_info(papers)")}
-    for col in ("version", "parsed_file"):
-        if col not in have:
-            conn.execute(f"ALTER TABLE papers ADD COLUMN {col} TEXT")
+    """Add columns introduced after the tables were first created (2026-11-21: papers.version, parsed_file; 2026-11-24:
+    passages.was, the passage a text stood in before the parser changed)."""
+    for table, cols in (("papers", ("version", "parsed_file")), ("passages", ("was",))):
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col in cols:
+            if have and col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     conn.commit()
 
 
@@ -131,8 +136,8 @@ def put_paper(conn, key: str, row: dict, paper: Paper) -> None:
     conn.execute(f"INSERT INTO papers ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
     for order, p in enumerate(paper.passages):
         cur = conn.execute(
-            "INSERT INTO passages (pid, citekey, kind, section, label, text, image, ord) VALUES (?,?,?,?,?,?,?,?)",
-            (p.pid, key, p.kind, p.section, p.label, p.text, p.image, order))
+            "INSERT INTO passages (pid, citekey, kind, section, label, text, image, ord, was) VALUES (?,?,?,?,?,?,?,?,?)",
+            (p.pid, key, p.kind, p.section, p.label, p.text, p.image, order, p.was or None))
         conn.execute("INSERT INTO passages_fts(rowid, text, section, label, context) VALUES (?, ?, ?, ?, ?)",
                      (cur.lastrowid, p.text, p.section, p.label, context))
         anchor = p.pid.split(".")[0]  # chunk -> paragraph
@@ -141,6 +146,12 @@ def put_paper(conn, key: str, row: dict, paper: Paper) -> None:
     conn.executemany(
         "INSERT OR REPLACE INTO refs (citekey, ref_id, doi, pmid, title, year, source, text) VALUES (?,?,?,?,?,?,?,?)",
         [(key, r.ref_id, r.doi, r.pmid, r.title, r.year, r.source, r.text) for r in paper.references])
+
+
+def say_left_out(key: str, paper: Paper) -> None:
+    """What of a paper's files is not its own text and is not indexed, in the run's output."""
+    if paper.left_out:
+        print(f"  {key}: left out, not the paper's own text: {'; '.join(str(x) for x in paper.left_out)}", flush=True)
 
 
 def resolve_refs(conn) -> None:
@@ -283,15 +294,20 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
             else:
                 skipped.append(key)
             continue
+        say_left_out(key, paper)
+        before = claim_checks.failures(conn, key, claim_cfg) if old else {}  # what its claims fail by already
         with conn:
             if old and old_version != paper.version:
                 n = drop_claims(conn, key)
                 print(f"  {key}: version changed ({old_version} -> {paper.version}); {n} claims dropped")
             put_paper(conn, key, paper_row(key, paper), paper)
         # Same version, re-indexed: its claims' spans must still be in their passages (a parser change can move text).
-        n_claims, failing = claim_checks.recheck(conn, key, claim_cfg)
+        n_claims, failing = claim_checks.recheck(conn, key, claim_cfg, before)
         if failing:
             print(f"  {key}: {failing} of {n_claims} claims no longer pass the span check (litwik claims report {key})")
+        if before:
+            print(f"  {key}: {len(before)} of {n_claims} claims failed today's span check before this build too, and keep "
+                  f"their verdict (litwik claims recheck {key} flags them)")
         if embed:
             embed_paper(conn, key, encode)
         n = conn.execute("SELECT count(*) FROM passages WHERE citekey = ?", (key,)).fetchone()[0]

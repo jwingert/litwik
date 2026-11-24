@@ -118,7 +118,47 @@ kept.unlink()
 fresh = pdftext.parse_pdf("k", PDF, paperpdf.ABSTRACT, kept=kept)
 check(len(fresh.references) == 3 and kept.is_file(), "without it the PDF is read again, and the new reading kept")
 
-print("\n== 7. What cannot be read")
+print("\n== 7. A PDF that prints its reviews (eLife's reviewed preprints)")
+REVIEW = ("This study addresses an important question, and its methods are sound. The claim that tuning follows arousal alone is not yet "
+          "supported, because the authors did not measure the movements of the face in the same trials as the pupil.")
+REPLY = ("The reviewer is right that movements of the face were not measured, and we say so in the revised text. We have added a control "
+         "in which trials with any movement of the wheel were left out, and the result did not change.")
+
+
+def reviewed(with_reviews: bool) -> bytes:
+    one: list = [(54, 735, 12, "Abstract")]
+    block, y = paperpdf.para(54, 717, paperpdf.ABSTRACT, 10, 95)
+    one += block
+    if with_reviews:
+        one += [(54, y, 12, "eLife assessment")]
+        block, y = paperpdf.para(54, y - 18, REVIEW, 10, 95)
+        one += block
+    one += [(54, y, 12, "Introduction")]
+    block, _ = paperpdf.para(54, y - 18, paperpdf.INTRO_1, 10, 95)
+    one += block
+    two: list = [(54, 735, 12, "Discussion")]
+    block, y = paperpdf.para(54, 717, paperpdf.DISCUSSION + " " + paperpdf.RESULTS_1 + " " + paperpdf.METHODS, 10, 95)
+    two += block
+    if with_reviews:
+        for head, text in (("Reviewer #1 (Public Review):", ""), ("Summary:", REVIEW), ("Author response:", REPLY)):
+            two += [(54, y, 12, head)]
+            block, y = paperpdf.para(54, y - 18, text, 10, 95) if text else ([], y - 22)
+            two += block
+    return paperpdf.pdf([one, two])
+
+
+(T / "reviewed.pdf").write_bytes(reviewed(True))
+(T / "alone.pdf").write_bytes(reviewed(False))
+seen = pdftext.read(T / "reviewed.pdf", paperpdf.ABSTRACT)
+bare_reading = pdftext.read(T / "alone.pdf", paperpdf.ABSTRACT)
+check([bool(it.get("review")) for it in seen["items"]] == [False, True, False, False, True, True]
+      and [it["text"] for it in seen["items"] if not it.get("review")] == [it["text"] for it in bare_reading["items"]],
+      f"the assessment, the review and the reply are marked, and nothing else: {[bool(it.get('review')) for it in seen['items']]}")
+printed = pdftext.paper("k", seen)
+check([p.pid for p in printed.passages] == ["k#a1", "k#p2", "k#p3"] and [str(x) for x in printed.left_out] == ["reviews printed with the paper (peer review, 3 passages)"]
+      and not pdftext.paper("k", bare_reading).left_out, "they are no passages, and their numbers stay unused")
+
+print("\n== 8. What cannot be read")
 (T / "thin.pdf").write_bytes(paperpdf.pdf([[(54, 700, 10, "Only a few words here")], [(54, 700, 10, "and a second page")]]))
 (T / "not.pdf").write_bytes(b"<html><body>Please enable JavaScript</body></html>")
 said = []

@@ -209,6 +209,12 @@ check(tags == {"area/a1", "area/basal-forebrain", "species/mouse", "state/arousa
       and conn.execute("SELECT count(*) FROM paper_docs WHERE citekey = ?", (ka,)).fetchone()[0] == 1
       and conn.execute("SELECT value FROM meta WHERE key = 'status_synced'").fetchone() is not None,
       "the paper index has the paper with its provisional tags, so filters and boosts work for it; the status table was written")
+before = dict(conn.execute("SELECT pid, id FROM passages").fetchall())
+_, said = quiet(ahead.cmd_index, 0, True, False, encode, [kb_, "nobody-1999-nothing"])
+after = dict(conn.execute("SELECT pid, id FROM passages").fetchall())
+check(set(after) == set(before) and all((after[p] == before[p]) != p.startswith(f"{kb_}#") for p in before) and "not in the store: nobody-1999-nothing" in said
+      and "1 of 1: 1 indexed" in said and conn.execute("SELECT count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE c.id IS NULL").fetchone()[0] == 0,
+      "a paper named is parsed and indexed again, its passage IDs the same, and no other; a name that is not in the store is said")
 found = status.read(W)
 lib = Works(W)
 check(found["works"]["WA"]["stage"] == "search" and found["works"]["WA"]["indexed"] and found["works"]["WA"]["passages"] == n_pass[ka]

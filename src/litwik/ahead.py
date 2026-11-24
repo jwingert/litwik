@@ -11,8 +11,10 @@ Usage:
   litwik ahead add FILE.pdf ... [--work ID]
                                      a PDF you have, for the work in scope it belongs to (found by the DOI it names)
   litwik ahead add --staged          the PDFs the browser extension handed over (index does this by itself)
-  litwik ahead index [--limit N] [--no-embed] [--all]
-                                     parse and index what was fetched (--all: every paper of the store again)
+  litwik ahead index [CITEKEY ...] [--limit N] [--no-embed] [--all]
+                                     parse and index what was fetched (--all: every paper of the store again; CITEKEY:
+                                     these again, after a change to the parser). Says what of a paper's file is not its
+                                     own text and is left out (the reviews a journal prints with it: parse.py)
   litwik ahead tidy [--dry-run]      drop what no longer belongs here (below)
   litwik ahead drop CITEKEY ... | --all
                                      take papers out of the index and the store again
@@ -624,8 +626,9 @@ def _embed(conn: sqlite3.Connection, keys: list[str], encode=None) -> int:
     return len(ids)
 
 
-def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=None) -> int:
-    """Parse and index the fetched papers. `encode` (texts -> vectors) stands in for the embedding model, for tests."""
+def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=None, citekeys: list[str] | None = None) -> int:
+    """Parse and index the fetched papers, or `citekeys` again. `encode` (texts -> vectors) stands in for the embedding
+    model, for tests."""
     from . import build, paperindex
 
     conn = open_db()
@@ -636,9 +639,14 @@ def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=N
     taken = take_staged(conn)
     if taken:
         print("ahead index: PDFs handed over by the browser extension: " + ", ".join(f"{v} {k}" for k, v in sorted(taken.items())), flush=True)
-    states = HELD if everything else ("fetched",)
+    states = HELD if everything or citekeys else ("fetched",)
     rows = conn.execute(f"SELECT * FROM ahead WHERE state IN ({','.join('?' * len(states))}) AND file IS NOT NULL ORDER BY fetched, openalex",
                         states).fetchall()
+    if citekeys:
+        unknown = sorted(set(citekeys) - {r["citekey"] for r in rows})
+        rows = [r for r in rows if r["citekey"] in set(citekeys)]
+        if unknown:
+            print(f"ahead index: not in the store: {', '.join(unknown)}")
     rows = rows[:limit] if limit else rows
     if not rows:
         print("ahead index: nothing to index (litwik ahead fetch gets the text)")
@@ -679,6 +687,7 @@ def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=N
                 mine = tags.get(a["openalex"]) or {"tags": json.loads(a["tags"] or "[]"), "methods": []}
                 meta = record_meta(conn, work, a["doi"] or "") if path.suffix.lower() == ".pdf" else front(ET.parse(path).getroot())
                 row = paper_row(key, meta, work, mine, a["version"], a["file"])
+                build.say_left_out(key, paper)
                 with conn:
                     build.put_paper(conn, key, row, paper)
                     conn.execute("UPDATE ahead SET state = 'indexed', indexed = ?, tags = ?, note = NULL WHERE openalex = ?",
@@ -854,6 +863,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--work", default="", help="the work's ID (W...), when the PDF names no DOI")
     p.add_argument("--staged", action="store_true", help="the PDFs the browser extension handed over")
     p = sub.add_parser("index")
+    p.add_argument("citekeys", nargs="*", help="index these papers of the store again (default: what was newly fetched)")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--no-embed", action="store_true", help="full text only: no vectors are made")
     p.add_argument("--all", action="store_true", help="every paper of the store again, not only the newly fetched")
@@ -873,7 +883,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("name the PDFs to add, or --staged")
         return cmd_add(args.files, args.work, args.staged)
     if args.step == "index":
-        return cmd_index(args.limit, embed=not args.no_embed, everything=args.all)
+        return cmd_index(args.limit, embed=not args.no_embed, everything=args.all, citekeys=args.citekeys)
     if args.step == "tidy":
         return cmd_tidy(args.dry_run)
     if args.step == "drop":

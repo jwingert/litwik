@@ -9,6 +9,20 @@ windows, `#p12.1`, `#p12.2`, keeping the paragraph ID as the citation anchor.
 Ground truth only: text comes verbatim from raw/ (JATS XML, supplement PDFs via
 pdftotext, Word supplements via antiword). Nothing here is model-generated.
 
+Only the paper's own text becomes passages (owntext.py). Left out, and listed in
+Paper.left_out: supplements that are a peer-review file, a reply to the reviewers
+or a reporting form; a supplement that is a copy of the article; review sections
+in the XML's back matter, and the figures and tables of its sub-articles (author
+responses). Formulas are read without their LaTeX source, Word supplements
+without their field codes.
+
+Numbers stay. A claim and a document cite a passage by its ID, so what is left
+out keeps the numbers it had: the passages after it are not renumbered, and a
+file that turns out to be the paper's own gets its old numbers back. Text that
+used to stand in another passage (the end of a legend that went on into the next
+section) is numbered after everything else, and Passage.was names the passage it
+stood in, so that a claim that rests on it finds its words (claims.py).
+
 Versions: a work can have a preprint and a version of record under one citekey
 (<citekey>-preprint.xml beside <citekey>.xml, CLAUDE.md section 3). The parser
 indexes the version the source page was read from, as its raw: field names it;
@@ -27,7 +41,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import figures as figure_names
+from . import owntext
 from .common import ASSETS, PAPERS, SOURCES, frontmatter, tool
+from .owntext import text_of  # an element's text, its formulas read once (ahead.py takes it from here)
 
 XLINK = "{http://www.w3.org/1999/xlink}href"
 WINDOW, OVERLAP = 300, 50  # words; ~512 tokens per chunk
@@ -47,6 +63,7 @@ class Passage:
     image: str = ""
     refs: list[str] = field(default_factory=list)  # reference IDs cited in this passage
     figs: list[str] = field(default_factory=list)  # figure IDs mentioned in this passage
+    was: str = ""  # the passage this text stood in until 2026-11-24, when it was another one
 
 
 @dataclass
@@ -61,16 +78,25 @@ class Reference:
 
 
 @dataclass
+class LeftOut:
+    """Something in a paper's files that is not its own text: where it stands, what it is, and how many passages it
+    would have made."""
+    where: str
+    what: str
+    passages: int
+
+    def __str__(self) -> str:
+        return f"{self.where} ({self.what}, {self.passages} passage{'' if self.passages == 1 else 's'})"
+
+
+@dataclass
 class Paper:
     citekey: str
     passages: list[Passage]
     references: list[Reference]
     version: str = "published"  # or "preprint": which version's files were parsed
     xml: str = ""  # the main file parsed, relative to the vault (raw/papers/...)
-
-
-def text_of(el: ET.Element | None) -> str:
-    return " ".join("".join(el.itertext()).split()) if el is not None else ""
+    left_out: list[LeftOut] = field(default_factory=list)  # what of its files is not the paper's own text
 
 
 def windows(text: str) -> list[str]:
@@ -90,6 +116,8 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
     stem = figure_names.stem(citekey, preprint)
     root = ET.parse(xml).getroot()
     parent = {child: p for p in root.iter() for child in p}
+    other = owntext.outside(root)  # sub-articles and review sections: not this article's text
+    left_out: list[LeftOut] = []
     by_file = {fig["file"]: fig["name"] for fig in figure_names.figures(citekey, preprint)}
     xml_fig_ids: dict[str, str] = {}  # XML id (F1, fig1s1) -> our figure ID (fig1, fig1-supp1)
     for el in root.iter():
@@ -113,7 +141,7 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
             pid = f"{citekey}#{prefix}{n}" + (f".{i}" if len(chunks) > 1 else "")
             passages.append(Passage(pid, kind, section, chunk, refs=sorted(set(refs)), figs=sorted(set(figs))))
 
-    for i, p in enumerate(p for ab in root.iter("abstract") if ab.get("abstract-type") != "graphical"
+    for i, p in enumerate(p for ab in root.iter("abstract") if ab.get("abstract-type") != "graphical" and ab not in other
                           for p in ab.iter("p")):
         add("abstract", "Abstract", p, "a", i + 1)
 
@@ -122,7 +150,11 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
     def walk(el: ET.Element, path: list[str]) -> None:
         for child in el:
             if child.tag == "sec":
+                before = len(passages)
                 walk(child, path + [text_of(child.find("title"))])
+                if child in other and el not in other:  # a review section: its paragraphs' numbers stay unused
+                    left_out.append(LeftOut(f"section '{text_of(child.find('title'))}'", owntext.review_section(child), len(passages) - before))
+                    del passages[before:]
             elif child.tag == "p":
                 kept = ET.Element("p")  # paragraph text without nested figures and tables
                 kept.text = child.text
@@ -139,7 +171,12 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
             walk(part, [])
 
     seen: set[str] = set()
-    for el in list(root.iter("fig")) + list(root.iter("table-wrap")):
+    floats = [*root.iter("fig"), *root.iter("table-wrap")]
+    theirs = sum(el in other and bool(text_of(el.find("caption")) or next(el.iter("tr"), None) is not None or any(
+        (g.get(XLINK) or "") in by_file for g in el.iter("graphic"))) for el in floats)
+    if theirs:
+        left_out.append(LeftOut("figures and tables of reviews and replies", "sub-articles", theirs))
+    for el in [el for el in floats if el not in other]:
         label = text_of(el.find("label")).rstrip(".")
         caption = text_of(el.find("caption"))
         graphic = el.find(".//graphic")
@@ -166,12 +203,14 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
 
     references = []
     for ref in root.iter("ref"):
+        if ref in other:
+            continue
         ids = {p.get("pub-id-type"): (p.text or "").strip() for p in ref.iter("pub-id")}
         references.append(Reference(
             ref_id=ref.get("id", ""), doi=ids.get("doi", "").lower(), pmid=ids.get("pmid", ""),
             title=text_of(ref.find(".//article-title")), year=text_of(ref.find(".//year")),
             source=text_of(ref.find(".//source")), text=text_of(ref)[:500]))
-    return Paper(citekey, passages, references)
+    return Paper(citekey, passages, references, left_out=left_out)
 
 
 XPDF = Path("C:/Program Files/Git/mingw64/bin/pdftotext.exe")  # Xpdf 4, which Git for Windows brings
@@ -186,7 +225,9 @@ def pdftotext() -> str | None:
 
 
 def supplement_text(path: Path) -> str:
-    """Plain text of a supplement: PDF via pdftotext, .doc via antiword, .docx as zipped XML."""
+    """Plain text of a supplement: PDF via pdftotext, .doc via antiword, .docx as zipped XML. In a .docx the instructions
+    of Word's fields (a reference manager's data, the page numbers of a contents list) stand between owntext.FIELD's
+    marks: without_fields leaves them out, with_fields gives the text as it was read until 2026-11-24."""
     suffix = path.suffix.lower()
     if suffix == ".pdf" and pdftotext():
         return subprocess.run([pdftotext(), "-layout", str(path), "-"], capture_output=True,
@@ -197,12 +238,14 @@ def supplement_text(path: Path) -> str:
     if suffix == ".docx":
         import zipfile
         xml = zipfile.ZipFile(path).read("word/document.xml").decode("utf-8", "replace")
+        xml = re.sub(r"(<w:instrText\b[^>]*>)([^<]*)(</w:instrText>)", lambda m: f"{m[1]}{owntext.FIELD[0]}{m[2]}{owntext.FIELD[1]}{m[3]}", xml)
         return re.sub(r"<[^>]+>", "", re.sub(r"</w:p>", "\n", xml))
     return ""
 
 
 def is_boilerplate(text: str) -> bool:
-    """Reporting checklists and summaries carry no findings."""
+    """The forms that were recognised until 2026-11-24, by a phrase near the top. Their paragraphs never had numbers, so
+    none are kept for them; what is left out is owntext.supplement_is's word."""
     head = text[:3000].lower()
     return any(k in head for k in ("reporting summary", "reporting checklist", "# main figures",
                                    "life sciences reporting", "nature research wishes"))
@@ -212,44 +255,203 @@ def squash(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
-def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False) -> list[Passage]:
-    """Supplementary figure legends (matched to figS images) and other supplement paragraphs, of one version.
+MIN_WORDS = 8         # a paragraph of a supplement has at least this many words
+LEGEND_CHARS = 6000   # a supplement's legend ends here at the latest (what is embedded of a passage: passagetext.py)
+SEGMENT_WORDS = 200   # text that stood in a legend: a new piece starts at a paragraph's end after this many words
+# Where a legend in a supplement ends: at the next figure's label, the label of a table or a note, or a heading. The
+# label or heading opens a paragraph, and the paragraph before it does not break off in mid-sentence ("... (see").
+_SUPP = r"(?:supplementa(?:ry|l)|suppl?\.?|supporting|extended data)"
+NEXT_FIGURE = re.compile(rf"^(?:{_SUPP}\s+fig(?:ure)?\.?|fig(?:ure)?\.?(?=\s*S\d))\s*S?\s*(\d+)"
+                         r"(?:\s*[:.|]\s*|\s*$|\s+(?=\(|(?-i:[A-Z])|[a-z][\s,.)]))(.*)$", re.I)
+NEXT_LABEL = re.compile(rf"^(?:{_SUPP}\s+(?:tables?|notes?|movies?|videos?|methods?|texts?|data|discussions?|audio|files?|software)|(?:table|movie|video|note)(?=\s*S?\d+\s*[:.|]))"
+                        r"\s*\.?\s*S?\d+\b", re.I)
+NEXT_HEADING = re.compile(
+    rf"^(?:{_SUPP}\s+(?:online\s+)?(?:materials?(?:\s+and\s+methods)?|methods?|information|texts?|notes?|discussions?|results?|tables?|references|bibliography|"
+    r"data|analys[ei]s|(?:experimental\s+)?procedures|figures?(?:\s+and\s+legends)?|legends?|videos?|movies?|equations?|models?)|"
+    r"references(?:\s+(?:and\s+notes|cited))?|bibliography|literature\s+cited|materials?\s+and\s+methods|methods|experimental\s+procedures|"
+    r"acknowledge?ments?|author\s+contributions?)\s*[:.]?$", re.I)
+BREAKS_OFF = re.compile(r"(?:\b(?:see|in|and|also|of|to|with|from|as|the|by|or|than|for|on|per|via|cf|both|between|like|versus|vs|e\.g|i\.e|our|their|this)\.?"
+                        r"|[,(/–-])$", re.I)
 
-    Skips reporting checklists and supplements that repeat the abstract (a copy of the article).
-    """
+
+def _paragraphs(lines: list[str]) -> list[list[int]]:
+    """The paragraphs of these lines (runs between empty ones), as their positions."""
+    out: list[list[int]] = [[]]
+    for i, line in enumerate(lines):
+        if line:
+            out[-1].append(i)
+        elif out[-1]:
+            out.append([])
+    return [p for p in out if p]
+
+
+def _join(lines: list[str], at: list[int]) -> str:
+    return " ".join(" ".join(lines[i] for i in at).split())
+
+
+def _counts(text: str) -> bool:
+    return len(text.split()) >= MIN_WORDS and text != "[pic]"
+
+
+def numbered_windows(marked: str) -> list[str]:
+    """A supplement's paragraph in windows, each of which has a number: the windows its text had with Word's field
+    instructions in it, now without them. A window that held little else is left empty, and its number unused."""
+    words: list[str] = []
+    for word in marked.split():
+        if words and not owntext.with_fields(words[-1]):  # a mark that stands alone belongs to the word after it
+            words[-1] += word
+        else:
+            words.append(word)
+    old = windows(" ".join(words))
+    if owntext.FIELD[0] not in marked:
+        return old
+    out, inside, at = [], False, 0
+    starts = [0] if len(old) == 1 else list(range(0, len(words) - OVERLAP, WINDOW - OVERLAP))
+    for first, text in zip(starts, old):
+        for word in words[at:first]:
+            for char in word:
+                inside = True if char == owntext.FIELD[0] else False if char == owntext.FIELD[1] else inside
+        at = first
+        text = owntext.without_fields((owntext.FIELD[0] if inside else "") + text + owntext.FIELD[1])
+        text = " ".join(owntext.with_fields(text).split())
+        out.append(text if _counts(text) else "")
+    return out
+
+
+_FUNCTION_WORDS = set("the a an of and in to for with is are was were from by on as that this these each between during not or at than both using shown".split())
+
+
+def _prose(paragraphs: list[str]) -> int:
+    """How much running text these paragraphs hold, by its small words: print inside a figure has hardly any."""
+    return sum(word.lower() in _FUNCTION_WORDS for text in paragraphs for word in re.findall(r"[A-Za-z]+", text))
+
+
+def split_legend(number: str, lines: list[str]) -> list[tuple[str, list[str]]]:
+    """The text that follows a figure's label in a supplement, cut where the legend ends: [(figure number, paragraphs),
+    ('', paragraphs of what follows), (the next figure's number, its legend), ...]. The first is the figure's own."""
+    out: list[tuple[str, list[str]]] = [(number, [])]
+    before = ""
+    for at in _paragraphs(lines):
+        first, text = lines[at[0]], _join(lines, at)
+        whole = not BREAKS_OFF.search(before)
+        figure = NEXT_FIGURE.match(first) if whole else None
+        if figure and figure.group(1) != out[-1][0]:
+            out.append((figure.group(1), []))
+            text = " ".join(" ".join([figure.group(2), *(lines[i] for i in at[1:])]).split())
+        elif not figure and whole and (NEXT_HEADING.match(first) or NEXT_LABEL.match(first)):
+            out.append(("", []))
+        elif out[-1][0] and _counts(text) and sum(len(x) + 1 for x in out[-1][1]) + len(text) > LEGEND_CHARS and out[-1][1]:
+            out.append(("", []))  # longer than any legend: the rest is text
+        if _counts(text):
+            out[-1][1].append(text)
+        before = text or before
+    kept: list[tuple[str, list[str]]] = []
+    for n, paragraphs in out:
+        if n and paragraphs and len(paragraphs[0]) > LEGEND_CHARS:  # one paragraph too long to be a legend: cut at a sentence
+            cut = max(paragraphs[0].rfind(". ", 0, LEGEND_CHARS) + 1, paragraphs[0].rfind(" ", 0, LEGEND_CHARS) if ". " not in paragraphs[0][:LEGEND_CHARS] else 0)
+            kept += [(n, [paragraphs[0][:cut].strip()]), ("", [paragraphs[0][cut:].strip(), *paragraphs[1:]])]
+        else:
+            kept.append((n, paragraphs))
+    return kept
+
+
+def _segments(paragraphs: list[str]) -> list[str]:
+    """Running text in pieces to cite: a new one starts where a paragraph ends a sentence and the piece is long enough."""
+    out: list[list[str]] = [[]]
+    for text in paragraphs:
+        out[-1].append(text)
+        if sum(len(x.split()) for x in out[-1]) >= SEGMENT_WORDS and text.endswith((".", "!", "?", ".)", ").")):
+            out.append([])
+    return [" ".join(x) for x in out if x]
+
+
+def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False, left_out: list[LeftOut] | None = None) -> list[Passage]:
+    """Supplementary figure legends (matched to figS images) and other supplement paragraphs, of one version. What is
+    not the paper's own (owntext.supplement_is), or repeats the article, is left out and noted in `left_out`.
+
+    Paragraphs are numbered as they always were, over all the paper's supplements, those left out included (except
+    the forms and copies that never had numbers); the text that a legend used to swallow is numbered after them."""
     stem = figure_names.stem(citekey, preprint)
-    passages = []
-    n = 0
     probes = [squash(a)[:80] for a in abstract if len(squash(a)) >= 80]
+    n = 0
+    items: list[dict] = []    # in the files' order: numbered text, legends, and text still to be numbered
     for path in sorted(PAPERS.glob(f"{stem}-supp-*")):
-        text = supplement_text(path)
-        if not text.strip() or is_boilerplate(text):
+        marked = supplement_text(path)
+        text = owntext.with_fields(marked)
+        if not text.strip():
             continue
-        if any(p in squash(text) for p in probes):
-            continue
-        lines = [re.sub(r"\s{2,}", " ", ln.strip(" |")) for ln in text.splitlines()]
-        blocks: list[tuple[str, list[str]]] = [("", [])]
-        for line in lines:
+        copied = any(p in squash(text) for p in probes)
+        numbered = not (is_boilerplate(text) or copied)
+        what = owntext.supplement_is(text) or ("a copy of the article" if copied else "")
+        raw = marked.splitlines()
+        tidy = lambda line: re.sub(r"\s{2,}", " ", line.strip(" |"))  # noqa: E731
+        lines = [tidy(owntext.with_fields(line)) for line in raw]         # as passages are numbered
+        blocks: list[tuple[str, list[str], list[str]]] = [("", [], [])]  # a figure's number, its lines, and the same marked
+        for line, marks in zip(lines, raw):
             m = SUPP_LEGEND.match(line)
             if m:
-                blocks.append((m.group(1) or m.group(2), [m.group(3) or ""]))
+                mine = SUPP_LEGEND.match(tidy(owntext.without_fields(marks)))
+                blocks.append((m.group(1) or m.group(2), [m.group(3) or ""], [(mine.group(3) if mine else m.group(3)) or ""]))
             else:
                 blocks[-1][1].append(line)
-        for number, body in blocks:
-            paragraphs = [" ".join(p.split()) for p in "\n".join(body).split("\n\n")]
-            paragraphs = [p for p in paragraphs if len(p.split()) >= 8 and p != "[pic]"]
+                blocks[-1][2].append(tidy(marks))
+        made = 0
+        for number, body, read in blocks:
             if number:
-                image = next(iter(sorted((ASSETS / citekey).glob(f"{stem}-figS{number}.*"))), None)
-                legend = " ".join(paragraphs)
-                if legend:
-                    passages.append(Passage(f"{citekey}#figS{number}", "figure", f"Supplement ({path.name})",
-                                            legend, label=f"Supplementary Fig. {number}",
-                                            image=str(image) if image else ""))
-            else:
-                for para in paragraphs:
-                    for chunk in windows(para):
-                        n += 1
-                        passages.append(Passage(f"{citekey}#s{n}", "supplement", f"Supplement ({path.name})", chunk))
+                made += any(_counts(_join(body, at)) for at in _paragraphs(body))
+                if what:
+                    continue
+                for k, (figure, paragraphs) in enumerate(split_legend(number, [tidy(owntext.without_fields(x)) for x in read])):
+                    if paragraphs:
+                        items.append({"path": path, "figure": figure, "paragraphs": paragraphs,
+                                      "was": "" if k == 0 else f"{citekey}#figS{number}"})
+                continue
+            for at in _paragraphs(body):
+                before = _join(body, at)
+                if not _counts(before):
+                    continue
+                places = len(windows(before))
+                made += places
+                if not what:
+                    items.append({"path": path, "chunks": numbered_windows(_join(read, at)), "first": n + 1 if numbered else 0})
+                n += places if numbered else 0
+        if what and left_out is not None:
+            left_out.append(LeftOut(path.name, what, made))
+    best: dict[str, dict] = {}  # a figure labelled more than once (a contents list, a page's head): its legend is the one with most to read
+    for item in items:
+        if item.get("figure"):
+            held = best.get(item["figure"])
+            if held is None or _prose(item["paragraphs"]) > _prose(held["paragraphs"]):
+                best[item["figure"]] = item
+    passages: list[Passage] = []
+
+    def add(section: str, chunks: list[str], first: int, was: str = "") -> None:
+        nonlocal n
+        if first:  # each window has a number of its own
+            passages.extend(Passage(f"{citekey}#s{first + i}", "supplement", section, chunk) for i, chunk in enumerate(chunks) if chunk)
+            return
+        chunks = [chunk for chunk in chunks if chunk]
+        if not chunks:
+            return
+        n += 1     # numbered after everything else: one number, with the windows of a long piece under it
+        passages.extend(Passage(f"{citekey}#s{n}" + (f".{i}" if len(chunks) > 1 else ""), "supplement", section, chunk, was=was)
+                        for i, chunk in enumerate(chunks, 1))
+
+    for item in items:
+        section = f"Supplement ({item['path'].name})"
+        if "chunks" in item:
+            add(section, item["chunks"], item["first"])
+            continue
+        figure, paragraphs = item["figure"], item["paragraphs"]
+        if figure and best[figure] is item:
+            image = next(iter(sorted((ASSETS / citekey).glob(f"{stem}-figS{figure}.*"))), None)
+            passages.append(Passage(f"{citekey}#figS{figure}", "figure", section, " ".join(paragraphs),
+                                    label=f"Supplementary Fig. {figure}", image=str(image) if image else "", was=item["was"]))
+            continue
+        if figure and squash(" ".join(paragraphs)).rstrip("0123456789") in squash(" ".join(best[figure]["paragraphs"])):
+            continue  # a line of a contents list: the legend says it
+        for piece in _segments(paragraphs):
+            add(section, windows(piece), 0, item["was"] or f"{citekey}#figS{figure}")
     return passages
 
 
@@ -291,7 +493,7 @@ def parse(citekey: str) -> Paper | None:
     paper.version, paper.xml = version, xml.relative_to(PAPERS.parent.parent).as_posix()
     have = {p.pid for p in paper.passages}
     abstract = [p.text for p in paper.passages if p.kind == "abstract"]
-    paper.passages += [p for p in parse_supplements(citekey, abstract, preprint) if p.pid not in have]
+    paper.passages += [p for p in parse_supplements(citekey, abstract, preprint, paper.left_out) if p.pid not in have]
     return paper
 
 
@@ -306,3 +508,5 @@ if __name__ == "__main__":
             kinds[p.kind] = kinds.get(p.kind, 0) + 1
         imgs = sum(1 for p in paper.passages if p.image)
         print(f"{key} ({paper.version}, {paper.xml}): {kinds}, {imgs} with images, {len(paper.references)} refs")
+        for what in paper.left_out:
+            print(f"  left out: {what}")

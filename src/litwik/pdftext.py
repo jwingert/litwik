@@ -15,7 +15,9 @@ this module decides from that what each block is:
   as passages;
 - a short line followed by a paragraph is a heading, and names the section of what follows;
 - everything else of eight words or more is a paragraph. One broken by a column or a page end is put together
-  again when its first part does not end a sentence and its second begins in lower case.
+  again when its first part does not end a sentence and its second begins in lower case;
+- what a journal prints of the paper's review (eLife's reviewed preprints: the assessment, the public reviews and the
+  reply to them) is known by its headings (owntext.py) and marked `review`: it keeps its numbers and is no passage.
 
 The text is the PDF's own words, in order. Two things are restored: ligatures (fi, fl) become letters, and a word
 broken by a hyphen at a line end is joined. Whether that hyphen belonged to the word ("tone-evoked") or only to the
@@ -300,6 +302,7 @@ def read(pdf: Path, abstract: str = "") -> dict:
     `abstract` is the paper's abstract as a database gives it, when one is known: the blocks that repeat it are the
     abstract, and what stands before them on the first page (title, authors, addresses) is left out."""
     from .figures import slug  # (needs an active wiki, like parse.py)
+    from .owntext import OWN_HEADING, REVIEW_HEADING
 
     blocks = layout(pdf)
     if sum(b.words() for b in blocks) < 200:
@@ -346,7 +349,7 @@ def read(pdf: Path, abstract: str = "") -> dict:
     items: list[dict] = []
     references: list[dict] = []
     top = sub = ""
-    in_refs = False
+    in_refs = in_review = False
     for i in order:
         block, text = blocks[i], texts[i]
         if FORM.search(text):
@@ -364,7 +367,12 @@ def read(pdf: Path, abstract: str = "") -> dict:
                 items.append({"kind": kind, "id": fid, "section": "Figures" if kind == "figure" else "Tables", "text": text,
                               "label": label.rstrip("."), "page": block.page})
                 continue
+        if REVIEW_HEADING.match(text) and len(block.lines) <= 2:
+            in_review = True
+            continue
         if heading(i):
+            if in_review and OWN_HEADING.match(text):
+                in_review = False
             if HEAD_REFS.match(text):
                 in_refs = True
             elif HEAD_TOP.match(text):
@@ -387,7 +395,7 @@ def read(pdf: Path, abstract: str = "") -> dict:
         probe = mine[len(mine) // 2 - 30:len(mine) // 2 + 30]
         kind = "abstract" if (hint and len(mine) >= 80 and probe in hint) or (not hint and top.lower() in ("abstract", "summary")) else "body"
         items.append({"kind": kind, "id": "", "section": "Abstract" if kind == "abstract" else section, "text": text,
-                      "label": "", "page": block.page, "size": block.size()})
+                      "label": "", "page": block.page, "size": block.size()} | ({"review": True} if in_review else {}))
 
     # what stands before the abstract is the title, the authors and their addresses (and a publisher's cover page)
     first = next((n for n, it in enumerate(items) if it["kind"] == "abstract"), None)
@@ -400,7 +408,7 @@ def read(pdf: Path, abstract: str = "") -> dict:
         last = None
         if it["kind"] == "body" and it["text"][:1].islower():
             for back in reversed(joined[-6:]):
-                if back["kind"] == "body" and abs(back["size"] - it["size"]) <= 0.06 * body_size:
+                if back["kind"] == "body" and back.get("review") == it.get("review") and abs(back["size"] - it["size"]) <= 0.06 * body_size:
                     last = back
                     break
                 if back["kind"] == "abstract" or (back["kind"] == "body" and back["text"].endswith(ENDS) and abs(back["size"] - it["size"]) <= 0.06 * body_size):
@@ -433,11 +441,12 @@ def load(path: Path) -> dict:
 def paper(citekey: str, reading: dict):
     """A reading as parse.Paper: `#a<N>` for the abstract, `#p<N>` for paragraphs in order, `#fig2` and `#table1`
     for legends, long paragraphs in windows (`#p12.1`), as for a paper read from XML."""
-    from .parse import Paper, Passage, Reference, windows
+    from .parse import LeftOut, Paper, Passage, Reference, windows
 
     legends = {it["id"] for it in reading["items"] if it["kind"] in ("figure", "table")}
     passages = []
     counts = {"abstract": 0, "body": 0}
+    reviewed = 0
     for it in reading["items"]:
         if it["kind"] in ("figure", "table"):
             passages.append(Passage(f"{citekey}#{it['id']}", it["kind"], it["section"], it["text"], label=it["label"]))
@@ -447,10 +456,13 @@ def paper(citekey: str, reading: dict):
         figs = sorted({("edfig" if (m.group(1) or "").lower().startswith("extended") else "figS" if m.group(1) or m.group(2)[:1] in "sS" else "fig")
                        + m.group(2).lstrip("sS") for m in MENTION.finditer(it["text"])} & legends)
         chunks = windows(it["text"])
+        if it.get("review"):  # its number stays unused
+            reviewed += len(chunks)
+            continue
         for c, chunk in enumerate(chunks, 1):
             passages.append(Passage(f"{citekey}#{prefix}{n}" + (f".{c}" if len(chunks) > 1 else ""), it["kind"], it["section"], chunk, figs=figs))
     references = [Reference(**r) for r in reading["references"]]
-    return Paper(citekey, passages, references)
+    return Paper(citekey, passages, references, left_out=[LeftOut("reviews printed with the paper", "peer review", reviewed)] if reviewed else [])
 
 
 def parse_pdf(citekey: str, pdf: Path, abstract: str = "", kept: Path | None = None):
