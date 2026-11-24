@@ -11,7 +11,7 @@ export const meta = {
 
 // args (python -m litwik.removal plan writes them to <kb dir>/removal/<citekey>/args.json):
 //   { citekey, cite, title, reason, root, scratch, sources, texts, command, date, pages: [{ page, type, kind, mentions, edited }],
-//     effort?: { edit, check, revise }, model?: { edit, check, revise } }
+//     effort?: { edit, check, revise }, model?: { edit, check, revise }, reading?: 'sections' }
 //   pages: those no blind check has approved. One that is edited and passes the tool's check is only checked.
 //   root: <kb dir>\removal\<citekey>. Each page's work files follow from it: in\<page>.md (the page as it is), in\<page>.json
 //   (what on it cites the paper), out\<page>.md (the page without it), diff\<page>.txt (what changed, written by `check`)
@@ -20,6 +20,10 @@ export const meta = {
 // every page passes its check and no checker has disapproved.
 const EFFORT = { edit: 'medium', check: 'medium', revise: 'medium', ...(args.effort || {}) }
 const MODEL = { ...(args.model || {}) }
+// reading: 'sections' (for pages too large to read whole, such as a 150 KB one): the agents read the parts of the page that
+// can rest on the paper, and search the rest. The default reads all of its prose.
+const SECTIONS = args.reading === 'sections'
+const PARTS = (file) => `the title and lead, the Summary (or Current verdict), the scope, every section (to its next heading) that holds a place listed in "cited_at", "uncited_beside_it" or "surname_without_a_year_at", and the sections on contradictions and open questions. Search the rest of ${file} with the Grep tool for the paper's author names and for the two or three most distinctive terms of "its_findings_on_this_page", and read around each hit. Do not read the other sections or the generated regions`
 const fwd = (s) => s.replace(/\\/g, '/')
 const CHECK = (p) => `${args.command} check ${args.citekey} --pages ${p.page}`
 const PAPER = `${args.cite}, "${args.title}" (citekey ${args.citekey})`
@@ -84,7 +88,7 @@ The paper: ${PAPER}. Why it is out of scope: ${args.reason || '(not given)'}. It
 The page: ${p.page} (${p.type}), copied to ${p.before}. Do not edit that copy, or any file of the wiki. ${INPUT(p)}
 
 1. Copy the page with the Bash tool: cp "${fwd(p.before)}" "${fwd(p.out)}". From here on work on ${p.out}, with the Edit tool (or with exact replacements in a helper script). Never retype the page: it is long, and every other word of it must stay as it is.
-2. Read the prose of ${p.out}, all of it outside the generated regions, and find every place where the paper is cited or named, and every statement that rests on it without citing it.
+2. ${SECTIONS ? `Read the parts of ${p.out} that can rest on the paper: ${PARTS(p.out)}. Find` : `Read the prose of ${p.out}, all of it outside the generated regions, and find`} every place where the paper is cited or named, and every statement that rests on it without citing it.
 3. Take the paper out. ${rules(p)}
 4. Run \`${CHECK(p)}\`. It compares your page with the copy and prints what is still wrong; fix that and run it again until it says "${p.page}: passes". Its notes list what you changed or added beyond the paper's own text: each must be something that the paper's going makes necessary.
 
@@ -97,7 +101,7 @@ function checkPrompt(p, earlier) {
 
 The paper taken out: ${PAPER}. Why it is out of scope: ${args.reason || '(not given)'}. Its source page, its findings and its rows in the evidence tables leave the wiki too.
 The page before: ${p.before}. The page after: ${p.out}. ${INPUT(p)}
-First run \`${CHECK(p)}\`. It counts what can be counted, prints its notes, and writes what changed, sentence by sentence ("-" before, "+" after), to ${p.diff}. Read that file whole: it is the list of changes to judge, and a page that passes the check can still be wrong. Then read the page after, all its prose outside the generated regions.
+First run \`${CHECK(p)}\`. It counts what can be counted, prints its notes, and writes what changed, sentence by sentence ("-" before, "+" after), to ${p.diff}. Read that file whole: it is the list of changes to judge, and a page that passes the check can still be wrong. Then read the page after${SECTIONS ? `, in these parts: ${PARTS(p.out)}` : ', all its prose outside the generated regions'}.
 
 Judge:
 - Nothing else changed. Every change in that file is one that the paper's going makes necessary. No claim, qualifier, hedge, number, citation, figure panel, callout, heading or link that concerns other papers was lost, weakened or reworded without need. Mending a reference to deleted text is fine.

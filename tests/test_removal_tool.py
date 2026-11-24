@@ -839,6 +839,8 @@ def rebuild_here(citekey: str) -> tuple[bool, str]:
 
 
 removal.rebuild = lambda citekey: (False, "CUDA out of memory")
+refreshed = []
+removal.paperindex.refresh = lambda keys: refreshed.append(list(keys))
 before_all, before_db = files(T), common.DB_PATH.read_bytes()
 code, out = run("undo", GONE, "--dry-run")
 check(code == 0 and files(T) == before_all and common.DB_PATH.read_bytes() == before_db, "a dry run writes nothing")
@@ -851,6 +853,7 @@ check(n("SELECT verified_span FROM claims WHERE citekey = ? AND cid = 'c003'", G
       "(a build flags a claim that today's rules refuse)")
 code, out = run("undo", GONE)
 check(code == 0 and progress()["undone"] and "back: 3 claims" in out, f"run again, it ends, and the claims are as they were ({out.strip()[-300:]})")
+check(refreshed == [[GONE]], f"and its findings go back into the paper index, once everything else is back ({refreshed})")
 after = files()
 differ = sorted(k for k in set(START) | set(after) if START.get(k) != after.get(k))
 check(not differ, f"every page is back byte for byte: source page, topic pages, evidence tables, hubs, index, checklist ({differ})")

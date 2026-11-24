@@ -61,7 +61,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--wiki"] and len(sys.argv) > 2:
     os.environ["LITWIK_WIKI"] = sys.argv[2]  # before common is imported: it reads the wiki then
     del sys.argv[1:3]
 
-from . import build, topics  # noqa: E402
+from . import build, paperindex, topics  # noqa: E402
 from .common import DB_PATH, KB_DIR, SOURCES, VAULT, WIKI, connect, short_cite  # noqa: E402
 
 WORK = KB_DIR / "removal"
@@ -1523,6 +1523,8 @@ def cmd_undo(citekey: str, dry_run: bool = False, force: bool = False, keep_chan
         regenerate(conn, {} if whole_index else summaries)
         topics.reindex([citekey])
         reindex_pages(run, conn)
+        if built:  # litwik build ran before the findings were back: the paper index, the search's first stage, has none of them yet
+            paperindex.refresh([citekey])
         if not built:
             print(f"  All but the index is back. Run litwik build {citekey}, then undo again.")
             return 1
