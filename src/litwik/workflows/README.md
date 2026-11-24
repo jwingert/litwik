@@ -249,7 +249,8 @@ Anything without tooling yet is listed in the digest, not improvised.
 3. `litwik batch keys <n>`, then `litwik batch fetch <n>`.
 4. `litwik batch read-args <n>`, then `read-scope.js` with `<kb>/ingest/<n>/read-args.json`. Save its results list as `<kb>/ingest/<n>/read-results.json`.
 5. `litwik batch drafts <n> <kb>/ingest/<n>/read-results.json`. It writes frontmatter, records exclusions and writes `keys-in.txt`.
-6. `litwik batch build <n>`, then `litwik eval --md`, its output saved as `<kb>/ingest/<n>/eval.md`.
+6. `litwik batch build <n>`, then `litwik calibrate`, then `litwik eval --md`, its output saved as `<kb>/ingest/<n>/eval.md`.
+   - `calibrate` moves the cutoff below which a statement counts as not covered, which rises as the corpus grows (about two minutes). When its line says `"separated": false`, the digest says so and names the statements in `config/calibration.json` that the corpus may cover by now; the old cutoff and the new one go in the digest either way.
    - The gold set measures whether the search still finds what it found before the batch. `--md` prints the scores as a table with the change since the last run.
    - The table goes in the digest. When hit@10 or paper@10 over all questions has fallen by more than 0.03, or the median query takes more than 2,000 ms, the digest opens with that, and with what `litwik eval --misses` lists.
    - A `note:` line means part of the corpus is not indexed (passages without vectors, papers missing from the paper index). Run the command it names and measure again before reporting.

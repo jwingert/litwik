@@ -31,7 +31,7 @@ for name in [k for k in os.environ if k.startswith("LITWIK_")]:
 os.environ["LITWIK_WIKI"] = str(ROOT)
 os.environ["LITWIK_HOME"] = str(ROOT / "home")
 sys.path.insert(0, str(SRC))
-from litwik import build, common, config, kb, paperindex, passagetext, search, vectors  # noqa: E402
+from litwik import build, calibrate, common, config, kb, paperindex, passagetext, search, vectors  # noqa: E402
 from litwik import eval as evaluate  # noqa: E402
 
 assert str(common.DB_PATH).startswith(str(T)), common.DB_PATH
@@ -384,6 +384,11 @@ stats = lookup.corpus_stats()
 check(stats["passages_without_vectors"] == 0 and stats["search_filters"]["species"]["mouse"] == 2 and not any(k.startswith("vectors:") for k in stats), "corpus_stats lists the tags and any passage without a vector")
 draft = lookup.check_draft("The drop in firing was twenty percent during treadmill bouts in mouse auditory cortex.")
 check(draft[0]["closest"][0]["pid"] == "alder-2014-running-a1#p1", "check_draft finds the passage for a sentence")
+line = {"section": "Results", "label": "", "text": "Calls preceded spiking.", "context": "Bats attend to sounds"}
+check(search.relevance("bats attend", [line]) == [1.0] and search.coverage("bats attend", [line]) == [0.0] and search.coverage("bats", []) == [],
+      "whether a passage covers a statement is judged by its own text, not by its paper's line")
+check(draft[0]["closest"][0]["relevance"] == 0.7 and calibrate.top_coverage(conn, [draft[0]["sentence"]]).round(3).tolist() == [0.7],
+      "check_draft and the cutoff it is read against are measured the same way")
 
 print("\n== 9. Eval")
 gold = ROOT / "config" / "gold.jsonl"
@@ -404,6 +409,11 @@ check(away["near@10"] == 0 and away["paper@1"] == 1, "a passage far from it is n
 result = evaluate.score(conn, loaded, rerank=True)
 check(result["n"] == 3 and result["hit@1"] == 1.0 and set(result["sets"]) == {"v1", "v2"} and result["sets"]["v2"]["n"] == 2 and set(result["kinds"]) == {"results", "methods"} and result["ms"]["median"] >= 0,
       "scores over all questions, by set and by kind, with the time a query takes")
+(ROOT / "config" / "calibration.json").write_text(json.dumps({"covered": ["The drop in firing was twenty percent during treadmill bouts."],
+                                                              "not_covered": ["Enzymes fold slowly in yeast."]}), encoding="utf-8")
+code = calibrate.main()
+cutoff = json.loads(conn.execute("SELECT value FROM meta WHERE key = 'novelty_calibration'").fetchone()[0])
+check(code == 0 and cutoff["separated"] and cutoff["papers"] == 4 and 0 < cutoff["novelty_cutoff"] < 1, "the cutoff is calibrated, and says for how many papers")
 sys.argv = ["litwik eval", "--md"]
 code, out = quiet(evaluate.main)
 kept = json.loads(conn.execute("SELECT value FROM meta WHERE key = 'eval_rerank'").fetchone()[0])

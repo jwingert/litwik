@@ -19,7 +19,7 @@ from PIL import Image as PILImage  # at import, not in a tool thread: see search
 from . import paperindex, vectors
 from .common import connect
 from .config import Wiki
-from .search import has_wiki_layer, hydrate, relevance, rerank_scores, search, wiki_hydrate
+from .search import coverage, has_wiki_layer, hydrate, rerank_scores, search, wiki_hydrate
 
 # A claim that passed both checks. Anything that serves claim rows filters on this (or reads the verified_claims
 # view, which has the same condition): flagged claims never reach the wiki or an answer.
@@ -202,7 +202,7 @@ class Kb:
         """Check each sentence of a draft against the corpus.
 
         For every sentence: the closest passages (verbatim, with IDs) with a reranker relevance score
-        (0-1), any author-year citations found in the sentence and whether those papers are in the
+        (0-1, the sentence against the passage's own text), any author-year citations found in the sentence and whether those papers are in the
         corpus and among the matches. Flags sentences whose best passage falls below the calibrated
         relevance cutoff ('possibly uncited, or outside this corpus') and citations whose paper did
         not match. The caller must read the passages to judge support or contradiction; this tool
@@ -222,7 +222,7 @@ class Kb:
             if i:
                 pool.update({h["pid"]: h for h in self.search(f"{sentences[i - 1]} {sent}", k=10, rerank=False, conn=conn)})
             cands = list(pool.values())
-            for h, s in zip(cands, relevance(sent, cands, self.wiki.rerank_model)):
+            for h, s in zip(cands, coverage(sent, cands, self.wiki.rerank_model)):
                 h["relevance"] = s
             hits = sorted(cands, key=lambda h: h["relevance"], reverse=True)[:k]
             cited = []
@@ -235,7 +235,7 @@ class Kb:
                     inner = self.search(f"{sentences[i - 1]} {sent}" if i else sent,
                                    k=3, paper=match, rerank=False, conn=conn)
                     if inner:
-                        top = max(zip(inner, relevance(sent, inner, self.wiki.rerank_model)), key=lambda x: x[1])
+                        top = max(zip(inner, coverage(sent, inner, self.wiki.rerank_model)), key=lambda x: x[1])
                         entry["best_passage_in_cited_paper"] = _brief(top[0], 400) | {"relevance": round(float(top[1]), 3)}
                 cited.append(entry)
             best = max((h.get("relevance", 0.0) for h in hits), default=0.0)

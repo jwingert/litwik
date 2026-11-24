@@ -133,18 +133,24 @@ def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch
         return reranker(model).predict(pairs, batch_size=1, show_progress_bar=False)
 
 
+def _best_piece(query: str, read: list[list[str]], model: str) -> list[float]:
+    """The cross-encoder's best score among each entry's texts (0-1)."""
+    pairs = [(query, text) for texts in read for text in texts]
+    scores = iter(rerank_scores(pairs, model) if pairs else [])
+    return [max((float(next(scores)) for _ in texts), default=0.0) for texts in read]
+
+
 def relevance(query: str, hits: list[dict], model: str = RERANK_MODEL) -> list[float]:
-    """How relevant each hit is to the query (0-1). The reranker reads a passage with its paper's line and its heading,
-    and a long passage in pieces, of which the best counts (passagetext.py)."""
-    pairs, owner = [], []
-    for n, h in enumerate(hits):
-        for text in rerank_texts(h, h.get("context", "")):
-            pairs.append((query, text))
-            owner.append(n)
-    best = [0.0] * len(hits)
-    for n, s in zip(owner, rerank_scores(pairs, model) if pairs else []):
-        best[n] = max(best[n], float(s))
-    return best
+    """How relevant each hit is to the query (0-1), to put hits in order. The reranker reads a passage with its paper's
+    line and its heading, and a long passage in pieces, of which the best counts (passagetext.py)."""
+    return _best_piece(query, [rerank_texts(h, h.get("context", "")) for h in hits], model)
+
+
+def coverage(statement: str, hits: list[dict], model: str = RERANK_MODEL) -> list[float]:
+    """How well each hit's own text matches a statement (0-1), to say whether the corpus covers it. Not `relevance`: the
+    paper's line makes any passage of a paper on the topic look close. On the statements litwik calibrate uses, the ones
+    281 papers do not cover scored up to 0.86 with the line and 0.63 without it (2026-11-23)."""
+    return _best_piece(statement, [rerank_texts({"section": "", "label": "", "text": h["text"]}) for h in hits], model)
 
 
 def fts_terms(query: str) -> list[str]:
@@ -431,7 +437,7 @@ def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[st
         # The cross-encoder's order is fused with the first-stage order, its place counting four times as much: a
         # passage that both find stays ahead of one the cross-encoder alone prefers (README, "Search at scale").
         for h, s in zip(hits, relevance(query, hits, rerank_model)):
-            h["relevance"] = s  # cross-encoder relevance (0-1); used for coverage flags
+            h["relevance"] = s  # what hits are put in order by; whether the corpus covers a statement is coverage()
         worth, seen = {}, {}
         for h in sorted(hits, key=lambda h: -h["relevance"]):
             of = h["citekey"] or h.get("page")

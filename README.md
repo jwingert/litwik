@@ -323,6 +323,14 @@ for a digest with the change since the run before, `--misses` the questions that
 in `<kb dir>/eval-history.jsonl`. A gold question is self-contained (it says which study it means), and its answer is
 in the body or a legend, never in the abstract.
 
+**Whether the corpus covers a statement** is another question than which passage comes first. `check_draft`, and the
+cutoff it reads its scores against (`litwik calibrate`), score a statement against a passage's own text
+(`search.coverage`). The paper's line is left out of that: it makes any passage of a paper on the topic look close. The
+cutoff has to follow the corpus, because the closest passage to a statement the corpus does not cover gets closer as it
+grows: on the AC wiki's statements their 90th percentile was 0.07 at 11 papers and 0.62 at 281, and the first cutoff,
+0.475, would have let three of the twelve pass. At 281 papers it is 0.729: none of them passes, and 7 of 176 covered
+statements and questions fall below it.
+
 Measured 2026-11-23 on the AC wiki's 166 questions. The synthetic corpus has 3,846 papers: the 281, and for each other
 work in scope with a PMC record its real title and abstract, with passages made by interleaving the sentences of
 related papers' passages (none from a paper a question is about, numbers changed). The model made the vectors of 43% of
@@ -724,10 +732,10 @@ litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 rule (with the browser extension's one exception), MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder with pages of its own for the wiki layer of the search (indexed, searched, changed and indexed again), and needs the GPU models. Its last line reports search timings.
 
-`tests/test_retrieval.py` covers the search (87 checks) on small wikis in a temp folder, with stand-ins for both models,
+`tests/test_retrieval.py` covers the search (90 checks) on small wikis in a temp folder, with stand-ins for both models,
 so it reads and writes no real wiki and needs no GPU: the text a passage is matched by, vectors by sign, the build and
 what a run that stopped half way leaves, a knowledge base from before brought over, the paper index, filters and
-boosts, the search with and without its first stage, what agents and the app are given, and the eval.
+boosts, the search with and without its first stage, what agents and the app are given, the eval and the calibration.
 
 ```
 litwik's Python:  python tests/test_retrieval.py
