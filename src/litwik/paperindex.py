@@ -236,6 +236,8 @@ def in_wiki(asked: dict | None) -> bool | None:
     None (it does not say)."""
     for field, wanted in (asked or {}).items():
         if str(field).strip().lower() == IN_WIKI and wanted not in (None, "", [], ()):
+            if isinstance(wanted, (list, tuple)) and len(wanted) == 1:  # as an agent sends it, or `--tag in_wiki/true`
+                wanted = wanted[0]
             if isinstance(wanted, bool):
                 return wanted
             word = str(wanted).strip().lower()

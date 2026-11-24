@@ -75,7 +75,11 @@ class Kb:
         return connect(self.wiki.db_path)
 
     def search(self, query: str, **options) -> list[dict]:
-        return search(query, wiki=self.wiki, **options)
+        hits = search(query, wiki=self.wiki, **options)
+        if not self.wiki.builds_wiki():  # a search-only wiki has no papers "outside the wiki": none of its papers has a page
+            for h in hits:
+                h.pop("in_wiki", None)
+        return hits
 
     def reranker(self) -> _Reranker:
         return _Reranker(self.wiki.rerank_model)
@@ -130,8 +134,8 @@ class Kb:
         "in_wiki": {"true": papers with a source page, "false": papers indexed ahead of the wiki}}."""
         conn = self.conn()
         first_last = paperindex.years(conn)
-        return {"fields": paperindex.fields(conn), "years": list(first_last) if first_last else None,
-                "in_wiki": paperindex.wiki_counts(conn)}
+        return {"fields": paperindex.fields(conn), "years": list(first_last) if first_last else None} | (
+            {"in_wiki": paperindex.wiki_counts(conn)} if self.wiki.builds_wiki() else {})  # (a search-only wiki has no such split)
 
     def get_passage(self, pid: str, context: int = 1) -> list[dict]:
         """A passage by ID plus `context` neighboring passages on each side, in document order. A wiki
@@ -157,7 +161,7 @@ class Kb:
     def get_paper(self, citekey: str) -> dict:
         """Bibliographic data, abstract, figure list, wiki page and in-corpus citation links for one paper.
         "in_wiki": false and no "wiki_page" mean the paper was indexed ahead of the wiki: its text can be searched
-        and quoted, but no source page has been written about it."""
+        and quoted, but no source page has been written about it. (In a search-only wiki no paper has one.)"""
         conn = self.conn()
         p = conn.execute("SELECT * FROM papers WHERE citekey = ?", (citekey,)).fetchone()
         if p is None:
@@ -195,14 +199,16 @@ class Kb:
         im.save(buf, format="JPEG", quality=85)
         return [head, Image(data=buf.getvalue(), format="jpeg")]
 
-    def find_citations(self, statement: str, k: int = 5) -> list[dict]:
+    def find_citations(self, statement: str, k: int = 5, in_wiki: bool | None = None) -> list[dict]:
         """Best-fit citations for a statement: the strongest passage from each matching paper.
 
         Use for 'what should I cite for this?' and 'has this been done?'. Each result gives the paper,
         the supporting passage verbatim and its ID. Read the passage before citing it: high rank means
         topical match, not proof of support.
+        `in_wiki=true` keeps it to papers that have a source page, which is all a wiki page may cite; a result
+        marked "in_wiki": false is from a paper indexed ahead of the wiki. Not given, every indexed paper counts.
         """
-        hits = self.search(statement, k=40, rerank=True)
+        hits = self.search(statement, k=40, rerank=True, filters=None if in_wiki is None else {"in_wiki": bool(in_wiki)})
         best: dict[str, dict] = {}
         for h in hits:
             best.setdefault(h["citekey"], h)
@@ -274,15 +280,19 @@ class Kb:
                 "shared_references": [{"citekey": r["citekey"], "shared": r["shared"]} for r in coupling]}
 
     def list_papers(self, contains: str = "", species: str = "", area: str = "", state: str = "",
-                    year_from: int = 0, year_to: int = 9999, in_wiki: bool = True) -> list[dict]:
-        """Papers in the corpus, optionally filtered (substring match on title/authors and metadata fields). These
-        are the papers of the wiki: read in full, each with a source page. `in_wiki=false` lists instead the papers
-        indexed ahead of the wiki (searchable, no source page; their species and areas are provisional tags)."""
+                    year_from: int = 0, year_to: int = 9999, in_wiki: bool | None = None) -> list[dict]:
+        """Papers in the corpus, optionally filtered (substring match on title/authors and metadata fields). In a wiki
+        that builds pages these are the papers of the wiki: read in full, each with a source page; `in_wiki=false`
+        lists instead the papers indexed ahead of the wiki (searchable, no source page; their species and areas are
+        provisional tags). In a search-only wiki every indexed paper is listed."""
+        if in_wiki is None and self.wiki.builds_wiki():
+            in_wiki = True
+        paged = "" if in_wiki is None else f" AND coalesce(source_page, '') {'!=' if in_wiki else '='} ''"
         conn = self.conn()
         rows = conn.execute(
             "SELECT citekey, cite, title, journal, year, species, areas, state_variables, evidence_basis, figures_status "
             "FROM papers WHERE (title LIKE ? OR authors LIKE ?) AND species LIKE ? AND areas LIKE ? "
-            f"AND state_variables LIKE ? AND year BETWEEN ? AND ? AND coalesce(source_page, '') {'!=' if in_wiki else '='} '' ORDER BY year",
+            f"AND state_variables LIKE ? AND year BETWEEN ? AND ?{paged} ORDER BY year",
             (f"%{contains}%", f"%{contains}%", f"%{species}%", f"%{area}%", f"%{state}%", year_from, year_to)).fetchall()
         return [dict(r) for r in rows]
 
@@ -291,13 +301,13 @@ class Kb:
 
         "papers" counts the papers of the wiki (read in full, each with a source page). "papers_ahead" counts the
         papers indexed ahead of the wiki: searchable, with no source page and no claims; "passages" includes theirs
-        ("passages_ahead").
+        ("passages_ahead"). In a search-only wiki there is no such split: "papers" counts every indexed paper.
         "claims" counts only the claims that passed both checks (the span is in the paper, and a second reader found
         that it supports the claim): the ones the wiki and answers may use. "claims_flagged" counts the rest, which
         failed a check or have not been checked yet."""
         conn = self.conn()
         stats = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages", "refs")}
-        ahead = paperindex.wiki_counts(conn)["false"]
+        ahead = paperindex.wiki_counts(conn)["false"] if self.wiki.builds_wiki() else 0
         if ahead:
             stats["papers"] -= ahead
             stats["papers_ahead"] = ahead

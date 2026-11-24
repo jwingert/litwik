@@ -583,8 +583,10 @@ litwik ahead drop KEY ... | --all
   "not in the wiki yet". `filters={"in_wiki": true}` (the app: "Only papers in the wiki") keeps a search to the papers
   that have a source page, which is what an agent writing a wiki page wants, since a page may cite only those; the
   wiki's own pages stay in such a search. `corpus_stats` counts `papers` (of the wiki) and `papers_ahead` apart,
-  `list_papers` lists the wiki's papers unless asked for the others, and `get_paper` says `in_wiki`. The status and
-  the Library show these works as searchable, not in the wiki.
+  `list_papers` lists the wiki's papers unless asked for the others, `find_citations` takes `in_wiki=true`, and
+  `get_paper` says `in_wiki`. The status and the Library show these works as searchable, not in the wiki. A
+  search-only wiki has no such split, since none of its papers has a page: every indexed paper is listed and
+  counted, and hits carry no `in_wiki`.
 - **Running it on a large corpus.** Fetch and index in steps (a few hundred, a thousand, the rest), and after each
   run `litwik calibrate` and `litwik eval`: more papers bring the closest wrong passage nearer, so the cutoff and
   the accuracy move. One job on the graphics card at a time. PMC's open dataset holds the open-access subset only; a
@@ -820,7 +822,7 @@ boosts, the search with and without its first stage, what agents and the app are
 litwik's Python:  python tests/test_retrieval.py
 ```
 
-`tests/test_ahead.py` covers full text ahead of the wiki (32 checks) in a temp wiki, with stand-ins for the download
+`tests/test_ahead.py` covers full text ahead of the wiki (35 checks) in a temp wiki, with stand-ins for the download
 and the embedding model; its fixtures are four real JATS XML files of the AC wiki's `raw/papers`, which are only read.
 It covers which PMC record is kept, the reserved names, the index rows, what agents and the search are told, a build
 of the wiki leaving these papers alone, the takeover when a paper is ingested, and taking papers out again.

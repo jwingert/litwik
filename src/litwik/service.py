@@ -253,7 +253,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
                                            area=q.get("area", ""), state=q.get("state", ""),
                                            year_from=number(request, "year_from", 0, 0, 9999),
                                            year_to=number(request, "year_to", 9999, 0, 9999),
-                                           in_wiki=q.get("in_wiki", "1").lower() not in ("0", "false", "no")))
+                                           in_wiki=None if q.get("in_wiki", "") == "" else q["in_wiki"].lower() not in ("0", "false", "no")))
 
     CITEKEY = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 

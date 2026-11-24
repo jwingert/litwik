@@ -228,6 +228,14 @@ hit = search.hydrate(conn, [conn.execute("SELECT id FROM passages WHERE citekey 
 check(hit["in_wiki"] is False and _brief(hit)["in_wiki"] is False and "in_wiki" not in _brief(hit | {"in_wiki": True})
       and hit["context"].startswith(A["title"][:20]) and "A1" in hit["context"],
       "a hit from such a paper says in_wiki false (a hit from a paper of the wiki says nothing), and carries its paper's line")
+import dataclasses  # noqa: E402
+
+alone = Kb(dataclasses.replace(W, layers={"wiki": False}))  # the same knowledge base, read as a search-only wiki's
+check(sorted(p["citekey"] for p in alone.list_papers()) == sorted((ka, kb_, kc)) and alone.corpus_stats()["papers"] == 3
+      and "papers_ahead" not in alone.corpus_stats() and "in_wiki" not in alone.search_filters() and alone.list_papers(in_wiki=True) == [],
+      "in a search-only wiki there is no such split: every indexed paper is listed and counted, and the filters do not offer in_wiki")
+check(paperindex.matching(conn, {"in_wiki": ["false"]}) == {ka, kb_, kc} and paperindex.in_wiki({"in_wiki": ["true"]}) is True,
+      "in_wiki may come as a one-element list, as an agent or `litwik search --tag in_wiki/true` sends it")
 check(paperindex.matching(conn, {"in_wiki": False}) == {ka, kb_, kc} and paperindex.matching(conn, {"in_wiki": True}) == set()
       and paperindex.matching(conn, {"in_wiki": "true", "species": ["mouse"]}) == set() and paperindex.matching(conn, {"species": ["mouse"]}) == {ka}
       and paperindex.matching(conn, None) is None,
