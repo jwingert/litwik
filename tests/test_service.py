@@ -267,9 +267,10 @@ check(status == 200 and only["hits"] and all(h["pid"].startswith(MINI_KEYS[0]) a
 check(call("/api/wikis/ac/search")[0] == 400, "a search without q is refused (400)")
 check(call("/api/wikis/nope/stats")[0] == 404, "an unknown wiki is 404")
 
+IN_WIKI = "coalesce(source_page, '') != ''"  # the papers of the wiki; the table also holds those indexed ahead of it
 print("\n== 4. Papers, passages, figures, pages")
 status, papers, _ = call("/api/wikis/ac/papers")
-check(len(papers) == count(AC, "papers"), "papers lists the corpus")
+check(len(papers) == count(AC, "papers", IN_WIKI), "papers lists the wiki's papers (those indexed ahead of it are listed only when asked for)")
 status, ferret, _ = call("/api/wikis/ac/papers?species=ferret")
 check(0 < len(ferret) < len(papers) and all("ferret" in p["species"] for p in ferret), "papers filters by species")
 key = MINI_KEYS[0]
@@ -447,7 +448,7 @@ async def mcp_probe(name: str) -> dict:
 for name, wiki in (("ac", AC), ("mini", MINI)):
     try:
         got = asyncio.run(mcp_probe(name))
-        check(got["server"] == f"{name}-kb" and got["tools"] == [*Kb.TOOLS, *LibraryTools.TOOLS] and got["papers"] == count(wiki, "papers"),
+        check(got["server"] == f"{name}-kb" and got["tools"] == [*Kb.TOOLS, *LibraryTools.TOOLS] and got["papers"] == count(wiki, "papers", IN_WIKI),
               f"/mcp/{name}/ is {name}-kb with the knowledge base's nine tools, the Library's five, and {got['papers']} papers")
         check(got["library"]["works_in_scope"] == sum(got["library"]["by_stage"].values()),
               f"its Library tools answer from that wiki ({got['library']['works_in_scope']} works in scope)")
