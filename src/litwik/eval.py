@@ -34,7 +34,7 @@ import sys
 import time
 
 from . import paperindex, vectors
-from .common import KB_DIR, WIKI, connect
+from .common import KB_DIR, SOURCES, WIKI, connect
 from .search import search
 
 GOLD = WIKI.file("gold")
@@ -53,6 +53,14 @@ def load(only: str | None = None) -> list[dict]:
         it["must"] = [it["must"]] if isinstance(it["must"], str) else it["must"]
         it["set"] = it.get("set") or "v1"
     return [it for it in items if only in (None, it["set"])]
+
+
+def current(conn, items: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The questions the corpus can answer, and those on a paper that has left the wiki (no source page, not indexed). A
+    paper that has a page and is not indexed still counts: that its question misses is what a run is for."""
+    indexed = {r[0] for r in conn.execute("SELECT citekey FROM papers")}
+    left = [it for it in items if it["citekey"] not in indexed and not (SOURCES / f"{it['citekey']}.md").exists()]
+    return [it for it in items if it not in left], left
 
 
 def answers(it: dict, text: str) -> bool:
@@ -179,7 +187,10 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     conn = connect()
-    items = load(args.only)
+    items, left = current(conn, load(args.only))
+    if left:
+        print(f"  note: {len(left)} question{'s' if len(left) > 1 else ''} left out, on papers that have left the wiki: "
+              + ", ".join(sorted({it["citekey"] for it in left})))
     if not items:
         print(f"no gold questions{f' in the set {args.only}' if args.only else ''} ({GOLD})")
         return 1

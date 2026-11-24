@@ -253,7 +253,7 @@ Anything without tooling yet is listed in the digest, not improvised.
    - `calibrate` moves the cutoff below which a statement counts as not covered, which rises as the corpus grows (about two minutes). When its line says `"separated": false`, the digest says so and names the statements in `config/calibration.json` that the corpus may cover by now; the old cutoff and the new one go in the digest either way.
    - The gold set measures whether the search still finds what it found before the batch. `--md` prints the scores as a table with the change since the last run.
    - The table goes in the digest. When hit@10 or paper@10 over all questions has fallen by more than 0.03, or the median query takes more than 2,000 ms, the digest opens with that, and with what `litwik eval --misses` lists.
-   - A `note:` line means part of the corpus is not indexed (passages without vectors, papers missing from the paper index). Run the command it names and measure again before reporting.
+   - A `note:` line says that part of the corpus is not indexed (passages without vectors, papers missing from the paper index): run the command it names and measure again before reporting. Or it names questions left out because their paper has left the wiki: nothing to do.
 7. The lean ingest:
    - `litwik claims prepare <keys-in>`;
    - `lean-ingest.js` with `<kb>/claims/args.json`;

@@ -421,6 +421,13 @@ check(code == 0 and "| all (n=3) | 1.000" in out and kept["hit@1"] == 1.0 and ke
 gold.write_text("\n".join(json.dumps(i) for i in [dict(items[0], must="no such words"), *items[1:]]) + "\n", encoding="utf-8")
 code, out = quiet(evaluate.main)
 check("0.667 (-0.333)" in out and "the change since" in out, "the next run shows what moved")
+gold.write_text("\n".join(json.dumps(i) for i in [*items, dict(items[0], citekey="elm-2001-gone")]) + "\n", encoding="utf-8")
+code, out = quiet(evaluate.main)
+check("1 question left out, on papers that have left the wiki: elm-2001-gone" in out and "| all (n=3) | 1.000" in out, "a question on a paper that has left the wiki is left out, and the run says so")
+page("elm-2001-gone", "A paper with a page and no text", 2001, "cat", "A1", "species/cat")
+code, out = quiet(evaluate.main)
+check("left out" not in out and "| all (n=4) | 0.750" in out, "one on a paper that has a page and is not indexed counts as a miss")
+(ROOT / "wiki" / "sources" / "elm-2001-gone.md").unlink()
 sys.argv = ["litwik eval", "--set", "v2"]
 before_runs = evaluate.HISTORY.read_text(encoding="utf-8").count("\n")
 quiet(evaluate.main)

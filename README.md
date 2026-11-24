@@ -321,7 +321,7 @@ set and kind: the answering passage among the first 1, 5 and 10 (`hit@k`), it or
 (`near@10`), the right paper among the first 1, 5 and 10 (`paper@k`), and how long a query takes. `--md` prints a table
 for a digest with the change since the run before, `--misses` the questions that fail. The scores of every run are kept
 in `<kb dir>/eval-history.jsonl`. A gold question is self-contained (it says which study it means), and its answer is
-in the body or a legend, never in the abstract.
+in the body or a legend, never in the abstract. Questions on a paper that has left the wiki are left out, with a note.
 
 **Whether the corpus covers a statement** is another question than which passage comes first. `check_draft`, and the
 cutoff it reads its scores against (`litwik calibrate`), score a statement against a passage's own text
@@ -732,7 +732,7 @@ litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 rule (with the browser extension's one exception), MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder with pages of its own for the wiki layer of the search (indexed, searched, changed and indexed again), and needs the GPU models. Its last line reports search timings.
 
-`tests/test_retrieval.py` covers the search (90 checks) on small wikis in a temp folder, with stand-ins for both models,
+`tests/test_retrieval.py` covers the search (92 checks) on small wikis in a temp folder, with stand-ins for both models,
 so it reads and writes no real wiki and needs no GPU: the text a passage is matched by, vectors by sign, the build and
 what a run that stopped half way leaves, a knowledge base from before brought over, the paper index, filters and
 boosts, the search with and without its first stage, what agents and the app are given, the eval and the calibration.

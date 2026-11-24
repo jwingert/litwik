@@ -20,7 +20,7 @@ import sys
 import numpy as np
 
 from .common import EMBED_MODEL, RERANK_MODEL, WIKI, connect
-from .eval import load
+from .eval import current, load
 from .search import coverage, search
 
 READ = 10  # passages check_draft reads for a sentence
@@ -45,7 +45,7 @@ def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     covered, not_covered = statements()
     conn = connect()
-    pos = top_coverage(conn, [it["q"] for it in load()] + covered)
+    pos = top_coverage(conn, [it["q"] for it in current(conn, load())[0]] + covered)
     neg = top_coverage(conn, not_covered)
     lo, hi = float(np.percentile(pos, 10)), float(np.percentile(neg, 90))
     cutoff = round((lo + hi) / 2, 3)
