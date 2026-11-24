@@ -60,7 +60,10 @@ in-scope question, no tags. Filling it in is the real work of starting a wiki, a
     result at once, unless you have typed something there that is not saved yet.
 
   A read-only chat proposes in its answer and saves nothing. The agent starts no pipeline step and handles no
-  key: those stay with you. Your account of goal and coverage is kept in the scope file (`brief`) and shown on
+  key: those stay with you. When Claude Code asks you something (which species, which years, what to leave
+  out), its questions appear in the chat as a card: options to pick, one or several, and a field for your own
+  words; Skip has it ask in its reply instead. A change the checks would refuse (a badly named option, an
+  unknown source) goes back to the agent with the reason and is not put to you. Your account of goal and coverage is kept in the scope file (`brief`) and shown on
   the Scope tab, so a later request can be drafted from it again.
 
 After the setup: a key for OpenAlex (Build, Setup), a decision model (Agents, then Build, Models), and the
@@ -1077,12 +1080,13 @@ litwik's Python:  python tests/test_lookup.py
 client, so it spends nothing and needs no sign-in. `LITWIK_TEST_CLAUDE=1` adds one real, read-only message through
 your signed-in Claude Code.
 
-`tests/test_setup.py` covers starting a wiki (59 checks) in a temp folder with its own `LITWIK_HOME`: a service
+`tests/test_setup.py` covers starting a wiki (68 checks) in a temp folder with its own `LITWIK_HOME`: a service
 started with no wiki, the first wiki made through it and the whole service taking over without a restart,
 `litwik new`, the setup tools (status, reading, a trial search against a stood-in source, saves with their
 merging, validation and kept versions, the in-scope question following the rules, gold questions checked against
 a paper's passages), and both kinds of chat agent: a read-only chat is offered no tool that changes the setup,
-and one that may make changes asks first, in words.
+one that may make changes asks first, in words, a change that could not be saved is not put to the person, and
+Claude Code's questions to the person are shown and their answers handed back.
 
 ```
 litwik's Python:  python tests/test_setup.py
