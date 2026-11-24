@@ -156,6 +156,44 @@ The screening workflows (`screen.js`, `dual-screen.js`, `adjudicate.js`, `screen
   - **Input:** per paper, the text from `litwik jats_text <citekey> --out <dir>`, its supplement file names, the screeners' inclusion reason and Jev's provisional tags. Arguments: `vault`, `scratch` (where supplement text may be written), `papers`, and optional `model` (default Sonnet) and `effort` (default medium).
   - **Agent, per paper:** reads the abstract, Methods, and enough of the Results and legends. It checks the screening decision against the full text under the wiki's scope rules, quoting the sentence that settles it. For an in-scope paper it returns the source page's full-text fields: tags, species, preparation, methods, areas, state variables, source kind and notes for the writer. It writes no files except converted supplement text.
   - **Afterwards:** source pages for the in-scope papers get frontmatter from these fields plus bibliographic lookups (OpenAlex, PubMed); out-of-scope papers are recorded with `screened_by: fulltext`. Then `litwik build`, `claims prepare` and `lean-ingest.js`.
+- `remove-paper.js`, with the tool `python -m litwik.removal`: taking a paper out of the wiki when a second reader rules it out of scope (a wiki's CLAUDE.md section 6, "Decisions agents make"), added 2026-11-23. Everything that rests on the paper leaves first, and its record is excluded last, so that a removal which stops half way leaves a work that is still included and visibly incomplete. The candidates table and `raw/` are never touched. Run the tool from inside the vault, or with `--wiki <name or path>` before the command.
+  - **Plan:** `plan <citekey> --reason "<why>"` reads the wiki and the database, and writes only under `<kb dir>/removal/`:
+    - `<citekey>/plan.json`: the pages to edit (topic pages that cite or name it, and every other page that links to it: source pages, the overview, the reading queue), each with the sentences, table rows and callouts concerned, outside generated regions; the pages that list it in `sources` alone, and the evidence tables and lists that hold it, which need no edit; the rows that rest on it, its PDF-checklist row, and its questions in the retrieval gold set;
+    - `<citekey>/in/<page>.md` and `.json`: each page as it is, and what on it concerns the paper, including what cites nobody beside a citation of it;
+    - `<citekey>/args.json`, the workflow's arguments, which it prints too.
+  - **Agents, per page, at effort medium on the default model:**
+    1. Edit: copies the page to `out/<page>.md`, takes the paper out of the copy, and runs `check` until the page passes. Sentences and rows that rest only on the paper go; a sentence that other papers support keeps them, narrowed to what they show; the Summary, verdict, counts and `sources` follow; a Contradiction callout or an open question goes only when nothing is left of it without the paper.
+    2. Check: a blind agent reads the list of changes and the page after, and judges that nothing else changed and no unsupported claim is left. It writes `review/<page>.json`.
+    3. Revise: on problems the editor revises once, and a fresh checker judges again.
+  - **Arguments:** those of `plan`, plus optional `effort` and `model` per stage (`edit`, `check`, `revise`). Pages a checker has approved are left out, and a page edited earlier is only checked, so the workflow can be run again after `plan`. Helper scripts go to `<kb dir>/removal/scratch/`, named with the citekey and the page.
+  - **`check <citekey> [--pages <page> ...]`** compares each edited page with the page it was made from. It fails on:
+    - a link to the paper, or on a topic page, the overview or a synthesis its name, its citekey or a figure of it;
+    - any frontmatter change but `sources` without the paper, `updated` and `status/` tags;
+    - another paper no longer cited, or newly cited; a Contradiction callout or open question that does not name the paper lost, changed or added; a generated region changed; a heading lost or emptied; callouts run together;
+    - a page that changed since the plan.
+
+    It writes what changed, sentence by sentence, to `diff/<page>.txt`, and notes what a checker should look at: sentences changed or added beyond the paper's own, uncited sentences left beside a citation of it, its author's surname without a year.
+  - **`apply <citekey> --reason "<why>" [--dry-run]`**, with the human's OK. It refuses, and changes nothing:
+    - when the check fails;
+    - when the plan is stale: a page, the source page or a row changed, or another page cites the paper now. `plan` again keeps the edits whose pages did not change;
+    - unless `--force`: when a page concerned is human-reviewed, a checker did not approve a page, an integration of one of the pages has not been published, or no candidates row carries the citekey (`litwik status sync` first).
+
+    Then it archives every file it will change and every row it will delete (as JSON) to `<kb dir>/removal/<citekey>/<stamp>/`, and takes five steps, each recorded in `progress.json`:
+    1. pages: the edited pages replace the wiki's, with the current generated regions and the pages' own line endings;
+    2. links: its topic memberships and its finding links on either side are dropped, the evidence tables compiled, and the pages' earlier integration output set aside, since publishing it again would bring the paper back;
+    3. rows: its claims, general findings and index rows (`build.remove_paper`), and the citation edges to it;
+    4. source: its source page (archived), and its row and the count in `wiki/pdf-checklist.md`;
+    5. finish: the hubs, `index.md` (a line that was a page's own summary follows the page) and the wiki's search index. It ends by looking for anything left of the paper, in pages, tables, citation edges, embeddings and the search index, and prints what it found (exit code 1 when something is left).
+
+    What remains is printed: `litwik discover import <stamp>/decision-exclude.jsonl`, which records the exclusion, then `litwik status sync`, `litwik lint`, the log entry and the digest.
+  - **A run that stopped** goes on where it stopped when `apply` is run again, unless something it rests on has changed since. `status [<citekey> ...]` lists what is planned, half done, removed or undone (exit code 1 while anything is half done). `litwik status` alone can't tell a half-done removal from a work that is not in the wiki yet.
+  - **`undo <citekey> [--dry-run]`** puts the pages, the checklist row and the rows back from the latest archive, byte for byte, makes the index rows again with `litwik build <citekey>` (`--no-build` leaves that for later), and compiles. The claims and general findings come back with the verdicts they had, also where the build's span check, which may be stricter than when they were imported, would flag them. When the exclusion was recorded it writes the decision that includes the work again. It refuses when the paper has come back another way, and when an edited page has changed since: `--keep-changed` leaves such pages as they are, `--force` puts the archived ones over them and keeps the present ones in the archive.
+  - **One paper at a time:** an applied removal changes pages that another planned paper shares, which then has to be planned, and edited there, again. And not while an integration is between `litwik topics route` and `litwik topics publish`: its pages are written from the pages with the paper.
+  - **Trials, 2026-11-23,** on a copy of the AC wiki and its database:
+    - Agents: an editor took a paper out of a 20 KB page with nothing left to fix (210,000 tokens), and a blind checker found both errors planted in the result (174,000 tokens). No larger page has been tried.
+    - The tool, with a script in place of the editors, on 99 papers picked at random, some of them twice (on up to 27 pages each): the check passed the script's pages in 85 of 112 removals. These were applied and undone, 31 of them after the run had been stopped or broken off at a random step, and no file and no row was different afterwards. A plan takes 1 to 4 seconds, an apply 3 to 7 (embedding the changed pages for the search index aside).
+    - With no model to be had (the graphics card in use), the paper's own page still leaves the search at once, and the pages whose sections wait for `litwik wikiindex` are named.
+  - Tests: `tests/test_removal_tool.py` (the tool, and fetching a paper that comes back over its own files; temp data) and `tests/test_removal.py` (what `discover import`, `status` and `batch` make of a removed paper).
 
 ## Weekly run (scheduled, since 2026-11-22)
 
@@ -186,7 +224,7 @@ Paths: `<kb>` is `C:\Users\jerem\.ac_kb`; run litwik as `C:\Users\jerem\.ac_kb\v
   - a proposal becomes a page when at least 8 verified findings from at least 3 papers have no adequate home; at most 5 a run;
   - make the page's skeleton (frontmatter with `topic_tags`, Summary, scope), then `litwik topics route <every citekey> --pages <new pages>`, `integrate-topics.js`, import and publish.
 - **Splits:** pages past about 10,000 words or 150 evidence rows. Use the split tooling if present (`litwik topics split`); otherwise list them in the digest.
-- **Borderline papers:** re-judge, with a second blind reader, the papers the full-text reader called borderline. A paper already in the wiki can't be excluded with `litwik discover import`: it skips works that have a citekey, as every ingested work does since 2026-11-23. Until there is tooling to take a paper out, list such an exclusion in the digest and change nothing.
+- **Borderline papers:** re-judge, with a second blind reader, the papers the full-text reader called borderline. The exclusion of a paper that is already in the wiki is planned here, and never applied by the run: `python -X utf8 -m litwik.removal plan <citekey> --reason "<why it is out of scope>"` (litwik's Python, from inside the vault), which changes nothing in the wiki or the database. List the paper in the digest for the human, with the reason and what the plan prints (the pages that cite it and the rows that rest on it). Leave the `remove-paper.js` workflow and `apply` (above) for after the human's yes: the batch's integration rewrites most topic pages, so pages edited now would be stale by the end of the run.
 Anything without tooling yet is listed in the digest, not improvised.
 
 **3. The batch**, sized to the budget left (about 0.37 points a paper with linking and integration; `runs show` gives the measured figure). The batch name is the next number after the folders in `<kb>/ingest/`.
