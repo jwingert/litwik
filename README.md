@@ -968,12 +968,13 @@ boosts, the search with and without its first stage, what agents and the app are
 litwik's Python:  python tests/test_retrieval.py
 ```
 
-`tests/test_ahead.py` covers full text ahead of the wiki (53 checks) in a temp wiki, with stand-ins for the downloads
+`tests/test_ahead.py` covers full text ahead of the wiki (55 checks) in a temp wiki, with stand-ins for the downloads
 and the embedding model; its fixtures are four real JATS XML files of the AC wiki's `raw/papers`, which are only read,
 and PDFs made on the spot (`tests/paperpdf.py`). It covers which PMC record is kept, the reserved names, the index
 rows, what agents and the search are told, a build of the wiki leaving these papers alone, the takeover when a paper
 is ingested, taking papers out again, and PDFs: which works an open PDF is asked for, which file is kept and why
-not, a PDF added from disk, its index rows from the work's record, the kept reading, and dropping it.
+not, a PDF added from disk, its index rows from the work's record, the kept reading, and dropping it; and an
+index run that stops half way, which leaves the papers it had done whole.
 
 `tests/test_pdftext.py` covers reading a paper from its PDF (22 checks), on a three-page paper made on the spot:
 what each block is taken for (abstract, paragraphs, headings, legends, references; running heads, page numbers, a

@@ -420,6 +420,37 @@ else:
     check(s8["files"] == len([q for q in STORE.iterdir() if q.suffix in (".xml", ".pdf")]) and s8["files"] >= 3 and s8["states"].get("no-pdf") == 1,
           "the summary counts the store's XML files and PDFs, not the readings kept beside them")
 
+print("\n== 9. A run that stops half way")
+keys = [r[0] for r in conn.execute("SELECT citekey FROM ahead WHERE state = 'indexed' ORDER BY fetched, openalex")]
+for k in keys:
+    paperindex.drop(conn, k)
+conn.commit()
+CALLS: list[int] = []
+
+
+def flaky(texts: list[str]) -> np.ndarray:
+    """An embedding model whose card fills up at the third call: the second paper's passages."""
+    CALLS.append(len(texts))
+    if len(CALLS) > 2:
+        raise RuntimeError("CUDA error: out of memory")
+    return encode(texts)
+
+
+ahead.EMBED_BATCH, batch_was = 1, ahead.EMBED_BATCH
+try:
+    quiet(ahead.cmd_index, 0, True, True, flaky)
+    stopped = False
+except RuntimeError:
+    stopped = True
+ahead.EMBED_BATCH = batch_was
+have = {r[0] for r in conn.execute("SELECT citekey FROM paper_docs_state")}
+check(len(keys) >= 2 and stopped and keys[0] in have and keys[1] not in have,
+      "the papers done before the stop are whole: each batch's paper index is written with its vectors")
+quiet(ahead.cmd_index, 0, True, True, encode)
+have = {r[0] for r in conn.execute("SELECT citekey FROM paper_docs_state")}
+check(set(keys) <= have and conn.execute("SELECT count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE c.id IS NULL").fetchone()[0] == 0,
+      "the next run finishes the rest: every paper is in the paper index and every passage has its vector")
+
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")
 conn.close()

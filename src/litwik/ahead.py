@@ -56,7 +56,7 @@ set under raw/, the source page is written, and `litwik build <citekey>` replace
 ordinary way. `tidy` then drops the store's copy and the row. `tidy` also takes out a paper whose work has left scope
 (excluded, or now another record's duplicate) or was ingested under another name.
 
-PDFs. Where PMC gives no XML (no PMC copy, or a publisher that does not allow the download), the full text there is
+PDFs. Where PMC gives no XML (no PMC copy, or a publisher that does not allow the download), the full text there
 is a PDF. One reaches the store in two ways: `fetch --pdf` asks the open-access address the work's record names, and
 keeps what comes back only if it is a PDF; `add` takes a file you downloaded yourself. Either way the file is kept
 only when it names a DOI of this work, or, naming none, shows the work's title on its first page. A PDF says nothing
@@ -72,6 +72,8 @@ refusal is left alone (no-pdf).
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import re
 import sqlite3
@@ -567,7 +569,7 @@ def _embed(conn: sqlite3.Connection, keys: list[str], encode=None) -> int:
 
 def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=None) -> int:
     """Parse and index the fetched papers. `encode` (texts -> vectors) stands in for the embedding model, for tests."""
-    from . import build
+    from . import build, paperindex
 
     conn = open_db()
     conn.executescript(build.SCHEMA)
@@ -583,6 +585,7 @@ def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=N
         return 0
     tags = work_tags()
     done, counts, waiting = [], {"indexed": 0, "no-text": 0, "left to the wiki": 0, "no file": 0, "not kept": 0}, []
+    indexed, documents, behind = 0, 0, []
     print(f"ahead index: {len(rows)} papers into {WIKI.db_path}", flush=True)
     for n, a in enumerate(rows, 1):
         key, path = a["citekey"], STORE / a["file"]
@@ -623,14 +626,29 @@ def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=N
                 done.append(key)
                 waiting.append(key)
                 counts["indexed"] += 1
-        if embed and (len(waiting) >= EMBED_BATCH or (n == len(rows) and waiting)):
-            _embed(conn, waiting, encode)
+        if len(waiting) >= EMBED_BATCH or (n == len(rows) and waiting):
+            if embed:
+                _embed(conn, waiting, encode)
+            # the paper index (and with it the tags a search filters by) batch by batch as well: a run that stops
+            # later leaves the papers it had done whole
+            try:
+                kept = paperindex.update(waiting, embed=embed, conn=conn, encode=encode)
+                indexed, documents = indexed + kept["indexed"], kept["documents"]
+            except Exception as exc:  # noqa: BLE001 - the passages are searchable without it; the run's end catches up
+                print(f"  paper index not updated for {len(waiting)} papers ({exc.__class__.__name__}: {exc})", flush=True)
+                behind += waiting
             waiting = []
         if n % 25 == 0 or n == len(rows):
             print(f"  {n} of {len(rows)}: " + ", ".join(f"{v} {k}" for k, v in counts.items() if v), flush=True)
     if done:
         build.resolve_refs(conn)
-        build.finish(conn, done, embed, encode)
+        told = io.StringIO()
+        with contextlib.redirect_stdout(told):  # (its count of the paper index would be of the papers left behind only)
+            build.finish(conn, behind or done[-1:], embed, encode)
+        for line in told.getvalue().splitlines():
+            if "paper index:" not in line:
+                print(line)
+        print(f"  paper index: {indexed} papers done, {documents or paperindex.update(done[-1:], embed=embed, conn=conn, encode=encode)['documents']} documents in all")
         build.write_status()
     print("ahead index done: " + ", ".join(f"{v} {k}" for k, v in counts.items() if v))
     return 0
