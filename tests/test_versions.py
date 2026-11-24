@@ -661,7 +661,7 @@ P = {("Active touch reorganizes somatosensory coding", "Whisker touch signals in
 asked = []
 
 
-def fake_post(payload, key):
+def fake_post(payload, key, attempts=7, url=None):  # (the signature of facets.post)
     st = payload["state"]
     pair = tuple(sorted((st["record_a"]["title"], st["record_b"]["title"])))
     asked.append(pair)
@@ -870,7 +870,7 @@ H.commit()
 sent = []
 
 
-def bad_post(payload, key):
+def bad_post(payload, key, attempts=7, url=None):  # (the signature of facets.post)
     sent.append(1)
     time.sleep(0.05)  # a request takes time; an instant fake lets the one worker drain the queue before the stop
     return {"answers": {"same_work": {"type": "noul", "noul": None}}, "usage": {"input_tokens": 10}}
