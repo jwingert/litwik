@@ -233,6 +233,8 @@ Paths: `<kb>` is `C:\Users\jerem\.ac_kb`; run litwik as `C:\Users\jerem\.ac_kb\v
 
 **1. Discovery, when due.** Not yet automated: until it is, record "discovery due" in the digest and skip it.
 
+**Papers indexed ahead of the wiki**, when the vault's CLAUDE.md describes them and `litwik ahead status` shows the wiki has them (skip this otherwise): after discovery and `litwik dedupe`, or in their place when discovery is not due, `litwik ahead fetch`, `litwik ahead index`, `litwik ahead tidy`, then `litwik calibrate` and `litwik eval --md` as in step 3.6. No agents and no Drive space: the text goes to `<kb>/fulltext/`. Finish it before the batch's own build (one GPU job at a time). A paper indexed this way has no source page, and `batch select` still picks it.
+
 **2. Backlog**, under "Decisions agents make" (CLAUDE.md section 6), each decision checked by a blind second agent:
 - **Page proposals** waiting in `<kb>/topics/proposals.jsonl`:
   - a proposal becomes a page when at least 8 verified findings from at least 3 papers have no adequate home; at most 5 a run;
@@ -266,7 +268,8 @@ Anything without tooling yet is listed in the digest, not improvised.
    - `lean-ingest.js` with `<kb>/claims/args.json`;
    - `litwik claims import <keys-in> --model claude-sonnet-5-5 --verifier claude-sonnet-5-5`;
    - `litwik claims publish <keys-in>`;
-   - `litwik status sync`, which writes where every work stands to the database and fills in missing citekeys (it never moves or clears one).
+   - `litwik status sync`, which writes where every work stands to the database and fills in missing citekeys (it never moves or clears one);
+   - `litwik ahead tidy`, when the wiki indexes papers ahead: it drops the stored text of the papers this batch has taken in.
 8. The repair round:
    - `litwik batch repair <n> --round r2`;
    - `lean-ingest.js` with the same args file, its `papers` replaced by `repair-r2.json`'s, plus `from: "repair"` and `round: "r2"`;
