@@ -17,6 +17,7 @@ const FIELDS = {
   properties: {
     citekey: { type: 'string' },
     in_scope: { type: 'boolean' },
+    borderline: { type: 'boolean' },
     scope_reason: { type: 'string' },
     scope_quote: { type: 'string' },
     source_kind: { type: 'string', enum: ['primary', 'review', 'preprint', 'commentary', 'talk', 'notes'] },
@@ -29,7 +30,7 @@ const FIELDS = {
     supplement_read: { type: 'string' },
     notes: { type: 'string' },
   },
-  required: ['citekey', 'in_scope', 'scope_reason', 'scope_quote', 'source_kind', 'tags', 'species', 'preparation',
+  required: ['citekey', 'in_scope', 'borderline', 'scope_reason', 'scope_quote', 'source_kind', 'tags', 'species', 'preparation',
     'methods', 'areas', 'state_variables', 'supplement_read', 'notes'],
 }
 
@@ -55,7 +56,7 @@ ${paperBlock(p)}
 The scope rules are the "rules" string in config/scope.json; read them.
 
 1. Read the abstract, the whole Methods, and enough of the Results and figure legends to know what was recorded, manipulated and measured, in which species, preparation, areas, layers and cell types.
-2. Scope: decide whether the full text is in scope under the rules. In "scope_reason" give one line naming the in-scope variable and area (or why it is out), and in "scope_quote" copy the full-text sentence that settles it (verbatim, at most 40 words).
+2. Scope: decide whether the full text is in scope under the rules. "borderline" is true when a reasonable reader could differ on whether a condition of the rules is met (say which in "notes"), and false when the rules settle it. In "scope_reason" give one line naming the in-scope variable and area (or why it is out), and in "scope_quote" copy the full-text sentence that settles it (verbatim, at most 40 words).
 3. If in scope, fill the source page's fields (CLAUDE.md section 3) from the full text, mainly the Methods. Look at the frontmatter of wiki/sources/zhou-2014-scaling-down.md for the level of detail: short items, not sentences.
    - "tags": only tags from the CLAUDE.md section 4 vocabulary (state/, area/, cell/, mod/, species/, method/), for what the paper actually studied or used. Follow the state-tag definitions in CLAUDE.md and wiki/concepts/behavioral-state-variables.md: state/arousal needs arousal directly monitored (pupil, cortical state) or manipulated; state/engagement needs a task contrasted with passive listening; state/context needs task rules, sets or environments, not every comparison of conditions. Add status/stub never.
    - "species" (e.g. mouse, with strain or Cre lines in "methods" or "preparation" if relevant), "preparation" (awake or anesthetized and the agent, head-fixed or freely moving, treadmill or wheel, task), "methods" (recording and manipulation methods, specific), "areas" (with layers where the paper restricts to them), "state_variables" (the state variables the study manipulated or measured, in the wiki's words: arousal, locomotion, movement, engagement, attention, expectation, reward, learning, context, sleep-anesthesia).

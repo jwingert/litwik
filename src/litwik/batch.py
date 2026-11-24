@@ -20,7 +20,9 @@ Usage, from inside the wiki:
   litwik batch fetch <batch>               litwik fetch_paper and jats_text for each paper (fetch.json, text/)
   litwik batch read-args <batch>           the read-scope workflow's args (read-args.json)
   litwik batch drafts <batch> <results>    source-page frontmatter for papers in scope (keys-in.txt); exclusions
-                                           recorded through `litwik discover import` (screened_by: fulltext)
+                                           recorded through `litwik discover import` (screened_by: fulltext). A paper the
+                                           reader calls borderline waits for the rejudge-scope workflow (rejudge-args.json;
+                                           save its result as rejudge-results.json and run drafts again)
   litwik batch build <batch>               litwik build for the papers in scope, ten per process (GPU memory)
   litwik batch repair <batch> --round r2   repair-round inputs for papers with flagged items (repair-r2.json)
   litwik batch merge <batch> --round r2    the round's recheck verdicts over the earlier ones, by id
@@ -200,13 +202,14 @@ def cmd_select(batch: str, n: int, kinds: list[str]) -> int:
 
     pages = {p.stem for p in SOURCES.glob("*.md")}
 
+    passed, wanted = held(), set(queue())
     def taken(r) -> bool:
         """In the wiki: indexed, or with a source page. A citekey alone doesn't count: a paper removed from the wiki
         keeps its citekey, and is picked again when it is included again (2026-11-23)."""
         ids = {(r["doi"] or "").lower(), (r["openalex"] or "").upper()}
         if r["pmcid"]:
             ids.add("PMC" + re.sub(r"\D", "", r["pmcid"]))
-        return bool(ids & done) or (r["citekey"] or "") in pages
+        return bool(ids & done) or (r["openalex"] in passed and r["openalex"] not in wanted) or (r["citekey"] or "") in pages
 
     year_now = int(time.strftime("%Y"))
     order, why, qstate = [], {}, {}
@@ -443,10 +446,21 @@ def cmd_keys(batch: str) -> int:
 
 
 # ----------------------------------------------------------------------------------------------------------- fetch
-def cmd_fetch(batch: str) -> int:
+PAPER_BYTES, SPARE_BYTES = 10_000_000, 200_000_000  # 281 papers took 2.5 GB of raw/ (2026-11-23); spare for the pages
+
+
+def cmd_fetch(batch: str, force: bool = False) -> int:
+    """Fetch each paper and make its readable text. Stops (exit code 2) when the vault's drive has no room for the batch:
+    a full drive would leave half a batch's files, which are permanent, and half-written pages."""
     b = bdir(batch)
     (b / "text").mkdir(exist_ok=True)
     out = load(b / "fetch.json") if (b / "fetch.json").exists() else {}
+    todo = [k for k, *_ in keys_tsv(b) if not out.get(k, {}).get("text")]
+    need, free = PAPER_BYTES * len(todo) + SPARE_BYTES, shutil.disk_usage(VAULT).free
+    if todo and free < need and not force:
+        print(f"not fetched: {len(todo)} papers need about {need / 1e9:.1f} GB on the vault's drive, which has {free / 1e9:.2f} GB "
+              "free. Free some space, take fewer papers, or --force")
+        return 2
     for key, doi, pmcid in keys_tsv(b):
         if out.get(key, {}).get("text"):
             continue
@@ -506,19 +520,65 @@ def _flow(items) -> str:
     return "[" + ", ".join(out) + "]"
 
 
+HELD = WORK / "held.jsonl"  # borderline papers kept out until the human decides; select passes them over
+
+
+def held() -> set[str]:
+    if not HELD.exists():
+        return set()
+    return {json.loads(x)["openalex"] for x in HELD.read_text(encoding="utf-8").splitlines() if x.strip()}
+
+
+def second_reading(b: Path) -> dict[str, dict]:
+    """citekey -> the rejudge-scope workflow's verdict on it (rejudge-results.json: its return value, or its list)."""
+    f = b / "rejudge-results.json"
+    if not f.exists():
+        return {}
+    data = load(f)
+    return {r["citekey"]: r for r in (data.get("results", []) if isinstance(data, dict) else data)}
+
+
+def borderline_verdict(r: dict, v: dict | None, queued: bool) -> str:
+    """What becomes of a paper the first reader put in scope but called borderline (the human's wish, 2026-11-23: nothing
+    too borderline): '' ingest it, 'wait' no second reading yet, 'out' two judges put it out, 'hold' for the human."""
+    if not r.get("borderline") or queued:  # a paper the human queued is the human's decision already
+        return ""
+    if not v or v.get("verdict") in (None, "unjudged", "out-once"):
+        return "wait"
+    if v["verdict"] == "out":
+        return "out"
+    return "hold" if v["verdict"] == "split" or (v.get("first") or {}).get("confidence") == "low" else ""
+
+
 def cmd_drafts(batch: str, results: str, date: str) -> int:
     """Frontmatter for each paper the readers judged in scope (never overwrites a page); keys-in.txt lists them. The
-    papers judged out are recorded as exclusions (decisions file, then `litwik discover import`)."""
+    papers judged out are recorded as exclusions (decisions file, then `litwik discover import`). A borderline paper is
+    drafted only after a second, blind reading keeps it with more than low confidence."""
     b = bdir(batch)
     res = {r["citekey"]: r for r in load(Path(results))}
     meta = load(b / "meta.json")
     conn = connect()
-    ins, excl = [], []
+    ins, excl, wait, hold = [], [], [], []
+    again, queued_now = second_reading(b), set(queue())
     for (key, doi, pmcid), m in zip(keys_tsv(b), meta):
         r = res.get(key)
         if r is None:
             print(f"  {key}: no reader's result; left out")
             continue
+        if r.get("in_scope"):
+            v = again.get(key)
+            what = borderline_verdict(r, v, m["openalex_candidate"] in queued_now)
+            if what == "wait":
+                wait.append(key)
+                continue
+            if what == "out":
+                last = v.get("second") or v.get("first") or {}
+                r = {**r, "in_scope": False, "scope_reason": f"{last.get('reason', '')} (borderline; two blind judges)"}
+            if what == "hold":
+                why = f"{v['verdict']}, {(v.get('first') or {}).get('confidence', '')} confidence: {(v.get('first') or {}).get('reason', '')}"
+                hold.append({"openalex": m["openalex_candidate"], "citekey": key, "title": m.get("title") or "", "why": why,
+                             "batch": batch, "when": date})
+                continue
         bad = [t for t in r.get("tags", []) if t not in ALLOWED]
         if bad:
             print(f"  {key}: tags outside the vocabulary dropped: {bad}")
@@ -561,6 +621,17 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
         page.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"  {key}: written ({figs}, {len(imgs)} images)")
     (b / "keys-in.txt").write_text("\n".join(ins) + "\n", encoding="utf-8", newline="\n")
+    if wait:
+        save(b / "rejudge-args.json", {"vault": str(VAULT), "textDir": str(b / "text"), "papers": wait})
+        print(f"  {len(wait)} borderline papers wait for a second reading: rejudge-scope.js with {b / 'rejudge-args.json'}, its "
+              f"result saved as {b / 'rejudge-results.json'}, then drafts again: {', '.join(wait)}")
+    new = [h for h in hold if h["openalex"] not in held()]
+    if new:
+        HELD.parent.mkdir(parents=True, exist_ok=True)
+        with open(HELD, "a", encoding="utf-8", newline="\n") as f:
+            f.writelines(json.dumps(h, ensure_ascii=False) + "\n" for h in new)
+    for h in hold:
+        print(f"  {h['citekey']}: borderline, held for the human ({h['why'][:140]})")
     if excl:
         dec = KB_DIR / "decisions" / f"fulltext-{batch}.jsonl"
         dec.parent.mkdir(parents=True, exist_ok=True)
@@ -577,7 +648,8 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
     qs = {k: v for k, v in qs.items() if k in queued}
     if qs:
         queue_state(qs)
-    print(f"{len(ins)} in scope (keys-in.txt), {len(excl)} excluded")
+    print(f"{len(ins)} in scope (keys-in.txt), {len(excl)} excluded" + (f", {len(wait)} waiting for a second reading" if wait else "")
+          + (f", {len(hold)} held for the human" if hold else ""))
     return 0
 
 
@@ -1290,7 +1362,10 @@ def main() -> int:
     p.add_argument("--n", type=int, default=100)
     p.add_argument("--kinds", default="primary", help="paper kinds, comma-separated (primary, review, methods)")
     for name in ("meta", "keys", "fetch", "read-args", "build"):
-        sub.add_parser(name).add_argument("batch")
+        p = sub.add_parser(name)
+        p.add_argument("batch")
+        if name == "fetch":
+            p.add_argument("--force", action="store_true", help="fetch even when the vault's drive looks too full")
     p = sub.add_parser("drafts")
     p.add_argument("batch")
     p.add_argument("results", help="the read-scope workflow's results (a JSON list)")
@@ -1334,7 +1409,7 @@ def main() -> int:
     if a.cmd == "keys":
         return cmd_keys(a.batch)
     if a.cmd == "fetch":
-        return cmd_fetch(a.batch)
+        return cmd_fetch(a.batch, a.force)
     if a.cmd == "read-args":
         return cmd_read_args(a.batch)
     if a.cmd == "drafts":

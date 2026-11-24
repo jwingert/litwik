@@ -341,6 +341,67 @@ else:
     print("  skip  Poppler's pdftoppm was not found")
 
 
+print("\n== 8. borderline papers: a second reading before they are ingested")
+imports = []
+batch.litwik = lambda *a, **k: imports.append(a) or type("R", (), {"returncode": 0, "stdout": "import: 1 decisions", "stderr": ""})()
+NAMES = {"B1": "clear-2021-tones", "B2": "unjudged-2021-tones", "B3": "out-2021-tones", "B4": "weak-2021-tones", "B5": "firm-2021-tones",
+         "B6": "wanted-2021-tones", "B7": "split-2021-tones"}
+D = batch.bdir("t8")
+(D / "text").mkdir(exist_ok=True)
+(D / "keys.tsv").write_text("".join(f"{k}\t10.8/{w}\tPMC8{w[1]}\n" for w, k in NAMES.items()), encoding="utf-8")
+batch.save(D / "meta.json", [{**META, "openalex_candidate": w, "openalex": w, "doi": f"10.8/{w}", "doi_in": f"10.8/{w}", "title": f"Title {w}", "journal": "J",
+                              "pmid": "1", "cand_pmid": "1", "cand_pmcid": f"PMC8{w[1]}"} for w in NAMES])
+for w in NAMES:
+    cand(w, f"10.8/{w}", f"8{w[1]}")
+conn.commit()
+batch.save(D / "read.json", [{"citekey": k, "in_scope": True, "borderline": w != "B1", "scope_reason": "reason", "tags": [], "species": ["mouse"]}
+                             for w, k in NAMES.items()])
+(T / "kb" / "runs" / "queue.jsonl").write_text(json.dumps({"op": "add", "openalex": "B6", "when": "2026-11-23"}) + "\n", encoding="utf-8")
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    batch.cmd_drafts("t8", str(D / "read.json"), "2026-11-29")
+check(batch.keys_in(D) == ["clear-2021-tones", "wanted-2021-tones"], f"a clear paper is drafted, and a borderline one the user queued ({batch.keys_in(D)})")
+args8 = batch.load(D / "rejudge-args.json")
+check(sorted(args8["papers"]) == sorted(NAMES[w] for w in ("B2", "B3", "B4", "B5", "B7")) and args8["textDir"].endswith("text")
+      and "wait for a second reading" in said.getvalue(), "the other borderline ones wait for a second reading, with the workflow's args written")
+judged = lambda v, c="medium": {"verdict": v, "first": {"confidence": c, "reason": "first reason"}, "second": {"reason": "second reason"}}  # noqa: E731
+batch.save(D / "rejudge-results.json", {"results": [{"citekey": NAMES["B3"], **judged("out")}, {"citekey": NAMES["B4"], **judged("in", "low")},
+                                                     {"citekey": NAMES["B5"], **judged("in")}, {"citekey": NAMES["B7"], **judged("split")}]})
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    batch.cmd_drafts("t8", str(D / "read.json"), "2026-11-29")
+check(batch.keys_in(D) == ["clear-2021-tones", "firm-2021-tones", "wanted-2021-tones"], f"one the second reading keeps is drafted ({batch.keys_in(D)})")
+dec = [json.loads(x) for x in (T / "kb" / "decisions" / "fulltext-t8.jsonl").read_text(encoding="utf-8").splitlines()]
+check([(d["openalex"], d["decision"], d["screened_by"]) for d in dec] == [("B3", "exclude", "fulltext")] and "second reason (borderline; two blind judges)" in dec[0]["reason"],
+      "one that two judges put out is excluded, with the second judge's reason")
+check(batch.held() == {"B4", "B7"} and not (SOURCES / f"{NAMES['B4']}.md").exists(), f"low confidence and a split vote are held for the human, not drafted ({batch.held()})")
+check(batch.load(D / "rejudge-args.json")["papers"] == [NAMES["B2"]], "one the judges gave no verdict on still waits")
+quiet(batch.cmd_drafts, "t8", str(D / "read.json"), "2026-11-29")
+check(len(batch.HELD.read_text(encoding="utf-8").splitlines()) == 2, "drafting again does not list a held paper twice")
+(VAULT / "discovery" / "facet-tags.jsonl").write_text("".join(json.dumps({"openalex": w, "facets": facets}) + "\n" for w in NAMES), encoding="utf-8")
+for k in NAMES.values():
+    (SOURCES / f"{k}.md").unlink(missing_ok=True)
+quiet(batch.cmd_select, "t9", 20, ["primary"])
+picked = {p["openalex"] for p in batch.load(T / "kb" / "ingest" / "t9" / "selected.json")}
+check("B5" in picked and not picked & {"B4", "B7"}, f"select passes over held papers ({sorted(picked)})")
+(T / "kb" / "runs" / "queue.jsonl").write_text(json.dumps({"op": "add", "openalex": "B4", "when": "2026-11-23"}) + "\n", encoding="utf-8")
+quiet(batch.cmd_select, "t10", 20, ["primary"])
+check(batch.load(T / "kb" / "ingest" / "t10" / "selected.json")[0]["openalex"] == "B4", "unless the human queues one")
+
+print("\n== 9. fetching: the vault's drive has room")
+import collections as _c  # noqa: E402
+usage = batch.shutil.disk_usage
+imports.clear()
+batch.shutil.disk_usage = lambda p: _c.namedtuple("U", "total used free")(15e9, 15e9, 79e6)
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    code = batch.cmd_fetch("t8")
+check(code == 2 and not imports and "0.08 GB free" in said.getvalue(), f"a full drive stops the fetch before anything is fetched ({said.getvalue().strip()[:110]})")
+with contextlib.redirect_stdout(io.StringIO()):
+    batch.cmd_fetch("t8", force=True)
+check(len([a for a in imports if a[0] == "fetch_paper"]) == 7, "--force fetches anyway")
+batch.shutil.disk_usage = usage
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
