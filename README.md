@@ -663,6 +663,8 @@ literature searchable long before an agent reads it.
 litwik ahead                    what could be fetched, is fetched, is indexed
 litwik ahead plan               the works a fetch would take next (the most cited for their age first); fetches nothing
 litwik ahead fetch --limit 300  the XML of each, into the full-text store, under a citekey reserved for the work
+litwik ahead fetch --pdf        for the works PMC gives no XML for: the open PDF their record names
+litwik ahead add FILE.pdf ...   a PDF you have, for the work in scope whose DOI it names (--work ID when it names none)
 litwik ahead index              parse and index what was fetched (about 100 passages a paper, on the graphics card)
 litwik ahead tidy               drop what no longer belongs: a work that left scope, a paper the wiki has since read
 litwik ahead drop KEY ... | --all
@@ -670,7 +672,8 @@ litwik ahead drop KEY ... | --all
 
 - **Where the text goes.** `<kb dir>/fulltext/<citekey>.xml`, beside the database and outside the wiki's folder: it is
   the publisher's XML, which can be fetched again, and thousands of files of it do not belong in a synced folder. No
-  figure images and no PDFs are fetched. `raw/` stays what it was: the files of the papers the wiki has read.
+  figure images are fetched, and a PDF only where there is no XML (below). `raw/` stays what it was: the files of the
+  papers the wiki has read.
 - **Which record a file is.** A PMC record is the article its own XML names. The file is kept only when the XML names
   a DOI of the work (the kept record's, or one of the records dedupe grouped under it) or, with no DOI to compare,
   when the titles agree; else the work is marked `mismatch` and nothing is kept. The XML's own word decides whether
@@ -698,6 +701,36 @@ litwik ahead drop KEY ... | --all
   run `litwik calibrate` and `litwik eval`: more papers bring the closest wrong passage nearer, so the cutoff and
   the accuracy move. One job on the graphics card at a time. PMC's open dataset holds the open-access subset only; a
   work it does not have is marked `no-xml` and stays known by title and abstract.
+- **PDFs, where there is no XML.** PMC's open dataset holds the open-access subset only. On the AC wiki about a
+  quarter of the works with a PMC id are not in it, most of them J Neurosci and PNAS articles, whose publishers do
+  not allow the XML to be downloaded; and half of the works in scope have no PMC copy at all. For those the full
+  text is a PDF, and it reaches the store in two ways:
+  - `litwik ahead fetch --pdf` asks the open-access address the work's record names, once, for the works whose XML
+    was tried and not had, or that have no PMC id. What comes back is kept only if it is a PDF: a site that answers
+    a program with a web page or a refusal is left alone, and the work is marked `no-pdf` with the site's name.
+  - `litwik ahead add FILE.pdf` takes a PDF you downloaded yourself, for the work in scope whose DOI it names. The
+    file is copied; a PDF of a paper that is already in the wiki is sent to `raw/inbox` instead.
+
+  Either way the file is kept only when it names a DOI of the work as its own or, naming none, shows the work's
+  title on its first page. A PDF states nothing of itself the way XML does, so the paper's title, authors and year
+  are its record's, and its version is the kept record's (`<citekey>-preprint.pdf` for a preprint).
+- **Reading a PDF** (`pdftext.py`). XML says what a paragraph, a legend and a reference are; a PDF only places words
+  on pages. Poppler gives the words in blocks with their positions, and the reader decides what each block is:
+  running heads, page numbers and download stamps go (short blocks that recur from page to page); so does print
+  inside figures; a block that opens with "Figure 2." is that legend; the reference list is found by its heading, by
+  a run of numbered entries, or by its density of authors' names, and kept as references; a short line before a
+  paragraph is a heading; a paragraph broken by a column or a page is put together again, and a word broken by a
+  hyphen is joined the way the paper writes it elsewhere. Only Poppler's `pdftotext` is used: Git for Windows
+  brings Xpdf's program of the same name, which lays text out differently.
+  - Measured on 168 papers of the AC wiki that have both a PDF and XML (2026-11-24): 93% of the XML's paragraphs are
+    found in a passage read from the PDF, 90% of its figure legends are found as legends, 0.1% of its references
+    turn up among the passages, and 105 of the 116 gold-set answers on those papers lie inside one passage (10 of
+    the other 11 are not in the PDF at all: supplements and other versions).
+  - The reading is kept beside the PDF as `<file>.json`, and `ahead index` uses it while it is there. Passage
+    numbers depend on the file, on Poppler's version and on the reader's rules, so a paper's passage IDs stay what
+    they were until its reading is deleted on purpose.
+  - Its limits: nothing is known of bold or italic, so a heading set in the paragraph's own line is missed;
+    equations and tables come through as fragments; a scanned PDF has no text and is refused (`no-text`).
 - **Known limit.** Some publishers put the peer-review file in the article's XML (a `sub-article`, or sections named
   "Author Response"). The parser indexes it with the paper, here as for the wiki's papers.
 
@@ -935,10 +968,18 @@ boosts, the search with and without its first stage, what agents and the app are
 litwik's Python:  python tests/test_retrieval.py
 ```
 
-`tests/test_ahead.py` covers full text ahead of the wiki (35 checks) in a temp wiki, with stand-ins for the download
-and the embedding model; its fixtures are four real JATS XML files of the AC wiki's `raw/papers`, which are only read.
-It covers which PMC record is kept, the reserved names, the index rows, what agents and the search are told, a build
-of the wiki leaving these papers alone, the takeover when a paper is ingested, and taking papers out again.
+`tests/test_ahead.py` covers full text ahead of the wiki (53 checks) in a temp wiki, with stand-ins for the downloads
+and the embedding model; its fixtures are four real JATS XML files of the AC wiki's `raw/papers`, which are only read,
+and PDFs made on the spot (`tests/paperpdf.py`). It covers which PMC record is kept, the reserved names, the index
+rows, what agents and the search are told, a build of the wiki leaving these papers alone, the takeover when a paper
+is ingested, taking papers out again, and PDFs: which works an open PDF is asked for, which file is kept and why
+not, a PDF added from disk, its index rows from the work's record, the kept reading, and dropping it.
+
+`tests/test_pdftext.py` covers reading a paper from its PDF (22 checks), on a three-page paper made on the spot:
+what each block is taken for (abstract, paragraphs, headings, legends, references; running heads, page numbers, a
+download stamp and print inside a figure left out), a paragraph and a word broken by the page's end, a reference
+list with and without its heading, the passage IDs, the kept reading, and files that cannot be read. It needs
+Poppler and is skipped without it.
 
 `tests/test_authors.py` covers author lists (17 checks) in a temp wiki with stand-ins for Europe PMC and OpenAlex:
 what each source gives, a new record bringing its authors, the fill-in and what it asks of whom, and finding a work by

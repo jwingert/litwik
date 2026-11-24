@@ -4,7 +4,8 @@ Run:  litwik's Python, with LITWIK_WIKI naming the AC wiki:  python tests/test_a
 
 The fixtures are real JATS XML files in that wiki's raw/papers, which are only read. Everything else happens in a temp
 wiki with its own database and full-text store; the download from PMC and the embedding model are stood in for. Nothing
-is fetched and no model is loaded. Exit code 0 when every check passes.
+is fetched and no model is loaded. The PDFs of section 8 are made here and read with Poppler; without Poppler that
+section is skipped. Exit code 0 when every check passes.
 """
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import paperpdf  # noqa: E402  (a paper as a PDF, made here)
 from litwik import config  # noqa: E402
 
 REAL = config.load(config.find(os.environ.get("LITWIK_WIKI", "ac"))).root / "raw" / "papers"  # read only
@@ -308,6 +311,114 @@ quiet(ahead.cmd_fetch, 0, False, get)
 check({r[0]: r[1] for r in conn.execute("SELECT openalex, state FROM ahead WHERE state = 'fetched'")} == {"WC": "fetched"}
       and conn.execute("SELECT citekey FROM ahead WHERE openalex = 'WC'").fetchone()[0] == kc,
       "a dropped work can be fetched again and gets the same name; one in the wiki or out of scope is not fetched")
+
+print("\n== 8. PDFs, for the works PMC gives no XML for")
+from litwik import pdftext  # noqa: E402
+
+if pdftext.poppler() is None:
+    print("  skipped: Poppler's pdftotext is not installed")
+else:
+    conn.executescript(common.AUTHORS_DDL)
+    conn.executemany("UPDATE candidates SET oa_pdf = ?, abstract = ?, type = ? WHERE openalex = ?", [
+        ("https://papers.example.org/we.pdf", paperpdf.ABSTRACT, "article", "WE"),         # no PMC id: its PDF names its DOI
+        ("https://journal.example.com/wi.pdf", paperpdf.ABSTRACT, "article", "WI"),        # PMC had no XML: its PDF names no DOI, but shows the title
+        ("https://blocked.example.net/wj.pdf", "", "article", "WJ"),                       # the site answers a program with a web page
+        ("https://papers.example.org/wd.pdf", "", "article", "WD")])                       # the PDF there is another paper's
+    conn.executemany("INSERT INTO candidates (openalex, doi, pmcid, title, year, first_author, cited_by, decision, type, oa_pdf) VALUES (?, ?, ?, ?, ?, ?, ?, 'include', ?, ?)", [
+        ("WK", "10.9999/nothing.open", None, "Nothing open at all", 2019, "Closed C", 5, "article", None),                    # no address on record
+        ("WL", "10.9999/xml.first", "PMC0000012", "Its XML comes first", 2019, "First F", 5, "article", "https://papers.example.org/wl.pdf"),
+        ("WM", "10.1101/2024.01.01.000001", None, "A preprint with an open PDF and nothing else", 2024, "Pre P", 3, "preprint", "https://papers.example.org/wm.pdf")])
+    conn.execute("INSERT INTO work_authors (openalex, authors, source, updated) VALUES ('WE', ?, 'openalex', '2026-11-24')",
+                 (json.dumps(["Ada B. Lovelace", "Charles Babbage", "Grace M. Hopper"]),))
+    conn.commit()
+    PDFS = {"https://papers.example.org/we.pdf": paperpdf.article(doi="10.9999/no.pmc", title="No PMC id"),
+            "https://journal.example.com/wi.pdf": paperpdf.article(title="Not in the open dataset", name_doi=False),
+            "https://papers.example.org/wd.pdf": paperpdf.article(doi="10.5555/another.paper", title="Another paper"),
+            "https://papers.example.org/wm.pdf": paperpdf.article(doi="10.1101/2024.01.01.000001", title="A preprint with an open PDF and nothing else")}
+    WENT: list[str] = []
+
+    def get_pdf(url: str):
+        """Stands in for the download of an open PDF."""
+        WENT.append(url)
+        if url in PDFS:
+            return "fetched", PDFS[url], f"open PDF from {url.split('/')[2]}"
+        return "no-pdf", None, f"{url.split('/')[2]} answered with a web page, not a PDF"
+
+    check([r["openalex"] for r in ahead.eligible_pdf(conn)] == ["WI", "WJ", "WD", "WE", "WM"],
+          "an open PDF is asked for when PMC's XML is not to be had: tried and refused, or no PMC id; a work whose XML was not tried yet waits, "
+          "and so does one with no address on record")
+    _, said = quiet(ahead.cmd_plan, 0)
+    check("5 works without XML have an open PDF on record (litwik ahead fetch --pdf): papers.example.org 3" in said and not WENT,
+          "the plan counts them, by the site that has the PDF, and fetches nothing")
+    quiet(ahead.cmd_fetch_pdf, 0, False, get_pdf)
+    got = {r["openalex"]: dict(r) for r in conn.execute("SELECT * FROM ahead")}
+    ke, ki, km = got["WE"]["citekey"], got["WI"]["citekey"], got["WM"]["citekey"]
+    check({k: got[k]["state"] for k in ("WE", "WI", "WJ", "WD", "WM")} == {"WE": "fetched", "WI": "fetched", "WJ": "no-pdf", "WD": "no-pdf", "WM": "fetched"}
+          and sorted(WENT) == sorted(list(PDFS) + ["https://blocked.example.net/wj.pdf"]),
+          "each address is asked once: a PDF of the work is kept, a web page or another paper's PDF is not")
+    check(got["WE"]["file"] == f"{ke}.pdf" and (STORE / f"{ke}.pdf").read_bytes() == PDFS["https://papers.example.org/we.pdf"]
+          and ke.startswith("lovelace-2019-") and got["WE"]["doi"] == "10.9999/no.pmc" and got["WE"]["version"] == "published"
+          and got["WE"]["note"] == "open PDF from papers.example.org",
+          "the PDF is in the store under a name made from the work's record, which is also where its DOI and version come from")
+    check(got["WI"]["file"] == f"{ki}.pdf" and got["WI"]["doi"] == "10.9999/not.open" and got["WM"]["file"] == f"{km}-preprint.pdf" and got["WM"]["version"] == "preprint",
+          "a PDF that names no DOI is the work's when its first page shows the title; a preprint's file carries -preprint")
+    check("not a DOI of this work" in got["WD"]["note"] and "10.5555/another.paper" in got["WD"]["note"] and got["WD"]["citekey"] is None
+          and "web page" in got["WJ"]["note"] and "blocked.example.net" in got["WJ"]["note"] and "wj.pdf" not in got["WJ"]["note"],
+          "what was not kept says why, and names only the site, never the address")
+    check([r["openalex"] for r in ahead.eligible_pdf(conn)] == [] and [r["openalex"] for r in ahead.eligible_pdf(conn, True)] == ["WJ", "WD"]
+          and conn.execute("SELECT count(*) FROM candidates WHERE citekey IS NOT NULL").fetchone()[0] == 2,
+          "a refused work is asked again only with --retry; nothing was written to the candidates' citekeys")
+
+    mine, stray, forwiki, nodoi = T / "mine.pdf", T / "stray.pdf", T / "forwiki.pdf", T / "nodoi.pdf"
+    mine.write_bytes(paperpdf.article(doi="10.9999/did.not.come", title="The download fails"))
+    stray.write_bytes(paperpdf.article(doi="10.5555/not.in.scope", title="Not in scope"))
+    forwiki.write_bytes(paperpdf.article(doi="10.9999/in.the.wiki", title="Already in the wiki"))
+    nodoi.write_bytes(paperpdf.article(title="Something else entirely here", name_doi=False))
+    code, said = quiet(ahead.cmd_add, [str(mine)])
+    kj = conn.execute("SELECT citekey FROM ahead WHERE openalex = 'WJ'").fetchone()[0]
+    check(code == 0 and f"mine.pdf: kept as {kj}.pdf" in said and (STORE / f"{kj}.pdf").is_file() and mine.is_file()
+          and conn.execute("SELECT state, note FROM ahead WHERE openalex = 'WJ'").fetchone()[:] == ("fetched", "a PDF added from a file"),
+          "a PDF you have is added for the work whose DOI it names: copied into the store, yours left where it is")
+    code, said = quiet(ahead.cmd_add, [str(stray), str(forwiki), str(T / "none.pdf")])
+    check(code == 1 and "stray.pdf: it names no DOI of a work in scope" in said and "forwiki.pdf: its work is in the wiki (reader-2018-wiki)" in said
+          and "raw/inbox" in said and "none.pdf: no such file" in said,
+          "a PDF of no work in scope is refused, and one of a paper of the wiki is sent to raw/inbox")
+    code, said = quiet(ahead.cmd_add, [str(nodoi)], "WD")
+    check(code == 1 and "nodoi.pdf: not kept" in said and "does not show the work's title" in said
+          and conn.execute("SELECT state FROM ahead WHERE openalex = 'WD'").fetchone()[0] == "no-pdf",
+          "a PDF named for a work is still checked: one that shows neither the work's DOI nor its title is not kept")
+
+    quiet(ahead.cmd_index, 0, True, False, encode)
+    pa = {r["citekey"]: dict(r) for r in conn.execute("SELECT * FROM papers WHERE citekey IN (?, ?, ?, ?)", (ke, ki, km, kj))}
+    check(set(pa) == {ke, ki, km, kj} and all(v["source_page"] == "" and v["evidence_basis"] == ahead.BASIS for v in pa.values())
+          and pa[ke]["parsed_file"] == f"fulltext/{ke}.pdf" and pa[km]["version"] == "preprint",
+          "the PDFs are indexed like the XML files: papers with no source page, each with the file it was read from")
+    check(pa[ke]["title"] == "No PMC id" and pa[ke]["authors"] == "[Lovelace AB, Babbage C, Hopper GM]" and pa[ke]["cite"] == "Lovelace et al. 2019"
+          and pa[ke]["doi"] == "10.9999/no.pmc" and pa[ke]["year"] == 2019,
+          "a PDF states nothing of itself, so the paper's title, authors and year are its record's, the authors in the form XML gives")
+    pids = [r[0].split("#")[1] for r in conn.execute("SELECT pid FROM passages WHERE citekey = ? ORDER BY ord", (ke,))]
+    check(pids == ["a1", "p1", "p2", "p3", "fig1", "p4", "p5", "p6", "fig2"]
+          and conn.execute("SELECT text FROM passages WHERE pid = ?", (f"{ke}#a1",)).fetchone()[0] == paperpdf.ABSTRACT
+          and conn.execute("SELECT count(*) FROM passages WHERE citekey = ? AND text LIKE '%Author3%'", (ke,)).fetchone()[0] == 0,
+          "its passages are the abstract, the paragraphs and the legends, with the IDs a paper read from XML has; no reference is among them")
+    check((STORE / f"{ke}.pdf.json").is_file() and pdftext.load(STORE / f"{ke}.pdf.json")["reader"] == pdftext.READER
+          and conn.execute("SELECT count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE p.citekey = ? AND c.id IS NULL", (ke,)).fetchone()[0] == 0,
+          "the reading is kept beside the PDF, and every passage has its vector")
+    found = status.read(W)["works"]
+    check(found["WE"]["stage"] == "search" and found["WE"]["citekey"] == ke and found["WE"]["fulltext"] == "pdf" and Kb(W).get_paper(ke)["in_wiki"] is False,
+          "the status counts the work as searchable, its full text a PDF, and agents are told it is not in the wiki")
+    (STORE / f"{ke}.pdf").write_bytes(paperpdf.article(doi="10.9999/no.pmc", title="No PMC id", references=3))
+    quiet(ahead.cmd_index, 0, True, True, encode)
+    check([r[0].split("#")[1] for r in conn.execute("SELECT pid FROM passages WHERE citekey = ? ORDER BY ord", (ke,))] == pids
+          and conn.execute("SELECT count(*) FROM refs WHERE citekey = ?", (ke,)).fetchone()[0] == 10,
+          "indexing everything again takes the kept reading: the paper's passage IDs stay what they were")
+    quiet(ahead.cmd_drop, [ke])
+    check(not (STORE / f"{ke}.pdf").exists() and not (STORE / f"{ke}.pdf.json").exists()
+          and conn.execute("SELECT count(*) FROM papers WHERE citekey = ?", (ke,)).fetchone()[0] == 0 and (STORE / f"{ki}.pdf").exists(),
+          "drop takes the PDF, its reading and the paper out again")
+    s8 = ahead.summary(W)
+    check(s8["files"] == len([q for q in STORE.iterdir() if q.suffix in (".xml", ".pdf")]) and s8["files"] >= 3 and s8["states"].get("no-pdf") == 1,
+          "the summary counts the store's XML files and PDFs, not the readings kept beside them")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

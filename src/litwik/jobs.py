@@ -129,8 +129,14 @@ STEPS: list[dict] = [
      "about": "Each work's JATS XML from PMC's open dataset, into the full-text store beside the database (outside the wiki's folder), "
               "under a citekey reserved for the work. No figure images, no PDFs. A file is kept only when its own XML names this work.",
      "options": {"limit": {"kind": "int", "min": 1, "max": 100000, "label": "At most this many works", "flag": "--limit"}}},
+    {"id": "ahead-pdf", "stage": "index", "label": "Fetch open PDFs where there is no XML", "argv": ["ahead", "fetch", "--pdf"],
+     "calls": ["the sites that hold the open PDFs"],
+     "about": "For the works PMC gives no XML for: the open-access PDF their record names, asked for once. Only a PDF that names the "
+              "work's DOI, or shows its title, is kept; a site that answers a program with a web page or a refusal is left alone. A PDF "
+              "you downloaded yourself is added with litwik ahead add.",
+     "options": {"limit": {"kind": "int", "min": 1, "max": 100000, "label": "At most this many works", "flag": "--limit"}}},
     {"id": "ahead-index", "stage": "index", "label": "Index what was fetched", "argv": ["ahead", "index"], "calls": [],
-     "about": "Parses the fetched papers into passages and figure legends and puts them in the search, with embeddings: about 100 "
+     "about": "Parses the fetched papers (XML, or a PDF read with Poppler) into passages and figure legends and puts them in the search, with embeddings: about 100 "
               "passages a paper, on this computer's graphics card. They can then be searched and quoted; the wiki's pages still "
               "cite only papers that have a source page.",
      "options": {"limit": {"kind": "int", "min": 1, "max": 100000, "label": "At most this many papers", "flag": "--limit"}}},

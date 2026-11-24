@@ -6,6 +6,10 @@ Usage:
   litwik ahead fetch [--limit N] [--retry]
                                      fetch each work's JATS XML from PMC into the full-text store, under a citekey
                                      reserved for it
+  litwik ahead fetch --pdf [--limit N] [--retry]
+                                     for the works PMC gives no XML for: the open PDF their record names
+  litwik ahead add FILE.pdf ... [--work ID]
+                                     a PDF you have, for the work in scope it belongs to (found by the DOI it names)
   litwik ahead index [--limit N] [--no-embed] [--all]
                                      parse and index what was fetched (--all: every paper of the store again)
   litwik ahead tidy [--dry-run]      drop what no longer belongs here (below)
@@ -30,6 +34,8 @@ What it keeps, and where.
     mismatch   the PMC record is another article than this work: nothing was kept
     no-text    the XML has no body text, only front matter: kept, not indexed
     failed     the download did not come through; `fetch --retry` tries these and the no-xml ones again
+    no-pdf     PMC had no XML, and the open PDF on record could not be had or was not this work's: nothing was kept;
+               `fetch --pdf --retry` tries again
 - Its row in `papers` has `source_page = ''`. That is how every tool tells a paper indexed ahead from a paper of the
   wiki: no source page, so no claims, no findings, and nothing the wiki's own pages may cite.
 - It never writes `candidates.citekey`. Several tools read a citekey there as "this work has been ingested" (dedupe,
@@ -50,7 +56,17 @@ set under raw/, the source page is written, and `litwik build <citekey>` replace
 ordinary way. `tidy` then drops the store's copy and the row. `tidy` also takes out a paper whose work has left scope
 (excluded, or now another record's duplicate) or was ingested under another name.
 
-Requests name the tool honestly (fetch_paper.UA) and go to PMC's open dataset on AWS, which is there for programs.
+PDFs. Where PMC gives no XML (no PMC copy, or a publisher that does not allow the download), the full text there is
+is a PDF. One reaches the store in two ways: `fetch --pdf` asks the open-access address the work's record names, and
+keeps what comes back only if it is a PDF; `add` takes a file you downloaded yourself. Either way the file is kept
+only when it names a DOI of this work, or, naming none, shows the work's title on its first page. A PDF says nothing
+of itself the way XML does, so the paper's title, authors and year are the record's, and its version is the kept
+record's. It is read by pdftext.py (paragraphs, legends, references), and the reading is kept beside it as
+`<file>.json`: the paper's passage IDs stay what they were however the reader changes later.
+
+Requests name the tool honestly (fetch_paper.UA). XML comes from PMC's open dataset on AWS, which is there for
+programs; a PDF from the address the record gives, once, and a site that answers a program with a web page or a
+refusal is left alone (no-pdf).
 """
 
 from __future__ import annotations
@@ -61,6 +77,7 @@ import re
 import sqlite3
 import sys
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -86,6 +103,8 @@ DDL = """CREATE TABLE IF NOT EXISTS ahead (
 )"""
 HELD = ("fetched", "indexed", "no-text")  # states in which a file is in the store
 AGAIN = ("failed", "no-xml")              # states `fetch --retry` tries again
+NO_XML = ("no-xml", "mismatch", "failed")  # states in which PMC's XML is not to be had: an open PDF is the next thing to try
+MAX_PDF = 80 * 1024 * 1024                # a larger file is not a paper
 WORKERS = 4                               # downloads at a time
 EMBED_BATCH = 25                          # papers whose vectors are written together (each write makes searches re-read)
 BASIS = "not read: indexed ahead of the wiki"
@@ -146,6 +165,54 @@ def identity(root: ET.Element) -> dict:
 
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) > 2}
+
+
+def _xml_form(name: str) -> str:
+    """'David M. Schneider' -> 'Schneider DM', the form a JATS file gives; a name already in that form stays."""
+    parts = (name or "").replace(",", " ").split()
+    if len(parts) < 2 or re.fullmatch(r"[A-Z]{1,4}", parts[-1]):
+        return " ".join(parts)
+    return f"{parts[-1]} {''.join(q[0] for q in parts[:-1] if q[:1].isalpha()).upper()}"
+
+
+def record_meta(conn: sqlite3.Connection, work: sqlite3.Row, doi: str = "") -> dict:
+    """What the work's own record says of it, in the shape front() gives for an XML file: for a paper read from a PDF,
+    which states nothing of itself."""
+    authors: list[str] = []
+    if _has(conn, "work_authors"):
+        row = conn.execute("SELECT authors FROM work_authors WHERE openalex = ?", (work["openalex"],)).fetchone()
+        authors = [_xml_form(a) for a in json.loads(row[0] or "[]")] if row else []
+    if not authors and work["first_author"]:
+        authors = [_xml_form(work["first_author"])]
+    return {"title": work["title"] or "", "authors": [a for a in authors if a], "year": work["year"], "journal": work["venue"] or "",
+            "doi": fetch_paper.norm_doi(doi or work["doi"]), "pmid": work["pmid"] or "",
+            "pmcid": fetch_paper.norm_pmcid(work["pmcid"]) or ""}
+
+
+def pdf_is(conn: sqlite3.Connection, work: sqlite3.Row, data: bytes) -> tuple[str, str]:
+    """('', the DOI it goes by) when a PDF is this work's, else (why not, ''). It is the work's when it names one of
+    the work's DOIs as its own; when it names none, when its first page shows the work's title."""
+    from . import pdfs
+
+    if not data.startswith(b"%PDF"):
+        return "not a PDF", ""
+    read = pdfs.pdf_read(data)
+    if read is None:
+        return "Poppler is not installed, so a PDF cannot be checked", ""
+    if not read.get("readable") or not read.get("pages"):
+        return f"Poppler cannot open it ({(read.get('why') or 'no pages')[:120]})", ""
+    dois = work_dois(conn, work["openalex"], work["doi"])
+    stems = {fetch_paper.elife_stem(d) for d in dois}
+    own = [fetch_paper.norm_doi(d) for d in read["own"]]
+    if own and dois:
+        for d in own:
+            if d in dois or fetch_paper.elife_stem(d) in stems:
+                return "", d
+        return f"the PDF names {', '.join(own[:3])}, not a DOI of this work ({', '.join(sorted(dois))})", ""
+    title = _words(work["title"] or "")
+    if len(title) >= 4 and len(title & _words(read["page1"])) >= 0.8 * len(title):
+        return "", fetch_paper.norm_doi(work["doi"])
+    return "the PDF names no DOI, and its first page does not show the work's title", ""
 
 
 def same_work(named: list[str], title: str, dois: set[str], cand_title: str) -> str:
@@ -275,6 +342,28 @@ def eligible(conn: sqlite3.Connection, retry: bool = False) -> tuple[list[sqlite
     return out, left
 
 
+def eligible_pdf(conn: sqlite3.Connection, retry: bool = False) -> list[sqlite3.Row]:
+    """The works an open PDF would be asked for, the most cited for their age first: in scope, not in the wiki, nothing
+    of them in the store, PMC's XML not to be had (it was tried, or the work has no PMC id), and an open PDF's address
+    on their record."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "candidates" not in tables:
+        return []
+    found = status.read(WIKI)["works"]
+    state = dict(conn.execute("SELECT openalex, state FROM ahead").fetchall()) if "ahead" in tables else {}
+    out = []
+    for r in conn.execute(f"SELECT * FROM candidates WHERE {KEPT} AND coalesce(oa_pdf, '') != ''"):
+        was = state.get(r["openalex"])
+        if found.get(r["openalex"], {}).get("wiki") or r["citekey"] or was in HELD:
+            continue
+        untried = was is None and not fetch_paper.norm_pmcid(r["pmcid"])
+        if untried or was in NO_XML or (retry and was == "no-pdf"):
+            out.append(r)
+    this_year = int(time.strftime("%Y"))
+    out.sort(key=lambda r: (-(r["cited_by"] or 0) / max(1, this_year + 1 - (r["year"] or this_year)), r["openalex"]))
+    return out
+
+
 def work_dois(conn: sqlite3.Connection, key: str, doi: str | None) -> set[str]:
     """Every DOI the work's records carry: the kept record's, and those of the records dedupe grouped under it."""
     found = {fetch_paper.norm_doi(doi)} | {fetch_paper.norm_doi(r[0]) for r in conn.execute(
@@ -345,6 +434,115 @@ def cmd_fetch(limit: int, retry: bool = False, get=download) -> int:
     return 0
 
 
+def download_pdf(url: str) -> tuple[str, bytes | None, str]:
+    """An open PDF from the address a work's record gives: (state, body, note). Only the host goes in the note."""
+    host = urllib.parse.urlsplit(url).hostname or "the address on record"
+    code, body = fetch_paper.request(url)
+    if code != 200 or not body:
+        return "no-pdf", None, f"{host} did not give the file (HTTP {code or 'no response'})"
+    if not body.startswith(b"%PDF"):
+        return "no-pdf", None, f"{host} answered with a web page, not a PDF"
+    if len(body) > MAX_PDF:
+        return "no-pdf", None, f"{host} gave a file of {len(body) // 1_000_000} MB: not kept"
+    return "fetched", body, f"open PDF from {host}"
+
+
+def keep_pdf(conn: sqlite3.Connection, work: sqlite3.Row, data: bytes, where: str, used: set[str], tags: dict) -> dict:
+    """The row of `ahead` for a PDF offered for a work: kept in the store under a name reserved for the work when it is
+    the work's, else the reason it is not."""
+    row = {"openalex": work["openalex"], "citekey": None, "doi": None, "pmcid": fetch_paper.norm_pmcid(work["pmcid"]),
+           "version": None, "file": None, "tags": json.dumps(tags.get(work["openalex"], {}).get("tags", [])),
+           "state": "no-pdf", "note": "", "fetched": now(), "indexed": None}
+    why, doi = pdf_is(conn, work, data)
+    if why:
+        return row | {"note": f"{where}: {why}"}
+    version = "preprint" if (work["type"] or "") == "preprint" else "published"
+    citekey = name_for(record_meta(conn, work), used)
+    used.add(citekey)
+    file = f"{citekey}{'-preprint' if version == 'preprint' else ''}.pdf"
+    STORE.mkdir(parents=True, exist_ok=True)
+    (STORE / file).write_bytes(data)
+    return row | {"citekey": citekey, "doi": doi or None, "version": version, "file": file, "state": "fetched", "note": where}
+
+
+def _put(conn: sqlite3.Connection, row: dict) -> None:
+    with conn:
+        conn.execute("INSERT OR REPLACE INTO ahead VALUES (:openalex, :citekey, :doi, :pmcid, :version, :file, :tags, :state, "
+                     ":note, :fetched, :indexed)", row)
+
+
+def cmd_fetch_pdf(limit: int, retry: bool = False, get=download_pdf) -> int:
+    """`get` (address -> (state, body, note)) stands in for the download, for tests."""
+    conn = open_db()
+    todo = eligible_pdf(conn, retry)
+    todo = todo[:limit] if limit else todo
+    if not todo:
+        print("ahead fetch --pdf: no work is waiting for an open PDF")
+        return 0
+    tags, used, counts = work_tags(), used_names(conn), {}
+    print(f"ahead fetch --pdf: {len(todo)} works, into {STORE}", flush=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        got = pool.map(lambda r: get(r["oa_pdf"]), todo)
+        for n, (r, (state, body, note)) in enumerate(zip(todo, got), 1):
+            if body is None:
+                row = {"openalex": r["openalex"], "citekey": None, "doi": None, "pmcid": fetch_paper.norm_pmcid(r["pmcid"]),
+                       "version": None, "file": None, "tags": json.dumps(tags.get(r["openalex"], {}).get("tags", [])),
+                       "state": state, "note": note, "fetched": now(), "indexed": None}
+            else:
+                row = keep_pdf(conn, r, body, note, used, tags)
+            _put(conn, row)
+            counts[row["state"]] = counts.get(row["state"], 0) + 1
+            if n % 25 == 0 or n == len(todo):
+                print(f"  {n} of {len(todo)}: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())), flush=True)
+    print("ahead fetch --pdf done: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())) + ". Next: litwik ahead index")
+    return 0
+
+
+def cmd_add(files: list[str], work_id: str = "") -> int:
+    """PDFs from disk, each for the work in scope it belongs to: the one named, or the one whose DOI the PDF gives as
+    its own. The file is copied; yours stays where it is."""
+    from . import pdfs
+
+    conn = open_db()
+    found = status.read(WIKI)["works"]
+    tags, used, bad = work_tags(), used_names(conn), 0
+    for name in files:
+        path = Path(name)
+        if not path.is_file():
+            print(f"  {name}: no such file")
+            bad += 1
+            continue
+        data = path.read_bytes()
+        work = conn.execute(f"SELECT * FROM candidates WHERE openalex = ? AND {KEPT}", (work_id,)).fetchone() if work_id else None
+        if work is None and not work_id:
+            read = pdfs.pdf_read(data) if data.startswith(b"%PDF") else {}
+            for doi in [fetch_paper.norm_doi(d) for d in (read or {}).get("own", [])]:
+                hit = conn.execute("SELECT openalex, duplicate_of FROM candidates WHERE lower(doi) = ? AND decision = 'include'", (doi,)).fetchone()
+                if hit:
+                    work = conn.execute(f"SELECT * FROM candidates WHERE openalex = ? AND {KEPT}", (hit["duplicate_of"] or hit["openalex"],)).fetchone()
+                    break
+        if work is None:
+            print(f"  {path.name}: " + (f"{work_id} is not a work in scope" if work_id else "it names no DOI of a work in scope (name the work with --work)"))
+            bad += 1
+            continue
+        was = conn.execute("SELECT state, citekey FROM ahead WHERE openalex = ?", (work["openalex"],)).fetchone()
+        if found.get(work["openalex"], {}).get("wiki") or work["citekey"]:
+            print(f"  {path.name}: its work is in the wiki ({work['citekey'] or found[work['openalex']].get('citekey')}): a PDF for it goes in raw/inbox")
+            bad += 1
+        elif was is not None and was["state"] in HELD:
+            print(f"  {path.name}: its work is in the store already, as {was['citekey']}")
+        else:
+            row = keep_pdf(conn, work, data, "a PDF added from a file", used, tags)
+            if row["state"] == "fetched":
+                _put(conn, row)
+                print(f"  {path.name}: kept as {row['file']}")
+            else:
+                print(f"  {path.name}: not kept ({row['note']})")
+                bad += 1
+    print("ahead add done. Next: litwik ahead index")
+    return 1 if bad else 0
+
+
 # ----------------------------------------------------------------------------------------------------------- index
 def _embed(conn: sqlite3.Connection, keys: list[str], encode=None) -> int:
     """Vectors for the passages of these papers, written in one go."""
@@ -398,15 +596,26 @@ def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=N
             with conn:
                 conn.execute("UPDATE ahead SET state = 'failed', note = ? WHERE openalex = ?", (f"{a['file']} is not in the store", a["openalex"]))
         else:
-            paper = parse_jats(key, path, a["version"] == "preprint")
-            paper.version, paper.xml = a["version"], f"fulltext/{a['file']}"
-            if not any(p.kind == "body" for p in paper.passages):
+            unread = ""
+            if path.suffix.lower() == ".pdf":
+                from . import pdftext
+
+                try:
+                    paper = pdftext.parse_pdf(key, path, work["abstract"] or "", kept=path.with_name(path.name + ".json"))
+                except pdftext.Unreadable as exc:
+                    paper, unread = None, str(exc)
+            else:
+                paper = parse_jats(key, path, a["version"] == "preprint")
+                unread = "" if any(p.kind == "body" for p in paper.passages) else "the XML has no body text"
+            if unread:
                 counts["no-text"] += 1
                 with conn:
-                    conn.execute("UPDATE ahead SET state = 'no-text', note = 'the XML has no body text' WHERE openalex = ?", (a["openalex"],))
+                    conn.execute("UPDATE ahead SET state = 'no-text', note = ? WHERE openalex = ?", (unread, a["openalex"]))
             else:
+                paper.version, paper.xml = a["version"], f"fulltext/{a['file']}"
                 mine = tags.get(a["openalex"]) or {"tags": json.loads(a["tags"] or "[]"), "methods": []}
-                row = paper_row(key, front(ET.parse(path).getroot()), work, mine, a["version"], a["file"])
+                meta = record_meta(conn, work, a["doi"] or "") if path.suffix.lower() == ".pdf" else front(ET.parse(path).getroot())
+                row = paper_row(key, meta, work, mine, a["version"], a["file"])
                 with conn:
                     build.put_paper(conn, key, row, paper)
                     conn.execute("UPDATE ahead SET state = 'indexed', indexed = ?, tags = ?, note = NULL WHERE openalex = ?",
@@ -442,8 +651,9 @@ def _remove(conn: sqlite3.Connection, a: sqlite3.Row, forget: bool = True) -> No
                 paperindex.drop(conn, a["citekey"])
         if forget:
             conn.execute("DELETE FROM ahead WHERE openalex = ?", (a["openalex"],))
-    if a["file"] and (STORE / a["file"]).exists():
-        (STORE / a["file"]).unlink()
+    for name in ([a["file"], a["file"] + ".json"] if a["file"] else []):  # (a PDF's reading is kept beside it)
+        if (STORE / name).exists():
+            (STORE / name).unlink()
 
 
 def cmd_tidy(dry_run: bool = False) -> int:
@@ -494,7 +704,7 @@ def cmd_drop(citekeys: list[str], everything: bool = False) -> int:
 def summary(wiki=WIKI) -> dict:
     """Where the work stands, for `litwik ahead` and the app."""
     store = wiki.fulltext_dir
-    files = [p for p in store.glob("*.xml")] if store.is_dir() else []
+    files = [p for p in store.iterdir() if p.suffix.lower() in (".xml", ".pdf")] if store.is_dir() else []
     out = {"store": str(store), "files": len(files), "megabytes": round(sum(p.stat().st_size for p in files) / 1e6, 1), "states": {}}
     if not wiki.db_path.is_file():
         return out
@@ -516,6 +726,14 @@ def cmd_plan(limit: int, retry: bool = False) -> int:
     for why, n in left.items():
         if n:
             print(f"  left: {n} {why}")
+    pdf = eligible_pdf(conn, retry)
+    if pdf:
+        hosts: dict[str, int] = {}
+        for r in pdf:
+            host = urllib.parse.urlsplit(r["oa_pdf"]).hostname or "?"
+            hosts[host] = hosts.get(host, 0) + 1
+        top = ", ".join(f"{h} {n}" for h, n in sorted(hosts.items(), key=lambda x: -x[1])[:6])
+        print(f"  {len(pdf)} works without XML have an open PDF on record (litwik ahead fetch --pdf): {top}")
     return 0
 
 
@@ -525,10 +743,13 @@ def cmd_status() -> int:
     todo, left = eligible(conn)
     print(f"{WIKI.name}: full text ahead of the wiki")
     print(f"  store: {s['store']} ({s['files']} files, {s['megabytes']} MB)")
-    for state in ("indexed", "fetched", "no-text", "no-xml", "mismatch", "failed"):
+    for state in ("indexed", "fetched", "no-text", "no-xml", "no-pdf", "mismatch", "failed"):
         if s["states"].get(state):
             print(f"  {s['states'][state]:>6}  {state}")
     print(f"  {len(todo):>6}  could be fetched next (litwik ahead plan)")
+    pdf = len(eligible_pdf(conn))
+    if pdf:
+        print(f"  {pdf:>6}  without XML, with an open PDF on record (litwik ahead fetch --pdf)")
     for why, n in left.items():
         if n and why not in ("in the store already",):
             print(f"  {n:>6}  {why}")
@@ -546,6 +767,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("fetch")
     p.add_argument("--limit", type=int, default=0, help="at most this many works (default: all that could be fetched)")
     p.add_argument("--retry", action="store_true", help="also the works a fetch failed for, or PMC had no XML for")
+    p.add_argument("--pdf", action="store_true", help="for the works PMC gives no XML for: the open PDF their record names")
+    p = sub.add_parser("add")
+    p.add_argument("files", nargs="+", help="PDFs you have, each for a work in scope")
+    p.add_argument("--work", default="", help="the work's ID (W...), when the PDF names no DOI")
     p = sub.add_parser("index")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--no-embed", action="store_true", help="full text only: no vectors are made")
@@ -560,7 +785,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.step == "plan":
         return cmd_plan(args.limit, args.retry)
     if args.step == "fetch":
-        return cmd_fetch(args.limit, args.retry)
+        return cmd_fetch_pdf(args.limit, args.retry) if args.pdf else cmd_fetch(args.limit, args.retry)
+    if args.step == "add":
+        return cmd_add(args.files, args.work)
     if args.step == "index":
         return cmd_index(args.limit, embed=not args.no_embed, everything=args.all)
     if args.step == "tidy":
