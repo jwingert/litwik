@@ -270,6 +270,77 @@ litwik wikiindex [PAGE ...] [--all] [--no-embed]      (python -m litwik.wikiinde
   wiki's synthesis: the way to the page, whose own citations are what to follow.
 - A knowledge base with no wiki pages indexed answers exactly as before.
 
+### Search at scale
+
+A wiki's corpus grows from a few hundred papers to a few thousand. A search that only compares a question with every
+passage then loses the right passage among ever more that look like it. The paper layer is searched like this:
+
+- **A passage carries its paper** (`passagetext.py`). Each passage is embedded, matched by words and reranked with a
+  line in front: the paper's title, short citation, species and areas. A paragraph rarely repeats what its paper is
+  about; with the line, a question that says which study it means finds that study, and inside it the paragraphs
+  compete on the detail asked for. What is stored and returned is the passage alone, verbatim.
+- **Two stages** (`paperindex.py`). The paper index holds each paper's title with its abstract, and its verified
+  general findings. A question is put to it first, by words and by meaning, and the passages of the 30 papers it names
+  join the candidates. The whole corpus is searched beside them every time, so a paper the first stage misses is still
+  found by its passages.
+- **Candidates.** Four lists of 50 (words and meaning, over the whole corpus and within those papers) are fused by
+  reciprocal rank, and the first 50 are reranked. The reranker's place counts four times the first stage's. Each
+  further passage of one paper counts a little less (`REPEAT`), so that a broad question draws on many papers.
+- **Vectors** (`vectors.py`). A vector is kept as its signs (128 bytes) and in half precision (2 KB). The signs are
+  compared in memory and the nearest 2,000 scored exactly from disk: about 40 ms at 400,000 passages, where
+  sqlite-vec's scan takes 1.1 s. There is no approximate index to build or keep in step.
+- **Long passages and questions.** The reranker reads a passage longer than 2,200 characters in up to four pieces and
+  takes the best. Nothing longer than 6,000 characters is embedded. (A 139,000-character legend once filled the
+  graphics card, and left its paper without vectors.) A question of more than 16 words is matched by its 16 rarest.
+
+**Filters and boosts** go by the tags of the papers' source pages (`species`, `area`, `state`, `cell`, `mod`,
+`method`, or whatever prefixes a wiki uses) and by year. Nothing is filtered unless it is asked for.
+
+```
+litwik search "tone responses during running" --prefer area/a1                   puts such papers a little forward
+litwik search "tone responses during running" --tag species/mouse --from 2015    leaves every other paper out
+```
+
+`search_literature` takes `boost` and `filters` (`{"species": ["mouse"], "area": ["a1"], "year_from": 2015}`: any value
+in a field, every field). `/api/wikis/<wiki>/search` takes `prefer=`, `tag=`, `year_from=` and `year_to=`, and
+`/search/filters` lists what there is. The app's search page has them under **Filters**. An unknown tag is an error
+that lists the tags, never an empty answer. Papers' tags can be incomplete, so a boost is the safe choice: it leaves
+nothing out.
+
+**Keeping it up to date.** `litwik build` makes what a paper needs, finishes vectors that an earlier run left out, and
+updates the paper index; `litwik claims publish` adds the new findings and tags to it; `litwik paperindex` does it by
+hand. A knowledge base made before 2026-11-23 is brought over by `litwik build --index-only`, which parses nothing (12
+minutes for 28,000 passages). Until then it is searched with its old vectors and without the first stage. The old
+vector table (`passages_vec`) is left in place for processes started before the change; once none is running it can be
+dropped. `corpus_stats` counts passages without a vector.
+
+**Measuring it.** `litwik eval` asks the gold questions (`config/gold.jsonl`) and reports, for all of them and for each
+set and kind: the answering passage among the first 1, 5 and 10 (`hit@k`), it or a passage beside it among the first 10
+(`near@10`), the right paper among the first 1, 5 and 10 (`paper@k`), and how long a query takes. `--md` prints a table
+for a digest with the change since the run before, `--misses` the questions that fail. The scores of every run are kept
+in `<kb dir>/eval-history.jsonl`. A gold question is self-contained (it says which study it means), and its answer is
+in the body or a legend, never in the abstract.
+
+Measured 2026-11-23 on the AC wiki's 166 questions. The synthetic corpus has 3,846 papers: the 281, and for each other
+work in scope with a PMC record its real title and abstract, with passages made by interleaving the sentences of
+related papers' passages (none from a paper a question is about, numbers changed). The model made the vectors of 43% of
+these passages (27% for the search before); the others are predicted from the passages they were made of, and adjusted
+to be found as often as the real ones.
+
+| search | corpus | hit@1 | hit@5 | hit@10 | paper@5 | paper@10 | median | 95% |
+|---|---|---|---|---|---|---|---|---|
+| before | 281 papers, 28,319 passages | 0.428 | 0.783 | 0.880 | 0.970 | 0.976 | 763 ms | 987 ms |
+| now | 281 papers, 28,319 passages | 0.596 | 0.898 | 0.934 | 0.970 | 0.976 | 692 ms | 872 ms |
+| before | 3,846 papers, 400,674 passages | 0.392 | 0.675 | 0.747 | 0.892 | 0.928 | 2,758 ms | 4,883 ms |
+| now | 3,846 papers, 400,674 passages | 0.578 | 0.867 | 0.910 | 0.952 | 0.970 | 1,093 ms | 1,333 ms |
+
+"Before" is the code of the day before with the reranker's input cut at 1,024 tokens; uncut, it did not get through the
+questions. The settings were chosen on the same questions. Of them, 50 are older (set v1) and several do not say which
+study they mean: theirs fall as the corpus grows whatever the search does (hit@10 0.82 to 0.74, before 0.82 to 0.64),
+and fewer of them are found in first place than before (0.30 against 0.40 at 281 papers). The 116 of set v2 stay (hit@10
+0.983 at both sizes; before 0.905 and 0.793). At 400,674 passages each half of the change alone gives hit@10 0.861 (the
+paper's line) and 0.880 (the two stages).
+
 ## The app
 
 `web/` is the app: React, Vite and TypeScript. The service serves the built app at its root address, so
@@ -297,6 +368,7 @@ What it has so far:
   there leads to the browser extension's own page, <https://github.com/jwingert/litwik-extension>, where getting and
   installing it is described.
 - **Search**: verbatim passages and figure legends; first-stage hits show at once and the reranked order follows.
+  **Filters** limits the search to papers with some tags or years, or (Prefer) puts them a little forward.
   A paper you already know is found by its identifier, typed or pasted into the search bar or the Library's box: a
   PMID ("36967108", "PMID 36967108", "PubMed 36967108"), a DOI, a PMC id, an OpenAlex id, or a link to PubMed,
   PubMed Central, Europe PMC, doi.org or OpenAlex (`lookup.py`). It shows first, with where it stands: in the wiki,
@@ -608,9 +680,18 @@ wiki's `raw/papers`, so it needs that wiki:
 litwik's Python, with LITWIK_WIKI=ac:  python tests/test_versions.py
 ```
 
-`tests/test_service.py` covers the service (79 checks): two wikis in one process, every JSON route, the local-only
+`tests/test_service.py` covers the service (85 checks): two wikis in one process, every JSON route, the local-only
 rule (with the browser extension's one exception), MCP over HTTP, and a search sent to a freshly started server. It reads the AC wiki's knowledge base without changing it, builds a second small wiki in
 a temp folder with pages of its own for the wiki layer of the search (indexed, searched, changed and indexed again), and needs the GPU models. Its last line reports search timings.
+
+`tests/test_retrieval.py` covers the search (87 checks) on small wikis in a temp folder, with stand-ins for both models,
+so it reads and writes no real wiki and needs no GPU: the text a passage is matched by, vectors by sign, the build and
+what a run that stopped half way leaves, a knowledge base from before brought over, the paper index, filters and
+boosts, the search with and without its first stage, what agents and the app are given, and the eval.
+
+```
+litwik's Python:  python tests/test_retrieval.py
+```
 
 `tests/test_documents.py` covers the writer (101 checks): the document format, documents in a temp folder, page
 setup, an earlier Markdown draft, citations and figures from the AC corpus, the sentence check, what could be cited
