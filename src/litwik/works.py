@@ -174,23 +174,27 @@ class Works:
 
     def listing(self, q: str = "", contains: str = "", tags: list[str] | None = None, year_from: int = 0,
                 year_to: int = 9999, ingested: bool | None = None, kind: str = "", sort: str = "",
-                limit: int = 50, offset: int = 0, pdf: str = "", stage: str = "") -> dict:
+                limit: int = 50, offset: int = 0, pdf: str = "", stage: str = "", author: str = "") -> dict:
         """Included works, filtered. With `q` they are ranked by how close their title and abstract are to it
         (embedding similarity); otherwise sorted by `sort`: cited (default), year or title.
+
+        `contains` keeps the works with these words in the title, first author or journal; `author` the works whose
+        first author's name has them (the only author the table records).
 
         `stage` keeps the works that stand at one stage (status.py): scope, fulltext, search or wiki.
         `pdf="missing"` keeps the papers read in full text whose PDF the wiki does not have yet (pdfs.py). Each comes
         with `pdf`: the links to get it and whether its figures are images already. Unless another order is asked
         for, the papers the topic pages cite most come first: the PDFs the wiki would gain most from."""
         s = self._current()
-        needle, want = contains.strip().lower(), set(tags or [])
+        needle, want, who = contains.strip().lower(), set(tags or []), author.strip().lower()
         need = pdfs.library(self.wiki) if pdf == "missing" else None
 
         def keep(w: dict) -> bool:
             return ((not want or want <= set(w["tags"])) and year_from <= (w["year"] or 0) <= year_to
                     and (ingested is None or bool(w["citekey"]) == ingested) and (not kind or w["type"] == kind)
                     and (need is None or w["citekey"] in need) and (stage not in status.STAGES or w.get("stage") == stage)
-                    and (not needle or needle in f"{w['title']} {w['first_author']} {w['venue']}".lower()))
+                    and (not needle or needle in f"{w['title']} {w['first_author']} {w['venue']}".lower())
+                    and (not who or who in (w["first_author"] or "").lower()))
 
         def brief(w: dict, score: float | None = None) -> dict:
             return self._brief(w, score) | ({} if need is None else {"pdf": need[w["citekey"]]})
@@ -271,6 +275,11 @@ class Works:
         return {"cites": resolve(cites), "cited_by": resolve(cited_by),
                 "unresolved": {"cites": sum(x not in s.by_edge for x in cites), "cited_by": sum(x not in s.by_edge for x in cited_by)}}
 
+    def years(self) -> tuple[int, int] | None:
+        """The earliest and latest year among the included works."""
+        found = [w["year"] for w in self._current().kept.values() if w["year"]]
+        return (min(found), max(found)) if found else None
+
     def for_citekey(self, citekey: str) -> str | None:
         return self._current().by_citekey.get(citekey)
 
@@ -278,3 +287,81 @@ class Works:
         s = self._current()
         key = s.by_doi.get((doi or "").lower())
         return self._brief(s.kept.get(key) or s.known[key]) if key else None
+
+
+# ------------------------------------------------------------------------------------------------- for agents
+STAGE_MEANS = {
+    "scope": "screened into scope and known by title, abstract and tags only: not read, its text cannot be searched or quoted",
+    "fulltext": "its full text is on disk but not indexed yet",
+    "search": "its full text is indexed: search_literature finds its passages, and they can be quoted",
+    "wiki": "it has a source page in the wiki (and its full text is indexed when the page was read from XML)",
+}
+ROW = ("id", "citekey", "title", "first_author", "year", "venue", "cited_by", "stage", "tags")  # what a list gives of a work
+
+
+class LibraryTools:
+    """What an agent can ask of the Library: every work screened into scope, whichever layers hold it (status.py).
+    The MCP server (server.py) and the app's chat (agents.py) publish these methods; a method's docstring is the
+    description an agent reads, so it says what the tool is for and what it is not."""
+
+    TOOLS = ("library_overview", "list_works", "search_works", "get_work", "similar_works")
+
+    def __init__(self, works: Works):
+        self.works = works
+
+    def tools(self) -> list:
+        return [getattr(self, name) for name in self.TOOLS]
+
+    @staticmethod
+    def _row(work: dict) -> dict:
+        return {k: work.get(k) for k in ROW} | ({"score": work["score"]} if "score" in work else {})
+
+    def library_overview(self) -> dict:
+        """THE LIBRARY. How many works are in scope and how far each has come: known by title and abstract only, full
+        text on disk, searchable, in the wiki. Also the tags in use with how many works carry each, and the years
+        covered. Best for: how big the literature in scope is, how much of it has been read, and which tags
+        list_works and search_works can be narrowed by. The Library is wider than the papers the search reads: most
+        works in it are known by title and abstract only."""
+        counts = self.works.counts()
+        years = self.works.years()
+        return {"works_in_scope": counts["included"], "by_stage": counts["stages"], "stages": STAGE_MEANS,
+                "years": list(years) if years else None, "tags": self.works.tag_counts(),
+                "records_screened": counts["candidates"]}
+
+    def list_works(self, contains: str = "", author: str = "", tags: list[str] | None = None, year_from: int = 0,
+                   year_to: int = 9999, stage: str = "", sort: str = "cited", limit: int = 20, offset: int = 0) -> dict:
+        """THE LIBRARY. List the works in scope by what is recorded about them: `contains` (words in the title, the
+        first author's name or the journal), `author` (the first author's name; later authors are not recorded),
+        `tags` (all of them, such as ['species/mouse', 'state/arousal']), `year_from` and `year_to`, and `stage`: one
+        of scope (known by title and abstract only), fulltext (text on disk, not indexed), search (indexed, its
+        passages can be searched), wiki (has a source page). Sorted by `sort`: cited (most cited first), year (newest
+        first) or title. Returns `total`, the number that match, and up to `limit` of them (40 at most) from `offset`:
+        id, citekey when it has one, title, first author, year, journal, citations, stage and tags. Best for: which
+        works by an author or in a journal are in scope, how many there are on something, what has not been read
+        yet. It matches words exactly; to find works by topic use search_works. It returns no text of a paper."""
+        found = self.works.listing(contains=contains, author=author, tags=tags, year_from=year_from, year_to=year_to,
+                                   stage=stage if stage in status.STAGES else "", sort=sort,
+                                   limit=max(1, min(int(limit), 40)), offset=max(0, int(offset)))
+        return {"total": found["total"], "sorted_by": found["ranked_by"], "offset": max(0, int(offset)),
+                "items": [self._row(w) for w in found["items"]]} | (
+                   {} if not stage or stage in status.STAGES else {"note": f"no stage '{stage}': use one of {', '.join(status.STAGES)}"})
+
+    def search_works(self, query: str, k: int = 10, tags: list[str] | None = None, stage: str = "",
+                     year_from: int = 0, year_to: int = 9999) -> list[dict]:
+        """THE LIBRARY, by topic. Works in scope ranked by how close their title and abstract are to the query,
+        including the many not read in full. Best for: whether the literature in scope has work on something the
+        full-text search does not find, and what to read next. `tags`, `stage`, `year_from` and `year_to` narrow it
+        as in list_works. Returns titles with each work's stage, not passages: a work at the stage scope or fulltext
+        cannot be quoted, only named."""
+        found = self.works.listing(q=query, tags=tags, stage=stage if stage in status.STAGES else "", year_from=year_from,
+                                   year_to=year_to, limit=max(1, min(int(k), 30)))
+        return [self._row(w) for w in found["items"]]
+
+    def get_work(self, work_id: str) -> dict:
+        """THE LIBRARY. One work in scope by the id list_works or search_works returns: abstract, tags, stage, links
+        and how it was screened. The abstract is all there is to read of a work that is not indexed."""
+        return self.works.get(work_id) or {"error": f"no work {work_id}"}
+
+    def similar_works(self, work_id: str, k: int = 10) -> list[dict]:
+        """THE LIBRARY. The works in scope closest to this one by title and abstract, each with its stage."""
+        return [self._row(w) for w in self.works.similar(work_id, max(1, min(int(k), 30))) or []]

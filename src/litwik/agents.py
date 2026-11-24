@@ -72,7 +72,9 @@ check_draft and the rest) are the papers' own text: best for exact findings, num
 state as a finding or cite. Unless a message says which to use, choose by the question, and confirm in the papers \
 what you take from the wiki before you cite it. Quote \
 passages verbatim with their passage IDs (for example schneider-2014-corollary-discharge#p12), and say so when the \
-corpus does not cover something. The app turns passage IDs and [[page-name]] links into links the user can click. \
+corpus does not cover something. The Library (library_overview, list_works, search_works, get_work, similar_works) is \
+every work screened into scope with the stage it has reached; most are known by title and abstract only, and such a \
+work can be named but not quoted. The app turns passage IDs and [[page-name]] links into links the user can click. \
 The documents the user writes in the app are not Markdown: read one with document_outline (blocks with ids) and change it \
 with edit_document, never by editing its draft.html yourself. In text for a document, write citations as [@citekey#p12]. \
 A document can have folders of the user's own working files linked to it (figures in progress, analysis code, notes): \
@@ -87,8 +89,9 @@ Ground rules:
 - Quote passages verbatim and give their passage IDs (for example schneider-2014-corollary-discharge#p12). The app \
 turns those IDs into links.
 - The corpus is local. If the tools find nothing, say that this corpus does not cover it; do not invent a source.
-- search_papers and get_passage read the papers ingested in full text. search_works covers every work in scope \
-by title and abstract only.
+- search_papers and get_passage read the papers indexed in full text. The Library (library_overview, list_works, \
+search_works, get_work) is every work in scope with the stage it has reached; most are known by title and abstract \
+only, and such a work can be named but not quoted.
 - {knowledge}
 - Keep findings and your own interpretation apart. Be concise and technical.
 - list_documents and read_document read the drafts the user is writing in the app. When asked for text to put in a \
@@ -140,7 +143,7 @@ TOOL_SYSTEM = {
     "search_wiki": "wiki", "list_wiki_pages": "wiki", "read_wiki_page": "wiki",
     "search_papers": "papers", "get_passage": "papers", "get_paper": "papers", "get_figure_legend": "papers", "find_citations": "papers",
     "check_draft": "papers", "related_papers": "papers", "list_papers": "papers", "search_works": "papers", "get_work": "papers",
-    "similar_works": "papers",
+    "similar_works": "papers", "list_works": "papers",  # library_overview, like corpus_stats, belongs to neither
 }
 ONLY = {"wiki": "the wiki's own pages", "papers": "the papers' own text"}
 
@@ -279,15 +282,16 @@ class WikiTools:
 
     def __init__(self, wiki: config.Wiki):
         from .kb import Kb
-        from .works import Works
+        from .works import LibraryTools, Works
 
         self.wiki, self.kb, self.works = wiki, Kb(wiki), Works(wiki)
+        self.library = LibraryTools(self.works)
         # a chat gets one search tool per knowledge system, each saying what it is best for, in place of the
         # knowledge base's single search_literature with its `layer` argument
         self.calls: dict[str, Callable[..., Any]] = {"search_wiki": self.search_wiki, "search_papers": self.search_papers}
         self.calls |= {t.__name__: t for t in self.kb.tools() if t.__name__ not in ("get_figure", "search_literature")}
         self.calls |= {f.__name__: f for f in (self.get_figure_legend, self.list_wiki_pages, self.read_wiki_page,
-                                               self.search_works, self.get_work, self.similar_works,
+                                               *self.library.tools(),
                                                self.list_documents, self.read_document, self.document_outline,
                                                self.list_linked_files, self.read_linked_file, self.search_linked_files,
                                                self.view_linked_image)}
@@ -353,21 +357,6 @@ class WikiTools:
         as [[citekey]] and figure panels as Fig. 2c; those papers' own text is what search_papers and get_passage read."""
         path = next((p for p in (self.wiki.root / "wiki").rglob("*.md") if p.stem == page), None)
         return {"page": page, "markdown": path.read_text(encoding="utf-8")} if path else {"error": f"no page {page}"}
-
-    def search_works(self, query: str, k: int = 10, tags: list[str] | None = None) -> list[dict]:
-        """THE PAPERS, by title and abstract. Works in scope ranked by how close their title and abstract are to the
-        query, including works not yet read in full. Best for: whether the literature in scope has work on something
-        the full-text search does not find, and what to read next. `tags` narrows the list (for example
-        ['species/mouse', 'state/arousal']). Returns titles, not passages."""
-        return self.works.listing(q=query, tags=tags, limit=max(1, min(k, 30)))["items"]
-
-    def get_work(self, work_id: str) -> dict:
-        """One work in scope by the id search_works returns: abstract, tags, links and how it was screened."""
-        return self.works.get(work_id) or {"error": f"no work {work_id}"}
-
-    def similar_works(self, work_id: str, k: int = 10) -> list[dict]:
-        """The works in scope closest to this one by title and abstract."""
-        return self.works.similar(work_id, max(1, min(k, 30))) or []
 
     def list_documents(self) -> list[dict]:
         """The documents the user is writing in the app: name, title, length and when each was last changed."""
@@ -706,7 +695,7 @@ class ClaudeRuntime:
                 return with_input(keep | {"layer": layer} | ({"page_types": None} if mode == "papers" else {}))
             if tool == "get_passage":
                 return {} if str(args.get("pid", "")).startswith("wiki:") == (mode == "wiki") else deny(refused)
-            return {} if tool == "corpus_stats" or mode == "papers" else deny(refused)
+            return {} if tool in ("corpus_stats", "library_overview") or mode == "papers" else deny(refused)
         if name in READ_TOOLS:
             root = Path(self.session.wiki.root).resolve()
             given = str(args.get("file_path") or args.get("path") or "")

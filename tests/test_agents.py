@@ -212,10 +212,11 @@ check(text == f"Locomotion suppresses tone-evoked responses ({pid})." and "#" in
 check(SEEN[0]["auth"] == f"Bearer {SECRET}" and SEEN[0]["body"]["model"] == "fake-1" and SEEN[0]["body"]["stream"] is True,
       "the endpoint received the key and the model")
 names = [t["function"]["name"] for t in SEEN[0]["body"]["tools"]]
-check(len(names) == 22 and {"search_papers", "search_wiki", "check_draft", "read_wiki_page", "search_works", "read_document", "document_outline",
-                            "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image"} <= set(names)
+check(len(names) == 24 and {"search_papers", "search_wiki", "check_draft", "read_wiki_page", "search_works", "read_document", "document_outline",
+                            "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image",
+                            "library_overview", "list_works", "get_work", "similar_works"} <= set(names)
       and "get_figure" not in names and "search_literature" not in names and "edit_document" not in names,
-      "it was offered the 22 read-only tools, with one search for the papers and one for the wiki, and none that changes anything")
+      "it was offered the 24 read-only tools, with one search for the papers and one for the wiki, the Library's five, and none that changes anything")
 check("cannot change anything" in SEEN[0]["body"]["messages"][0]["content"], "and told that this chat is read-only")
 check(SEEN[0]["body"]["messages"][0]["role"] == "system" and AC.title in SEEN[0]["body"]["messages"][0]["content"], "with a system prompt naming the wiki")
 check(events[-1].get("usage") == {"prompt_tokens": 11, "completion_tokens": 7}, "usage is reported at the end")
@@ -226,14 +227,39 @@ import asyncio  # noqa: E402
 kt = agents.WikiTools(AC)
 wiki_set, paper_set = set(kt.offered("wiki")), set(kt.offered("papers"))
 LINKED = {"list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image"}
-check(wiki_set == {"search_wiki", "list_wiki_pages", "read_wiki_page", "corpus_stats", "list_documents", "read_document", "document_outline"} | LINKED
-      and {"search_papers", "get_passage", "get_paper", "find_citations", "check_draft", "search_works", "corpus_stats", "read_document"} <= paper_set
+check(wiki_set == {"search_wiki", "list_wiki_pages", "read_wiki_page", "corpus_stats", "library_overview", "list_documents", "read_document",
+                   "document_outline"} | LINKED
+      and {"search_papers", "get_passage", "get_paper", "find_citations", "check_draft", "search_works", "list_works", "corpus_stats",
+           "read_document"} <= paper_set
       and not paper_set & {"search_wiki", "read_wiki_page", "list_wiki_pages"} and set(kt.offered("auto")) == wiki_set | paper_set
-      and len(kt.offered("auto")) == 22, "each choice has its tools: the wiki's three, the papers' eleven, and eight that belong to neither")
+      and len(kt.offered("auto")) == 24, "each choice has its tools: the wiki's three, the papers' twelve, and nine that belong to neither")
 described = {t["function"]["name"]: t["function"]["description"] for t in asyncio.run(kt.schemas(False, "auto"))}
 check(described["search_wiki"].startswith("THE WIKI.") and described["search_papers"].startswith("THE PAPERS.")
       and all("Best for:" in described[n] for n in ("search_wiki", "search_papers", "read_wiki_page", "list_wiki_pages", "search_works")),
       "with the model choosing, each system's tools say which system they are and what they are best for")
+# the Library: every work in scope, read or not
+over = kt.library.library_overview()
+check(over["works_in_scope"] == sum(over["by_stage"].values()) > 0 and set(over["by_stage"]) == set(over["stages"]) == {"scope", "fulltext", "search", "wiki"}
+      and over["tags"] and over["years"][0] <= over["years"][1],
+      f"the Library's overview counts the works in scope by the stage each has reached ({over['works_in_scope']} works: {over['by_stage']})")
+some = kt.library.list_works(stage="wiki", sort="year", limit=5)
+name = (some["items"][0]["first_author"] or "").split()[-1] if some["items"] else ""
+by_author = kt.library.list_works(author=name, limit=40)
+check(some["total"] == over["by_stage"]["wiki"] and len(some["items"]) == 5 and all(w["stage"] == "wiki" and w["citekey"] for w in some["items"])
+      and [w["year"] for w in some["items"]] == sorted((w["year"] for w in some["items"]), reverse=True)
+      and set(some["items"][0]) == {"id", "citekey", "title", "first_author", "year", "venue", "cited_by", "stage", "tags"},
+      "list_works lists the works at a stage, newest first when asked, each with its id, citekey, stage and tags and no text of the paper")
+check(name and by_author["total"] >= 1 and all(name.lower() in (w["first_author"] or "").lower() for w in by_author["items"])
+      and kt.library.list_works(contains="zzzznotaword")["total"] == 0 and "note" in kt.library.list_works(stage="read")
+      and len(kt.library.list_works(limit=500)["items"]) == 40,
+      f"it finds the works of a first author ({by_author['total']} for {name}), says when nothing matches or a stage is not one, and gives 40 at most")
+unread = kt.library.search_works("pupil-linked arousal and sound-evoked responses", k=5, stage="scope")
+ok_l, listed_works = kt.call("list_works", {"author": name, "limit": 3}, knowledge="papers")
+ok_o, _ = kt.call("library_overview", {}, knowledge="wiki")
+ok_x, why = kt.call("list_works", {"author": name}, knowledge="wiki")
+check(unread and all(w["stage"] == "scope" and not w["citekey"] and "score" in w for w in unread) and ok_l and json.loads(listed_works)["total"] == by_author["total"]
+      and ok_o and not ok_x and "not offered in this turn" in why,
+      "search_works can be kept to the works not read yet; the overview is offered whatever the user chose, the lists with the papers")
 ok_w, refused = kt.call("search_papers", {"query": "tone"}, knowledge="wiki")
 ok_p, found = kt.call("search_papers", {"query": "locomotion suppresses tone responses", "k": 3}, knowledge="papers")
 wiki_found = kt.search_wiki("locomotion and tone responses", k=3)
@@ -262,7 +288,7 @@ try:
     bad_status = 200
 except urllib.error.HTTPError as exc:
     bad_status = exc.code
-check(events[0]["knowledge"] == "auto" and len(sent["tools"]) == 22 and "Two knowledge systems" in sent["messages"][0]["content"] and bad_status == 400,
+check(events[0]["knowledge"] == "auto" and len(sent["tools"]) == 24 and "Two knowledge systems" in sent["messages"][0]["content"] and bad_status == 400,
       "with no choice the model gets every tool and is told what each system is best for; an unknown choice is refused")
 
 
@@ -358,7 +384,7 @@ for answer in (False, True):
               and 'data-cite="schneider-2014-corollary-discharge#p7"' in now and now.startswith(before.rstrip("\n")),
               "allowed, the paragraph is added with its formatting and its citation")
 names = [t["function"]["name"] for t in SEEN[-1]["body"]["tools"]]
-check("edit_document" in names and len(names) == 23 and "edit_document" in SEEN[-1]["body"]["messages"][0]["content"],
+check("edit_document" in names and len(names) == 25 and "edit_document" in SEEN[-1]["body"]["messages"][0]["content"],
       "only a chat that may edit is offered the tool that changes documents, and told how to use it")
 versions = call(f"{DOC}/history")[1]
 refs = json.loads((Path(made["path"]) / "refs.json").read_text(encoding="utf-8"))

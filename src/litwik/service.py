@@ -8,7 +8,7 @@ It serves, on this computer only (127.0.0.1):
                     and the included works beyond the ingested corpus (list, similar works, citation links)
   /api/agents, /api/agent/...   chat agents for the app: your own Claude Code, or an OpenAI-compatible endpoint
   /                 the app itself, when it has been built (web/dist)
-  /mcp/<wiki>/      the wiki's MCP server over HTTP, the same nine tools `litwik server` gives over stdio
+  /mcp/<wiki>/      the wiki's MCP server over HTTP, the same tools `litwik server` gives over stdio
 
 The wikis are the ones registered in ~/.litwik/wikis.toml, plus the one the command was started in. Models are
 loaded once and shared by the wikis that use them; a search then costs the query alone, not a 13 s start.
@@ -124,7 +124,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     works = {name: Works(wiki) for name, wiki in wikis.items()}
     chats = agent_mod.Sessions(wikis, f"http://127.0.0.1:{port}")
     docs = {name: Documents(wiki) for name, wiki in wikis.items()}
-    servers = {name: make_server(wiki) for name, wiki in wikis.items()}
+    servers = {name: make_server(wiki, works[name]) for name, wiki in wikis.items()}
     jobs = jobs_mod.Jobs()
     # PDFs that land in a wiki's raw/inbox/ are filed as they arrive (pdfs.Watcher). Only the service started by
     # `litwik service` does this: an app made for a test, or by another program, files nothing unless it asks to.

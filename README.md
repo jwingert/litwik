@@ -62,7 +62,8 @@ on this computer only (127.0.0.1):
   `pages/<slug>`, and the POST routes `citations` and `check-draft`. `search?rerank=0` returns the first-stage
   hits without the reranker; `search?layer=wiki` or `layer=both` searches the wiki's own pages too (below);
   `tag=`, `prefer=`, `year_from=` and `year_to=` filter and boost by the papers' tags, which `search/filters` lists.
-- `/mcp/<wiki>/`: that wiki's MCP server over HTTP, the same nine tools `litwik server` gives over stdio. An
+- `/mcp/<wiki>/`: that wiki's MCP server over HTTP, the same tools `litwik server` gives over stdio: the knowledge
+  base's nine (search, passages, papers, figures, citations, draft check) and the Library's five (below). An
   agent that connects here shares the loaded models instead of starting its own copy.
 
 - `/`: the app (below), when it has been built.
@@ -70,6 +71,21 @@ on this computer only (127.0.0.1):
 Beyond the ingested corpus, `/api/wikis/<wiki>/works` serves every work screened into scope from the candidates
 table (`works.py`): a filtered or similarity-ranked list, one work in full, `similar`, and `citations`. A paper
 also has `similar`, `references` and `pdf` routes.
+
+**The Library for agents** (`works.LibraryTools`, published by the MCP server and by the app's chat). An agent can
+ask what is in scope, not only what has been read:
+
+- `library_overview`: how many works are in scope and how many stand at each stage (in scope only, full text on
+  disk, searchable, in the wiki), the tags in use and the years covered;
+- `list_works`: the works matching words in the title, first author or journal, a first author's name, tags, years
+  or a stage, sorted by citations, year or title, with the number that match. The candidates table records the first
+  author only;
+- `search_works`: works ranked by how close their title and abstract are to a question, which finds work the
+  full-text search cannot see yet; it can be kept to a stage, such as the works not read;
+- `get_work` (abstract, tags, links, how it was screened) and `similar_works`.
+
+Every row carries the work's stage, and the descriptions say that a work known by title and abstract only can be
+named but not quoted.
 
 `/api/agents` and `/api/agent/...` serve the app's chat pane (`agents.py`). Two kinds of agent answer through
 one interface:
@@ -79,8 +95,9 @@ one interface:
   sign-in (`claude auth login`); litwik never handles a login. A chat is read-only unless you tick "Let it
   change ...", and then every edit or command asks first.
 - **OpenAI-compatible endpoints**: OpenRouter, Ollama, a llama-server such as the one Unsloth starts, or any
-  other. litwik runs the tool loop and offers 18 read-only tools (the knowledge base's lookups, the wiki's
-  pages, the works in scope, the documents you are writing). These agents never edit the wiki's files.
+  other. litwik runs the tool loop and offers 24 read-only tools (the knowledge base's lookups, the wiki's
+  pages, the Library, the documents you are writing and the files linked to them). These agents never edit the
+  wiki's files.
 
 **Which knowledge a message is put to.** The pane's "Ask" control chooses, for each message: *Auto*, *The wiki* or
 *The papers*. The wiki's pages are an agent's synthesis of the papers: best for getting oriented, for what is
@@ -90,7 +107,8 @@ text) is best for exact findings, numbers, methods and anything to cite.
   is best for (`search_wiki` and `search_papers` in place of one search with a `layer` argument), and the agent
   is told to confirm in the papers what it takes from the wiki before citing it.
 - *The wiki* or *The papers*: the agent is told so and gets only that system's tools; a tool of the other system
-  is refused with the reason. For Claude Code, which also has its own file tools, a hook before every tool call
+  is refused with the reason. The Library's lists go with the papers; its overview, like the corpus's size, is
+  offered either way. For Claude Code, which also has its own file tools, a hook before every tool call
   holds it to the choice: its search is kept to that layer, the other system's tools and files are refused.
   The choice never grants anything the chat's permissions would not.
 - The choice can change from one message to the next in the same chat. "The wiki" needs the wiki's pages indexed

@@ -1,7 +1,8 @@
 """MCP server exposing a wiki's knowledge base to agents, named `<wiki name>-kb` (`ac-kb` for the AC wiki).
 
 `litwik server` runs it over stdio for one wiki (what a wiki's .mcp.json starts). The HTTP service
-(service.py) mounts the same server once for every wiki it serves. The tools are the methods of kb.Kb.
+(service.py) mounts the same server once for every wiki it serves. The tools are the methods of kb.Kb (the papers'
+text, and the wiki's pages in the search) and of works.LibraryTools (every work in scope, read or not).
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from .config import Wiki
 from .kb import Kb
 from .search import embedder
+from .works import LibraryTools, Works
 
 
 def _description(method) -> str:
@@ -22,11 +24,12 @@ def _description(method) -> str:
     return re.sub(r"\n    ", "\n", method.__doc__ or "")
 
 
-def make_server(wiki: Wiki) -> MCPServer:
-    """An MCP server whose tools answer from this wiki."""
+def make_server(wiki: Wiki, works: Works | None = None) -> MCPServer:
+    """An MCP server whose tools answer from this wiki. `works`: the service's own list of the wiki's works, so that
+    it is held in memory once."""
     kb = Kb(wiki)
     mcp = MCPServer(f"{wiki.name}-kb")
-    for tool in kb.tools():
+    for tool in (*kb.tools(), *LibraryTools(works or Works(wiki)).tools()):
         mcp.add_tool(tool, description=_description(tool))
     return mcp
 

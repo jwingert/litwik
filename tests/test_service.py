@@ -407,6 +407,7 @@ check(call("/api/pdfs/match?doi=10.1016/j.neuron.2015.05.038", headers=OTHER)[0]
 
 print("\n== 7. MCP over HTTP, one server per wiki")
 from mcp import ClientSession  # noqa: E402
+from litwik.works import LibraryTools  # noqa: E402
 from mcp.client.streamable_http import streamable_http_client  # noqa: E402
 
 
@@ -417,14 +418,17 @@ async def mcp_probe(name: str) -> dict:
             tools = [t.name for t in (await session.list_tools()).tools]
             stats = json.loads((await session.call_tool("corpus_stats", {})).content[0].text)
             hits = await session.call_tool("search_literature", {"query": "tone-evoked responses during locomotion", "k": 3, "layer": "paper"})
-            return {"server": init.server_info.name, "tools": tools, "papers": stats["papers"],
+            library = json.loads((await session.call_tool("library_overview", {})).content[0].text)
+            return {"server": init.server_info.name, "tools": tools, "papers": stats["papers"], "library": library,
                     "hit_papers": {json.loads(c.text)["pid"].split("#")[0] for c in hits.content}}
 
 for name, wiki in (("ac", AC), ("mini", MINI)):
     try:
         got = asyncio.run(mcp_probe(name))
-        check(got["server"] == f"{name}-kb" and got["tools"] == list(Kb.TOOLS) and got["papers"] == count(wiki, "papers"),
-              f"/mcp/{name}/ is {name}-kb with the nine tools and {got['papers']} papers")
+        check(got["server"] == f"{name}-kb" and got["tools"] == [*Kb.TOOLS, *LibraryTools.TOOLS] and got["papers"] == count(wiki, "papers"),
+              f"/mcp/{name}/ is {name}-kb with the knowledge base's nine tools, the Library's five, and {got['papers']} papers")
+        check(got["library"]["works_in_scope"] == sum(got["library"]["by_stage"].values()),
+              f"its Library tools answer from that wiki ({got['library']['works_in_scope']} works in scope)")
         if name == "mini":
             check(got["hit_papers"] <= set(MINI_KEYS), "its search answers from mini only")
     except Exception as exc:  # noqa: BLE001
