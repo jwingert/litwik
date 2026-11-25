@@ -91,6 +91,10 @@ describe('the scope as Build edits it', () => {
     expect(scopeProblem({ ...saved, rules: ' ' })).toBe('Say what is in and what is out.');
     expect(scopeProblem({ ...saved, ties: 4, coreTags: [] })).toBe('The citation filter needs its core tags.');
     expect(scopeProblem({ ...saved, ties: 0, coreTags: [] })).toBe('');
+    // a built wiki with no purpose on file: its cut can be moved; an emptied purpose is still a problem
+    const bare = { ...saved, prompt: '' };
+    expect(scopeProblem({ ...bare, facets: withCut(bare.facets, 0.3) }, bare)).toBe('');
+    expect(scopeProblem({ ...saved, prompt: '' }, saved)).toBe('Say in a sentence what the wiki is about.');
     const unworded = addQuestion(saved.facets, 'noul').facets;
     expect(scopeProblem({ ...saved, facets: unworded })).toContain('needs its wording');
   });

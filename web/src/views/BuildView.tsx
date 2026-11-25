@@ -66,7 +66,7 @@ export function BuildView(): JSX.Element {
   const started = data?.started ?? false;
   const drafting = phase === 'draft';
   const active = phase !== '' || u.running;
-  const problem = draft && (changes?.any || !started) ? scopeProblem(draft) : '';
+  const problem = draft && (changes?.any || !started) ? scopeProblem(draft, started ? (savedScope ?? undefined) : undefined) : '';
   // an agent drafts the setup when there is none yet, or when the purpose of a wiki not yet built was rewritten
   const needsDraft = !started && !byHand && (!data?.ready || Boolean(changes?.prompt));
   const builds = data?.wiki.builds_wiki ?? wiki.has_wiki !== false;

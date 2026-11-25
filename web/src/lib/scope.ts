@@ -101,11 +101,15 @@ export function queriesToSave(queries: Record<string, QueryRow[]>): Record<strin
   return out;
 }
 
-/** The first thing wrong with the scope as edited, in words; '' when it can be saved. */
-export function scopeProblem(draft: ScopeDraft): string {
-  if (promptParts(draft.prompt).topic.length < 15) return 'Say in a sentence what the wiki is about.';
-  if (!draft.rules.trim()) return 'Say what is in and what is out.';
-  const facets = facetsProblem(draft.facets);
+/** The first thing wrong with the scope as edited, in words; '' when it can be saved. A part that is as it was
+ * saved is not held against a change to another part: a wiki made before the app has no purpose on file, and its
+ * cut can still be moved. */
+export function scopeProblem(draft: ScopeDraft, saved?: ScopeDraft): string {
+  const asSaved = (part: 'prompt' | 'rules'): boolean => saved !== undefined && saved[part].trim() === draft[part].trim();
+  if (!asSaved('prompt') && promptParts(draft.prompt).topic.length < 15) return 'Say in a sentence what the wiki is about.';
+  if (!asSaved('rules') && !draft.rules.trim()) return 'Say what is in and what is out.';
+  const asked = (f: FacetsDraft): unknown => [f.questions, f.sets, f.tag_map];
+  const facets = saved !== undefined && same(asked(saved.facets), asked(draft.facets)) ? '' : facetsProblem(draft.facets);
   if (facets) return facets;
   const cut = cutOf(draft.facets);
   if (!(cut > 0 && cut < 1)) return 'The screening is a probability between 0 and 1.';
