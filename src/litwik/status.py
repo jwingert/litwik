@@ -70,7 +70,7 @@ DDL = """CREATE TABLE IF NOT EXISTS work_status (
     fulltext TEXT,              -- which files hold its text: 'xml', 'pdf', 'xml+pdf', or NULL
     version TEXT,               -- 'published' or 'preprint': the version on disk
     indexed INTEGER NOT NULL,   -- 1 when its passages are in the index
-    passages INTEGER NOT NULL,
+    passages INTEGER NOT NULL,  -- those a search can find
     findings INTEGER NOT NULL,  -- verified general findings
     claims INTEGER NOT NULL,    -- verified claims
     wiki INTEGER NOT NULL,      -- 1 when it has a source page
@@ -160,7 +160,8 @@ def read(wiki: config.Wiki) -> dict:
     indexed = {r["citekey"]: r["version"] for r in conn.execute("SELECT citekey, version FROM papers")} if "papers" in tables else {}
     # the names reserved for works fetched ahead of the wiki (ahead.py); candidates.citekey does not carry them
     ahead = dict(conn.execute("SELECT citekey, openalex FROM ahead WHERE citekey IS NOT NULL").fetchall()) if "ahead" in tables else {}
-    passages = _counts(conn, tables, "passages")
+    kinds = "passages" in tables and "kind" in {r[1] for r in conn.execute("PRAGMA table_info(passages)")}
+    passages = _counts(conn, tables, "passages", wiki.searched() if kinds else "")  # those a search can find
     findings = _counts(conn, tables, "general_findings", VERIFIED_FINDING)
     claims = _counts(conn, tables, "claims", VERIFIED_CLAIM)
     left_of: dict[str, list[str]] = {}  # for each excluded citekey: what of it is still in the tables

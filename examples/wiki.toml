@@ -14,6 +14,10 @@ db = "mywiki.sqlite"              # relative to dir. Default: <name>.sqlite
 embed = "Qwen/Qwen3-Embedding-0.6B"     # must be listed in EMBED_MODELS (common.py); a change means re-embedding
 rerank = "BAAI/bge-reranker-v2-m3"
 
+[search]
+leave_out = ["review", "back"]    # kinds of passages that are read by their IDs and not searched: reviews, replies and
+                                  # forms; back matter. [] searches everything. After a change: litwik build --index-only
+
 [files]                           # topic content, relative to the wiki folder (or absolute)
 scope = "config/scope.json"             # scope rules, prefilter probes, discovery queries
 facets = "config/facets.json"           # decision-model questions, sets, tag map

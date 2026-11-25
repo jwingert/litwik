@@ -1,4 +1,4 @@
-"""What in a paper's files is not the paper's own text, known by what it says.
+"""What in a paper's files is not the paper's own text, or not about its work, known by what it says.
 
 A search returns passages as the paper's own words, and a claim rests on them. A paper's files hold other text too:
 
@@ -10,8 +10,14 @@ A search returns passages as the paper's own words, and a claim rests on them. A
   the reply to them (REVIEW_HEADING, OWN_HEADING);
 - markup: the LaTeX source a publisher puts beside a formula (text_of, tex_text), and Word's field codes (FIELD).
 
+And they hold text about the paper rather than its work: back matter (funding, contributions, competing interests, where
+the data are: back_matter), and the stamp a preprint server prints on every page (STAMP).
+
+Such passages are kept and marked, not dropped: they are read by their IDs like any other, with the kind THEIRS or BACK,
+and are left out of the search (config.Wiki.left_out; build.put_paper, build.settle). Markup is taken out of the text.
+
 Everything here goes by content, never by a file's name: supplements are numbered as the publisher lists them. What is
-left out is said in the build's output (parse.Paper.left_out).
+left out of the search is said in the build's output (parse.Paper.left_out).
 
 Measured 2026-11-24 on the AC wiki's 288 supplement files, each read and labelled by hand: 44 peer-review files and
 replies and 45 forms are recognised, and none of the 180 others with text. The weakest review file has 1.9 markers per
@@ -22,6 +28,16 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+
+from .config import MARKED
+
+THEIRS, BACK = MARKED  # the kinds of passages that are read by their IDs and not searched
+
+
+def figures(prefix: str = "") -> str:
+    """The SQL condition that a passage is a figure or a table, those of reviews and replies included."""
+    return f"({prefix}kind IN ('figure', 'table') OR ({prefix}kind = '{THEIRS}' AND {prefix}label != ''))"
+
 
 # ------------------------------------------------------------------------------------------------------- supplements
 # What reviewers, editors and authors write to each other. A paper's own supplement has none of it, or one mention.
@@ -115,6 +131,82 @@ def outside(root: ET.Element) -> set[ET.Element]:
         if el.tag in ("sub-article", "response") or (el.tag == "sec" and el not in out and review_section(el)):
             out.update(el.iter())
     return out
+
+
+# -------------------------------------------------------------------------------------------------------- back matter
+# A section's whole title, without its number. "Data availability and quality" is none; "Funding and disclosures" is two.
+_THING = r"(?:(?:raw|source|underlying|original|experimental|computer|analysis|additional|study|research)\s+)*(?:data(?:\s?sets?)?|codes?|software|materials?|resources?|reagents?|scripts?|stimuli|tools?|protocols?|models?)"
+_THINGS = rf"{_THING}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*|\s*/\s*|\s+or\s+|\s+){_THING})*"
+_STATEMENT = r"(?:statements?|declarations?|disclosures?|information)"
+_OWN_INTEREST = r"(?:(?:potential|competing|conflicting|financial|commercial)\s+)*(?:conflicts?\s+of\s+(?:interests?)|interests?)(?:['’]s)?"
+BACK_TITLE = re.compile("|".join((
+    r"acknowledge?ments?(?: of (?:support|funding))?",
+    r"(?:credit )?author(?:s|['’]s|s['’])?(?:hip)? contributions?(?: statements?)?", r"credit (?:author(?:ship)? )?(?:contributions? )?statements?",
+    r"contributions? of (?:the )?authors?", r"contributors(?:hip)?(?: statement)?",
+    r"fund(?:ing|ers)(?: (?:information|statements?|sources?|support|disclosures?|acknowledge?ments?))?", r"funding/support", r"sources? of (?:funding|support)",
+    r"grants?(?: (?:support|information|sponsors?|numbers?))?", r"financial (?:support|disclosures?)(?: statements?)?",
+    rf"(?:potential )?conflicts? of interests?(?: {_STATEMENT})?", rf"(?:competing|conflicting)(?: (?:financial|commercial))? interests?(?: {_STATEMENT})?",
+    rf"(?:statements?|declarations?|disclosures?) (?:of|on) {_OWN_INTEREST}(?: statements?)?", r"(?:author )?disclosures?(?: statements?)?", r"declarations",
+    rf"(?:statements? (?:of|on) )?{_THINGS}(?: and)? (?:ava[il]+ab\w*|accessib\w*|access|sharing|deposition|archiving)(?: {_STATEMENT})?",
+    rf"(?:availability|accessibility|sharing|deposition) of {_THINGS}(?: {_STATEMENT})?", r"major datasets", r"underlying data", r"accession (?:codes?|numbers?)",
+    r"(?:lead|technical) contacts?(?: and (?:materials?|resources?|reagents?) ava[il]+ab\w*)?", r"contact for (?:reagents?|resources?)(?: and (?:reagents?|resources?))? sharing",
+    r"open[-‐ ](?:practices?|data|science|research|materials)(?: (?:statements?|badges))?",
+    r"publisher['’]?s['’]? note", r"(?:author )?disclaimers?", r"(?:transparent )?peer review(?: (?:information|history|overview.*))?", r"provenance and peer review",
+    r"reprints(?: and permissions?)?(?: information)?", r"rights and permissions", r"how to cite(?: this article)?", r"reporting summary", r"consent (?:for|to) publi\w+",
+    rf"(?:generative )?(?:ai|artificial intelligence)(?: (?:use|usage))? {_STATEMENT}",
+    r"(?:statements?|declarations?|disclosures?) (?:of|on|regarding) (?:the )?(?:use of )?(?:generative )?(?:ai\b|artificial intelligence).*", r"use of (?:generative )?(?:ai|artificial intelligence)\b.*",
+    r"orcids?(?: ids?)?", r"author (?:notes?|orcids?)", r"citation diversity(?: statement)?")), re.I)
+# Titles that say too little: such a section is back matter when its text reads as one.
+BACK_MAYBE = re.compile(r"additional information|notes|footnotes|endnotes?", re.I)
+BACK_TEXT = re.compile(r"\bthank|\bgrateful|\backnowledg|\bsupported (?:by|in part)|\bfund(?:ed|ing)\b|\bgrants?\b|(?:competing|conflicts?|financial) (?:of |financial )?interests?|"
+                       r"how to cite|cite this article|\breprints?\b|publisher['’]s note|jurisdictional claims|accompanies this paper|\bcorrespondence\b|peer review|"
+                       r"\bauthors? (?:declare|report)|\bcontributed (?:equally|to)|creative commons|\bavailable (?:at|from|on|upon|in)\b", re.I)
+# What a paragraph under such a title says, where headings are only made out by their print (a PDF): the reference list
+# or a legend may follow without a heading of its own.
+BACK_SAYS = re.compile(r"\bthank|\bgrateful|\backnowledg|\bsupport(?:ed|s)?\b|\bfund(?:s|ed|ing|ation)\b|\bgrants?\b|\bawards?\b|\bfellowships?\b|\bscholarships?\b|\bfoundation\b|"
+                       r"\bdeclare|\bconflicts?\b|\binterests?\b|\bdisclos|\bpatents?\b|\bconsult|\bemploye[ed]|\bcontribut|\bconceiv|\bconceptuali|\bsupervis|\bdesigned\b|\bwrote\b|\bwriting\b|"
+                       r"\bperformed (?:the )?(?:experiment|research|stud|analys|surg|imaging|recording)|\banaly[sz]ed (?:the )?data|\bcollected (?:the )?data|\bdata curation|\binvestigation\b|\bapproved the (?:final|manuscript)|"
+                       r"\bavailab|\bdeposit|\brepositor|\bupon (?:reasonable )?request|github|zenodo|figshare|dryad|\bosf\b|\baccession\b", re.I)
+# An entry of a reference list, or words that cite one: no statement about the paper.
+REFERENCE = re.compile(r"\((?:19|20)\d\d[a-z]?\)|\bet al\b|doi\.org/10\.(?!5281|6084|5061|17605|12751|7910)\d{4}|^\W*\d{1,3}\. [A-Z]|^\W{0,2}(?:[a-h]|fig(?:ure)?\b.{0,6})[.)] ", re.I)
+
+
+def _title(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"^(?:\d+(?:\.\d+)*\.?|[ivx]+\.)\s+", "", (text or "").strip())).strip(" .:;*★")
+
+
+def back_title(title: str) -> bool:
+    """Whether a section's title is back matter's, alone or as several in one ("Acknowledgements and funding")."""
+    title = _title(title)
+    if BACK_TITLE.fullmatch(title):
+        return True
+    parts = [x for x in re.split(r"\s*(?:,|;|/|&|\band\b)\s*", title) if x]
+    return len(parts) > 1 and all(BACK_TITLE.fullmatch(x) for x in parts)
+
+
+def back_matter(path: list[str], text: str) -> bool:
+    """Whether a paragraph that stands in these sections (outermost first) is about the paper, not its work: funding,
+    contributions, competing interests, where the data are, the publisher's notes. A section goes by its own title; one
+    with no title of its own, by the one it stands in."""
+    titles = [t for t in path if t]
+    if not titles:
+        return False
+    return back_title(titles[-1]) or bool(BACK_MAYBE.fullmatch(_title(titles[-1])) and BACK_TEXT.search(text))
+
+
+# The lines a preprint server prints along every page, in the words they are made of.
+_STAMP_WORDS = set("biorxiv medrxiv preprint first posted online doi https http org dx this version the copyright holder for which was not certified by peer review is are "
+                   "author authors funder it who has have granted a license licence to display in perpetuity made available under an international unported cc by nc nd sa "
+                   "all rights reserved no reuse allowed without permission of any kind public domain article us government work january february march april may june july "
+                   "august september october november december jan feb mar apr jun jul aug sep sept oct nov dec usc and also use".split())
+
+
+def stamp(text: str) -> bool:
+    """Whether a passage is a preprint server's stamp and nothing else."""
+    if not re.match(r"\W*(?:bio|med)rxiv preprint\b", text, re.I):
+        return False
+    words = re.findall(r"[a-z]+", re.sub(r"\S*\d\S*", " ", text.lower()))
+    return bool(words) and sum(w not in _STAMP_WORDS for w in words) <= len(words) // 25
 
 
 # ------------------------------------------------------------------------------------------------------ PDFs read whole

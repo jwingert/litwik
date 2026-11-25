@@ -385,12 +385,12 @@ class BuildTools:
                 "tags": len(saved["tag_map"]), "asked_with_the_tags": saved["sets"].get("tags", [])}
 
     def _passages(self, citekey: str) -> list[tuple[str, str]] | None:
-        """(kind, text) of one indexed paper's passages; None when the paper is not indexed."""
+        """(kind, text) of one indexed paper's passages that are searched; None when the paper is not indexed."""
         if not self.wiki.db_path.is_file():
             return None
         conn = sqlite3.connect(f"file:{self.wiki.db_path.as_posix()}?mode=ro", uri=True, timeout=10)
         try:
-            rows = conn.execute("SELECT kind, text FROM passages WHERE citekey = ?", (citekey,)).fetchall()
+            rows = conn.execute(f"SELECT kind, text FROM passages WHERE citekey = ? AND {self.wiki.searched()}", (citekey,)).fetchall()
         except sqlite3.Error:
             return None
         finally:

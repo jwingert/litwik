@@ -393,62 +393,80 @@ litwik wikiindex [PAGE ...] [--all] [--no-embed]      (python -m litwik.wikiinde
   wiki's synthesis: the way to the page, whose own citations are what to follow.
 - A knowledge base with no wiki pages indexed answers exactly as before.
 
-### What is indexed: a paper's own text
+### What is searched: a paper's own text, about its work
 
-A search returns passages as the paper's own words, and claims rest on them. A paper's files hold other text too, and
-the parser leaves it out (`owntext.py`, `parse.py`, `pdftext.py`). It goes by what a file says, never by its name, since
-publishers number supplements as they like. `litwik build` and `litwik ahead index` say what they left out, paper by
-paper; `litwik parse <citekey>` says it without indexing anything:
+A search returns passages as the paper's own words, and claims rest on them. A paper's files hold other text too, and text
+about the paper rather than its work. The parser marks both by their kind (`owntext.py`, `parse.py`, `pdftext.py`), and the
+search leaves them out:
 
-```
-  zhang-2019-...: left out, not the paper's own text: zhang-2019-...-supp-2.pdf (peer review, 207 passages)
-  lai-2021-...: left out, ...: section 'Synthesis' (review, 33 passages); section 'Author Response' (reply to the reviewers, 368 passages)
-```
+| kind | what it is |
+|---|---|
+| `review` | peer-review files, replies to the reviewers, reporting forms; the review sections of an article's XML, and the figures and tables of its sub-articles; what a journal prints of the review with a PDF |
+| `back` | back matter: acknowledgements, funding, contributions, competing interests, where the data and code are, whom to ask for materials, publishers' notes, statements on AI; and the stamp a preprint server prints on every page |
+
+A marked passage keeps its row, its ID, its text and its place in the document. It is read by its ID (`get_passage`,
+`get_figure`, the app's reader), and its kind says what it is. It has no full-text entry and no vector, so no search, citation
+suggestion or check of a draft can return it, and claim extraction is not given it. A claim that rests on one keeps its passage.
+
+- **Undo.** `[search] leave_out` in `wiki.toml` names the kinds (both, when it says nothing). `[]` searches everything, `["review"]`
+  puts back matter back; `litwik build --index-only` then makes the entries and vectors that are missing, and no others.
+- **An index made before this** (2026-11-24): `litwik build --mark [KEY ...]` gives the passages there are their kinds. It builds
+  and embeds nothing and touches no claim; a passage that the parser would read otherwise now keeps its text and is named.
+  2,975 papers take 2.6 minutes.
+- **What is marked is said.** `litwik build`, `litwik build --mark` and `litwik ahead index` name the files and sections they took
+  for reviews, replies or forms, paper by paper (back matter is only counted); `litwik parse <citekey>` says it without indexing:
+
+  ```
+    zhang-2019-...: not searched, not the paper's own text: zhang-2019-...-supp-2.pdf (peer review, 207 passages)
+    lai-2021-...: not searched, ...: section 'Synthesis' (review, 33 passages); section 'Author Response' (reply to the reviewers, 368 passages)
+  ```
+
+How it is known, by what a file or a section says and never by a file's name, since publishers number supplements as they like:
 
 - **Supplements.** A peer-review file or a reply to the reviewers opens as one ("Peer Review File", "Reviewer #1
   (Remarks to the Author)", "Dear Dr. Smith, dear reviewers") and speaks of reviewers at least once in a thousand words;
   without such an opening it takes four in a thousand. A reporting form (Nature's reporting summary, eLife's form, MDAR
   and ARRIVE checklists, and the page a viewer shows for a form it cannot open) is known by a form's own sentences near
-  its top. A supplement that repeats the abstract is a copy of the article. Nothing else is left out.
-- **XML.** Sub-articles (decision letters, reviews, replies) were never read; their figures, tables and references now
-  are not either ("Author response table 1" stood in the index as the paper's Table 1). Sections of the back matter that
-  hold reviews or the reply to them (eNeuro's "Synthesis" and "Author Response") are left out when their title and their
-  text both say so; a paper's own section called "Synthesis" stays.
+  its top. A supplement that repeats the abstract is a copy of the article, and has no passages.
+- **XML.** Sub-articles (decision letters, reviews, replies) were never read; their figures and tables are marked ("Author
+  response table 1" stood in the index as the paper's Table 1), and their references are not the paper's. Sections of the back
+  matter that hold reviews or the reply to them (eNeuro's "Synthesis" and "Author Response") are marked when their title and
+  their text both say so; a paper's own section called "Synthesis" stays.
 - **PDFs.** What a journal prints of the review with the paper (eLife's reviewed preprints: the assessment, the public
   reviews, the reply) is known by its headings.
-- **Markup.** A formula is read once: its LaTeX source goes where MathML says the same, and is read as characters where it
-  stands alone. The instructions of Word's fields go; a reference manager's data holds other papers' abstracts, word for
-  word. Letters and numbers stay as they are.
+- **Back matter** goes by a section's whole title ("Data availability", "Funding and competing interests"; not "Data availability
+  and quality"), and by its own title, not that of the section around it. "Additional information" and "Notes" go by their
+  text. Significance statements, highlights, ethics statements and supplementary information are the paper's own. In a PDF,
+  where a reference list or a legend may follow such a heading without one of its own, each paragraph has to read like it.
+- **Markup** is taken out of the text. A formula is read once: its LaTeX source goes where MathML says the same, and is read
+  as characters where it stands alone. The instructions of Word's fields go; a reference manager's data holds other papers'
+  abstracts, word for word. Letters and numbers stay as they are.
 - **A supplement's legend ends** at the next figure's label, the label of a table or a note, or a heading, and at the latest
   after 6,000 characters (what is embedded of a passage). What follows is text, and a label opens the next legend. A
   figure labelled more than once (a contents list, a page's foot) has the legend with the most running text.
-- **Numbers stay.** Claims and documents cite `#p12` and `#s7`, so what is left out keeps the numbers it had, unused: nothing
-  after it is renumbered, and a file that turns out to be the paper's own gets them back. Text that stood in another
-  passage is numbered after everything else, and its row says where it stood (`passages.was`). The span check looks
-  there too, and the claim is given the passage its words are in now. A paragraph with fewer words has fewer windows
-  (`#p12.3` may be gone; `#p12` is what is cited).
-- **Claims.** A build re-runs the span check, and flags and counts only what the build itself broke. A claim that failed the
-  check before it (a rule younger than its import) keeps its verdict, and the build says how many there are; `litwik claims
-  recheck` holds every claim to today's rules.
+- **Numbers stay.** Claims and documents cite `#p12` and `#s7`, so nothing is renumbered: a file that turns out to be the paper's
+  own only changes its kind. Text that stood in another passage is numbered after everything else, and its row says where it
+  stood (`passages.was`). The span check looks there too, and the claim is given the passage its words are in now. A paragraph
+  with fewer words has fewer windows (`#p12.3` may be gone; `#p12` is what is cited).
 
 Measured 2026-11-24 on the AC wiki. All 288 supplement files of its papers were read and labelled by hand: 44 are reviews or
-replies, 45 are forms, and the recogniser takes exactly those; it takes none of the 2,899 articles' own texts for one. On the
-index of that day:
+replies, 45 are forms, and the recogniser takes exactly those; it takes none of the 2,899 articles' own texts for one. The
+rule for back matter was put to all 75,623 sections of the XML files; every title it takes, and every title of an article's back
+part that it leaves, was read. On the index of that day (2,975 papers):
 
 | | before | after |
 |---|---|---|
-| passages | 192,333 | 182,873 |
-| of reviews, replies and forms (wiki / ahead) | 6,884 / 3,183 | 605 / 0 |
+| passages that are searched | 192,333 | 176,383 |
+| marked `review` / `back` | | 10,067 / 5,885 (1,882 of them stamps) |
 | passages with LaTeX sources of formulas | 1,668 | 1 |
 | longest legend of a supplement | 139,305 characters | 5,900 |
-| gold questions, all papers: hit@1 / hit@10 / paper@10 | 0.584 / 0.886 / 0.964 | 0.602 / 0.886 / 0.964 |
-| gold questions, the wiki's papers only: the same | 0.584 / 0.934 / 0.976 | 0.596 / 0.940 / 0.982 |
+| gold questions, all papers: hit@1 / hit@5 / hit@10 / paper@10 | 0.584 / 0.837 / 0.886 / 0.964 | 0.590 / 0.837 / 0.886 / 0.964 |
+| gold questions, the wiki's papers only: the same | 0.584 / 0.898 / 0.934 / 0.976 | 0.596 / 0.898 / 0.940 / 0.982 |
 | passages of supplements among the first ten hits of the 166 questions | 71 | 38 |
 
-369 papers were built again (65 of the wiki's 281, 304 of the 2,694 ahead). What is left is in nine papers of the wiki that were
-not: four are due to leave it, five hold claims that rest on such text, which is for a person to decide. No claim's verdict
-changed; 22 claims were given the passage their words are in now. Thirteen questions changed rank, seven up and six down: one
-came into the first ten (99 to 7) and one left it (10 to 11).
+No claim's verdict changed; 22 claims were given the passage their words are in now, and the eight that rest on a review, a reply
+or a form keep theirs. Seventeen of 166 questions changed rank, eight up and nine down: one came into the first ten (99 to 7) and
+one left it (10 to 11).
 
 ### Search at scale
 
@@ -821,8 +839,8 @@ litwik ahead drop KEY ... | --all
   - Its limits: nothing is known of bold or italic, so a heading set in the paragraph's own line is missed;
     equations and tables come through as fragments; a scanned PDF has no text and is refused (`no-text`).
 - **Reviews in the file.** Some publishers put the peer-review file in the article's XML (a `sub-article`, or sections
-  named "Synthesis" and "Author Response"), or print it with the PDF. It is left out, and the run says so (above, "What is
-  indexed").
+  named "Synthesis" and "Author Response"), or print it with the PDF. It is not searched, and the run says so (above, "What
+  is searched").
 
 ## PDFs the scripts cannot fetch
 
@@ -1061,11 +1079,12 @@ boosts, the search with and without its first stage, what agents and the app are
 litwik's Python:  python tests/test_retrieval.py
 ```
 
-`tests/test_owntext.py` covers what of a paper's files is its own text (93 checks) in a temp wiki, with no model and no GPU:
+`tests/test_owntext.py` covers what of a paper's files is its own text (129 checks) in a temp wiki, with no model and no GPU:
 review files, replies and forms told from supplements that only mention them, formulas and Word's field codes, review
-sections and sub-articles of the XML, the numbers that stay when something is left out, where a legend ends, what the
-build says, claims whose words moved to another passage or were left out, verdicts a build does not touch, and a PDF
-that prints its reviews.
+sections and sub-articles of the XML, back matter by its titles, the numbers that stay, where a legend ends, what the
+build says, claims whose words moved to another passage or rest on a letter, marked passages that are read by their IDs
+and in no search, the setting that puts them back, marking an index without building it, and a PDF that prints its
+reviews, its back matter and a server's stamp.
 
 ```
 litwik's Python:  python tests/test_owntext.py

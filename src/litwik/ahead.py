@@ -616,7 +616,7 @@ def _embed(conn: sqlite3.Connection, keys: list[str], encode=None) -> int:
     for key in keys:
         pa = conn.execute("SELECT title, cite, species, areas FROM papers WHERE citekey = ?", (key,)).fetchone()
         context = paper_context(pa["title"], pa["cite"], pa["species"], pa["areas"])
-        for r in conn.execute("SELECT id, section, label, text FROM passages WHERE citekey = ? ORDER BY id", (key,)):
+        for r in conn.execute(f"SELECT id, section, label, text FROM passages WHERE citekey = ? AND {WIKI.searched()} ORDER BY id", (key,)):
             ids.append(r["id"])
             texts.append(embed_text(r, context))
     if ids:
@@ -624,6 +624,36 @@ def _embed(conn: sqlite3.Connection, keys: list[str], encode=None) -> int:
         with conn:
             vectors.put(conn, "passage", ids, vecs)
     return len(ids)
+
+
+def _parsed(a: sqlite3.Row, work: sqlite3.Row):
+    """The paper of one row of the store: (parse.Paper or None, why it cannot be read)."""
+    path = STORE / a["file"]
+    if path.suffix.lower() == ".pdf":
+        from . import pdftext
+
+        try:
+            paper = pdftext.parse_pdf(a["citekey"], path, work["abstract"] or "", kept=path.with_name(path.name + ".json"))
+        except pdftext.Unreadable as exc:
+            return None, str(exc)
+    else:
+        paper = parse_jats(a["citekey"], path, a["version"] == "preprint")
+    if not any(p.kind == "body" for p in paper.passages):
+        return None, f"the {'PDF' if path.suffix.lower() == '.pdf' else 'XML'} has no body text"
+    paper.version, paper.xml = a["version"], f"fulltext/{a['file']}"
+    return paper, ""
+
+
+def parsed(conn: sqlite3.Connection, citekey: str):
+    """A paper indexed ahead of the wiki as the parser reads it now; None when its file cannot be read."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if not {"ahead", "candidates"} <= tables:
+        return None
+    a = conn.execute("SELECT * FROM ahead WHERE citekey = ? AND file IS NOT NULL", (citekey,)).fetchone()
+    work = conn.execute("SELECT * FROM candidates WHERE openalex = ?", (a["openalex"],)).fetchone() if a is not None else None
+    if work is None or not (STORE / a["file"]).exists():
+        return None
+    return _parsed(a, work)[0]
 
 
 def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=None, citekeys: list[str] | None = None) -> int:
@@ -667,23 +697,12 @@ def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=N
             with conn:
                 conn.execute("UPDATE ahead SET state = 'failed', note = ? WHERE openalex = ?", (f"{a['file']} is not in the store", a["openalex"]))
         else:
-            unread = ""
-            if path.suffix.lower() == ".pdf":
-                from . import pdftext
-
-                try:
-                    paper = pdftext.parse_pdf(key, path, work["abstract"] or "", kept=path.with_name(path.name + ".json"))
-                except pdftext.Unreadable as exc:
-                    paper, unread = None, str(exc)
-            else:
-                paper = parse_jats(key, path, a["version"] == "preprint")
-                unread = "" if any(p.kind == "body" for p in paper.passages) else "the XML has no body text"
+            paper, unread = _parsed(a, work)
             if unread:
                 counts["no-text"] += 1
                 with conn:
                     conn.execute("UPDATE ahead SET state = 'no-text', note = ? WHERE openalex = ?", (unread, a["openalex"]))
             else:
-                paper.version, paper.xml = a["version"], f"fulltext/{a['file']}"
                 mine = tags.get(a["openalex"]) or {"tags": json.loads(a["tags"] or "[]"), "methods": []}
                 meta = record_meta(conn, work, a["doi"] or "") if path.suffix.lower() == ".pdf" else front(ET.parse(path).getroot())
                 row = paper_row(key, meta, work, mine, a["version"], a["file"])

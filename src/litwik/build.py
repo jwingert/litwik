@@ -9,6 +9,9 @@ Usage:
   litwik build --no-embed      make no vectors in this run: its papers are found by their words until a run that does
   litwik build --index-only    parse nothing: bring the full-text index, the vectors and the paper index up to date with
                                the passages already there (after a change to how they are made, or a failed run)
+  litwik build --mark [<citekey> ...]
+                               parse, and build nothing: give the passages already there the kinds that keep them out of
+                               the search (below), in all papers or these
 
 Writes the wiki's database (`[kb]` in wiki.toml; keep it outside Google Drive, because sync can corrupt a live
 SQLite file). Safe to rerun: each paper's rows are replaced as a unit. A run from the command line that parses papers
@@ -19,12 +22,15 @@ records it. When that version changes (a preprint page re-read from the version 
 paper's claims are dropped, because passage IDs then point at different text. When the page's
 version has no XML, the paper's old rows are removed rather than left serving the other version.
 
-Only a paper's own text is indexed: the run says, paper by paper, which of its files and sections were
-left out and as what (a peer-review file, a reply to the reviewers, a reporting form: parse.py).
-
 A passage is indexed for full-text search and embedded with a line saying which paper it is from (passagetext.py). Its
 vector is kept by vectors.py. Every run ends by making the vectors that are missing (a run that stopped half way, or
 another model or text since) and by bringing the paper index (paperindex.py) up to date.
+
+Passages that are not the paper's own text, or not about its work (owntext.py: reviews, replies and forms; back matter),
+are rows like any other, read by their IDs, with no full-text entry and no vector: no search returns them. The run says,
+paper by paper, which files and sections it took for such. [search] leave_out in wiki.toml says which kinds; after a
+change of it, --index-only takes out or puts back what it names. --mark gives the passages of an older index their
+kinds without building anything again.
 """
 
 from __future__ import annotations
@@ -35,7 +41,8 @@ import sys
 import time
 
 from . import paperindex, vectors
-from .common import CANDIDATES_DDL, DB_PATH, EMBED_MODEL, KB_DIR, SOURCES, connect, frontmatter, short_cite
+from .common import CANDIDATES_DDL, DB_PATH, EMBED_MODEL, KB_DIR, SOURCES, WIKI, connect, frontmatter, short_cite
+from .owntext import MARKED
 from .parse import Paper, parse
 from .passagetext import CONTEXT, embed_text, paper_context
 
@@ -92,7 +99,7 @@ def migrate_index(conn) -> None:
     n = conn.execute("SELECT count(*) FROM passages").fetchone()[0]
     print(f"  full-text index: made again with each passage's paper ({n} passages)")
     contexts = {r["citekey"]: paper_context(r["title"], r["cite"], r["species"], r["areas"]) for r in conn.execute("SELECT * FROM papers")}
-    rows = conn.execute("SELECT id, citekey, text, section, label FROM passages").fetchall()
+    rows = conn.execute(f"SELECT id, citekey, text, section, label FROM passages WHERE {WIKI.searched()}").fetchall()
     ddl = next(x for x in SCHEMA.split(";") if "passages_fts" in x)
     with conn:
         conn.execute("DROP TABLE passages_fts")
@@ -138,8 +145,9 @@ def put_paper(conn, key: str, row: dict, paper: Paper) -> None:
         cur = conn.execute(
             "INSERT INTO passages (pid, citekey, kind, section, label, text, image, ord, was) VALUES (?,?,?,?,?,?,?,?,?)",
             (p.pid, key, p.kind, p.section, p.label, p.text, p.image, order, p.was or None))
-        conn.execute("INSERT INTO passages_fts(rowid, text, section, label, context) VALUES (?, ?, ?, ?, ?)",
-                     (cur.lastrowid, p.text, p.section, p.label, context))
+        if p.kind not in WIKI.left_out:
+            conn.execute("INSERT INTO passages_fts(rowid, text, section, label, context) VALUES (?, ?, ?, ?, ?)",
+                         (cur.lastrowid, p.text, p.section, p.label, context))
         anchor = p.pid.split(".")[0]  # chunk -> paragraph
         conn.executemany("INSERT INTO passage_refs VALUES (?, ?, ?)", [(anchor, key, r) for r in p.refs])
         conn.executemany("INSERT INTO passage_figs VALUES (?, ?, ?)", [(anchor, key, f) for f in p.figs])
@@ -149,9 +157,10 @@ def put_paper(conn, key: str, row: dict, paper: Paper) -> None:
 
 
 def say_left_out(key: str, paper: Paper) -> None:
-    """What of a paper's files is not its own text and is not indexed, in the run's output."""
+    """What of a paper's files is not its own text and is not searched, in the run's output. (Back matter is only
+    counted: nearly every paper has some.)"""
     if paper.left_out:
-        print(f"  {key}: left out, not the paper's own text: {'; '.join(str(x) for x in paper.left_out)}", flush=True)
+        print(f"  {key}: not searched, not the paper's own text: {'; '.join(str(x) for x in paper.left_out)}", flush=True)
 
 
 def resolve_refs(conn) -> None:
@@ -162,31 +171,61 @@ def resolve_refs(conn) -> None:
                      "WHERE target IS NULL AND pmid != ''")
 
 
-def delete_paper(conn, citekey: str) -> None:
-    ids = [r[0] for r in conn.execute("SELECT id FROM passages WHERE citekey = ?", (citekey,))]
+def take_out(conn, ids: list[int]) -> None:
+    """Take these passages out of the search: their full-text entries and their vectors. The caller holds the transaction."""
     conn.executemany("DELETE FROM passages_fts WHERE rowid = ?", [(rid,) for rid in ids])
     vectors.drop(conn, "passage", ids)
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'passages_vec'").fetchone():
-        # vectors as they were kept until 2026-11-23: a program that still reads them must not find this paper's rows
-        # under ids that other passages will have
+        # vectors as they were kept until 2026-11-23: a program that still reads them must not find these rows, nor
+        # later other passages under their ids
         conn.executemany("DELETE FROM passages_vec WHERE rowid = ?", [(rid,) for rid in ids])
+
+
+def settle(conn) -> tuple[int, int]:
+    """Make the full-text table and the vectors hold the passages this wiki searches and no others: (taken out, put
+    back). The vectors of those put back are made by finish_vectors."""
+    entries = {r[0] for r in conn.execute("SELECT id FROM passages_fts_docsize")}
+    vecs = {r[0] for r in conn.execute("SELECT id FROM passage_codes")}
+    out, back = [], []
+    for rid, searched in conn.execute(f"SELECT id, {WIKI.searched()} FROM passages"):
+        if not searched and (rid in entries or rid in vecs):
+            out.append(rid)
+        elif searched and rid not in entries:
+            back.append(rid)
+    with conn:
+        take_out(conn, out)
+        contexts: dict[str, str] = {}
+        for rid in back:
+            r = conn.execute("SELECT citekey, text, section, label FROM passages WHERE id = ?", (rid,)).fetchone()
+            if r["citekey"] not in contexts:
+                pa = conn.execute("SELECT title, cite, species, areas FROM papers WHERE citekey = ?", (r["citekey"],)).fetchone()
+                contexts[r["citekey"]] = paper_context(pa["title"], pa["cite"], pa["species"], pa["areas"]) if pa else ""
+            conn.execute("INSERT INTO passages_fts(rowid, text, section, label, context) VALUES (?, ?, ?, ?, ?)",
+                         (rid, r["text"], r["section"], r["label"], contexts[r["citekey"]]))
+    return len(out), len(back)
+
+
+def delete_paper(conn, citekey: str) -> None:
+    take_out(conn, [r[0] for r in conn.execute("SELECT id FROM passages WHERE citekey = ?", (citekey,))])
     for table in ("passages", "refs", "passage_refs", "passage_figs", "papers"):
         conn.execute(f"DELETE FROM {table} WHERE citekey = ?", (citekey,))
 
 
 def missing_vectors(conn) -> dict[str, int]:
-    """Papers with passages that have no vector, and how many each."""
+    """Papers with passages to search that have no vector, and how many each."""
     return dict(conn.execute("SELECT p.citekey, count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id "
-                             "WHERE c.id IS NULL GROUP BY p.citekey ORDER BY p.citekey").fetchall())
+                             f"WHERE c.id IS NULL AND {WIKI.searched('p.kind')} GROUP BY p.citekey ORDER BY p.citekey").fetchall())
 
 
-def embed_paper(conn, citekey: str, encode=None) -> int:
-    """Make a paper's passage vectors; returns how many. `encode` (texts -> vectors) stands in for the model."""
+def embed_paper(conn, citekey: str, encode=None, missing: bool = False) -> int:
+    """Make a paper's passage vectors (with `missing`, only those there are none of); returns how many. `encode` (texts
+    -> vectors) stands in for the model."""
     if encode is None:
         from .search import encode_passages as encode
     pa = conn.execute("SELECT * FROM papers WHERE citekey = ?", (citekey,)).fetchone()
     context = paper_context(pa["title"], pa["cite"], pa["species"], pa["areas"])
-    rows = conn.execute("SELECT id, section, label, text FROM passages WHERE citekey = ? ORDER BY id", (citekey,)).fetchall()
+    rows = conn.execute(f"SELECT id, section, label, text FROM passages WHERE citekey = ? AND {WIKI.searched()}"
+                        f"{' AND id NOT IN (SELECT id FROM passage_codes)' if missing else ''} ORDER BY id", (citekey,)).fetchall()
     if rows:
         vecs = encode([embed_text(r, context) for r in rows])
         with conn:
@@ -220,7 +259,7 @@ def finish_vectors(conn, encode=None) -> int:
     if left:
         print(f"  embedding {sum(left.values())} passages of {len(left)} papers that have no vectors", flush=True)
     for n, key in enumerate(left, 1):
-        embed_paper(conn, key, encode)
+        embed_paper(conn, key, encode, missing=True)
         if n % 25 == 0 or n == len(left):
             print(f"    {n} of {len(left)} papers", flush=True)
     return len(left)
@@ -249,6 +288,9 @@ def index_only(embed: bool = True, encode=None) -> None:
     conn.executescript(SCHEMA)
     migrate_papers(conn)
     migrate_index(conn)
+    out, back = settle(conn)
+    if out or back:
+        print(f"  the search: {out} passages taken out, {back} put back (kinds left out: {', '.join(WIKI.left_out) or 'none'})")
     forget_stale(conn, embed)
     finish(conn, None, embed, encode)
 
@@ -295,26 +337,20 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
                 skipped.append(key)
             continue
         say_left_out(key, paper)
-        before = claim_checks.failures(conn, key, claim_cfg) if old else {}  # what its claims fail by already
         with conn:
             if old and old_version != paper.version:
                 n = drop_claims(conn, key)
                 print(f"  {key}: version changed ({old_version} -> {paper.version}); {n} claims dropped")
             put_paper(conn, key, paper_row(key, paper), paper)
-            # Same version, re-indexed: its claims' spans must still be in their passages (a parser change can move text).
-            # In one transaction with the passages: after a stop in between, the next build would take what this one
-            # broke for something that failed before.
-            n_claims, failing = claim_checks.recheck(conn, key, claim_cfg, before)
+        # Same version, re-indexed: its claims' spans must still be in their passages (a parser change can move text).
+        n_claims, failing = claim_checks.recheck(conn, key, claim_cfg)
         if failing:
             print(f"  {key}: {failing} of {n_claims} claims no longer pass the span check (litwik claims report {key})")
-        kept = set(before) & set(claim_checks.failures(conn, key, claim_cfg)) if before else set()
-        if kept:
-            print(f"  {key}: {len(kept)} of {n_claims} claims failed today's span check before this build too, and keep "
-                  f"their verdict (litwik claims recheck {key} flags them)")
         if embed:
             embed_paper(conn, key, encode)
-        n = conn.execute("SELECT count(*) FROM passages WHERE citekey = ?", (key,)).fetchone()[0]
-        print(f"  {key}: {n} passages, {len(paper.references)} refs")
+        n = len(paper.passages)
+        out = sum(p.kind in WIKI.left_out for p in paper.passages)
+        print(f"  {key}: {n} passages{f' ({out} not searched)' if out else ''}, {len(paper.references)} refs")
     if skipped:
         print(f"  not indexed ({len(skipped)}): no source page, or no XML for the version its page was read from: "
               f"{', '.join(skipped)}")
@@ -325,6 +361,71 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
     stats = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages", "refs")}
     stats["corpus_citation_edges"] = conn.execute("SELECT count(*) FROM refs WHERE target IS NOT NULL").fetchone()[0]
     print(json.dumps(stats))
+
+
+def mark(citekeys: list[str] | None = None) -> dict[str, int]:
+    """Give the passages already there the kinds the parser gives them now, and take out of the search, or put back,
+    what that changes; nothing is built or embedded again and no claim is touched. Marked passages that a build of
+    2026-11-24 had dropped come back under their IDs. A passage whose text the parser reads otherwise now keeps its text
+    (and takes its kind): `litwik build` gives it the new one."""
+    from . import ahead  # here, not at import: ahead.py is built on this module
+
+    conn = connect()
+    conn.executescript(SCHEMA)
+    migrate_papers(conn)
+    migrate_index(conn)
+    known = {r["citekey"]: r for r in conn.execute("SELECT citekey, source_page, version FROM papers")}
+    unknown = sorted(set(citekeys or []) - set(known))
+    if unknown:
+        print(f"  not in the knowledge base: {', '.join(unknown)}")
+    counts = {"papers": 0, "changed": 0, "marked": 0, "unmarked": 0, "back again": 0}
+    differing: dict[str, int] = {}
+    unread = []
+    for key in sorted(known) if not citekeys else [k for k in citekeys if k in known]:
+        paper = parse(key) if known[key]["source_page"] else ahead.parsed(conn, key)
+        if paper is None or paper.version != (known[key]["version"] or "published"):  # (the other version's text is another text)
+            unread.append(key)
+            continue
+        counts["papers"] += 1
+        here = {r["pid"]: r for r in conn.execute("SELECT id, pid, kind, text FROM passages WHERE citekey = ?", (key,))}
+        now = {p.pid: p for p in paper.passages}
+        changes = [(p.kind, here[p.pid]["id"]) for p in paper.passages if p.pid in here and here[p.pid]["kind"] != p.kind
+                   and (p.kind in MARKED or here[p.pid]["kind"] in MARKED)]
+        lost = [p for p in paper.passages if p.pid not in here and p.kind in MARKED]
+        others = [pid for pid, p in now.items() if p.kind not in MARKED and (pid not in here or here[pid]["text"] != p.text)] + [pid for pid in here if pid not in now]
+        if others:
+            differing[key] = len(others)
+        with conn:
+            conn.executemany("UPDATE passages SET kind = ? WHERE id = ?", changes)
+            for p in lost:
+                conn.execute("INSERT INTO passages (pid, citekey, kind, section, label, text, image, ord, was) VALUES (?,?,?,?,?,?,?,?,?)",
+                             (p.pid, key, p.kind, p.section, p.label, p.text, p.image, 0, p.was or None))
+                anchor = p.pid.split(".")[0]
+                conn.executemany("INSERT INTO passage_refs VALUES (?, ?, ?)", [(anchor, key, r) for r in p.refs])
+                conn.executemany("INSERT INTO passage_figs VALUES (?, ?, ?)", [(anchor, key, f) for f in p.figs])
+            if lost:  # the document's order, with those back in their places; one the parser does not give follows its neighbour
+                place = {pid: n for n, pid in enumerate(now)}
+                at, order = -1.0, []
+                for pid, rid in conn.execute("SELECT pid, id FROM passages WHERE citekey = ? ORDER BY ord, id", (key,)).fetchall():
+                    at = float(place[pid]) if pid in place else at + 0.001
+                    order.append((at, rid))
+                conn.executemany("UPDATE passages SET ord = ? WHERE id = ?", [(n, rid) for n, (_, rid) in enumerate(sorted(order))])
+        counts["changed"] += bool(changes or lost)
+        counts["marked"] += sum(k in MARKED for k, _ in changes)
+        counts["unmarked"] += sum(k not in MARKED for k, _ in changes)
+        counts["back again"] += len(lost)
+        said = [x for x in paper.left_out if not x.what.startswith("a copy")]
+        if said and (changes or lost):
+            print(f"  {key}: not searched, not the paper's own text: {'; '.join(str(x) for x in said)}", flush=True)
+    out, back = settle(conn)
+    print(f"  {counts['papers']} papers read: {counts['marked']} passages marked, {counts['back again']} back under their IDs, {counts['unmarked']} no longer marked, "
+          f"in {counts['changed']} papers; taken out of the search {out}, put back {back} (kinds left out: {', '.join(WIKI.left_out) or 'none'})")
+    if unread:
+        print(f"  left as they are ({len(unread)}): no file of the version that is indexed: {', '.join(unread)}")
+    if differing:
+        print(f"  the parser reads {sum(differing.values())} passages of {len(differing)} papers otherwise than they are stored, which is left as it is (litwik build, or "
+              f"litwik ahead index, of these papers): {', '.join(f'{k} {n}' for k, n in sorted(differing.items()))}")
+    return counts | {"out": out, "back": back, "differing": len(differing)}
 
 
 def write_status() -> None:
@@ -346,7 +447,15 @@ def main() -> int:
     parser.add_argument("citekeys", nargs="*")
     parser.add_argument("--no-embed", action="store_true")
     parser.add_argument("--index-only", action="store_true", help="parse nothing: bring the indexes up to date with the passages already there")
+    parser.add_argument("--mark", action="store_true", help="build nothing: mark what of the passages already there is not the paper's own text or is back "
+                                                            "matter, and leave it out of the search")
     args = parser.parse_args()
+    if args.mark:
+        print(f"marking passages in {DB_PATH}")
+        if mark(args.citekeys or None)["back"]:  # what was put back has no vector yet
+            index_only(embed=not args.no_embed)
+        write_status()
+        return 0
     if args.index_only:
         print(f"bringing the indexes in {DB_PATH} up to date")
         index_only(embed=not args.no_embed)

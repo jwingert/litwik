@@ -323,12 +323,14 @@ def figure_ids(field: str, figs: dict[str, str] | None = None) -> tuple[list[str
 SUPP_FIGURE = re.compile(r"^(?:supplementa(?:ry|l)|suppl?\.?)\s+(fig(?:ure)?\.?|table)\s*S?(\d+)[a-z]?\s*[:.|(]", re.I)
 
 
-def figure_set(conn, citekey: str) -> dict[str, str]:
+def figure_set(conn, citekey: str, own: bool = False) -> dict[str, str]:
     """The paper's figure and table IDs ('fig2', 'edfig3', 'figS4', 'fig1-supp1', 'table1') and their labels. A
     supplement's paragraph that opens with a figure's or table's label ('Supplementary Fig. 14: Tuning ...') is that
-    figure, though it is no passage of its own."""
+    figure, though it is no passage of its own. With `own`, without those of reviews and replies (owntext.py), which a
+    new claim does not rest on."""
+    which = "kind IN ('figure', 'table')" if own else owntext.figures()
     out = {r["pid"].split("#", 1)[1]: r["label"] or "" for r in conn.execute(
-        "SELECT pid, label FROM passages WHERE citekey = ? AND kind IN ('figure', 'table') ORDER BY ord", (citekey,))}
+        f"SELECT pid, label FROM passages WHERE citekey = ? AND {which} ORDER BY ord", (citekey,))}
     for r in conn.execute("SELECT substr(text, 1, 60) AS head FROM passages WHERE citekey = ? AND kind = 'supplement' ORDER BY ord", (citekey,)):
         m = SUPP_FIGURE.match(r["head"])
         if m:
@@ -651,7 +653,7 @@ def cmd_prepare(conn, citekeys: list[str], cfg: dict, keep_out: bool = False) ->
         p = conn.execute("SELECT * FROM papers WHERE citekey = ?", (key,)).fetchone()
         version = p["version"] or "published"
         paras = paragraphs(conn, key)
-        figs = figure_set(conn, key)
+        figs = figure_set(conn, key, own=True)
         lines = [f"# {key}: {p['cite']}, {p['journal']} ({p['year']})", f"Title: {p['title']}",
                  f"Version read: {version}",
                  f"From the wiki's source page (context only, never a span): species {p['species'] or '?'}; "
@@ -660,13 +662,16 @@ def cmd_prepare(conn, citekeys: list[str], cfg: dict, keep_out: bool = False) ->
                  + ("; ".join(f"{fid} = {label or fid}" for fid, label in figs.items()) or "none"),
                  "", "Each passage starts with a line '=== <pid> | <kind> | <section>'. Quote spans only from the text "
                  "under that line, and give that pid.", ""]
-        kept, skipped, words = 0, [], 0
+        kept, skipped, words, marked = 0, [], 0, 0
         # The same text split in two (2026-11-22): the Methods body alone, and everything else, so a pipeline can give
         # the Methods to one agent and the rest to another.
         m_lines = lines + ["This file holds only the paper's Methods passages.", ""]
         nm_lines = lines + ["This file leaves out the paper's Methods passages; the method facts come separately.", ""]
         m_words = 0
         for a in paras.values():
+            if a["kind"] in owntext.MARKED:  # reviews, replies and forms, and back matter: no claim is taken from them
+                marked += 1
+                continue
             last = a["section"].split(" > ")[-1].strip()
             if a["kind"] == "body" and any(rx.search(last) for rx in skip):
                 skipped.append(a["pid"].split("#", 1)[1])
@@ -701,7 +706,8 @@ def cmd_prepare(conn, citekeys: list[str], cfg: dict, keep_out: bool = False) ->
                        "draft": str(SOURCES / f"{key}.md"), "assets": str(ASSETS / key), "words": words,
                        "inputMethods": str(WORK / "input" / f"{key}.methods.txt"),
                        "inputNoMethods": str(WORK / "input" / f"{key}.nomethods.txt"), "methodsWords": m_words})
-        print(f"  {key}: {kept} passages ({words:,} words){f'; skipped back matter {skipped}' if skipped else ''}")
+        print(f"  {key}: {kept} passages ({words:,} words){f'; skipped back matter {skipped}' if skipped else ''}"
+              f"{f'; {marked} not searched, not given to the extractors' if marked else ''}")
     python = Path(sys.executable).as_posix()
     tool = f'"{python}" -m litwik --wiki "{WIKI.config_path.as_posix()}"'
     args = {"configFile": str(CONFIG), "papers": papers, "checker": f"{tool} claims check",
@@ -939,51 +945,29 @@ def cmd_import(conn, citekeys: list[str], model: str, verifier: str, cfg: dict, 
     return code
 
 
-def _checked(conn, key: str, cfg: dict) -> list[tuple]:
-    """A paper's stored claims with what the span check says of each against its passages now: (row, result)."""
+def recheck(conn, key: str, cfg: dict | None = None) -> tuple[int, int]:
+    """Re-run the span check on a paper's stored claims against its passages now; returns (claims, failing).
+    The support verdict stands: it judged the span text, which a passing span check shows is unchanged."""
     rows = conn.execute("SELECT * FROM claims WHERE citekey = ?", (key,)).fetchall()
     if not rows:
-        return []
+        return 0, 0
+    cfg = cfg or settings()
     paras, figs = paragraphs(conn, key), figure_set(conn, key)
     row = conn.execute("SELECT version FROM papers WHERE citekey = ?", (key,)).fetchone()
     version = (row["version"] if row else None) or "published"
     ids = id_problems([r["cid"] or "" for r in rows])
-    out = []
-    for r in rows:
-        claim = {"id": r["cid"], "kind": r["kind"], "claim": r["claim"], "span": r["span"], "pid": r["pid"],
-                 "figure": r["figure"], "state_variable": r["state_variable"], "direction": r["direction"],
-                 "context_pids": r["context_pids"]}
-        res = check_claim(claim, key, paras, figs, cfg)
-        problems = res["problems"]
-        if (r["cid"] or "") in ids and ids[r["cid"] or ""] not in problems:
-            problems.append(ids[r["cid"] or ""])
-        if (r["version"] or "published") != version:
-            problems.append(f"extracted from the {r['version']} version; the paper is now the {version} version")
-        out.append((r, res))
-    return out
-
-
-def failures(conn, key: str, cfg: dict | None = None) -> dict[int, list[str]]:
-    """A paper's stored claims that fail the span check against its passages now, by row id, with the problems."""
-    return {r["id"]: list(res["problems"]) for r, res in _checked(conn, key, cfg or settings()) if res["problems"]}
-
-
-def recheck(conn, key: str, cfg: dict | None = None, before: dict[int, list[str]] | None = None) -> tuple[int, int]:
-    """Re-run the span check on a paper's stored claims against its passages now; returns (claims, failing).
-    The support verdict stands: it judged the span text, which a passing span check shows is unchanged.
-
-    `before` is what failed before the paper was re-indexed (failures()): such a claim was accepted under an earlier
-    rule, the re-indexing is not what it fails by, and it keeps the verdict it has, unless it fails by something more
-    now. Those are not counted; `litwik claims recheck` flags them."""
-    checked = _checked(conn, key, cfg or settings())
-    if not checked:
-        return 0, 0
     failing = 0
     with conn:
-        for r, res in checked:
+        for r in rows:
+            claim = {"id": r["cid"], "kind": r["kind"], "claim": r["claim"], "span": r["span"], "pid": r["pid"],
+                     "figure": r["figure"], "state_variable": r["state_variable"], "direction": r["direction"],
+                     "context_pids": r["context_pids"]}
+            res = check_claim(claim, key, paras, figs, cfg)
             problems = res["problems"]
-            if problems and set(problems) <= set((before or {}).get(r["id"], [])):
-                continue
+            if (r["cid"] or "") in ids and ids[r["cid"] or ""] not in problems:
+                problems.append(ids[r["cid"] or ""])
+            if (r["version"] or "published") != version:
+                problems.append(f"extracted from the {r['version']} version; the paper is now the {version} version")
             failing += bool(problems)
             note = "; ".join(problems) or ("loose match" if res["match"] == "loose" else "")
             conn.execute("UPDATE claims SET verified_span = ?, span_note = ?, span = ?, pid = ? WHERE id = ?",
@@ -996,7 +980,7 @@ def recheck(conn, key: str, cfg: dict | None = None, before: dict[int, list[str]
                               (key,)).fetchall():
             ok = not g["check_note"] and any(e in ok_ids for e in _values(g["evidence"]))
             conn.execute("UPDATE general_findings SET verified_evidence = ? WHERE id = ?", (int(ok), g["id"]))
-    return len(checked), failing
+    return len(rows), failing
 
 
 def cmd_recheck(conn, citekeys: list[str], cfg: dict) -> int:

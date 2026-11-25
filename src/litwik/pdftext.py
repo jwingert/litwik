@@ -442,12 +442,14 @@ def load(path: Path) -> dict:
 def paper(citekey: str, reading: dict):
     """A reading as parse.Paper: `#a<N>` for the abstract, `#p<N>` for paragraphs in order, `#fig2` and `#table1`
     for legends, long paragraphs in windows (`#p12.1`), as for a paper read from XML."""
+    from . import owntext
     from .parse import LeftOut, Paper, Passage, Reference, windows
 
     legends = {it["id"] for it in reading["items"] if it["kind"] in ("figure", "table")}
     passages = []
     counts = {"abstract": 0, "body": 0}
     reviewed = 0
+    over: set[str] = set()  # sections of back matter that other text follows without a heading of its own
     for it in reading["items"]:
         if it["kind"] in ("figure", "table"):
             passages.append(Passage(f"{citekey}#{it['id']}", it["kind"], it["section"], it["text"], label=it["label"]))
@@ -457,11 +459,19 @@ def paper(citekey: str, reading: dict):
         figs = sorted({("edfig" if (m.group(1) or "").lower().startswith("extended") else "figS" if m.group(1) or m.group(2)[:1] in "sS" else "fig")
                        + m.group(2).lstrip("sS") for m in MENTION.finditer(it["text"])} & legends)
         chunks = windows(it["text"])
-        if it.get("review"):  # its number stays unused
+        kind = it["kind"]
+        if it.get("review"):
+            kind = owntext.THEIRS
             reviewed += len(chunks)
-            continue
+        elif owntext.stamp(it["text"]):
+            kind = owntext.BACK
+        elif kind == "body" and it["section"] not in over and owntext.back_matter(it["section"].split(" > "), it["text"]):
+            if owntext.BACK_SAYS.search(it["text"]) and not owntext.REFERENCE.search(it["text"]):
+                kind = owntext.BACK
+            else:
+                over.add(it["section"])
         for c, chunk in enumerate(chunks, 1):
-            passages.append(Passage(f"{citekey}#{prefix}{n}" + (f".{c}" if len(chunks) > 1 else ""), it["kind"], it["section"], chunk, figs=figs))
+            passages.append(Passage(f"{citekey}#{prefix}{n}" + (f".{c}" if len(chunks) > 1 else ""), kind, it["section"], chunk, figs=figs))
     references = [Reference(**r) for r in reading["references"]]
     return Paper(citekey, passages, references, left_out=[LeftOut("reviews printed with the paper", "peer review", reviewed)] if reviewed else [])
 

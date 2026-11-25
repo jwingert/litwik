@@ -155,8 +155,8 @@ check([bool(it.get("review")) for it in seen["items"]] == [False, True, False, F
       and [it["text"] for it in seen["items"] if not it.get("review")] == [it["text"] for it in bare_reading["items"]],
       f"the assessment, the review and the reply are marked, and nothing else: {[bool(it.get('review')) for it in seen['items']]}")
 printed = pdftext.paper("k", seen)
-check([p.pid for p in printed.passages] == ["k#a1", "k#p2", "k#p3"] and [str(x) for x in printed.left_out] == ["reviews printed with the paper (peer review, 3 passages)"]
-      and not pdftext.paper("k", bare_reading).left_out, "they are no passages, and their numbers stay unused")
+check([(p.pid, p.kind) for p in printed.passages] == [("k#a1", "abstract"), ("k#p1", "review"), ("k#p2", "body"), ("k#p3", "body"), ("k#p4", "review"), ("k#p5", "review")] and [str(x) for x in printed.left_out] == ["reviews printed with the paper (peer review, 3 passages)"]
+      and not pdftext.paper("k", bare_reading).left_out, "they keep their numbers and are marked")
 
 first: list = [(54, 735, 12, "eLife Assessment")]
 block, y = paperpdf.para(54, 717, REVIEW, 10, 95)

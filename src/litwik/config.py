@@ -30,6 +30,11 @@ a `wiki.toml`, normally at the top of that folder:
     [writer]                          # documents you write in the app
     dir = "D:/Manuscripts"            # default: <your Documents folder>/litwik/<name>
 
+    [search]
+    leave_out = ["review", "back"]    # passages that are read by their IDs and not searched (owntext.py): reviews,
+                                      # replies and forms; back matter. [] searches everything. After a change:
+                                      # litwik build --index-only
+
     [seats.decision]                  # the model that answers the screening and tagging questions (facets)
     provider = "typesafe"             # typesafe, decisions (a decision model through an agent's decisions route),
     model = "jev-1.14.0"              # or openai-compatible (a language model asked for JSON)
@@ -67,6 +72,9 @@ DEFAULT_FILES = {"scope": "config/scope.json", "facets": "config/facets.json", "
                  "pairs": "config/pairs.json", "calibration": "config/calibration.json"}
 
 
+MARKED = ("review", "back")  # kinds of passages that are not the paper's own text, or not about its work (owntext.py)
+
+
 class ConfigError(SystemExit):
     """No wiki could be resolved, or its wiki.toml is unusable. Exits with the message when uncaught."""
 
@@ -87,6 +95,11 @@ class Wiki:
     keys: dict[str, Path] = field(default_factory=dict)
     seats: dict[str, dict] = field(default_factory=dict)  # which model or agent does each job: [seats.<job>]
     layers: dict[str, object] = field(default_factory=dict)  # which layers this wiki builds: [layers] in wiki.toml
+    left_out: tuple[str, ...] = MARKED  # kinds of passages this wiki's search leaves out: [search] leave_out
+
+    def searched(self, column: str = "kind") -> str:
+        """The SQL condition that a passage is one this wiki searches."""
+        return f"{column} NOT IN ({', '.join(repr(k) for k in self.left_out)})" if self.left_out else "1"
 
     def builds_wiki(self) -> bool:
         """Whether this wiki builds the wiki layer (a source page per paper, topic pages) on top of the search, or
@@ -207,6 +220,10 @@ def load(config_path: Path) -> Wiki:
     hf_home = _expand(kb["hf_home"]) if kb.get("hf_home") else kb_dir / "hf"
     files = {kind: _expand(value, root) for kind, value in (DEFAULT_FILES | cfg.get("files", {})).items()}
     keys = {service: _expand(value, kb_dir) for service, value in cfg.get("keys", {}).items()}
+    search = cfg["search"] if isinstance(cfg.get("search"), dict) else {}
+    left_out = search.get("leave_out", list(MARKED))
+    if not isinstance(left_out, list) or any(k not in MARKED for k in left_out):
+        raise ConfigError(f"{config_path}: [search] leave_out is a list that may hold {' and '.join(MARKED)}, not {left_out!r}")
     writer = cfg.get("writer", {})
     documents_dir = Path(env("LITWIK_DOCUMENTS") or (_expand(writer["dir"], root) if writer.get("dir")
                                                       else documents_folder() / "litwik" / name))
@@ -215,7 +232,7 @@ def load(config_path: Path) -> Wiki:
                 rerank_model=env("LITWIK_RERANK") or models.get("rerank") or DEFAULT_RERANK, documents_dir=documents_dir,
                 files=files, keys=keys,
                 seats={job: dict(v) for job, v in cfg.get("seats", {}).items() if isinstance(v, dict)},
-                layers=dict(cfg["layers"]) if isinstance(cfg.get("layers"), dict) else {})
+                layers=dict(cfg["layers"]) if isinstance(cfg.get("layers"), dict) else {}, left_out=tuple(left_out))
 
 
 def active() -> Wiki:

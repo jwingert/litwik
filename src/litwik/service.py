@@ -33,7 +33,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, config, lookup, pdfs, runs
+from . import __version__, config, lookup, owntext, pdfs, runs
 
 LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
 DEFAULT_PORT = 8765
@@ -380,7 +380,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         wiki, row, has = wikis[name], {}, ready(kbs[name])
         if has:
             conn = kbs[name].conn()
-            row = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages")}
+            row = {"papers": conn.execute("SELECT count(*) FROM papers").fetchone()[0],
+                   "passages": conn.execute(f"SELECT count(*) FROM passages WHERE {wiki.searched()}").fetchone()[0]}
         return {"name": name, "title": wiki.title, "folder": str(wiki.root), "database": has,
                 "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/" if name in servers else None, **row,
                 "works": works[name].counts(), "documents_dir": str(wiki.documents_dir), "has_wiki": wiki.builds_wiki(),
@@ -533,7 +534,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     def figure_row(kb, figure_id: str):
         return kb.conn().execute(
             "SELECT p.pid, p.citekey, p.kind, p.label, p.text, p.image, pa.cite FROM passages p JOIN papers pa "
-            "ON pa.citekey = p.citekey WHERE p.pid = ? AND p.kind IN ('figure', 'table')", (figure_id,)).fetchone()
+            f"ON pa.citekey = p.citekey WHERE p.pid = ? AND {owntext.figures('p.')}", (figure_id,)).fetchone()
 
     def image_file(kb, row) -> Path | None:
         """The figure's image, only when it is a real file inside this wiki's raw/assets folder."""

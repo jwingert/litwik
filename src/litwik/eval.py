@@ -70,9 +70,12 @@ def answers(it: dict, text: str) -> bool:
 def validate(conn, items: list[dict]) -> int:
     bad = 0
     for i, it in enumerate(items, 1):
-        rows = conn.execute("SELECT kind, text FROM passages WHERE citekey = ?", (it["citekey"],)).fetchall()
+        every = conn.execute("SELECT kind, text FROM passages WHERE citekey = ?", (it["citekey"],)).fetchall()
+        rows = [r for r in every if r["kind"] not in WIKI.left_out]
         n = sum(answers(it, r["text"]) for r in rows)
         flag = "OK " if 1 <= n <= 3 * len(it["must"]) else ("MISSING" if n == 0 else f"LOOSE({n})")
+        if n == 0 and any(answers(it, r["text"]) for r in every):
+            flag = "NOT SEARCHED"  # it stands in a review or in back matter
         if flag == "OK " and any(r["kind"] == "abstract" and answers(it, r["text"]) for r in rows):
             flag = "IN THE ABSTRACT"
         bad += n == 0
@@ -89,7 +92,7 @@ def judge(conn, it: dict, results: list[dict]) -> dict:
     paper = right.index(True) + 1 if True in right else None
     near = rank is not None and rank <= 10
     if not near and paper is not None:
-        rows = conn.execute("SELECT pid, ord, text FROM passages WHERE citekey = ?", (it["citekey"],)).fetchall()
+        rows = conn.execute(f"SELECT pid, ord, text FROM passages WHERE citekey = ? AND {WIKI.searched()}", (it["citekey"],)).fetchall()
         at = {r["pid"]: r["ord"] for r in rows}
         beside = {r["ord"] + d for r in rows if answers(it, r["text"]) for d in (-1, 0, 1)}
         near = any(ok and at.get(h["pid"]) in beside for h, ok in zip(results[:10], right))
@@ -134,7 +137,7 @@ def warnings(conn) -> list[str]:
     """What would make the scores lower than the search deserves: part of the corpus not indexed."""
     out = []
     if vectors.exists(conn, "passage"):
-        n = conn.execute("SELECT count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE c.id IS NULL").fetchone()[0]
+        n = conn.execute(f"SELECT count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE c.id IS NULL AND {WIKI.searched('p.kind')}").fetchone()[0]
         if n:
             out.append(f"{n} passages have no vector: run litwik build --index-only")
     if paperindex.exists(conn):
@@ -200,7 +203,7 @@ def main() -> int:
         print(f"  note: {problem}")
     result = score(conn, items, rerank=not args.no_rerank, misses=args.misses)
     result |= {"papers": conn.execute("SELECT count(*) FROM papers").fetchone()[0],
-               "passages": conn.execute("SELECT count(*) FROM passages").fetchone()[0]}
+               "passages": conn.execute(f"SELECT count(*) FROM passages WHERE {WIKI.searched()}").fetchone()[0]}
     print(line("all", result))
     for field in ("sets", "kinds"):
         for name, s in result.get(field, {}).items():

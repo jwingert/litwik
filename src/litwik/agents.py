@@ -46,7 +46,7 @@ import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
-from . import config
+from . import config, owntext
 
 BUILT_IN: dict[str, dict] = {
     "claude": {"kind": "claude-code", "label": "Claude Code (your own sign-in)", "models": ["", "opus", "sonnet", "haiku"]},
@@ -359,8 +359,7 @@ class WikiTools:
 
     def get_figure_legend(self, figure_id: str) -> dict:
         """A figure's legend by ID such as 'schneider-2014-corollary-discharge#fig2'. Returns the verbatim legend."""
-        row = self.kb.conn().execute("SELECT pid, label, text FROM passages WHERE pid = ? AND kind IN ('figure', 'table')",
-                                     (figure_id,)).fetchone()
+        row = self.kb.conn().execute(f"SELECT pid, label, text FROM passages WHERE pid = ? AND {owntext.figures()}", (figure_id,)).fetchone()
         return dict(row) if row else {"error": f"no figure {figure_id}; get_paper lists a paper's figure IDs"}
 
     def list_wiki_pages(self) -> list[dict]:

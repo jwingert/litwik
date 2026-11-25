@@ -201,9 +201,10 @@ check(pa[ka]["species"] == "[mouse]" and pa[ka]["areas"] == "[A1, basal forebrai
       f"its species, areas and methods are the work's provisional tags in words, for the paper's line in the search ({pa[ka]['cite']}; {pa[ka]['areas']})")
 vec = conn.execute("SELECT count(*) FROM passages p JOIN passage_codes c ON c.id = p.id").fetchone()[0]
 ctx = conn.execute("SELECT count(*) FROM passages_fts WHERE passages_fts MATCH 'context: \"basal forebrain\"'").fetchone()[0]
-check(vec == sum(n_pass.values()) and ctx == n_pass[ka] and conn.execute("SELECT count(*) FROM passages WHERE pid LIKE ?", (f"{ka}#p%",)).fetchone()[0] > 5
+searched = dict(conn.execute(f"SELECT citekey, count(*) FROM passages WHERE {W.searched()} GROUP BY 1").fetchall())  # (back matter is not)
+check(vec == sum(searched.values()) and ctx == searched[ka] and 0 < sum(n_pass.values()) - vec < 40 and conn.execute("SELECT count(*) FROM passages WHERE pid LIKE ?", (f"{ka}#p%",)).fetchone()[0] > 5
       and {r[0] for r in conn.execute("SELECT state FROM ahead WHERE citekey IS NOT NULL")} == {"indexed"},
-      "every passage has its vector and its paper's line in the full-text index; paragraph IDs are <citekey>#p<N>")
+      "every passage that is searched has its vector and its paper's line in the full-text index; paragraph IDs are <citekey>#p<N>")
 tags = {r[0] for r in conn.execute("SELECT tag FROM paper_tags WHERE citekey = ?", (ka,))}
 check(tags == {"area/a1", "area/basal-forebrain", "species/mouse", "state/arousal"} and paperindex.fields(conn)["species"] == {"ferret": 1, "mouse": 1}
       and conn.execute("SELECT count(*) FROM paper_docs WHERE citekey = ?", (ka,)).fetchone()[0] == 1
@@ -213,11 +214,11 @@ before = dict(conn.execute("SELECT pid, id FROM passages").fetchall())
 _, said = quiet(ahead.cmd_index, 0, True, False, encode, [kb_, "nobody-1999-nothing"])
 after = dict(conn.execute("SELECT pid, id FROM passages").fetchall())
 check(set(after) == set(before) and all((after[p] == before[p]) != p.startswith(f"{kb_}#") for p in before) and "not in the store: nobody-1999-nothing" in said
-      and "1 of 1: 1 indexed" in said and conn.execute("SELECT count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE c.id IS NULL").fetchone()[0] == 0,
+      and "1 of 1: 1 indexed" in said and not build.missing_vectors(conn),
       "a paper named is parsed and indexed again, its passage IDs the same, and no other; a name that is not in the store is said")
 found = status.read(W)
 lib = Works(W)
-check(found["works"]["WA"]["stage"] == "search" and found["works"]["WA"]["indexed"] and found["works"]["WA"]["passages"] == n_pass[ka]
+check(found["works"]["WA"]["stage"] == "search" and found["works"]["WA"]["indexed"] and found["works"]["WA"]["passages"] == searched[ka]
       and found["counts"] == {"scope": 4, "fulltext": 1, "search": 3, "wiki": 1} and not found["out_of_step"]
       and lib.counts()["stages"] == found["counts"] and lib.counts()["ingested"] == 1
       and sorted(w["citekey"] for w in lib.listing(stage="search")["items"]) == sorted((ka, kb_, kc))
@@ -228,7 +229,7 @@ print("\n== 4. What agents and the search are told")
 kb = Kb(W)
 paper, stats = kb.get_paper(ka), kb.corpus_stats()
 check(paper["in_wiki"] is False and paper["wiki_page"] is None and paper["abstract"] and stats["papers"] == 0 and stats["papers_ahead"] == 3
-      and stats["passages_ahead"] == stats["passages"] == sum(n_pass.values()),
+      and stats["passages_ahead"] == stats["passages"] == sum(searched.values()) and stats["passages"] + stats["passages_not_searched"] == sum(n_pass.values()),
       "get_paper says the paper has no source page; corpus_stats counts papers of the wiki and papers ahead of it apart")
 check(kb.list_papers() == [] and sorted(p["citekey"] for p in kb.list_papers(in_wiki=False)) == sorted((ka, kb_, kc))
       and kb.search_filters()["in_wiki"] == {"true": 0, "false": 3},
@@ -477,7 +478,7 @@ check(len(keys) >= 2 and stopped and keys[0] in have and keys[1] not in have,
       "the papers done before the stop are whole: each batch's paper index is written with its vectors")
 quiet(ahead.cmd_index, 0, True, True, encode)
 have = {r[0] for r in conn.execute("SELECT citekey FROM paper_docs_state")}
-check(set(keys) <= have and conn.execute("SELECT count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE c.id IS NULL").fetchone()[0] == 0,
+check(set(keys) <= have and not build.missing_vectors(conn),
       "the next run finishes the rest: every paper is in the paper index and every passage has its vector")
 
 passed = sum(ok for ok, _ in RESULTS)

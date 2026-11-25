@@ -16,7 +16,7 @@ from pathlib import Path
 from mcp.server.mcpserver import Image
 from PIL import Image as PILImage  # at import, not in a tool thread: see search.py
 
-from . import paperindex, vectors
+from . import owntext, paperindex, vectors
 from .common import connect
 from .config import Wiki
 from .search import RERANK_BATCH, coverage, has_wiki_layer, hydrate, rerank_scores, search, wiki_hydrate
@@ -139,7 +139,10 @@ class Kb:
 
     def get_passage(self, pid: str, context: int = 1) -> list[dict]:
         """A passage by ID plus `context` neighboring passages on each side, in document order. A wiki
-        section's ID (wiki:<page>#<section>) gives that section with its neighbours on the same page."""
+        section's ID (wiki:<page>#<section>) gives that section with its neighbours on the same page.
+        A passage of kind "review" (a peer-review file, a reply to the reviewers, a reporting form) is not the paper's
+        own text and is never quoted as the paper's words; one of kind "back" is back matter (funding, data
+        statements). Neither is found by a search."""
         conn = self.conn()
         if pid.startswith("wiki:"):
             if not has_wiki_layer(conn):
@@ -186,7 +189,7 @@ class Kb:
         """
         conn = self.conn()
         row = conn.execute("SELECT p.pid, p.label, p.text, p.image, pa.cite FROM passages p JOIN papers pa "
-                           "ON pa.citekey = p.citekey WHERE p.pid = ? AND p.kind IN ('figure', 'table')",
+                           f"ON pa.citekey = p.citekey WHERE p.pid = ? AND {owntext.figures('p.')}",
                            (figure_id,)).fetchone()
         if row is None:
             return [f"No figure {figure_id}. Use get_paper(citekey) to list figure IDs."]
@@ -302,17 +305,22 @@ class Kb:
         "papers" counts the papers of the wiki (read in full, each with a source page). "papers_ahead" counts the
         papers indexed ahead of the wiki: searchable, with no source page and no claims; "passages" includes theirs
         ("passages_ahead"). In a search-only wiki there is no such split: "papers" counts every indexed paper.
+        "passages_not_searched" counts the passages that are only read by their IDs: reviews, replies and forms, and
+        back matter. "passages" leaves them out.
         "claims" counts only the claims that passed both checks (the span is in the paper, and a second reader found
         that it supports the claim): the ones the wiki and answers may use. "claims_flagged" counts the rest, which
         failed a check or have not been checked yet."""
         conn = self.conn()
         stats = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("papers", "passages", "refs")}
+        searched = conn.execute(f"SELECT count(*) FROM passages WHERE {self.wiki.searched()}").fetchone()[0]
+        if searched < stats["passages"]:
+            stats |= {"passages": searched, "passages_not_searched": stats["passages"] - searched}
         ahead = paperindex.wiki_counts(conn)["false"] if self.wiki.builds_wiki() else 0
         if ahead:
             stats["papers"] -= ahead
             stats["papers_ahead"] = ahead
             stats["passages_ahead"] = conn.execute("SELECT count(*) FROM passages p JOIN papers pa ON pa.citekey = p.citekey "
-                                                   "WHERE coalesce(pa.source_page, '') = ''").fetchone()[0]
+                                                   f"WHERE coalesce(pa.source_page, '') = '' AND {self.wiki.searched('p.kind')}").fetchone()[0]
         # the condition is on the table, not the verified_claims view: every claims table has these two columns,
         # and the view exists only in a knowledge base where claim extraction has been set up
         stats["claims"] = conn.execute(f"SELECT count(*) FROM claims WHERE {VERIFIED_CLAIM}").fetchone()[0]
@@ -325,7 +333,8 @@ class Kb:
         stats["corpus_citation_edges"] = conn.execute("SELECT count(*) FROM refs WHERE target IS NOT NULL").fetchone()[0]
         # a passage without a vector is found by its words only: a build that stopped half way (litwik build --index-only)
         stats["passages_without_vectors"] = conn.execute(
-            "SELECT count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE c.id IS NULL").fetchone()[0] if vectors.exists(conn, "passage") else 0
+            f"SELECT count(*) FROM passages p LEFT JOIN passage_codes c ON c.id = p.id WHERE c.id IS NULL AND {self.wiki.searched('p.kind')}"
+        ).fetchone()[0] if vectors.exists(conn, "passage") else 0
         stats["search_filters"] = paperindex.fields(conn)  # the tags a search can be limited to or boosted by, with papers each
         stats |= {r[0]: r[1] for r in conn.execute("SELECT key, value FROM meta WHERE key NOT LIKE 'vectors:%'")}
         stats["embed_model_loaded"] = self.wiki.embed_model

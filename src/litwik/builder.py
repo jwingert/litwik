@@ -180,7 +180,7 @@ def _counts(wiki: Wiki) -> dict:
         if "papers" in tables:
             out["papers"] = one("SELECT count(*) FROM papers")
         if "passages" in tables:
-            out["passages"] = one("SELECT count(*) FROM passages")
+            out["passages"] = one(f"SELECT count(*) FROM passages WHERE {wiki.searched()}")
         if "candidates" in tables:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(candidates)")}
             out["candidates"] = one("SELECT count(*) FROM candidates")

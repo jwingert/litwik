@@ -1,5 +1,6 @@
 """Tests for what of a paper's files is its own text (owntext, parse, pdftext, build, claims): reviews, replies, forms and
-markup left out, numbers that stay, legends that end where they end, and claims that find text that moved.
+back matter marked and left out of the search, formulas read once, numbers that stay, legends that end where they end,
+claims that find text that moved, marking without building, and its undo.
 
 Run:  litwik's Python:  python tests/test_owntext.py
 Everything happens in a temp folder with a small wiki made here: no real wiki is read or written, no model is loaded and
@@ -8,6 +9,7 @@ no GPU is used. Exit code 0 when every check passes.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import os
 import sys
@@ -26,7 +28,9 @@ for name in [k for k in os.environ if k.startswith("LITWIK_")]:
     del os.environ[name]
 os.environ |= {"LITWIK_WIKI": str(ROOT), "LITWIK_HOME": str(ROOT / "home"), "LITWIK_NO_WIKIINDEX": "1"}
 sys.path.insert(0, str(SRC))
-from litwik import build, claims, common, owntext, parse, pdftext  # noqa: E402
+import numpy as np  # noqa: E402
+
+from litwik import build, claims, common, config, kb, owntext, parse, pdftext, vectors  # noqa: E402
 
 assert str(common.DB_PATH).startswith(str(T)), common.DB_PATH
 PAPERS, ASSETS, SOURCES = ROOT / "raw" / "papers", ROOT / "raw" / "assets", ROOT / "wiki" / "sources"
@@ -168,16 +172,41 @@ SUB = ('<sub-article article-type="reply"><front-stub/><body><p>We thank the rev
 page(KEY)
 paper = parse.parse(KEY)
 pids = {p.pid.split("#")[1]: p for p in paper.passages}
-check([n for n in pids if n.startswith("p")] == ["p1", "p2", "p3", "p8"], f"the reviews' paragraphs are gone and their numbers unused: {[n for n in pids if n.startswith('p')]}")
-check(pids["p3"].section == "Synthesis" and pids["p8"].section == "Data availability", "a paper's own section of that name stays, and so does what follows the reviews")
+check({n: p.kind for n, p in pids.items() if n.startswith("p")} == {"p1": "body", "p2": "body", "p3": "body", "p4": "review", "p5": "review", "p6": "review", "p7": "review", "p8": "back"},
+      f"the reviews' paragraphs keep their numbers and are marked: {[(n, p.kind) for n, p in pids.items() if n.startswith('p')]}")
+check(pids["p3"].section == "Synthesis" and pids["p3"].kind == "body" and pids["p4"].section == "Synthesis", "a paper's own section of that name stays its own")
+check(pids["p8"].section == "Data availability" and pids["p8"].kind == "back", "a data statement is back matter")
 check(pids["p2"].text == "An effect (ηp2) was found in every animal of the group.", "no LaTeX in a passage")
-check([p.pid.split("#")[1] for p in paper.passages if p.kind in ("figure", "table")] == ["fig1"], "figures and tables of replies are not the paper's")
-check([r.ref_id for r in paper.references] == ["B1"], "nor are a reply's references")
+theirs = {p.pid.split("#")[1]: p for p in paper.passages if p.kind == "review" and p.section in ("Figures", "Tables")}
+check([p.pid.split("#")[1] for p in paper.passages if p.kind in ("figure", "table")] == ["fig1"] and {p.label for p in theirs.values()} == {"Figure R9", "Author response image 1", "Author response table 1"},
+      f"figures and tables of replies are marked, not the paper's: {[(n, p.label) for n, p in theirs.items()]}")
+check([r.ref_id for r in paper.references] == ["B1"], "a reply's references are not the paper's")
 said = [(x.where, x.what, x.passages) for x in paper.left_out]
 check(("section 'Synthesis'", "review", 2) in said and ("section 'Author Response'", "reply to the reviewers", 2) in said
-      and ("figures and tables of reviews and replies", "peer review", 3) in said and len(said) == 3, f"what was left out is said: {said}")
+      and ("figures and tables of reviews and replies", "peer review", 3) in said and len(said) == 3, f"what is not searched is said: {said}")
+TITLES = {"Author contributions": True, "Authors’ contributions": True, "CRediT authorship contribution statement": True, "Funding": True, "Funding information": True, "Grants": True,
+          "Acknowledgements": True, "Acknowledgments and funding": True, "Conflict of interest statement": True, "Declaration of Competing Interest": True, "Competing financial interests": True,
+          "Disclosures": True, "Data availability": True, "Data and code availability": True, "Data, Materials, and Software Availability": True, "Availability of data and material": True,
+          "Code accessibility": True, "Data/code availability": True, "Lead contact": True, "Contact for Reagent and Resource Sharing": True, "Publisher’s note": True, "Reporting summary": True,
+          "Generative AI statement": True, "Declaration of generative AI and AI-assisted technologies in the writing process": True, "ORCID iDs": True, "Peer review": True, "5.12.3 Software availability": True,
+          "Significance statement": False, "Highlights": False, "Key points": False, "Ethics statement": False, "Supplementary information": False, "Extended data": False, "Key resources table": False,
+          "Data analysis": False, "Data availability and quality": False, "Contributions of the basal ganglia": False, "Synthesis": False, "Abbreviations": False, "Materials and methods": False,
+          "Data records": False, "Motor contributions to the temporal precision of auditory attention": False, "Interests of the animal": False, "Resources": False, "Data": False, "Open field": False,
+          "Peer review of sounds by listeners": False, "Access to water": False, "Funding and the brain": False}
+wrong = {title: owntext.back_title(title) for title, want in TITLES.items() if owntext.back_title(title) != want}
+check(not wrong, f"back matter is known by a section's whole title ({len(TITLES)} titles) {wrong}")
+check(owntext.back_matter(["STAR Methods", "Resource availability", "Lead contact"], "Ask the lead contact.") and not owntext.back_matter(["Data and software availability", "Processing of imaging data"], "Frames."),
+      "a section goes by its own title, not by the one it stands in")
+check(owntext.back_matter(["Data availability", ""], "On request.") and not owntext.back_matter([], "On request.") and not owntext.back_matter(["", ""], "x"), "one with no title by the one it stands in")
+check(owntext.back_matter(["Additional information"], "How to cite this article: Alder, A. Sounds. J 1.") and not owntext.back_matter(["Notes"], "aThe recording was repeated in separate blocks."),
+      "a title that says too little goes by the text")
+STAMP = ("bioRxiv preprint doi: https://doi.org/10.1101/2022.06.29.498156 ; this version posted June 29, 2022. The copyright holder for this preprint (which was not certified by peer review) is the author/funder, "
+         "who has granted bioRxiv a license to display the preprint in perpetuity. It is made available under a CC-BY-NC 4.0 International license .")
+check(owntext.stamp(STAMP) and owntext.stamp(STAMP + " " + STAMP) and owntext.stamp(STAMP.replace("bioRxiv", "medRxiv")), "a preprint server's stamp, once or twice")
+check(not owntext.stamp(STAMP + " Firing fell when the animal ran, and rose when it stood still again.") and not owntext.stamp("Rate of the units " + STAMP) and not owntext.stamp("We posted a bioRxiv preprint."),
+      "not a paragraph that has one in it")
 
-print("\n== 4. Supplements: what is left out keeps its numbers, legends end where they end")
+print("\n== 4. Supplements: what is marked keeps its numbers, legends end where they end")
 KEY2 = "birch-2018-supplements"
 (PAPERS / f"{KEY2}.xml").write_text(article(f"<sec><title>Results</title><p>{words(20, 'b')}</p></sec>"), encoding="utf-8")
 page(KEY2)
@@ -199,18 +228,29 @@ real_text = parse.supplement_text
 parse.supplement_text = lambda path: FILES.get(path) or real_text(path)
 left: list = []
 got = {p.pid.split("#")[1]: p for p in parse.parse_supplements(KEY2, [], False, left)}
-check([n for n in got] == ["s1", "s2", "figS1", "s9", "figS2", "s10", "s11", "s5"], f"IDs: {list(got)}")
-check(got["s5"].text.startswith("Third own paragraph"), "two windows of the review file come between (the form never had numbers): the paragraph after it is still #s5")
+check({n: p.kind for n, p in got.items()} == {"s1": "supplement", "s2": "supplement", "figS1": "figure", "s9": "supplement", "figS2": "figure", "s10": "supplement", "s11": "supplement",
+                                              "s3": "review", "s4": "review", "figS7": "review", "s5": "supplement", "s6": "review", "s7": "review", "s8": "review"}, f"IDs and kinds: {[(n, p.kind) for n, p in got.items()]}")
+check(got["s3"].text.startswith("Reviewer #1 (Remarks to the Author)") and got["s6"].text.startswith("Dear Dr. Smith"), "the letters' words are there, under their IDs")
+check(got["s5"].text.startswith("Third own paragraph"), "two windows of the review file come between (the form never had numbers, and has no passages): the paragraph after it is still #s5")
 check(got["figS1"].text.startswith("Firing in the two states.") and "probes" not in got["figS1"].text and got["figS1"].kind == "figure", "a legend ends at the next heading")
 check(got["s9"].was == f"{KEY2}#figS1" and "probes" in got["s9"].text, "what follows it is numbered after all else, and says where it stood")
 check(got["figS2"].text.startswith("Speed and firing.") and got["figS2"].was == f"{KEY2}#figS1" and got["figS2"].label == "Supplementary Fig. 2", "the next figure's label opens its legend")
-check("figS7" not in got, "a label in a review file makes no figure")
-check([(x.where.split("-supp-")[1], x.what) for x in left] == [("2.pdf", "peer review"), ("3.pdf", "reporting form"), ("5.pdf", "reply to the reviewers")], "the files left out are named with what they are")
-check(left[0].passages == 3, f"and with what they would have made ({left[0].passages})")
+check(got["figS7"].label == "Supplementary Fig. 7" and "We thank the reviewer." in got["figS7"].text, "a label in a review file makes no figure of the paper's, and its passage stays")
+check([(x.where.split("-supp-")[1], x.what) for x in left] == [("2.pdf", "peer review"), ("3.pdf", "reporting form"), ("5.pdf", "reply to the reviewers")], "the files that are not searched are named with what they are")
+check(left[0].passages == 3, f"and with their passages ({left[0].passages})")
 FILES[PAPERS / f"{KEY2}-supp-2.pdf"] = TWO.replace("Peer Review File", "Supplementary Text").replace("Reviewer #1 (Remarks to the Author)", "Text").replace("reviewer", "reader")
 again = {p.pid.split("#")[1]: p for p in parse.parse_supplements(KEY2, [])}
-check(all(again[n].text == got[n].text for n in ("s1", "s2", "s5")) and {"s3", "s4", "figS7"} <= set(again), "a file that is the paper's after all gets its old numbers back")
+check(all(again[n].text == got[n].text for n in ("s1", "s2", "s5", "s6")) and again["s3"].kind == "supplement" and again["figS7"].kind == "figure", "a file that is the paper's after all only changes its kind")
+FILES[PAPERS / f"{KEY2}-supp-2.pdf"] = TWO.replace("Supplementary Figure 7.", "Supplementary Figure 1.")
+mine = {p.pid.split("#")[1]: p for p in parse.parse_supplements(KEY2, [])}
+check(mine["figS1"].kind == "figure" and mine["figS1"].text == got["figS1"].text and "figS7" not in mine, "a label in a letter never takes the place of the paper's own figure")
 FILES[PAPERS / f"{KEY2}-supp-2.pdf"] = TWO
+FLD = PAPERS / "fir-2019-form-supp-1.docx"
+with zipfile.ZipFile(FLD, "w") as z:
+    z.writestr("word/document.xml", '<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>One paragraph of the form that has a reference in it </w:t></w:r><w:r><w:fldChar><w:fldData xml:space="preserve">PEVuZE5vdGU+\r\n'
+               'PENpdGU+\r\n</w:fldData></w:fldChar></w:r><w:r><w:t>(Smith, 2010).</w:t></w:r></w:p><w:p></w:p><w:p><w:r><w:t>A second paragraph of the same form, of at least eight words.</w:t></w:r></w:p></w:body></w:document>')
+form = {p.pid.split("#")[1]: p.text for p in parse.parse_supplements("fir-2019-form", [])}
+check(list(form) == ["s1", "s2"] and form["s2"].startswith("A second") and "(Smith, 2010)." in form["s1"] and "PEVu" not in form["s1"], f"the lines of a field's data are no paragraphs of their own: {list(form)}")
 LONG = "Supplementary Figure 1. " + " ".join(f"Panel {i} shows the rate of the unit in the state of the animal in that session." for i in range(160))
 check(len(LONG) > 10_000, "a legend of 10,000 characters")
 cut = parse.split_legend("1", [LONG.split(". ", 1)[1]])
@@ -236,54 +276,38 @@ check(fig["figS1"].text.startswith("Speeds. The time that") and fig["figS2"].tex
       "a contents list is not the legends: each figure has its own, without Word's codes")
 check(not [n for n in fig if n.startswith("s")], "and the contents lines, which the legends repeat, are no passages")
 
-print("\n== 5. The build says what it leaves out; claims find text that moved, and keep what the build did not change")
+print("\n== 5. The build says what is not searched; claims find text that moved, and keep the passage they rest on")
 conn = common.connect()
 with conn:
     conn.executescript(build.SCHEMA)
     conn.execute("ALTER TABLE passages DROP COLUMN was")  # a knowledge base from before
 claims.migrate(conn)
 check("was" in {r[1] for r in conn.execute("PRAGMA table_info(passages)")}, "an older knowledge base gets the column")
-old_parse = parse.parse
-OLD = {f"{KEY2}#s1": got["s1"].text, f"{KEY2}#figS1": got["figS1"].text + " " + got["s9"].text, f"{KEY2}#s3": f"We thank the reviewer. {words(20, 's')}",
-       f"{KEY2}#p1": words(20, "b")}
+OLD = {f"{KEY2}#s1": got["s1"].text, f"{KEY2}#figS1": got["figS1"].text + " " + got["s9"].text, f"{KEY2}#s3": got["s3"].text, f"{KEY2}#s4": got["s4"].text,
+       f"{KEY2}#figS7": got["figS7"].text, f"{KEY2}#p1": words(20, "b")}
 with conn:
     conn.execute("INSERT INTO papers (citekey, title, source_page, version) VALUES (?, 't', 'wiki/sources/x.md', 'published')", (KEY2,))
     for n, (pid, text) in enumerate(OLD.items()):
         conn.execute("INSERT INTO passages (pid, citekey, kind, section, label, text, image, ord) VALUES (?, ?, ?, '', '', ?, '', ?)",
                      (pid, KEY2, "figure" if "fig" in pid else "supplement", text, n))
     for cid, pid, span, claim in (("c1", "figS1", "We recorded with probes, and the rate of each unit was the mean over trials in that state", "Probes were used."),
-                                  ("c2", "s3", f"We thank the reviewer. {words(8, 's')}", "A reply."),
+                                  ("c2", "figS7", f"We thank the reviewer. {words(8, 's')}", "A reply."),
                                   ("c3", "s1", f"First own paragraph {words(12, 'x')}", "It has 99 units."),
                                   ("c4", "figS1", "Firing in the two states.", "Two states, two firing levels."),
-                                  ("c5", "p1", f"An effect ({TEX}ηp2) was b0 b1", "An effect.")):
+                                  ("c6", "figS7", f"We thank the reviewer. {words(8, 's')}", "A reply, with a figure.")):
         conn.execute("INSERT INTO claims (citekey, cid, kind, claim, span, pid, context_pids, figure, verified_span, verified_support, support_verdict, version) "
-                     "VALUES (?, ?, 'finding', ?, ?, ?, '', '', 1, 1, 'supported', 'published')", (KEY2, cid, claim, span, f"{KEY2}#{pid}"))
-real_recheck = claims.recheck
-
-
-def stopped(*args, **kwargs):
-    raise KeyboardInterrupt
-
-
-claims.recheck = stopped
-with contextlib.suppress(KeyboardInterrupt):
-    quiet(build.build, [KEY2], False)
-claims.recheck = real_recheck
-conn.rollback()
-check({r[0] for r in conn.execute("SELECT pid FROM passages WHERE citekey = ?", (KEY2,))} == set(OLD), "a build that stops before its claims are checked leaves the paper as it was")
+                     "VALUES (?, ?, 'finding', ?, ?, ?, '', ?, 1, 1, 'supported', 'published')", (KEY2, cid, claim, span, f"{KEY2}#{pid}", "Supplementary Fig. 7" if cid == "c6" else ""))
 _, said = quiet(build.build, [KEY2], False)
-check(f"{KEY2}: left out, not the paper's own text: {KEY2}-supp-2.pdf (peer review, 3 passages); {KEY2}-supp-3.pdf (reporting form, 1 passage); {KEY2}-supp-5.pdf (reply" in said,
-      "the build's output names the files left out")
+check(f"{KEY2}: not searched, not the paper's own text: {KEY2}-supp-2.pdf (peer review, 3 passages); {KEY2}-supp-3.pdf (reporting form, 1 passage); {KEY2}-supp-5.pdf (reply" in said,
+      "the build's output names the files that are not searched")
+check(f"{KEY2}: 16 passages (6 not searched)" in said, f"and counts their passages: {[x for x in said.splitlines() if 'not searched), ' in x]}")
 rows = {r["cid"]: r for r in conn.execute("SELECT * FROM claims WHERE citekey = ?", (KEY2,))}
 check(rows["c1"]["verified_span"] == 1 and rows["c1"]["pid"] == f"{KEY2}#s9", f"a claim on text that left a legend has the passage it stands in now ({rows['c1']['pid']})")
 check(rows["c4"]["verified_span"] == 1 and rows["c4"]["pid"] == f"{KEY2}#figS1", "one on the legend keeps the legend")
-check(rows["c2"]["verified_span"] == 0 and "no passage" in rows["c2"]["span_note"], "one on a left-out file fails, and says so")
-check(rows["c3"]["verified_span"] == 1, "one that failed before for another reason (a number its quotation lacks) keeps its verdict")
-check("1 of 5 claims no longer pass" in said, "the build counts the claims it broke, and no others")
-check("failed today's span check before this build too" in said, "and says how many failed before")
-claims.recheck(conn, KEY2)
-check(conn.execute("SELECT verified_span FROM claims WHERE citekey = ? AND cid = 'c3'", (KEY2,)).fetchone()[0] == 0, "`litwik claims recheck` holds them all to today's rules")
-check(claims.recheck(conn, KEY2)[1] >= 2 and claims.paragraphs(conn, KEY2)[f"{KEY2}#s9"]["was"] == f"{KEY2}#figS1", "where the text stood is kept in the knowledge base")
+check(rows["c2"]["verified_span"] == 1 and rows["c2"]["pid"] == f"{KEY2}#figS7" and rows["c6"]["verified_span"] == 1, "one on a letter to the reviewers, or on a figure in it, keeps its passage")
+check(rows["c3"]["verified_span"] == 0 and "numbers not in" in rows["c3"]["span_note"] and "1 of 5 claims no longer pass" in said, "one that fails today's rules is flagged, as by every build")
+check(claims.paragraphs(conn, KEY2)[f"{KEY2}#s9"]["was"] == f"{KEY2}#figS1", "where the text stood is kept in the knowledge base")
+check("figS7" in claims.figure_set(conn, KEY2) and "figS7" not in claims.figure_set(conn, KEY2, own=True), "a letter's figure is one for a claim that has it, and none for a new claim")
 paras = claims.paragraphs(conn, KEY2)
 res = claims.check_claim({"id": "x", "kind": "finding", "claim": "Probes were used.", "span": "We recorded with probes, and the rate of each unit", "pid": f"{KEY2}#s1"}, KEY2, paras, {}, claims.settings())
 check("span not found" in " ".join(res["problems"]), "a wrong passage is still a wrong passage")
@@ -305,17 +329,130 @@ page(KEY4)
 docx(f"{KEY4}-supp-1.docx", ["Supplementary Fig. 14: Tuning of the units in each of the layers.", "", "Supplementary Table 2: Numbers of the units in each of the layers."])
 quiet(build.build, [KEY4], False)
 check({"figS14", "tableS2"} <= set(claims.figure_set(conn, KEY4)), f"a labelled figure of a supplement exists, passage of its own or not: {list(claims.figure_set(conn, KEY4))}")
+
+print("\n== 6. Marked passages are read by their IDs and not searched; the setting puts them back; marking needs no build")
+
+
+def found(word: str) -> list[str]:
+    return sorted(r[0].split("#")[1] for r in conn.execute("SELECT p.pid FROM passages_fts f JOIN passages p ON p.id = f.rowid WHERE passages_fts MATCH ? AND p.citekey = ?", (word, KEY2)))
+
+
+asked: list[int] = []
+
+
+def encode(texts):
+    asked.append(len(texts))
+    return np.ones((len(texts), common.EMBED_DIM), dtype="float32")
+
+
+def with_vector() -> set[str]:
+    return {r[0].split("#")[1] for r in conn.execute("SELECT p.pid FROM passages p JOIN passage_codes c ON c.id = p.id WHERE p.citekey = ?", (KEY2,))}
+
+
+theirs = {"s3", "s4", "figS7", "s6", "s7", "s8"}
+check(found("remarks") == [] and found("r7") == [] and found("x3") == ["s1"], f"no word of a letter is in the full-text table: {found('remarks')}")
+build.embed_paper(conn, KEY2, encode)
+check(asked == [10] and with_vector() == {"p1", "a1", "s1", "s2", "figS1", "s9", "figS2", "s10", "s11", "s5"}, f"and none has a vector ({asked}, {sorted(with_vector())})")
+check(KEY2 not in build.missing_vectors(conn), "which is not missing")
+base = kb.Kb(common.WIKI)
+hit = base.get_passage(f"{KEY2}#s3", context=0)
+check(hit[0]["kind"] == "review" and hit[0]["text"].startswith("Reviewer #1"), "by its ID it is read, and its kind says what it is")
+check("The reviewer asks" in base.get_figure(f"{KEY2}#figS7")[0] and f"{KEY2}#figS7" not in [f["id"] for f in base.get_paper(KEY2)["figures"]],
+      "a letter's figure is read by its ID and is none of the paper's figures")
+stats = base.corpus_stats()
+check(stats["passages_not_searched"] == conn.execute("SELECT count(*) FROM passages WHERE kind IN ('review', 'back')").fetchone()[0] and stats["passages_without_vectors"] >= 0
+      and stats["passages"] + stats["passages_not_searched"] == conn.execute("SELECT count(*) FROM passages").fetchone()[0], "the counts keep them apart")
+before = conn.execute("SELECT id, pid, kind, text, ord FROM passages WHERE citekey = ? ORDER BY ord", (KEY2,)).fetchall()
+keep = build.WIKI
+build.WIKI = dataclasses.replace(keep, left_out=())
+n_out, n_back = build.settle(conn)
+check(n_out == 0 and n_back == conn.execute("SELECT count(*) FROM passages WHERE kind IN ('review', 'back')").fetchone()[0] and found("remarks") == ["s3"], f"with nothing left out, they are searched again ({n_back} put back)")
+asked.clear()
+missing = build.missing_vectors(conn)
+build.embed_paper(conn, KEY2, encode, missing=True)
+check(missing.get(KEY2) == 6 and asked == [6] and theirs <= with_vector(), f"and get the vectors they lack, no other passage is embedded again ({asked})")
+build.WIKI = dataclasses.replace(keep, left_out=("back",))
+check(build.settle(conn)[1] == 0 and found("remarks") == ["s3"], "a kind at a time")
+build.WIKI = keep
+out, _ = build.settle(conn)
+check(out == n_back - sum(r[0] for r in conn.execute("SELECT count(*) FROM passages WHERE kind = 'back'")), f"and out again ({out})")
+check(found("remarks") == [] and not theirs & with_vector() and build.settle(conn) == (0, 0), "with no word and no vector left; a second time changes nothing")
+check([tuple(r) for r in before] == [tuple(r) for r in conn.execute("SELECT id, pid, kind, text, ord FROM passages WHERE citekey = ? ORDER BY ord", (KEY2,))], "the rows are as they were")
+plain_toml = (ROOT / "wiki.toml").read_text(encoding="utf-8")
+(ROOT / "wiki.toml").write_text(plain_toml + '[search]\nleave_out = ["review"]\n', encoding="utf-8")
+check(config.load(ROOT / "wiki.toml").left_out == ("review",) and config.load(ROOT / "wiki.toml").searched("p.kind") == "p.kind NOT IN ('review')", "the setting is read from wiki.toml")
+(ROOT / "wiki.toml").write_text((ROOT / "wiki.toml").read_text(encoding="utf-8").replace('["review"]', '["review", "supplement"]'), encoding="utf-8")
+try:
+    config.load(ROOT / "wiki.toml")
+    check(False, "a kind that cannot be left out is refused")
+except config.ConfigError as exc:
+    check("supplement" in str(exc), "a kind that cannot be left out is refused")
+(ROOT / "wiki.toml").write_text(plain_toml, encoding="utf-8")
+check(keep.left_out == ("review", "back") and dataclasses.replace(keep, left_out=()).searched() == "1", "both kinds are left out when nothing is said")
+
+# a knowledge base from before: the same rows under their old kinds, all of them searched
+with conn:
+    for pid, kind in (("s3", "supplement"), ("s4", "supplement"), ("figS7", "figure"), ("s6", "supplement"), ("s7", "supplement"), ("s8", "supplement")):
+        conn.execute("UPDATE passages SET kind = ? WHERE pid = ?", (kind, f"{KEY2}#{pid}"))
+    conn.execute("UPDATE passages SET text = 'First own paragraph as an older parser read it' WHERE pid = ?", (f"{KEY2}#s1",))
+build.settle(conn)
+build.embed_paper(conn, KEY2, encode, missing=True)
+check(found("remarks") == ["s3"] and theirs <= with_vector(), "an index from before")
+claims_before = [tuple(r) for r in conn.execute("SELECT * FROM claims WHERE citekey = ? ORDER BY id", (KEY2,))]
+ids = dict(conn.execute("SELECT pid, id FROM passages WHERE citekey = ?", (KEY2,)).fetchall())
+counts, said = quiet(build.mark, [KEY2])
+check(counts["marked"] == 6 and counts["out"] == 6 and counts["back again"] == 0 and found("remarks") == [] and not theirs & with_vector(), f"marking takes them out of the search: {counts}")
+check(dict(conn.execute("SELECT pid, id FROM passages WHERE citekey = ?", (KEY2,)).fetchall()) == ids and claims_before == [tuple(r) for r in conn.execute("SELECT * FROM claims WHERE citekey = ? ORDER BY id", (KEY2,))],
+      "no row moves and no claim is touched")
+check("older parser" in conn.execute("SELECT text FROM passages WHERE pid = ?", (f"{KEY2}#s1",)).fetchone()[0] and f"{KEY2} 1" in said and counts["differing"] == 1, "a passage that the parser reads otherwise now is left as it is, and named")
+check(f"{KEY2}-supp-2.pdf (peer review, 3 passages)" in said, "marking names the files too")
+check(quiet(build.mark, [KEY2])[0]["changed"] == 0, "a second time changes nothing")
+with conn:  # a build of 2026-11-24 dropped them
+    conn.execute("UPDATE passages SET text = ? WHERE pid = ?", (got["s1"].text, f"{KEY2}#s1"))
+    for pid in theirs:
+        conn.execute("DELETE FROM passages WHERE pid = ?", (f"{KEY2}#{pid}",))
+    for n, r in enumerate(conn.execute("SELECT id FROM passages WHERE citekey = ? ORDER BY ord", (KEY2,)).fetchall()):
+        conn.execute("UPDATE passages SET ord = ? WHERE id = ?", (n, r["id"]))
+asked.clear()
+counts, said = quiet(build.mark, [KEY2])
+after = conn.execute("SELECT pid, kind, text, ord, label FROM passages WHERE citekey = ? ORDER BY ord", (KEY2,)).fetchall()
+check(counts["back again"] == 6 and [r["pid"] for r in after] == [r["pid"] for r in before] and [r["ord"] for r in after] == list(range(len(after))), f"those a build had dropped come back, in their places: {[r['pid'].split('#')[1] for r in after]}")
+check({r["pid"]: (r["kind"], r["text"]) for r in after} == {r["pid"]: (r["kind"], r["text"]) for r in before} and found("remarks") == [] and not asked, "with their words, unsearched, and nothing is embedded")
+check(quiet(build.mark, ["nobody-2000-none"])[0]["papers"] == 0, "a paper that is not there is said")
+with conn:
+    conn.execute("UPDATE papers SET version = 'preprint' WHERE citekey = ?", (KEY2,))
+    conn.execute("UPDATE passages SET kind = 'supplement' WHERE pid = ?", (f"{KEY2}#s3",))
+counts, said = quiet(build.mark, [KEY2])
+check(counts["papers"] == 0 and "no file of the version that is indexed" in said and conn.execute("SELECT kind FROM passages WHERE pid = ?", (f"{KEY2}#s3",)).fetchone()[0] == "supplement",
+      "a paper indexed from another version than its page reads now is left as it is")
+with conn:
+    conn.execute("UPDATE papers SET version = 'published' WHERE citekey = ?", (KEY2,))
+quiet(build.mark, [KEY2])
+quiet(claims.cmd_prepare, conn, [KEY2], claims.settings())
+given = (claims.WORK / "input" / f"{KEY2}.txt").read_text(encoding="utf-8")
+check("Reviewer #1" not in given and "figS7" not in given and "First own paragraph" in given, "an extractor is given no letter and no figure of one")
+from litwik import eval as ev  # noqa: E402
+
+_, said = quiet(ev.validate, conn, [{"q": "What did reviewer 1 ask for in the first round of the reviews?", "citekey": KEY2, "must": ["Reviewer #1 (Remarks to the Author)"], "set": "v2"}])
+check("NOT SEARCHED" in said and "1 missing" in said, f"a gold question whose answer is not searched is told: {said.strip()[:90]}")
 build.delete_paper(conn, KEY2)
 conn.commit()
 check(not conn.execute("SELECT 1 FROM passages WHERE citekey = ?", (KEY2,)).fetchone(), "a paper's rows go as a unit")
 
-print("\n== 6. A PDF that prints its reviews")
+print("\n== 7. A PDF that prints its reviews, its back matter and a server's stamp")
 item = lambda kind, text, **kw: {"kind": kind, "id": "", "section": "Results", "text": text, "label": "", "page": 1} | kw  # noqa: E731
 reading = {"reader": 1, "items": [item("abstract", "We studied running."), item("body", "An assessment by the editors of this study.", review=True), item("body", "Firing fell in the second state."),
                                   item("body", words(700, "r"), review=True), item("body", "It rose again in the third.")], "references": []}
 paper = pdftext.paper("elm-2024-preprint", reading)
-check([p.pid.split("#")[1] for p in paper.passages] == ["a1", "p2", "p4"], f"numbers stay: {[p.pid.split('#')[1] for p in paper.passages]}")
-check([(x.what, x.passages) for x in paper.left_out] == [("peer review", 4)], f"what was left out is said: {[str(x) for x in paper.left_out]}")
+check({p.pid.split("#")[1]: p.kind for p in paper.passages} == {"a1": "abstract", "p1": "review", "p2": "body", "p3.1": "review", "p3.2": "review", "p3.3": "review", "p4": "body"},
+      f"numbers stay, and kinds say what is the paper's: {[(p.pid.split('#')[1], p.kind) for p in paper.passages]}")
+check([(x.what, x.passages) for x in paper.left_out] == [("peer review", 4)], f"what is not searched is said: {[str(x) for x in paper.left_out]}")
+ack = lambda text: item("body", text, section="Acknowledgements")  # noqa: E731
+reading = {"reader": 1, "items": [item("abstract", "We studied running."), item("body", "Firing fell."), item("body", STAMP), ack("We thank B. Birch for help with the surgeries."), ack(STAMP), ack("Supported by a grant of the fund."),
+                                  ack("Birch B, Cedar C (2010) Sounds in cortex and the support of it. J Neurosci 30:1-9."), ack("We thank is a phrase that a legend may hold, too.")], "references": []}
+paper = pdftext.paper("fir-2025-preprint", reading)
+check([p.kind for p in paper.passages] == ["abstract", "body", "back", "back", "back", "back", "body", "body"],
+      f"a stamp and back matter are marked; what follows without a heading of its own is not: {[p.kind for p in paper.passages]}")
 for text, is_review in (("eLife assessment", True), ("Reviewer #1 (Public Review):", True), ("Author response", True), ("Public Reviews:", True), ("Reviewer #2 (Recommendations For The Authors):", True),
                         ("Results", False), ("Assessment of hearing", False), ("Responses to sounds", False), ("Author contributions", False)):
     check(bool(owntext.REVIEW_HEADING.match(text)) == is_review, f"heading {text!r}: {'a review' if is_review else 'the paper'}")
