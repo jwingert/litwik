@@ -1009,7 +1009,8 @@ through forms: no JSON or TOML to type. Behind them are `builder.py`, `tomlfile.
        probability; `python -m litwik.screen accept --json`, which takes the decision model's word: a paper
        it gives the wiki's cut or more is in scope, the rest are parked (workflows README, "Screening"). No
        agent reads titles and abstracts. For a wiki with a focus (below): `python -m litwik.ties collect`,
-       then `python -m litwik.ties apply --json`. Then `discover embed`; duplicates (`dedupe links`, `score`,
+       the tag questions and the tags (the two steps named at the end of this line, run here first), then
+       `python -m litwik.ties apply --json`. Then `discover embed`; duplicates (`dedupe links`, `score`,
        `plan`, `apply`) when the works in scope have changed, merging what the rules and the model are sure of
        and leaving the unsure pairs apart; tags (`facets ask --set tags --sample included`, `facets tags`).
     3. *Make them searchable*: `ahead fetch`, `ahead fetch --pdf`, `ahead index`, `ahead tidy`; `calibrate`
@@ -1021,22 +1022,30 @@ through forms: no JSON or TOML to type. Behind them are `builder.py`, `tomlfile.
   - **A wiki with a focus.** A wiki's scope file can name a core topic and let other work in only where the
     core literature is tied to it (`focus`, `ties.py`: a work is core by its tags, its answers or its title,
     and any other work needs so many core works in scope that cite it or are cited by it). Its update applies
-    that right after the model's word, before anything is spent on the works it leaves out:
+    that after the model's word, in this order:
     - `ties collect` reads the reference lists of the works in scope from OpenAlex, a hundred works a
       request, when the works in scope have changed since it last did.
+    - The tag questions are asked of the works in scope that lack an answer, and the tags are assigned
+      (`facets ask --set tags --sample included`, `facets tags`), before anything is parked: a work's tags say
+      whether it is core, a new paper has none until it is asked, and the words of a title are too thin to
+      park a paper on. Works that are then parked have been asked too, at the decision model's price and
+      within the month's limit (`litwik facets dry --set tags --sample included` estimates it); the answers
+      are kept, so a work that comes back is not asked again.
     - `ties apply` parks again what the decision model took in that is out of focus, with its ties as the
       reason ("out of focus: 1 ties to the auditory system, of 8"). Works an agent or a person decided, and
-      the wiki's own papers, are left alone. Only what is left is compared, freed of duplicates, tagged and
-      fetched.
+      the wiki's own papers, are left alone. Only what is left is compared, freed of duplicates and fetched.
+      The two tag steps come round once more after the duplicates, for what those changed, and write the
+      tags again without the parked works.
+    - While a work the model took in still lacks its tag answers (the decision model has no key, or the
+      month's limit is reached), nothing is parked: the step is skipped and says how many works wait. The
+      works stay in scope until the answers are there.
     - The parked works are looked at again, never dropped: the model's word takes them in whenever it runs,
       and it runs for them alone when the focus has been changed or the works in scope have changed. So a work
       comes back once enough core works are tied to it, and all of them come back at the next update when the
       focus is taken off.
     - The line says how many were left out as out of focus, and its record lists them apart from the papers
-      the model itself parked. A wiki without a focus skips both steps.
-    - A work that is new has no tags yet when it is looked at (tags are asked only for what stays), so it is
-      core by its title's words alone until it is tagged. A core work whose title has none of the focus's
-      words is parked until it is tied.
+      the model itself parked. A wiki without a focus skips these steps and tags its works once, after the
+      duplicates.
   - **It does not ask.** Every judgement is made by rule and recorded with its reason. What only you can supply
     is one list, **Needs you**: a missing key or sign-in, a piece missing on this computer, PDFs only you can
     get, money past the limit. None of it stops an update: the steps that need it are skipped or do part, and
@@ -1347,7 +1356,7 @@ in a temp folder, so it reads and writes no real wiki and needs no GPU:
 litwik's Python:  python tests/test_pdfs.py
 ```
 
-`tests/test_updates.py` covers an update, its page and the spending limit (65 checks) on two wikis in a temp folder
+`tests/test_updates.py` covers an update, its page and the spending limit (70 checks) on two wikis in a temp folder
 with its own `LITWIK_HOME`, so it touches no real wiki, no real limit and no ledger, and sends nothing anywhere.
 In its first part every step is a stand-in that notes its call: the chain's order, what is skipped and why, the
 follow-ups of the next update and an update with nothing to do, a failure named by line and reason and Try again
@@ -1360,7 +1369,9 @@ holding from the command line and in an update, the model's word taken on what i
 and lowered, the optional re-read handed out and taken in until the module says done, a wiki with a focus (the
 real `litwik.ties apply`, a stand-in for the reference lists: what is parked and why, nothing looked at again
 while nothing changes, a work coming back when a core work arrives or the focus is loosened, everything coming
-back when it is taken off), and the chat's metered model refused at the limit and logged under it.
+back when it is taken off; then with the real tag tools: the tag questions asked before the focus is applied, a
+new paper kept because its tag says it is core, nothing parked while tag answers are missing, and a work that
+comes back not asked again), and the chat's metered model refused at the limit and logged under it.
 
 ```
 litwik's Python:  python tests/test_updates.py

@@ -4,8 +4,8 @@ The app's Build > Updates page shows five lines and one button. "Update now" run
 
   Find new papers          seed, query (when a search is due, or asked for), links, fetch, abstracts, authors
   Screen them              the in-scope question, then the decision model's word on it (`litwik.screen accept`);
-                           for a wiki with a focus, ties collect and ties apply (below); embed; duplicates: links,
-                           score, plan, apply; tags: ask, assign
+                           for a wiki with a focus, ties collect, the tags, and ties apply (below); embed;
+                           duplicates: links, score, plan, apply; tags: ask, assign
   Make them searchable     ahead fetch, ahead fetch --pdf, ahead index, ahead tidy, calibrate, status sync
   Read them into the wiki  wikiindex (the reading itself is an agent's work: below)
   Check the result         discover report, eval, lint
@@ -27,10 +27,14 @@ Advanced, a re-read of titles and abstracts. It waits for the wiki's scheduled r
 request (`agent_work`).
 
 A wiki can name a core topic and let other work in only where the core literature is tied to it ("focus" in its scope
-file, ties.py). Its update then goes: the model's word, the reference lists of the works in scope (`ties collect`, when
-they have changed), and `ties apply`, which parks again what the model took in that is out of focus; only what is left
-is compared, freed of duplicates, tagged and fetched. `screen accept` takes the parked ones in again whenever it runs,
-so they are looked at again each time; and it runs for them alone when the focus, or what is in scope, has changed.
+file, ties.py). Its update then goes: the model's word; the reference lists of the works in scope (`ties collect`, when
+they have changed); the tag questions and the tags, because a work's tags say whether it is core (a new paper has none
+until it is asked, and the words of its title are too thin to park it on); and `ties apply`, which parks again what the
+model took in that is out of focus. Only what is left is compared, freed of duplicates and fetched; the tag steps come
+round once more after the duplicates, for what those changed. While a work the model took in still lacks its tag
+answers (no key, or the month's limit), nothing is parked. `screen accept` takes the parked ones in again whenever it
+runs, so they are looked at again each time; and it runs for them alone when the focus, or what is in scope, has
+changed.
 
 Files, in <kb dir>/updates/:
   state.json      the update that is running, or the last one: its steps, each with its state and what it said
@@ -70,7 +74,7 @@ DEFAULT_CUT = 0.5  # screen.CUT: the probability at which the model's word takes
 NO_XML = ("no-xml", "mismatch", "failed")  # ahead.py: PMC's XML is not to be had
 # The chain, in order. "screening" is two steps (ask the in-scope question, take the model's word); the others are steps of jobs.STEPS.
 CHAIN = [("find", "seed"), ("find", "query"), ("find", "links"), ("find", "fetch"), ("find", "abstracts"), ("find", "authors"),
-         ("screen", "screening"), ("screen", "ties-collect"), ("screen", "ties-apply"),
+         ("screen", "screening"), ("screen", "ties-collect"), ("screen", "focus-tags-ask"), ("screen", "focus-tags"), ("screen", "ties-apply"),
          ("screen", "embed"), ("screen", "dedupe-links"), ("screen", "dedupe-score"), ("screen", "dedupe-plan"),
          ("screen", "dedupe-apply"), ("screen", "tags-ask"), ("screen", "tags"),
          ("search", "ahead-fetch"), ("search", "ahead-pdf"), ("search", "ahead-index"), ("search", "ahead-tidy"), ("search", "cutoff"),
@@ -79,6 +83,10 @@ CHAIN = [("find", "seed"), ("find", "query"), ("find", "links"), ("find", "fetch
          ("check", "report"), ("check", "eval"), ("check", "lint")]
 NEVER = ("build", "rank")  # never part of an update, whatever is due
 assert not any(step in NEVER for _, step in CHAIN)
+# Entries of the chain that run a step which has an entry of its own further on: the step, and what the record calls it.
+# A wiki with a focus tags its works before the focus is applied; the same two steps come round again after the duplicates.
+ENTRY_STEP = {"focus-tags-ask": ("tags-ask", "Ask the tag questions, before the focus is applied"),
+              "focus-tags": ("tags", "Assign the tags, before the focus is applied")}
 SCREENING_LABEL = "Take the decision model's word"
 ENDED = ("done", "failed", "stopped", "interrupted")
 SETTLED = ("done", "skipped", "partial", "waiting")  # states a resumed update does not go back to
@@ -273,6 +281,12 @@ def _waiting(conn, wiki: Wiki, marks: dict) -> tuple[int, int, int]:
     return fresh, recut, again
 
 
+def _tag_answered(conn, tables: set[str]) -> int:
+    """Works with a stored answer to a tag question. (`litwik facets tags` reads every question but the in-scope one, and
+    ends with an error when there is none: the answers to the in-scope question alone give it nothing to do.)"""
+    return _one(conn, "SELECT count(DISTINCT openalex) FROM facet_qa WHERE question != 'holistic_in_scope'") if "facet_qa" in tables else 0
+
+
 def _again_words(wiki: Wiki, again: int) -> str:
     """Why works parked as out of focus are judged again, for the record."""
     if not again:
@@ -330,6 +344,12 @@ class Run:
     def ran(self, *steps: str) -> bool:
         """Whether one of these steps did its work in this update (also before a resume)."""
         return any(s["step"] in steps and s["state"] in ("done", "partial") for s in self.state["steps"])
+
+    def since(self, step: str, other: str) -> bool:
+        """Whether `step` did its work in this update after `other` last did (or `other` has not run in it)."""
+        done = [s["step"] for s in self.state["steps"] if s["state"] in ("done", "partial")]
+        last = max((i for i, s in enumerate(done) if s == other), default=-1)
+        return step in done[last + 1:]
 
     def did_something(self, *lines: str) -> bool:
         """Whether a step that changes what the wiki holds did its work in this update (looking and reporting do not count)."""
@@ -404,10 +424,19 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
                 if "work_links" in tables and run.marks.get("ties_collect") == _focus_works(conn):
                     return False, "the works in scope have not changed since their reference lists were read", {}
                 return True, f"the reference lists of {included:,} works in scope", {}
-            if run.ran("screen-accept", "ties-collect") or run.marks.get("ties") != _focus_sig(conn, wiki):
-                return True, (f"what the decision model took in stays when it is on {focus.get('core') or 'the core topic'}, or has "
-                              f"{focus['ties']} ties to it or more"), {}
-            return False, "neither the focus nor the works in scope have changed since they were last looked at", {}
+            core = focus.get("core") or "the core topic"
+            if not (run.ran("screen-accept", "ties-collect") or run.marks.get("ties") != _focus_sig(conn, wiki)):
+                return False, "neither the focus nor the works in scope have changed since they were last looked at", {}
+            questions = _questions(wiki, "tags") if focus.get("tags") or focus.get("questions") else []
+            untagged = _unanswered(conn, wiki, f"{KEPT} AND screened_by LIKE 'model:%' AND coalesce(citekey, '') = ''", questions) if questions else 0
+            if untagged:  # a work's tags and answers say whether it is core: one that was never asked is not parked for lack of them
+                return False, (f"{untagged} works the decision model took in have no tag answers yet, and those say whether a work is on "
+                               f"{core}: nothing is parked until they have them (Needs you says what is missing)"), {}
+            return True, f"what the decision model took in stays when it is on {core}, or has {focus['ties']} ties to it or more", {}
+        if step in ENTRY_STEP:  # the tag steps as a wiki with a focus runs them first: before the focus is applied
+            if not focus_of(wiki):
+                return False, "the wiki has no focus, so its works are tagged once, after their duplicate records are merged", {}
+            step = ENTRY_STEP[step][0]
         if step == "embed":
             if not included:
                 return False, "no work is in scope yet", {}
@@ -437,11 +466,11 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
             facets = builder.facets(wiki)
             if not facets["tag_map"]:
                 return False, "no tags are set up (Advanced, Tags and questions)", {}
-            answered = _one(conn, "SELECT count(DISTINCT openalex) FROM facet_qa") if "facet_qa" in tables else 0
+            answered = _tag_answered(conn, tables)
             sig = f"{included}:{answered}:{facets['version']}:{_pages_sig(wiki)}"
             if not included or not (answered or pdfs.papers(wiki)):
                 return False, "no work in scope has a tag answer yet", {}
-            return (True, "the tag answers have changed", {}) if run.ran("tags-ask") or sig != run.marks.get("tags") else (False, "the tags are up to date", {})
+            return (True, "the tag answers have changed", {}) if run.since("tags-ask", "tags") or sig != run.marks.get("tags") else (False, "the tags are up to date", {})
         if step == "ahead-fetch":
             n = (_one(conn, f"SELECT count(*) FROM candidates c WHERE {KEPT} AND coalesce(pmcid, '') != '' AND coalesce(citekey, '') = ''"
                       + (" AND NOT EXISTS (SELECT 1 FROM ahead a WHERE a.openalex = c.openalex)" if "ahead" in tables else "")) if has else 0)
@@ -514,7 +543,7 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
 
 def mark(step: str, run: Run) -> None:
     """Note what the knowledge base looks like after a step did its work, for the next update's `due`."""
-    wiki = run.wiki
+    wiki, step = run.wiki, ENTRY_STEP.get(step, (step,))[0]
     with _db(wiki) as conn:
         tables = _tables(conn)
         if step == "abstracts":
@@ -531,7 +560,7 @@ def mark(step: str, run: Run) -> None:
         elif step == "dedupe-apply":
             run.marks["dedupe"] = _dedupe_sig(conn, wiki)
         elif step == "tags":
-            answered = _one(conn, "SELECT count(DISTINCT openalex) FROM facet_qa") if "facet_qa" in tables else 0
+            answered = _tag_answered(conn, tables)
             run.marks["tags"] = f"{_one(conn, f'SELECT count(*) FROM candidates WHERE {KEPT}')}:{answered}:{builder.facets(wiki)['version']}:{_pages_sig(wiki)}"
         elif step == "cutoff":
             run.marks["cutoff"] = _one(conn, "SELECT count(*) FROM papers")
@@ -707,9 +736,12 @@ class Updates:
     def _step(self, name: str, wiki: Wiki, run: Run, line: str, step: str, options: dict, why: str, stop: threading.Event,
               label: str = "", entry: str = "") -> dict:
         """Run a step and record how it went. Returns its record, already in the state. `entry`: the entry of the chain
-        it belongs to, when that is not the step itself (the screening loop's steps)."""
+        it belongs to, when that is not the step itself (the screening loop's steps). An entry that runs another entry's
+        step (ENTRY_STEP) is recorded under that step, with its own label."""
+        entry = entry or step
+        step, label = ENTRY_STEP.get(step, (step, label))
         spec = jobs_mod.STEP[step]
-        rec = {"line": line, "step": step, "entry": entry or step, "label": label or spec["label"], "state": "running", "why": why, "said": "",
+        rec = {"line": line, "step": step, "entry": entry, "label": label or spec["label"], "state": "running", "why": why, "said": "",
                "job": "", "log": "", "started": now(), "ended": "", "spend": None}
         run.state["steps"].append(rec)
         self._save(wiki, run.state)
@@ -736,7 +768,9 @@ class Updates:
 
     def _skip(self, wiki: Wiki, run: Run, line: str, step: str, why: str, label: str = "", needs: str = "", entry: str = "") -> None:
         """Note in the record that a step was not run, and why."""
-        run.state["steps"].append({"line": line, "step": step, "entry": entry or step, "label": label or jobs_mod.STEP[step]["label"],
+        entry = entry or step
+        step, label = ENTRY_STEP.get(step, (step, label))
+        run.state["steps"].append({"line": line, "step": step, "entry": entry, "label": label or jobs_mod.STEP[step]["label"],
                                    "state": "skipped", "why": why, "said": "", "job": "", "log": "", "started": now(), "ended": now(), "spend": None,
                                    **({"needs": needs} if needs else {})})
         self._save(wiki, run.state)
