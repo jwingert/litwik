@@ -147,9 +147,35 @@ with contextlib.redirect_stdout(io.StringIO()):
     ties.collect(conn)
 check(("C1", "N4") not in {tuple(r) for r in conn.execute("SELECT citing, cited FROM work_links")}, "collecting again replaces what was there")
 
-print("\n== 5. a wiki without a focus")
+print("\n== 5. what the decision model took in")
+for oa, by, ck in (("M1", "model:jev", None), ("M2", "model:jev", None), ("M3", "agents", None), ("M4", "model:jev", "m4-2020-key")):
+    conn.execute("INSERT INTO candidates (openalex, title, decision, status, screened_by, citekey) VALUES (?, 'Running', 'include', 'screened', ?, ?)", (oa, by, ck))
+conn.execute("INSERT INTO candidates (openalex, title, decision, status, screened_by) VALUES ('M5', 'Tones and running', 'include', 'screened', 'model:jev')")
+for c in ("C1", "C2", "C3"):
+    conn.execute("INSERT OR IGNORE INTO work_links VALUES ('M2', ?)", (c,))
+conn.commit()
+before = conn.execute("SELECT count(*) FROM candidates WHERE decision = 'include'").fetchone()[0]
+check(ties.apply(conn, dry_run=True) == {"focus": True, "parked": 1, "kept": 2} and conn.execute("SELECT count(*) FROM candidates WHERE decision = 'include'").fetchone()[0] == before,
+      "a dry run counts and changes nothing")
+ties.apply(conn)
+got = {r[0]: (r[1], r[2], r[3]) for r in conn.execute("SELECT openalex, decision, status, reason FROM candidates WHERE openalex LIKE 'M%'")}
+check(got["M1"] == (None, "parked", "out of focus: 0 ties to the auditory system, of 3"), f"a work out of focus is parked, with its ties ({got['M1']})")
+check(all(got[x][0] == "include" for x in ("M2", "M3", "M4", "M5")), "a tied work, a core one, an agent's decision and a paper with a citekey stay")
+check(ties.apply(conn)["parked"] == 0, "applying again does nothing more")
+data = ties.numbers(conn, [2, 10])
+check(data["ties"] == 3 and set(data["at"]) == {"2", "3", "10"} and data["core_name"] == "the auditory system" and data["at"]["2"]["works"] >= data["at"]["10"]["works"],
+      "the numbers for a setting")
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    ties.main(["report", "--json", "--at", "5"])
+    ties.main(["apply", "--json"])
+first, second = [json.loads(x) for x in out.getvalue().splitlines()]
+check(first["at"]["5"]["works"] > 0 and second == {"focus": True, "parked": 0, "kept": 2}, "as JSON, from the command line")
+
+print("\n== 6. a wiki without a focus")
 SCOPE.pop("focus")
-check(ties.settings() is None and ties.judge(conn) == {} and ties.out_of_focus(conn) == set() and "every work in scope is in focus" in ties.report(conn, [3]), "has nothing out of focus")
+check(ties.apply(conn) == {"focus": False, "parked": 0, "kept": 0} and ties.numbers(conn, [3]) == {"focus": False}
+      and ties.settings() is None and ties.judge(conn) == {} and ties.out_of_focus(conn) == set() and "every work in scope is in focus" in ties.report(conn, [3]), "has nothing out of focus")
 
 conn.close()
 failed = [m for ok, m in RESULTS if not ok]

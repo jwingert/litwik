@@ -16,7 +16,12 @@ the papers indexed here, and the ones discovery's snowballing found (`cite_edges
 
   python -m litwik.ties collect                  the reference list of every work in scope, from OpenAlex (a request for 100
                                                  works); replaces what it collected before
-  python -m litwik.ties report [--at 3 5 10]     what each number of ties would keep
+  python -m litwik.ties report [--at 3 5 10] [--json]   what each number of ties would keep
+  python -m litwik.ties apply [--dry-run] [--json]      works the decision model took in (`litwik.screen accept`) that are out of
+                                                 focus are parked again, with their ties as the reason. The next `accept`
+                                                 takes them in and the next `apply` looks again, so a work comes back when
+                                                 enough core works are tied to it. Decisions of agents and of the human,
+                                                 and papers with a citekey, are left alone
   python -m litwik.ties exclusions [--out FILE]  a decisions file for `litwik discover import`: the works in scope and out of
                                                  focus that are not in the wiki. It only writes the file
 
@@ -162,20 +167,46 @@ def collect(conn) -> int:
     return len(pairs)
 
 
-def report(conn, at: list[int]) -> str:
+def numbers(conn, at: list[int]) -> dict:
+    """What the rule and other numbers of ties keep, for the report and for a setting to show."""
     cfg = settings()
     if not cfg:
-        return "ties: the scope file has no \"focus\", so every work in scope is in focus"
+        return {"focus": False}
     j = judge(conn, cfg)
     core = [x for x in j.values() if x["core"]]
     pages = {p.stem for p in SOURCES.glob("*.md")}
     inside = lambda x: (x["citekey"] or "") in pages  # noqa: E731
     keep = set(cfg.get("keep", []))
-    lines = [f"{len(j)} works in scope, {len(core)} of them {cfg.get('core', 'core')}; in the wiki {sum(map(inside, j.values()))}, {sum(map(inside, core))} core"]
+    out = {"focus": True, "core_name": cfg.get("core", "core"), "ties": cfg["ties"], "works": len(j), "core": len(core),
+           "wiki": sum(map(inside, j.values())), "wiki_core": sum(map(inside, core)), "at": {}}
     for n in sorted({*at, cfg["ties"]}):
         k = [x for x in j.values() if x["core"] or x["ties"] >= n or (x["citekey"] or "") in keep]
-        lines.append(f"  core, or {n} ties or more: {len(k)} works in scope, {sum(map(inside, k))} in the wiki" + ("   <- the wiki's rule" if n == cfg["ties"] else ""))
+        out["at"][str(n)] = {"works": len(k), "wiki": sum(map(inside, k))}
+    return out
+
+
+def report(conn, at: list[int]) -> str:
+    s = numbers(conn, at)
+    if not s["focus"]:
+        return "ties: the scope file has no \"focus\", so every work in scope is in focus"
+    lines = [f"{s['works']} works in scope, {s['core']} of them {s['core_name']}; in the wiki {s['wiki']}, {s['wiki_core']} core"]
+    for n, x in s["at"].items():
+        lines.append(f"  core, or {n} ties or more: {x['works']} works in scope, {x['wiki']} in the wiki" + ("   <- the wiki's rule" if int(n) == s["ties"] else ""))
     return "\n".join(lines)
+
+
+def apply(conn, dry_run: bool = False) -> dict:
+    """Park the works the decision model took in that are out of focus."""
+    cfg = settings()
+    if not cfg:
+        return {"focus": False, "parked": 0, "kept": 0}
+    j = judge(conn, cfg)
+    mine = {r[0] for r in conn.execute(f"SELECT openalex FROM candidates WHERE {IN_SCOPE} AND screened_by LIKE 'model:%' AND citekey IS NULL")}
+    out = [(f"out of focus: {j[oa]['ties']} ties to {cfg.get('core', 'the core topic')}, of {cfg['ties']}", oa) for oa in sorted(mine) if not j[oa]["focus"]]
+    if not dry_run:
+        with conn:
+            conn.executemany("UPDATE candidates SET decision = NULL, status = 'parked', screened_by = NULL, reason = ? WHERE openalex = ?", out)
+    return {"focus": True, "parked": len(out), "kept": len(mine) - len(out)}
 
 
 def exclusions(conn, out: Path) -> int:
@@ -195,7 +226,9 @@ def exclusions(conn, out: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="litwik ties", description="The wiki's core topic, and what is tied to it.")
-    parser.add_argument("cmd", choices=["collect", "report", "exclusions"])
+    parser.add_argument("cmd", choices=["collect", "report", "apply", "exclusions"])
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--dry-run", action="store_true", help="apply: count, and change nothing")
     parser.add_argument("--at", type=int, nargs="+", default=[3, 5, 10, 20])
     parser.add_argument("--out", default=str(KB_DIR / "decisions" / f"focus-{time.strftime('%Y-%m-%d')}.jsonl"))
     a = parser.parse_args(argv)
@@ -205,7 +238,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "collect":
         collect(conn)
     elif a.cmd == "report":
-        print(report(conn, a.at))
+        print(json.dumps(numbers(conn, a.at)) if a.json else report(conn, a.at))
+    elif a.cmd == "apply":
+        s = apply(conn, a.dry_run)
+        print(json.dumps(s) if a.json else "ties: the scope file has no \"focus\"; nothing to do" if not s["focus"] else
+              f"ties{' (dry run)' if a.dry_run else ''}: {s['parked']} works the decision model took in are out of focus and parked, {s['kept']} stay")
     else:
         n = exclusions(conn, Path(a.out))
         print(f"ties: {n} works in scope and out of focus, none of them in the wiki, written to {a.out}. Record them with "
