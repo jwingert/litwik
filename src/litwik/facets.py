@@ -44,6 +44,7 @@ import math
 import os
 import random
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -148,8 +149,11 @@ def api_key() -> str:
 
 
 def cost(tokens: float) -> str:
-    """What this many input tokens cost, where the price is known."""
-    return f"${tokens / 1e6 * PRICE_PER_MTOK:.2f}" if PROVIDER == "typesafe" else "price set by the endpoint"
+    """What this many input tokens cost at the list price of the model in the decision seat, where one is known."""
+    from . import spend
+
+    usd = spend.decision_rate(WIKI).usd(tokens)
+    return "no list price known" if usd is None else f"${usd:.2f}"
 
 
 def decision_endpoint() -> tuple[dict, str]:
@@ -235,7 +239,8 @@ def openai_response(r, questions: dict, spec: dict, key: str, attempts: int = 5)
         raise RuntimeError("no answer from the endpoint")
     reply = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
     return {"model": MODEL, "answers": openai_answers(reply, questions),
-            "usage": {"input_tokens": int((data.get("usage") or {}).get("prompt_tokens", 0)), "output_tokens": int((data.get("usage") or {}).get("completion_tokens", 0))}}
+            "usage": {"input_tokens": int((data.get("usage") or {}).get("prompt_tokens", 0)), "output_tokens": int((data.get("usage") or {}).get("completion_tokens", 0)),
+                      **({"cost": (data.get("usage") or {})["cost"]} if isinstance((data.get("usage") or {}).get("cost"), (int, float)) else {})}}
 
 
 def state_of(r) -> dict:
@@ -350,6 +355,13 @@ def cmd_dry(conn, qset: dict, set_name: str | None, sample: str, ids: set[str] |
           f"({len(rows)} papers)")
     print(f"  {len(todo)} papers still lack at least one answer; {sum(asked.values())} answers to fetch")
     print(f"  ~{tokens / 1e6:.1f}M input tokens, ~{cost(tokens)} (estimate; model {MODEL or '?'})")
+    from . import spend
+
+    meter = spend.Meter(WIKI.name, f"facets ask --set {set_name or 'all'}", MODEL, spend.decision_rate(WIKI), PROVIDER)
+    if meter.room is not None:
+        fit = meter.fits(est_tokens(r, {n: qs[n] for n in m}) for r, m in todo)
+        print(f"  the month's limit for services billed by use is ${meter.limit:,.2f}, of which ${meter.before:,.2f} is spent: "
+              f"{'all' if fit == len(todo) else fit} of these {len(todo)} papers fit")
     if todo:
         r, m = todo[0]
         print(f"  example request ({len(m)} questions): {json.dumps(state_of(r), ensure_ascii=False)[:300]} ...")
@@ -357,6 +369,10 @@ def cmd_dry(conn, qset: dict, set_name: str | None, sample: str, ids: set[str] |
 
 def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | None, workers: int, backend: str,
             ids: set[str] | None = None) -> None:
+    """Ask each paper the questions it still lacks. What is billed is held to the month's limit (spend.py): the papers
+    the limit has room for are asked, in order, and the rest are left, with what they would cost."""
+    from . import spend
+
     model = "mock" if backend == "mock" else MODEL
     qs = select(qset, set_name)
     spec, key, url = {}, "", ENDPOINT
@@ -369,13 +385,28 @@ def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | No
     todo = [(r, m) for r, m in todo if m]
     if limit:
         todo = todo[:limit]
+    meter = spend.Meter(WIKI.name, f"facets ask --set {set_name or 'all'}", model, spend.FREE if backend == "mock" else spend.decision_rate(WIKI),
+                        "mock" if backend == "mock" else PROVIDER)
+    sizes = [est_tokens(r, {n: qs[n] for n in m}) for r, m in todo]
+    fit = meter.fits(sizes)
+    left, left_tokens = len(todo) - fit, sum(sizes[fit:])
+    todo, sizes = todo[:fit], sizes[:fit]
     print(f"ask: {len(todo)} papers ({sample}, set '{set_name or 'all'}', model {model}), "
           f"{sum(len(m) for _, m in todo)} answers to fetch", flush=True)
+    if left:
+        print(f"ask: {left} more papers are left unasked: the month's limit for services billed by use (${meter.limit:,.2f}, "
+              f"${meter.before:,.2f} spent) has no room for them", flush=True)
     if not todo:
+        if left:
+            spend.print_report(meter, meter.report(0, left, left_tokens, "papers"))
         return
+    stop = threading.Event()  # set when the limit is reached: papers not yet sent are left unasked
+    unsent = object()
 
     def work(item):
         r, missing = item
+        if stop.is_set():
+            return unsent
         sub = {n: qs[n] for n in missing}
         if backend == "mock":
             res = mock_response(r, sub)
@@ -385,21 +416,37 @@ def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | No
             res = post({"model": model, "state": state_of(r), "questions": sub}, key, url=url)
         return r["openalex"], sub, res
 
+    def said(tokens: float) -> str:
+        if meter.rate.free:
+            return "nothing is billed"
+        usd = meter.cost(tokens)
+        return "no list price known" if usd is None else f"${usd:.2f}"
+
     tokens, failures, saved, t0, warned = 0, [], 0, time.time(), False
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        futures = [ex.submit(work, item) for item in todo]
+        futures = {ex.submit(work, item): size for item, size in zip(todo, sizes)}
         for k, fut in enumerate(as_completed(futures), 1):
+            res = None
             try:
-                oa, sub, res = fut.result()
+                got = fut.result()
+                if got is unsent:
+                    left, left_tokens = left + 1, left_tokens + futures[fut]
+                    continue
+                oa, sub, res = got
                 lost = set(sub) - set(res.get("answers", {}))
                 if lost:
                     raise RuntimeError(f"answers missing for {sorted(lost)[:5]}")
             except Exception as e:  # noqa: BLE001 - one bad paper must not stop the run
                 failures.append(str(e)[:200])
+                if isinstance(res, dict):  # answered but unusable: billed all the same
+                    usage = res.get("usage", {})
+                    meter.add(int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0)), usd=usage.get("cost"))
                 if len(failures) >= 25 and len(failures) > k // 10:
+                    stop.set()
                     for f in futures:
                         f.cancel()
                     conn.commit()
+                    meter.close()
                     sys.exit(f"ask: stopped after {len(failures)} failures; last: {failures[-1]}")
                 continue
             if res.get("model") not in (model, None) and not warned:
@@ -408,18 +455,24 @@ def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | No
             stamp = now()
             conn.executemany("INSERT OR REPLACE INTO facet_qa VALUES (?, ?, ?, ?, ?, ?)",
                              [(oa, n, qhash(q), model, json.dumps(res["answers"][n]), stamp) for n, q in sub.items()])
-            used = int(res.get("usage", {}).get("input_tokens", 0))
+            usage = res.get("usage", {})
+            used = int(usage.get("input_tokens", 0))
             conn.execute("INSERT INTO facet_requests VALUES (?, ?, ?, ?, ?)", (oa, model, len(sub), used, stamp))
+            meter.add(used, int(usage.get("output_tokens", 0)), ref=oa, usd=usage.get("cost"))
+            if meter.over() and not stop.is_set():
+                stop.set()  # the estimate was too low: what is already sent is still saved, nothing more is sent
             tokens += used
             saved += 1
             if saved % 200 == 0:
                 conn.commit()
                 rate = saved / (time.time() - t0)
-                print(f"  {saved}/{len(todo)} papers, {tokens / 1e6:.2f}M tokens ({cost(tokens)}), "
+                print(f"  {saved}/{len(todo)} papers, {tokens / 1e6:.2f}M tokens ({said(tokens)}), "
                       f"{rate:.1f}/s, ~{(len(todo) - saved) / rate / 60:.0f} min left", flush=True)
     conn.commit()
+    meter.close()
     print(f"ask: {saved} papers answered, {len(failures)} failed, {tokens / 1e6:.2f}M input tokens "
-          f"({cost(tokens)})" + (f"; first failure: {failures[0]}" if failures else ""))
+          f"({said(tokens)})" + (f"; first failure: {failures[0]}" if failures else ""))
+    spend.print_report(meter, meter.report(saved, left, left_tokens, "papers"))
 
 
 def cmd_migrate(conn) -> None:

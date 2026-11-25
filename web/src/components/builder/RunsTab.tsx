@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { type FormEvent, type JSX, useEffect, useState } from 'react';
+import { type FormEvent, type JSX, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import {
@@ -13,7 +13,6 @@ import {
   flaggedText,
   formErrors,
   formOf,
-  fromNow,
   inWiki,
   money,
   nextDiscovery,
@@ -31,121 +30,14 @@ import {
   stateBadge,
   timeOf,
   useText,
-  weekText,
 } from '../../lib/runs';
 import { type QueueList, queueKey, type RunRecord, type RunsOverview, runsApi } from '../../runsApi';
-import { Empty, ErrorNote, Spinner } from '../common';
+import { ErrorNote, Spinner } from '../common';
 
-/** The scheduled weekly run: when it starts next, what the last one did, the limits it keeps to (wiki.toml [runs]),
-    how often it also searches for new sources ([discovery]), and every run it recorded. */
-export function RunsTab({ wiki }: { wiki: string }): JSX.Element {
-  const queryClient = useQueryClient();
-  const overview = useQuery({
-    queryKey: ['runs', wiki],
-    queryFn: ({ signal }) => runsApi.get(wiki, signal),
-    staleTime: 0,
-    refetchInterval: (query) => (query.state.data?.next_run.running ? 15_000 : 60_000),
-  });
-  const [note, setNote] = useState('');
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
+/* The parts of the Updates page that show the wiki's scheduled run (runs.py): the last run, the limits it keeps to, the
+   papers to read first, and every run it recorded. */
 
-  if (overview.isLoading) return <Spinner />;
-  if (overview.isError) return <ErrorNote error={overview.error} />;
-  const data = overview.data;
-  if (!data) return <Spinner />;
-  const saved = (result: RunsOverview): void => {
-    queryClient.setQueryData(['runs', wiki], result);
-    setNote(`Saved to wiki.toml (${(result.saved ?? []).join(', ') || 'nothing changed'}). The next run reads it.`);
-  };
-  const kept = (['runs', 'discovery'] as const).flatMap((table) => data.other_keys[table].map((key) => `[${table}] ${key}`));
-
-  return (
-    <div className="build__tab">
-      <p className="muted small">
-        The weekly run is a Claude desktop scheduled task, {data.next_run.schedule}, just after the plan's weekly allowance resets. It works through the backlog, ingests
-        the next batch of papers and, every few weeks, searches for new sources, within the limits below. Claude sessions can read the plan's usage and this app cannot, so
-        each run records what it measured, and this tab shows that. The app never starts a run.
-      </p>
-      {data.problems.length ? (
-        <div className="error">
-          {data.problems.length === 1 ? 'One problem' : `${data.problems.length} problems`} in the run's files:
-          <ul>
-            {data.problems.map((p) => (
-              <li key={p}>{p}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      <h2>Next run</h2>
-      <NextRun data={data} now={now} />
-
-      <h2>Last run</h2>
-      {data.latest ? (
-        <RunCard run={data.latest} root={data.root} wiki={wiki} />
-      ) : (
-        <Empty>
-          No run has recorded anything yet. The first one writes <span className="path">{data.files.status}</span> when it starts, and again when it ends.
-        </Empty>
-      )}
-
-      <h2>Ingest queue</h2>
-      <QueuePanel wiki={wiki} />
-
-      <h2>Limits and new sources</h2>
-      <SettingsForm key={JSON.stringify(data.settings)} data={data} note={note} onNote={setNote} onSaved={saved} />
-      {kept.length ? <p className="muted small">Also in wiki.toml, kept as they are: {kept.join(', ')}.</p> : null}
-
-      <h2>Every run</h2>
-      <History runs={data.history} />
-      <p className="muted small">
-        Settings: <span className="path">{data.config}</span> · runs: <span className="path">{data.files.status}</span> and{' '}
-        <span className="path">{data.files.history}</span>
-      </p>
-    </div>
-  );
-}
-
-function NextRun({ data, now }: { data: RunsOverview; now: Date }): JSX.Element {
-  const next = data.next_run;
-  const paused = data.settings.runs.paused;
-  const last = data.latest;
-  const after = last ? num(last.allowance_after) : null;
-  const measured = last ? (last.ended || last.started) : '';
-  return (
-    <div className="card stage">
-      <div className="stage__head">
-        <h3>
-          {timeOf(next.at)} <span className="muted small">{fromNow(next.at, now)}</span>
-        </h3>
-        <div className="stage__numbers">
-          {next.running ? <span className="badge accent">a run is going on now</span> : null}
-          {paused ? <span className="badge warn">paused: it will do nothing</span> : <span className="badge ok">scheduled</span>}
-        </div>
-      </div>
-      <p className="muted small">
-        {next.source === 'run'
-          ? 'The next start of the scheduled task, as the last run recorded it.'
-          : `The scheduled task starts ${next.schedule}; this is the next of those.`}{' '}
-        {paused ? 'While the run is paused, the task still starts, finds the pause in wiki.toml and stops.' : ''}
-      </p>
-      <p className="small">{nextSearchText(data.discovery.last_run, data.discovery.next_on, next.at.slice(0, 10))}</p>
-      <p className="small">{weekText(data.week, data.settings.runs.weekly_cap_percent, data.settings.runs.weekly_cost_cap_usd)}</p>
-      {after !== null ? (
-        <p className="small">
-          Weekly use when the last run {last?.ended ? 'ended' : 'last recorded it'}: <b>{pct(after)}</b>
-          {measured ? ` (${timeOf(measured)})` : ''}. The app cannot read the meter itself; Claude's own usage page has the live figure.
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-function RunCard({ run, root, wiki }: { run: RunRecord; root: string; wiki: string }): JSX.Element {
+export function RunCard({ run, root, wiki }: { run: RunRecord; root: string; wiki: string }): JSX.Element {
   const badge = stateBadge(run);
   const cost = num(run.cost_usd);
   const papers = num(run.papers_ingested);
@@ -260,7 +152,7 @@ function RunCard({ run, root, wiki }: { run: RunRecord; root: string; wiki: stri
   );
 }
 
-function SettingsForm({
+export function SettingsForm({
   data,
   note,
   onNote,
@@ -419,7 +311,7 @@ function SettingsForm({
 
 /** The papers the user wants ingested first, in the order the next run takes them, with what the run did with
     each; a form to queue one by DOI or OpenAlex id. */
-function QueuePanel({ wiki }: { wiki: string }): JSX.Element {
+export function QueuePanel({ wiki }: { wiki: string }): JSX.Element {
   const queryClient = useQueryClient();
   const queue = useQuery({ queryKey: queueKey(wiki), queryFn: ({ signal }) => runsApi.queue(wiki, signal), staleTime: 0, refetchInterval: 60_000 });
   const [id, setId] = useState('');
@@ -555,7 +447,7 @@ function QueuePanel({ wiki }: { wiki: string }): JSX.Element {
   );
 }
 
-function History({ runs }: { runs: RunRecord[] }): JSX.Element {
+export function History({ runs }: { runs: RunRecord[] }): JSX.Element {
   if (!runs.length) return <p className="muted small">No runs recorded yet.</p>;
   return (
     <div className="card">

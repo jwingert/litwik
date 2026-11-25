@@ -26,6 +26,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src"
 T = Path(tempfile.mkdtemp(prefix="litwik_versions_test_"))
 os.environ["LITWIK_KB_DIR"] = str(T / "kb")
+os.environ["LITWIK_SPEND_DIR"] = str(T / "spend")  # the stand-in decision model's calls are not logged as real spending
 os.environ["LITWIK_DB"] = str(T / "kb" / "ac.sqlite")
 sys.path.insert(0, str(SRC))
 from litwik import common  # noqa: E402

@@ -1,4 +1,4 @@
-/* The Agents view and the seat pickers of Build, Models: what is pure in them, so it can be tested.
+/* The Agents view and the seat pickers of Build, Advanced, Models: what is pure in them, so it can be tested.
 
    A connection is a model service or agent this computer can reach (connectionsApi.ts). A seat is a job a model
    does for one wiki; wiki.toml stores a seat as {provider, agent, model}. These helpers go between the two and put

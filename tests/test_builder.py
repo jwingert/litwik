@@ -203,7 +203,8 @@ status, saved = call(f"{W}/builder/scope", {"topic": "  how sleep   consolidates
 check(status == 200 and saved["topic"] == "how sleep consolidates memories" and saved["rules"] == sc["rules"]
       and json.loads((T / "wikis" / "sleep" / "config" / "scope.json").read_text(encoding="utf-8"))["topic"] == "how sleep consolidates memories",
       "the topic can be reworded on its own; it is tidied and written to the file")
-check(sc["rules"].startswith("IN SCOPE") and sc["probes"] == [TOPIC] and [s["id"] for s in sc["sources"]] == ["openalex", "pubmed", "europepmc", "crossref", "arxiv", "biorxiv"]
+check(sc["rules"].startswith("IN SCOPE") and "probes" not in sc and "probes" not in json.loads((T / "wikis" / "sleep" / "config" / "scope.json").read_text(encoding="utf-8"))
+      and [s["id"] for s in sc["sources"]] == ["openalex", "pubmed", "europepmc", "crossref", "arxiv", "biorxiv"]
       and all(s["queries"] == {} and s["syntax"] and s["note"] for s in sc["sources"]), "the scope starts from the topic; six sources are offered, none used yet")
 scope_file = T / "wikis" / "sleep" / "config" / "scope.json"
 body = {"rules": "IN SCOPE: sleep and memory consolidation. OUT OF SCOPE: sleep disorders without a memory measure.",
@@ -213,16 +214,15 @@ body = {"rules": "IN SCOPE: sleep and memory consolidation. OUT OF SCOPE: sleep 
 status, saved = call(f"{W}/builder/scope", body, "PUT")
 on_disk = json.loads(scope_file.read_text(encoding="utf-8"))
 check(status == 200 and on_disk["queries"] == body["queries"]["openalex"] and on_disk["source_queries"] == {"pubmed": body["queries"]["pubmed"], "arxiv": body["queries"]["arxiv"]}
-      and on_disk["source_limits"] == {"pubmed": 50} and on_disk["probes"] == ["Slow-wave sleep strengthens declarative memories.", "Hippocampal replay during sleep predicts later recall."],
-      "rules, probes and each source's searches are written to the scope file; OpenAlex's stay where the tools expect them")
+      and on_disk["source_limits"] == {"pubmed": 50} and "probes" not in on_disk and "probes" not in saved,
+      "rules and each source's searches are written to the scope file; OpenAlex's stay where the tools expect them; probes, which fed only the prefilter, are no longer taken")
 check("First real scope." in next(iter(sorted(on_disk["changelog"].items(), reverse=True)))[1] and "_doc" in on_disk and len(list((scope_file.parent / "history").glob("scope-*.json"))) == 1
       and {s["id"]: len(s["queries"]) for s in saved["sources"]} == {"openalex": 1, "pubmed": 1, "europepmc": 0, "crossref": 0, "arxiv": 1, "biorxiv": 0},
       "the change is logged in the file, what the file held is kept, and the version before is in config/history")
 status, saved = call(f"{W}/builder/scope", {"queries": {"arxiv": {}}}, "PUT")
 check(status == 200 and "arxiv" not in json.loads(scope_file.read_text(encoding="utf-8"))["source_queries"], "a source whose searches are all removed is no longer used")
 check(call(f"{W}/builder/scope", {"rules": "  "}, "PUT")[0] == 400 and call(f"{W}/builder/scope", {"queries": {"pubmed": {"Bad Name": "x"}}}, "PUT")[0] == 400
-      and call(f"{W}/builder/scope", {"queries": {"scholar": {"a": "x"}}}, "PUT")[0] == 400 and call(f"{W}/builder/scope", {"limits": {"pubmed": 0}}, "PUT")[0] == 400
-      and call(f"{W}/builder/scope", {"probes": ["same", "same"]}, "PUT")[0] == 400, "empty rules, a bad search name, an unknown source, a limit of zero or a repeated probe is refused")
+      and call(f"{W}/builder/scope", {"queries": {"scholar": {"a": "x"}}}, "PUT")[0] == 400 and call(f"{W}/builder/scope", {"limits": {"pubmed": 0}}, "PUT")[0] == 400, "empty rules, a bad search name, an unknown source or a limit of zero is refused")
 
 print("\n== 6. Questions and tags")
 fa = state["facets"]
@@ -260,22 +260,47 @@ check([call(f"{W}/builder/facets", b, "PUT")[0] for b in bad] == [400] * len(bad
       "outside 0-1, a choice with one option, or a question without its wording is refused")
 check(json.loads(facets_file.read_text(encoding="utf-8")) == on_disk, "and a refused save writes nothing")
 
-print("\n== 7. The pipeline, and steps run from the app")
+print("\n== 7. The steps, under the five lines of an update, and steps run from the app")
+
+
+def steps_of(pipe: dict) -> dict:
+    return {s["id"]: s for line in pipe["lines"] for g in line["groups"] for s in g["steps"]}
+
+
+def by_line(pipe: dict) -> dict:
+    return {line["id"]: [s["id"] for g in line["groups"] for s in g["steps"]] for line in pipe["lines"]}
+
+
 status, pipe = call(f"{W}/pipeline")
-check(status == 200 and [s["id"] for s in pipe["stages"]] == ["find", "prefilter", "verdict", "calibrate", "check", "duplicates", "tags", "index", "ingest", "checks"]
-      and pipe["has_kb"] is False
-      and pipe["running"] is None and pipe["decision_seat"]["agent"] == "fake", "the stages, in order, with the decision model in the seat")
-steps = {s["id"]: s for stage in pipe["stages"] for s in stage["steps"]}
+check(status == 200 and [line["id"] for line in pipe["lines"]] == ["find", "screen", "search", "wiki", "check"]
+      and [line["title"] for line in pipe["lines"]] == ["Find new papers", "Screen them", "Make them searchable", "Read them into the wiki", "Check the result"]
+      and "stages" not in pipe and pipe["has_kb"] is False
+      and pipe["running"] is None and pipe["held"] == "" and pipe["decision_seat"]["agent"] == "fake", "the steps are grouped under the five lines of an update, in order")
+steps = steps_of(pipe)
 check(steps["screen"]["paid"] and not steps["screen-cost"]["paid"] and steps["query"]["command"] == "litwik discover query" and "argv" not in steps["query"]
-      and steps["prefilter"]["calls"] == [] and {s["id"] for s in pipe["stages"] if s["agent_request"]} == {"calibrate", "check", "duplicates", "ingest"},
-      "each step says what it runs, what it calls and whether it is billed; the stages an agent does carry the request to put to it")
-by_stage = {stage["id"]: [s["id"] for s in stage["steps"]] for stage in pipe["stages"]}
-check(by_stage["calibrate"] == ["rank", "calib-sample", "calib-merge", "calib-report", "screen-labeled", "model-test"]
-      and by_stage["check"][:2] == ["shortlist-preview", "shortlist"] and by_stage["verdict"] == ["screen-cost", "screen"]
-      and by_stage["duplicates"] == ["dedupe-links", "dedupe-cost", "dedupe-score", "dedupe-plan", "dedupe-preview", "dedupe-apply"]
-      and steps["dedupe-score"]["paid"] and steps["screen-labeled"]["paid"] and not steps["dedupe-cost"]["paid"]
-      and steps["dedupe-preview"]["command"] == "litwik dedupe apply --dry-run",
-      "calibration and duplicates are stages of their own; the billed steps among them are marked")
+      and steps["screen-next"]["command"] == "python -m litwik.screen next --json" and "module" not in steps["screen-next"]
+      and steps["screen-accept"]["command"] == "python -m litwik.screen accept --json"
+      and {g["title"] for line in pipe["lines"] for g in line["groups"] if g["agent_request"]} == {"An optional re-read by agents, from the likeliest down", "Duplicates"}
+      and "litwik.screen next" in next(g for g in pipe["lines"][1]["groups"] if "re-read" in g["title"])["agent_request"]
+      and [line["id"] for line in pipe["lines"] if line["agent_request"]] == ["wiki"],
+      "each step says what it runs, what it calls and whether it is billed; what an agent does carries the request to put to it")
+lines_now = by_line(pipe)
+check(lines_now["find"] == ["seed", "query", "links", "fetch", "abstracts", "authors"]
+      and lines_now["screen"] == ["screen-cost", "screen", "screen-accept", "embed", "screen-next", "screen-status", "import", "rank", "shortlist-preview", "shortlist", "batches",
+                                  "dedupe-links", "dedupe-cost", "dedupe-score", "dedupe-plan", "dedupe-preview", "dedupe-apply", "tags-cost", "tags-ask", "tags"]
+      and steps["dedupe-score"]["paid"] and not steps["dedupe-cost"]["paid"] and steps["dedupe-preview"]["command"] == "litwik dedupe apply --dry-run",
+      "finding, screening (the question and the model's word on it, an optional re-read, duplicates, tags) and their billed steps")
+gone = {"prefilter", "calib-sample", "calib-merge", "calib-report", "screen-labeled", "model-test"}
+check(not gone & set(steps) and all("prefilter" not in s["label"].lower() and "calibration sample" not in s["label"].lower() for s in steps.values())
+      and all(call(f"{W}/jobs", {"step": step, "confirmed": True})[0] == 404 for step in sorted(gone)),
+      "the prefilter and the calibration sample are not steps of the app any more: nothing lists them and nothing starts them")
+check({k for k, s in steps.items() if s["asks"]} == {"build", "rank", "shortlist", "dedupe-apply", "screen-accept"}
+      and all(len(steps[k]["asks"]) > 40 for k in ("build", "rank", "shortlist", "dedupe-apply", "screen-accept")) and steps["screen-accept"]["dry"] == "dry",
+      "the steps that rewrite a lot say what they rewrite: build, rank, the shortlist, the merge of duplicate records, and taking the model's word")
+asked_first = {step: call(f"{W}/jobs", {"step": step}) for step in ("build", "rank", "shortlist", "dedupe-apply", "screen-accept", "screen", "dedupe-score", "tags-ask")}
+check(all(status == 428 and "yes first" in body["error"] for status, body in asked_first.values()) and call(f"{W}/pipeline")[1]["recent"] == []
+      and "rebuilds" in asked_first["build"][1]["error"] and "bills" in asked_first["screen"][1]["error"],
+      "a step that rewrites a lot, or that is billed, is not started without a yes, whoever calls the route; it says what it would do")
 from litwik import common  # noqa: E402  (bound to the seed wiki, the first one the service was given)
 
 db = T / "kb" / "sleep" / "sleep.sqlite"
@@ -289,7 +314,7 @@ conn.close()
 
 
 def run(step: str, options: dict | None = None, wait: float = 120.0) -> tuple[int, dict]:
-    status, job = call(f"{W}/jobs", {"step": step, "options": options or {}})
+    status, job = call(f"{W}/jobs", {"step": step, "options": options or {}, "confirmed": True})
     if status != 200:
         return status, job
     until = time.time() + wait
@@ -321,7 +346,7 @@ rows = sqlite3.connect(db).execute("SELECT model, count(*), min(answer) FROM fac
 check(mock["ok"] is True and "4 papers answered" in mock["log"] and len(rows) == 1 and rows[0][:2] == ("mock", 4) and '"noul"' in rows[0][2],
       "a practice run of the in-scope question stores made-up answers under the model 'mock' and sends nothing")
 check(call(f"{W}/builder")[1]["facets"]["questions"]["holistic_in_scope"]["answered"] == 4
-      and {n["label"]: n["value"] for n in call(f"{W}/pipeline")[1]["stages"][2]["numbers"]}["with a verdict"] == 4 and len(call(f"{W}/pipeline")[1]["recent"]) == 2,
+      and {n["label"]: n["value"] for n in call(f"{W}/pipeline")[1]["lines"][1]["numbers"]}["with a probability"] == 4 and len(call(f"{W}/pipeline")[1]["recent"]) == 2,
       "the builder then shows how many papers have an answer to that wording")
 status, stopped = call(f"/api/jobs/{mock['id']}/stop", {})
 check(status == 200 and stopped["running"] is False and stopped["ok"] is True, "stopping a step that has ended leaves it as it ended")
@@ -357,11 +382,11 @@ threading.Thread(target=fake.serve_forever, daemon=True).start()
 status, preview = run("shortlist-preview", {"cut": 0.5, "backend": "mock"})
 check(preview["ok"] and '"scored": 4' in preview["log"] and "no calibration sample" in preview["log"] and "dry run" in preview["log"],
       "the shortlist can be previewed on a wiki with no calibration sample, from a practice run's answers, and changes nothing")
-check("backend" not in {s["id"]: s for st in call(f"{W}/pipeline")[1]["stages"] for s in st["steps"]}["shortlist"].get("options", {}),
+check("backend" not in steps_of(call(f"{W}/pipeline")[1])["shortlist"].get("options", {}),
       "made-up answers can be previewed, never applied")
 status, ask = run("screen", {"limit": 3})
 rows = sqlite3.connect(db).execute("SELECT openalex, answer FROM facet_qa WHERE model = 'fake-model' ORDER BY openalex").fetchall()
-check(ask.get("ok") is True and "model fake-model" in ask["log"] and "price set by the endpoint" in ask["log"] and len(rows) == 3
+check(ask.get("ok") is True and "model fake-model" in ask["log"] and "nothing is billed" in ask["log"] and '"free": true' in ask["log"] and len(rows) == 3
       and all(json.loads(a) == {"type": "noul", "noul": 0.9} for _, a in rows), "the questions go to the model the seat names, and its answers are stored under that model's name"
       + ("" if ask.get("ok") else f": {ask.get('log', ask)[-300:]}"))
 sent = SEEN[-1]["body"] if SEEN else {}
@@ -802,7 +827,7 @@ decider.shutdown()
 
 status, indexed_job = run("wikiindex", {"embed": "no"})
 pipe_now = call(f"{W}/pipeline")[1]
-ingest_steps = {s["id"]: s for stage in pipe_now["stages"] if stage["id"] == "ingest" for s in stage["steps"]}
+ingest_steps = {s["id"]: s for line in pipe_now["lines"] if line["id"] == "wiki" for g in line["groups"] for s in g["steps"]}
 layer = {i["id"]: i for i in call(f"{W}/builder/setup")[1]["items"]}["wiki-layer"]
 check(indexed_job["ok"] is True and "pages indexed" in indexed_job["log"] and "full-text only" in indexed_job["log"]
       and indexed_job["command"] == "python -m litwik.wikiindex --embed no" and ingest_steps["wikiindex"]["command"].startswith("python -m litwik.wikiindex")
@@ -876,28 +901,26 @@ else:
 print("\n== Layers: what a wiki builds")
 status, s0 = call(f"{W}/builder")
 status, p0 = call(f"{W}/pipeline")
-layer_of = {st["id"]: st["layer"] for st in p0["stages"]}
+layer_of = {line["id"]: line["layer"] for line in p0["lines"]}
 check(s0["settings"]["layers"] == {"wiki": True, "chosen": True} and p0["builds_wiki"] is True and p0["wiki_chosen"] is True
       and [(layer["id"], layer["on"]) for layer in p0["layers"]] == [("scope", True), ("search", True), ("wiki", True)],
       "a new wiki builds the search and the wiki, and its wiki.toml says so")
-check(all(layer_of[s] == "scope" for s in ("find", "prefilter", "verdict", "calibrate", "check", "duplicates", "tags"))
-      and layer_of["index"] == "search" and layer_of["ingest"] == "wiki" and layer_of["checks"] == ""
-      and [st["id"] for st in p0["stages"]].index("index") < [st["id"] for st in p0["stages"]].index("ingest"),
-      "every stage of the pipeline belongs to one layer: finding, screening and tagging to the scope, indexing to the search, ingest to the wiki")
-steps0 = {st["id"]: [x["id"] for x in st["steps"]] for st in p0["stages"]}
-check(steps0["index"] == ["ahead-plan", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "build", "cutoff", "status"] and steps0["ingest"] == ["wikiindex"] and steps0["checks"] == ["report", "eval", "lint"]
+check(layer_of == {"find": "scope", "screen": "scope", "search": "search", "wiki": "wiki", "check": ""},
+      "every line belongs to one layer: finding and screening to the scope, making searchable to the search, reading to the wiki")
+steps0 = by_line(p0)
+check(steps0["search"] == ["ahead-plan", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "build", "cutoff", "status"] and steps0["wiki"] == ["wikiindex"] and steps0["check"] == ["report", "eval", "lint"]
       and all(layer["about"] and layer["shows"] and layer["cost"] and layer["numbers"] for layer in p0["layers"]),
       "fetching and indexing ahead of the wiki, rebuilding the index, setting the cutoff and writing the status are search steps, indexing the pages a wiki step; each layer says what it holds, shows and costs")
 status, off = call(f"{W}/builder/settings", {"wiki_layer": False}, "PUT")
 status, p1 = call(f"{W}/pipeline")
 status, listed1 = call("/api/wikis")
-steps1 = {st["id"]: [x["id"] for x in st["steps"]] for st in p1["stages"]}
+steps1 = by_line(p1)
 check(status == 200 and off["layers"] == {"wiki": False, "chosen": True} and "[layers]" in (T / "wikis" / "sleep" / "wiki.toml").read_text(encoding="utf-8")
       and p1["builds_wiki"] is False and [layer["on"] for layer in p1["layers"]] == [True, True, False],
       "a wiki can be made search only: the setting is written to wiki.toml and the wiki layer is off")
-check("ingest" not in steps1 and steps1["checks"] == ["report", "eval"] and steps1["index"] == ["ahead-plan", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "build", "cutoff", "status"]
+check("wiki" not in steps1 and steps1["check"] == ["report", "eval"] and steps1["search"] == ["ahead-plan", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "build", "cutoff", "status"]
       and next(w for w in listed1 if w["name"] == "sleep")["has_wiki"] is False,
-      "a search-only wiki's pipeline leaves out the ingest stage and the check of the pages, and the app is told it has no wiki")
+      "a search-only wiki leaves out the line that reads papers into the wiki and the check of the pages, and the app is told it has no wiki")
 check(call(f"{W}/builder/settings", {"wiki_layer": "yes"}, "PUT")[0] == 400, "the wiki layer is on or off, nothing else")
 call(f"{W}/builder/settings", {"wiki_layer": True}, "PUT")
 check(call(f"{W}/pipeline")[1]["builds_wiki"] is True and next(w for w in call("/api/wikis")[1] if w["name"] == "sleep")["has_wiki"] is True,

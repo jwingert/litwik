@@ -17,7 +17,7 @@ a `wiki.toml`, normally at the top of that folder:
     rerank = "BAAI/bge-reranker-v2-m3"
 
     [files]                           # topic content, relative to the wiki folder (or absolute)
-    scope = "config/scope.json"             # scope rules, prefilter probes, discovery queries
+    scope = "config/scope.json"             # scope rules, discovery queries
     facets = "config/facets.json"           # decision-model questions, sets, tag map
     gold = "config/gold.jsonl"              # retrieval gold set
     pairs = "config/pairs.json"             # decision-model question for duplicate pairs

@@ -4,7 +4,7 @@ The run is a Claude desktop scheduled task, Sundays at 07:00 local time (Claude 
 late on purpose), after the plan's weekly allowance resets. It works through the backlog, ingests the next batch and, every few weeks, searches for new sources. The
 app shows it and sets its limits; it never starts it.
 
-The run reads its limits from two tables of the wiki's wiki.toml, which the app's Build > Weekly run tab writes:
+The run reads its limits from two tables of the wiki's wiki.toml, which the app's Build > Updates page writes:
 
     [runs]
     weekly_cap_percent = 50      # share of each week's plan allowance the wiki's runs may use; past it the run stops and asks the user
@@ -100,7 +100,7 @@ SPEC: dict[str, dict[str, dict]] = {
         "last_run": {"kind": "date", "default": "", "set_by": "run", "about": "written by the run: the day it last searched (YYYY-MM-DD)"},
     },
 }
-HEADS = {"runs": "the scheduled weekly run (a Claude desktop task); the app sets these under Build > Weekly run",
+HEADS = {"runs": "the scheduled weekly run (a Claude desktop task); the app sets these under Build > Updates",
          "discovery": "new sources, searched for by the weekly run"}
 COMMENT_AT = 29  # the column a key's comment starts in, when a table is first written
 
@@ -465,7 +465,7 @@ def estimates(runs: list[dict]) -> dict:
 
 
 def overview(wiki: config.Wiki, now: dt.datetime | None = None) -> dict:
-    """Everything the app's Weekly run tab shows: the settings and their limits, the estimates behind the
+    """Everything the app shows of the scheduled run (Build > Updates): the settings and their limits, the estimates behind the
     explanations, the wiki's use this week, the next run, when discovery is next due, the last run and the history."""
     now = now or _now()
     got = read(wiki)
@@ -529,6 +529,12 @@ def record(wiki: config.Wiki, data: dict, final: bool = False) -> dict:
                 out["last_run"] = started.date().isoformat()
                 _write_edits(wiki, [("discovery", "last_run", out["last_run"])])
     return out
+
+
+def searched(wiki: config.Wiki, day: dt.date) -> None:
+    """Note the day new sources were searched for ([discovery] last_run): an update of the app does this when its
+    search has run, as a scheduled run does when it ends."""
+    _write_edits(wiki, [("discovery", "last_run", day.isoformat())])
 
 
 # ---------------------------------------------------------------------------------------- the ingest queue

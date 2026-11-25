@@ -1,5 +1,5 @@
 /* The builder's routes (builder.py, jobs.py): the wikis on this machine, one wiki's settings, scope and questions,
-   and the pipeline's steps. */
+   and the steps that can be started by hand (Build > Advanced). */
 
 export interface Counts {
   papers?: number;
@@ -134,7 +134,6 @@ export interface Scope {
   /** the person's own account of the goal and of what to cover and leave out; the rest is drafted from it */
   brief?: string;
   rules: string;
-  probes: string[];
   limits: Record<string, number>;
   sources: SourceInfo[];
   changelog: Record<string, string>;
@@ -198,7 +197,8 @@ export interface BuilderState {
 }
 
 export interface StepOption {
-  kind: 'choice' | 'int' | 'float';
+  /** flag: a switch with no value */
+  kind: 'choice' | 'int' | 'float' | 'flag';
   label: string;
   choices?: string[];
   min?: number;
@@ -208,11 +208,19 @@ export interface StepOption {
 
 export interface Step {
   id: string;
-  stage: string;
+  /** the line of an update it belongs to: find, screen, search, wiki, check */
+  line: string;
+  /** a sub-heading under that line ("Duplicates", "Tags"), or '' */
+  group: string;
   label: string;
   about: string;
   calls: string[];
+  /** billed by use: it wants a yes first, and is held to the month's limit */
   paid: boolean;
+  /** what it rewrites, when it rewrites a lot: it wants a yes first. '' otherwise */
+  asks: string;
+  /** the option with which it only counts and changes nothing, so that it asks nothing; '' when it has none */
+  dry?: string;
   command: string;
   options?: Record<string, StepOption>;
 }
@@ -225,6 +233,8 @@ export interface Job {
   command: string;
   started: string;
   ended: string;
+  /** "update" for a step an update started */
+  by?: string;
   running: boolean;
   ok: boolean | null;
   returncode: number | null;
@@ -244,15 +254,23 @@ export interface Layer {
   numbers: { label: string; value: number }[];
 }
 
-export interface Stage {
+export interface StepGroup {
+  /** '' when the line has no sub-headings */
+  title: string;
+  steps: Step[];
+  /** what to ask the chat agent, for work an agent does */
+  agent_request: string;
+}
+
+/** One of the five lines of an update, with every step that belongs to it. */
+export interface StepLine {
   id: string;
   title: string;
   about: string;
   /** the layer it builds; '' for the checks, which concern all of them */
-  layer?: string;
+  layer: string;
   numbers: { label: string; value: number }[];
-  steps: Step[];
-  /** what to ask the chat agent, for a stage an agent does */
+  groups: StepGroup[];
   agent_request: string;
 }
 
@@ -267,7 +285,9 @@ export interface Pipeline {
   by_source: Record<string, number>;
   decision_seat: Seat;
   keys: KeyState[];
-  stages: Stage[];
+  lines: StepLine[];
+  /** why no step can be started by hand just now (an update is running), or '' */
+  held: string;
   running: Job | null;
   recent: Job[];
 }
@@ -294,7 +314,7 @@ export const builderApi = {
   forget: (name: string) => send<{ forgotten: string; note: string }>(`/api/builder/wikis/${encodeURIComponent(name)}`, 'DELETE'),
   state: (wiki: string) => send<BuilderState>(`${of(wiki)}/builder`),
   saveSettings: (wiki: string, changes: Record<string, unknown>) => send<Settings>(`${of(wiki)}/builder/settings`, 'PUT', changes),
-  saveScope: (wiki: string, scope: { topic: string; brief?: string; rules: string; probes: string[]; queries: Record<string, Record<string, string>>; limits: Record<string, number>; note: string }) =>
+  saveScope: (wiki: string, scope: { topic: string; brief?: string; rules: string; queries: Record<string, Record<string, string>>; limits: Record<string, number>; note: string }) =>
     send<Scope>(`${of(wiki)}/builder/scope`, 'PUT', scope),
   saveFacets: (
     wiki: string,
@@ -303,13 +323,17 @@ export const builderApi = {
   startState: (wiki: string) => send<StartState>(`${of(wiki)}/builder/start`),
   /** the person pressed Start: the searches of every source are run */
   begin: (wiki: string) => send<{ job: Job; state: StartState }>(`${of(wiki)}/builder/start/begin`, 'POST', {}),
+  /** the probability at which the decision model's word takes a paper in: the in-scope question's entry among the cuts */
+  saveCuts: (wiki: string, thresholds: Record<string, number>, note: string) => send<Facets>(`${of(wiki)}/builder/facets`, 'PUT', { thresholds, note }),
   trySearch: (wiki: string, source: string, query: string) => send<TrySearch>(`${of(wiki)}/builder/try-search`, 'POST', { source, query }),
   setup: (wiki: string) => send<Setup>(`${of(wiki)}/builder/setup`),
   saveKey: (wiki: string, slot: string, key: string, where: 'shared' | 'wiki') =>
     send<{ id: string; saved_to: string; in_use: boolean; note: string }>(`${of(wiki)}/builder/keys/${encodeURIComponent(slot)}`, 'PUT', { key, where }),
   checkKey: (wiki: string, slot: string) => send<KeyCheck>(`${of(wiki)}/builder/keys/${encodeURIComponent(slot)}/check`, 'POST', {}),
   pipeline: (wiki: string) => send<Pipeline>(`${of(wiki)}/pipeline`),
-  start: (wiki: string, step: string, options: Record<string, string | number>) => send<Job>(`${of(wiki)}/jobs`, 'POST', { step, options }),
+  /** confirmed: the yes a billed step, or one that rewrites a lot, wants first */
+  start: (wiki: string, step: string, options: Record<string, string | number | boolean>, confirmed = false) =>
+    send<Job>(`${of(wiki)}/jobs`, 'POST', { step, options, confirmed }),
   job: (id: string) => send<Job>(`/api/jobs/${id}`),
   stop: (id: string) => send<Job>(`/api/jobs/${id}/stop`, 'POST', {}),
 };

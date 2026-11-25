@@ -319,6 +319,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     from . import builder as builder_mod
     from . import connections as connections_mod
     from . import jobs as jobs_mod
+    from . import spend as spend_mod
+    from . import updates as updates_mod
     from .documents import DocumentError, Documents
     from .server import make_server
     from .works import Works
@@ -329,6 +331,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     docs = {name: Documents(wiki) for name, wiki in wikis.items()}
     servers = {name: make_server(wiki, works[name]) for name, wiki in wikis.items()}
     jobs = jobs_mod.Jobs()
+    updates = updates_mod.Updates(jobs)  # at most one update per wiki, each a chain of those steps (updates.py)
     # PDFs that land in a wiki's raw/inbox/ are filed as they arrive (pdfs.Watcher). Only the service started by
     # `litwik service` does this: an app made for a test, or by another program, files nothing unless it asks to.
     inbox = pdfs.Watcher(wikis) if file_inbox else None
@@ -915,6 +918,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
                 if inbox is not None:
                     inbox.stop()
                 handed.stop()
+                updates.stop_all()
                 jobs.stop_all()
                 await chats.close_all()
 
@@ -933,7 +937,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             data = await body_of(request) if body else {}
             try:
                 return JSONResponse(await run_in_threadpool(work, request, data, name, wikis.get(name)))
-            except (builder_mod.BuilderError, jobs_mod.JobError) as exc:
+            except (builder_mod.BuilderError, jobs_mod.JobError, updates_mod.UpdateError, spend_mod.SpendError) as exc:
                 return fail(exc.status, str(exc))
         return endpoint
 
@@ -955,7 +959,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
     def wiki_forget(request, data, name, wiki):
         target = request.path_params["name"]
-        if jobs.running(target):
+        if jobs.running(target) or updates.running(target):
             raise jobs_mod.JobError("a step is running on this wiki: stop it first", 409)
         builder_mod.forget(target)
         for held in (wikis, kbs, works, docs):
@@ -1050,6 +1054,23 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route("/api/connections/{id}/models", connection_route(connection_models)),
     ]
 
+    def update_start(request, data, name, wiki):
+        updates.start(name, wiki, resume=data.get("resume") is True, search=data.get("search") is True)
+        return updates_mod.overview(updates, name, wiki, dict(MODELS))
+
+    def update_stop(request, data, name, wiki):
+        updates.stop(name, wiki)
+        return updates_mod.overview(updates, name, wiki, dict(MODELS))
+
+    def spend_state(request):
+        """The month's limit for services billed by use and what was spent, for this computer; ?wiki= adds that wiki's share."""
+        return spend_mod.state(request.query_params.get("wiki", "")) | {"recent": spend_mod.recent(30)}
+
+    def spend_save(request, data, name, wiki):
+        spend_mod.set_limit(data.get("monthly_limit_usd"))
+        updates_mod.forget_slow()
+        return spend_state(request)
+
     def job_route(work):
         def endpoint(request):
             try:
@@ -1075,8 +1096,21 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route(f"{base}/builder/keys/{{slot}}/check", builder_route(builder_key_check), methods=["POST"]),
         Route(f"{base}/pipeline", builder_route(lambda request, data, name, wiki: jobs_mod.pipeline(wiki, jobs, name))),
         Route(f"{base}/jobs", builder_route(
-            lambda request, data, name, wiki: jobs.start(name, wiki, str(data.get("step", "")), data.get("options") if isinstance(data.get("options"), dict) else {}),
+            lambda request, data, name, wiki: jobs.start(name, wiki, str(data.get("step", "")), data.get("options") if isinstance(data.get("options"), dict) else {},
+                                                         confirmed=data.get("confirmed") is True),
             body=True), methods=["POST"]),
+        # an update: the one chain, the page that shows it, the papers left out for the person, the month's limit
+        Route(f"{base}/updates", builder_route(lambda request, data, name, wiki: updates_mod.overview(updates, name, wiki, dict(MODELS)))),
+        Route(f"{base}/updates", builder_route(update_start, body=True), methods=["POST"]),
+        Route(f"{base}/updates/stop", builder_route(update_stop), methods=["POST"]),
+        Route(f"{base}/updates/record/{{line}}", builder_route(
+            lambda request, data, name, wiki: updates_mod.record(updates, name, wiki, request.path_params["line"]))),
+        Route(f"{base}/updates/log", builder_route(lambda request, data, name, wiki: updates_mod.log_of(wiki, request.query_params.get("file", "")))),
+        Route(f"{base}/updates/cut", builder_route(lambda request, data, name, wiki: updates_mod.cut_preview(wiki))),
+        Route(f"{base}/updates/held", builder_route(
+            lambda request, data, name, wiki: updates_mod.take_in(wiki, str(data.get("openalex", ""))), body=True), methods=["POST"]),
+        Route("/api/spend", builder_route(lambda request, data, name, wiki: spend_state(request), wiki=False)),
+        Route("/api/spend", builder_route(spend_save, body=True, wiki=False), methods=["PUT"]),
         Route("/api/jobs/{job}", job_route(jobs.get)),
         Route("/api/jobs/{job}/stop", job_route(jobs.stop), methods=["POST"]),
     ]

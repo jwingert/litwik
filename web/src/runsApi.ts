@@ -203,5 +203,5 @@ export const runsApi = {
   dequeue: (wiki: string, key: string) => send<QueueList>(`${of(wiki)}/queue/${encodeURIComponent(key)}`, 'DELETE'),
 };
 
-/** The React Query key of a wiki's ingest queue, shared by the queue buttons and the Weekly run tab. */
+/** The React Query key of a wiki's ingest queue, shared by the queue buttons and the Updates page. */
 export const queueKey = (wiki: string): string[] => ['runs-queue', wiki];

@@ -37,7 +37,7 @@ in particular should be made specific to this topic as the wiki grows.
 ├── discovery/         # audit record of every candidate, decision and reason
 ├── wiki.toml          # this wiki's settings for the litwik tools
 └── config/            # topic content the tools read, named in wiki.toml
-    ├── scope.json     # scope rules, prefilter probes and discovery queries
+    ├── scope.json     # scope rules and discovery queries
     ├── facets.json    # decision-model questions, sets and tag map
     ├── gold.jsonl     # retrieval gold set
     ├── pairs.json     # decision-model question for duplicate pairs

@@ -1,4 +1,4 @@
-/* Pure helpers for the Weekly run tab: the settings form and its checks, the explanations under each field, and
+/* Pure helpers for the scheduled run's part of Build > Updates: the settings form and its checks, the explanations under each field, and
    the days and times it shows. The limits mirror the service's (runs.py), which checks every value again. */
 
 import type { Estimates, KeySpec, QueueItem, RunRecord, RunsChanges, RunsSettings, Table, WeekUse } from '../runsApi';

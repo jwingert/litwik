@@ -20,6 +20,7 @@ export function SetupTab({ wiki }: { wiki: string }): JSX.Element {
     void queryClient.invalidateQueries({ queryKey: ['setup', wiki] });
     void queryClient.invalidateQueries({ queryKey: ['builder', wiki] });
     void queryClient.invalidateQueries({ queryKey: ['pipeline', wiki] });
+    void queryClient.invalidateQueries({ queryKey: ['updates', wiki] });
   };
 
   if (setup.isLoading) return <Spinner />;

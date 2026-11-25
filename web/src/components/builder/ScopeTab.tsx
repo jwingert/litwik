@@ -1,8 +1,11 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type JSX, useEffect, useState } from 'react';
 
-import { builderApi, type Scope, type TrySearch } from '../../builderApi';
+import { builderApi, type Facets, type Scope, type TrySearch } from '../../builderApi';
 import { QUERY_NAME, SETUP_REQUESTS, slug } from '../../lib/build';
 import { trySummary } from '../../lib/setup';
+import { cutCounts, cutProblem } from '../../lib/updates';
+import { updatesApi } from '../../updatesApi';
 import { plural } from '../../lib/text';
 import { ErrorNote } from '../common';
 import { AskChat } from './AskChat';
@@ -12,8 +15,21 @@ interface QueryRow {
   query: string;
 }
 
-/** The scope file: the rules screeners apply, the prefilter's probes, and each source's searches. */
-export function ScopeTab({ wiki, scope, onSaved, onDirty }: { wiki: string; scope: Scope; onSaved: () => void; onDirty?: (dirty: boolean) => void }): JSX.Element {
+/** The scope file: what the wiki is about, the rules that say what belongs, and each source's searches. */
+export function ScopeTab({
+  wiki,
+  scope,
+  facets,
+  onSaved,
+  onDirty,
+}: {
+  wiki: string;
+  scope: Scope;
+  /** the decision model's questions: the cut on the in-scope question is kept with them */
+  facets?: Facets;
+  onSaved: () => void;
+  onDirty?: (dirty: boolean) => void;
+}): JSX.Element {
   const [topic, setTopic] = useState(scope.topic ?? '');
   const [brief, setBrief] = useState(scope.brief ?? '');
   const [touched, setTouched] = useState(false); // something typed here is not saved yet
@@ -22,7 +38,6 @@ export function ScopeTab({ wiki, scope, onSaved, onDirty }: { wiki: string; scop
     return () => onDirty?.(false);
   }, [touched, onDirty]);
   const [rules, setRules] = useState(scope.rules);
-  const [probes, setProbes] = useState<string[]>(scope.probes.length ? scope.probes : ['']);
   const [queries, setQueries] = useState<Record<string, QueryRow[]>>(() =>
     Object.fromEntries(scope.sources.map((s) => [s.id, Object.entries(s.queries).map(([name, query]) => ({ name, query }))])),
   );
@@ -72,7 +87,6 @@ export function ScopeTab({ wiki, scope, onSaved, onDirty }: { wiki: string; scop
         topic,
         brief,
         rules,
-        probes: probes.map((p) => p.trim()).filter(Boolean),
         queries: Object.fromEntries(Object.entries(queries).map(([source, list]) => [source, Object.fromEntries(list.filter((r) => r.query.trim()).map((r) => [r.name, r.query]))])),
         limits: Object.fromEntries(Object.entries(limits).filter(([, v]) => /^\d+$/.test(v.trim())).map(([k, v]) => [k, Number(v)])),
         note,
@@ -107,7 +121,7 @@ export function ScopeTab({ wiki, scope, onSaved, onDirty }: { wiki: string; scop
         }}
       />
       <h2>Goal and coverage</h2>
-      <p className="muted small">In your own words: what the wiki is for, and what to cover and leave out. The chat drafts the rules, probes, searches and tags from this.</p>
+      <p className="muted small">In your own words: what the wiki is for, and what to cover and leave out. The chat drafts the rules, searches and tags from this.</p>
       <textarea
         className="input"
         rows={3}
@@ -135,43 +149,7 @@ export function ScopeTab({ wiki, scope, onSaved, onDirty }: { wiki: string; scop
         }}
       />
 
-      <h2>Probes</h2>
-      <p className="muted small">
-        Statements a paper in scope would support, one per line. The embedding model scores each new abstract against them; abstracts far from every probe are parked before
-        any model is paid to read them. Ten to twenty probes that span the topic work well.
-      </p>
-      <div className="card listform">
-        {probes.map((probe, i) => (
-          <div className="listform__row" key={i}>
-            <input
-              className="input"
-              aria-label={`Probe ${i + 1}`}
-              value={probe}
-              placeholder="A statement a paper in scope would support"
-              onChange={(e) => {
-                touch();
-                setProbes(probes.map((p, k) => (k === i ? e.target.value : p)));
-              }}
-            />
-            <button
-              type="button"
-              className="btn small"
-              aria-label={`Remove probe ${i + 1}`}
-              onClick={() => {
-                touch();
-                setProbes(probes.filter((_, k) => k !== i));
-              }}
-            >
-              Remove
-            </button>
-          </div>
-        ))}
-        <div className="listform__row">
-          <button type="button" className="btn small" onClick={() => setProbes([...probes, ''])}>
-            Add a probe
-          </button>
-        </div>
-      </div>
+      {facets ? <CutField wiki={wiki} facets={facets} onSaved={onSaved} /> : null}
 
       <h2>Sources</h2>
       <p className="muted small">
@@ -303,5 +281,83 @@ export function ScopeTab({ wiki, scope, onSaved, onDirty }: { wiki: string; scop
         </button>
       </div>
     </div>
+  );
+}
+
+/** How sure the decision model must be: the one number that says where its word takes a paper in, with what each value
+    would take in of the papers it has answered. It is kept with the questions (the in-scope question's cut). */
+function CutField({ wiki, facets, onSaved }: { wiki: string; facets: Facets; onSaved: () => void }): JSX.Element | null {
+  const queryClient = useQueryClient();
+  const question = (facets.sets.screen ?? [])[0] ?? '';
+  const saved = facets.thresholds[question] ?? 0.5;
+  const [typed, setTyped] = useState(String(saved));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const preview = useQuery({ queryKey: ['updates-cut', wiki, facets.version], queryFn: ({ signal }) => updatesApi.cut(wiki, signal), staleTime: 30_000, enabled: question !== '' });
+  if (!question) return null;
+  const problem = cutProblem(typed);
+  const changed = !problem && Number(typed) !== saved;
+  const counts = cutCounts(preview.data?.at, problem ? saved : Number(typed));
+  const answered = (preview.data?.in ?? 0) + (preview.data?.parked ?? 0);
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    setError('');
+    try {
+      await builderApi.saveCuts(wiki, { ...facets.thresholds, [question]: Number(typed) }, `the in-scope cut set to ${Number(typed)}`);
+      setNote('Saved. The next update judges by it: a lower number takes in parked papers, a higher one puts none out.');
+      await queryClient.invalidateQueries({ queryKey: ['updates', wiki] });
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <h2>How sure the decision model must be</h2>
+      <p className="muted small">
+        The decision model gives every candidate a probability of being in scope, from 0 to 1, and its word settles it: a paper comes in at this number or more. 0.5 is the
+        model&rsquo;s own &ldquo;more likely than not&rdquo;. A lower number takes in more papers, and more that do not belong; a higher one fewer.
+      </p>
+      <div className="card form-card">
+        <label className="field">
+          <span>A paper is in scope at a probability of</span>
+          <input
+            className="input narrow"
+            type="number"
+            inputMode="decimal"
+            min={0.05}
+            max={0.95}
+            step={0.05}
+            aria-label="In-scope probability from which a paper comes in"
+            value={typed}
+            onChange={(e) => {
+              setTyped(e.target.value);
+              setNote('');
+            }}
+          />
+          {problem ? <span className="flag">{problem}</span> : null}
+        </label>
+        <div className="field">
+          <span>What it would take in</span>
+          <span className="small">
+            {preview.isLoading
+              ? 'Counting…'
+              : preview.data?.counted && answered
+                ? `Of the ${plural(answered, 'undecided paper')} the model has answered, how many each number would take in: ` +
+                  counts.map((c) => `${c.chosen ? 'at ' : ''}${c.cut}: ${c.n.toLocaleString('en-US')}`).join(' · ')
+                : preview.data?.note || 'No undecided paper has a probability just now: every one the model has answered is judged. A change concerns the papers that come in later, and the parked ones.'}
+          </span>
+        </div>
+        <div className="form-card__foot">
+          {error ? <span className="flag">{error}</span> : <span className="muted small">{note || (changed ? 'Not saved yet.' : `Kept with the questions, as the cut of "${question}".`)}</span>}
+          <button type="button" className="btn primary" disabled={busy || !changed} onClick={() => void save()}>
+            Save the number
+          </button>
+        </div>
+      </div>
+    </>
   );
 }

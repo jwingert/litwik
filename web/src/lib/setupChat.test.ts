@@ -29,8 +29,10 @@ describe('setting a wiki up with the chat', () => {
     expect(scope).toContain('save_scope');
     expect(scope).toContain('when it may not, give what you propose in your answer');
     expect(viewContext('/mgb/build', '?tab=questions')).toContain('Tags and questions');
-    expect(viewContext('/mgb/build', '?tab=pipeline')).toContain('the user starts its steps');
-    expect(viewContext('/mgb/build', '')).toBe(''); // the list of wikis is not one wiki's setup
+    expect(viewContext('/mgb/build', '?tab=advanced&open=questions')).toContain('Tags and questions');
+    expect(viewContext('/mgb/build', '?tab=pipeline')).toContain('one button updates the wiki'); // the Pipeline tab is the Updates page now
+    expect(viewContext('/mgb/build', '')).toContain('Updates (one button'); // Build opens at Updates
+    expect(viewContext('/mgb/build', '?tab=wikis')).toBe(''); // the list of wikis is not one wiki's setup
     expect(viewContext('/mgb/build', '?tab=models')).toBe('');
   });
 

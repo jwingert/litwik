@@ -28,7 +28,7 @@ export function AgentsView(): JSX.Element {
   const list = useQuery({ queryKey: ['connections', wiki.name], queryFn: () => connectionsApi.list(wiki.name), staleTime: 0 });
   // what changed here shows elsewhere too: the chat's list of agents, the setup checklist, a wiki's keys
   const others = (): void => {
-    for (const key of [['agents'], ['setup', wiki.name], ['builder', wiki.name], ['pipeline', wiki.name], ['catalogue']]) void queryClient.invalidateQueries({ queryKey: key });
+    for (const key of [['agents'], ['setup', wiki.name], ['builder', wiki.name], ['pipeline', wiki.name], ['updates', wiki.name], ['catalogue']]) void queryClient.invalidateQueries({ queryKey: key });
   };
   const reload = (): void => {
     void queryClient.invalidateQueries({ queryKey: ['connections', wiki.name] });
@@ -47,7 +47,7 @@ export function AgentsView(): JSX.Element {
       </h1>
       <p className="sub">
         Connect the models and agents this computer can reach. Each wiki then chooses among them under{' '}
-        <Link to={`/${wiki.name}/build?tab=models`}>Build, Models</Link>. What is set up here holds for every wiki on this computer.
+        <Link to={`/${wiki.name}/build?tab=advanced&open=models`}>Build, Advanced, Models</Link>. What is set up here holds for every wiki on this computer.
       </p>
       {list.isLoading ? <Spinner label="Asking each one how it stands" /> : null}
       {list.isError ? <ErrorNote error={list.error} /> : null}

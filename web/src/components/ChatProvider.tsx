@@ -90,7 +90,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => agentApi.list(), staleTime: 20_000 });
   const wikis = useQuery({ queryKey: ['wikis'], queryFn: ({ signal }) => api.wikis(signal) });
   const documentsDir = wikis.data?.find((w) => w.name === wiki)?.documents_dir ?? '';
-  const seat = wikis.data?.find((w) => w.name === wiki)?.chat; // the agent and model this wiki gives its chat (Build, Models)
+  const seat = wikis.data?.find((w) => w.name === wiki)?.chat; // the agent and model this wiki gives its chat (Build, Advanced, Models)
   const unchosen = useRef(typeof remembered().agent !== 'string'); // no agent was chosen in the pane yet: the seat decides
   const [choice, setChoice] = useState<Choice>(() => {
     const kept = remembered();

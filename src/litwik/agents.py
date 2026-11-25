@@ -46,7 +46,7 @@ import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
-from . import config, owntext
+from . import config, owntext, spend
 
 BUILT_IN: dict[str, dict] = {
     "claude": {"kind": "claude-code", "label": "Claude Code (your own sign-in)", "models": ["", "opus", "sonnet", "haiku"]},
@@ -363,7 +363,7 @@ class WikiTools:
         from .search import has_wiki_layer
 
         if not has_wiki_layer(self.kb.conn()):
-            return [{"note": "This wiki's pages are not in the search index yet (Build, Pipeline, 'Index the wiki's pages'). "
+            return [{"note": "This wiki's pages are not in the search index yet (an update puts them there: Build, Updates). "
                              "Until then, find pages with list_wiki_pages and read them with read_wiki_page."}]
         return self.kb.search_literature(query, k=max(1, min(k, 20)), layer="wiki", page_types=page_types)
 
@@ -694,9 +694,27 @@ class OpenAIRuntime:
         rounds = SETUP_ROUNDS if mode == "setup" else MAX_ROUNDS
         started, usage = time.perf_counter(), {}
         shown: dict | None = None  # the message with pictures sent in the round before, while it is not known to be taken
+        # a model billed by use is held to the month's limit (spend.py), and each of its calls is logged
+        rate = await asyncio.to_thread(spend.agent_rate, self.session.agent, self.session.spec, self.session.model)
+        cost = 0.0
+        if not rate.free and rate.known and await asyncio.to_thread(spend.left) <= 0:
+            self.messages.pop()  # the message was not sent
+            emit({"type": "error", "message": f"Not sent: {spend.reached_text()}."})
+            emit({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
+            return
         for _ in range(rounds):
             try:
+                sent = sum(len(json.dumps(m, default=str)) for m in self.messages) // 4  # for an endpoint that reports no usage
                 content, calls, usage = await asyncio.to_thread(self._stream_once, schemas, emit)
+                if not rate.free:
+                    tokens_in = int(usage.get("prompt_tokens") or sent)
+                    tokens_out = int(usage.get("completion_tokens") or (len(content) + sum(len(c["arguments"]) for c in calls)) // 4)
+                    stated = usage.get("cost") if isinstance(usage.get("cost"), (int, float)) else None
+                    price = stated if stated is not None else rate.usd(tokens_in, tokens_out)
+                    cost += price or 0.0
+                    with contextlib.suppress(Exception):  # a ledger that cannot be written must not end the chat
+                        await asyncio.to_thread(spend.record, self.session.wiki_name, "chat", self.session.model, tokens_in, tokens_out, price,
+                                                provider=self.session.agent)
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", "replace")[:400]
                 if shown is not None and shown in self.messages and exc.code in (400, 404, 415, 422):
@@ -746,7 +764,7 @@ class OpenAIRuntime:
         else:
             emit({"type": "text", "delta": f"\n\n(Stopped after {rounds} rounds of tool use.)"})
         emit({"type": "done", "duration_ms": round((time.perf_counter() - started) * 1000), "usage": usage,
-              "stopped": self.stop.is_set()})
+              "stopped": self.stop.is_set(), **({"cost_usd": round(cost, 4)} if cost else {})})
 
     async def interrupt(self) -> None:
         self.stop.set()

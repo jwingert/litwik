@@ -79,13 +79,13 @@ draft the rules", "suggest searches", "suggest tags"). The agent has the setup a
   unless you have typed something there that is not saved yet;
 - `start_summary`: the account of the wiki that the start page shows.
 
-A read-only chat proposes in its answer and saves nothing. The agent starts no pipeline step and handles no key:
+A read-only chat proposes in its answer and saves nothing. The agent starts no update and no step, and handles no key:
 those stay with you. When Claude Code asks you something in a chat, its questions appear as a card: options to
 pick, one or several, and a field for your own words; Skip has it ask in its reply instead. A change the checks
 would refuse (a badly named option, an unknown source) goes back to the agent with the reason and is not put to
 you. Your account of goal and coverage is kept in the scope file (`brief`) and shown on the Scope tab.
 
-After Start: a key for OpenAlex (Build, Setup) and a decision model (Agents, then Build, Models), if they are not
+After Start: a key for OpenAlex (Build, Setup) and a decision model (Agents, then Build, Advanced, Models), if they are not
 there yet.
 
 ## Running the tools
@@ -219,7 +219,7 @@ text) is best for exact findings, numbers, methods and anything to cite.
   holds it to the choice: its search is kept to that layer, the other system's tools and files are refused.
   The choice never grants anything the chat's permissions would not.
 - The choice can change from one message to the next in the same chat. "The wiki" needs the wiki's pages indexed
-  (Build, Pipeline, "Index the wiki's pages for search"); until then the agent lists and reads pages instead.
+  (an update does it: Build, Updates); until then the agent lists and reads pages instead.
 
 Either kind can change the documents you write, in a chat you let make changes: `document_outline` gives a draft
 block by block with ids, and `edit_document` inserts, rewrites or deletes blocks, adds a citation after given
@@ -624,7 +624,7 @@ What it has so far:
 - **Overview**: what the wiki holds, and its tags.
 - **Library**: every work in scope, filtered by tag, year and kind, or ranked by closeness to a description. A work
   not read in full yet has **Ingest first**, here, in Search's closest works and on its own page: it goes into the
-  weekly run's ingest queue (Build, Weekly run). Each work shows how far it has come, and the status filter keeps
+  scheduled run's ingest queue (Build, Updates, "Read them into the wiki"). Each work shows how far it has come, and the status filter keeps
   one stage: in the wiki, searchable but not in the wiki, full text on disk, or known by its abstract only (next
   section). **Missing PDFs** keeps the papers read in full text whose PDF the wiki does not have
   yet, the ones the topic pages cite most first, each with links to its publisher's page (Open source, through
@@ -730,7 +730,8 @@ were extracted, and whether its PDF is filed, waiting or missing.
 | Wiki | `batch`, `claims`, `findings`, `topics` (source pages, findings, topic pages, hubs), `wikiindex` (the pages in the search), `removal` | `lint` |
 | All of them | `status` (where each work stands), `runs` (the weekly run), `service` and `server` (the app and agents) | |
 
-Build, Pipeline shows the same split: each stage sits under the layer it builds.
+Build shows the same split: the five lines of an update each build one layer (finding and screening the scope, making
+searchable the search, reading the wiki).
 
 **Taking a paper out again.** A second reader can exclude, on its full text, a paper that is already in the wiki.
 The paper leaves the wiki first, and its record is excluded last, so that a run which stops half way leaves a paper
@@ -754,7 +755,7 @@ A removed paper comes back by an inclusion decided on its full text: the record 
 citekey, with its full text on disk, and `litwik batch select` and `batch keys` take it up under its own name.
 
 **What a wiki builds.** Every wiki has the scope and the search. The wiki layer on top is a choice, made when the
-wiki is created or later under Build, Pipeline ("This wiki builds: Search + wiki / Search only"), and kept in
+wiki is created or later under Build, Updates ("What this wiki builds: Search + wiki / Search only"), and kept in
 `wiki.toml`:
 
 ```toml
@@ -763,7 +764,7 @@ wiki = true    # false: search only. Papers are found, screened and indexed; no 
 ```
 
 - A `wiki.toml` that does not say is read from the folder: a wiki that has pages builds them, one without is search
-  only. The Pipeline tab says when the answer was read that way.
+  only.
 - For a search-only wiki the app leaves out what belongs to the wiki layer: "Wiki pages" in the rail, the Overview's
   count of pages, the "in the wiki" status in the Library, the chat's choice between the wiki and the papers,
   and in the pipeline the Ingest stage and the check of the pages. `/api/wikis` says so as `has_wiki`.
@@ -928,9 +929,12 @@ On the AC wiki's 95 filed PDFs, the legend search placed 574 of 581 main figures
 
 ## Build: making and shaping a wiki
 
-The Build screens edit the same plain files the tools read, through forms: no JSON or TOML to type. Behind them
-are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/builder/...`,
-`/api/wikis/<wiki>/builder`, `/pipeline` and `/jobs`.
+Build opens at **Updates**: one button that brings the wiki up to date, and five lines that say what each part
+last did. Beside it are Scope and sources, Wikis, Setup (shown only while something is missing on this computer)
+and Advanced (single steps, Tags and questions, Models). The screens edit the same plain files the tools read,
+through forms: no JSON or TOML to type. Behind them are `builder.py`, `tomlfile.py`, `jobs.py`, `updates.py`,
+`spend.py` and `sources.py`, served under `/api/builder/...`, `/api/wikis/<wiki>/builder`, `/updates`, `/pipeline`,
+`/jobs` and `/api/spend`.
 
 - **Wikis.** Every wiki this machine knows (`~/.litwik/wikis.toml`), with what each holds. A new wiki is made
   from a title and a sentence about its topic, as search + wiki or search only (Layers, above): the folder gets its operating manual (CLAUDE.md, written for that
@@ -939,9 +943,11 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   the list. A wiki made or added while the service runs is served at once; agents get its knowledge-base tools
   (MCP) after a restart (the first wiki of a machine has them from the start, because the service is built
   around it when it is made). A wiki with no knowledge base yet answers empty, not with an error.
-- **Setup.** What litwik uses on this computer and whether it is there, piece by piece: the graphics card and the
-  two search models, this wiki's knowledge base, the literature sources' key, Pandoc and Word for the writer,
-  Poppler for PDFs. Keys and sign-ins for models and agents are under Agents. Each line says what the piece is used for and what to do when it is missing; nothing on the screen
+- **Setup.** A tab only while something is missing (a search model not downloaded, no OpenAlex key, a decision model
+  that cannot be asked); `?tab=setup` opens it at any time. What litwik uses on this computer and whether it is
+  there, piece by piece: the graphics card and the two search models, this wiki's knowledge base, the decision
+  model (a wiki needs one: there is no prefilter to fall back on), the literature sources' key, Pandoc and Word
+  for the writer, Poppler for PDFs. Keys and sign-ins for models and agents are under Agents. Each line says what the piece is used for and what to do when it is missing; nothing on the screen
   installs or downloads anything. The app does not download a search model on its own: start it once with
   `litwik service --online` for that.
   Keys are pasted in here. A key goes from the field to its file on this computer (the shared
@@ -949,10 +955,12 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   screen only says that one is on file. "Check" asks the service whether it accepts the key on file without
   billing anything: OpenAlex by a request only a key allows, the decision model's service by an empty request it
   turns down unread, a chat endpoint by its list of models. Only OpenAlex and the decision model need a key for
-  the pipeline; the other literature sources need none.
+  an update; the other literature sources need none.
 - **Scope and sources.** The topic (one sentence saying what the knowledge base is about, which the screening
   agents are told first), your own account of goal and coverage (what the chat drafts the rest from), the scope
-  rules (the text screeners apply), the prefilter's probes, and the searches of
+  rules (the text screeners apply), how sure the decision model must be (one number: the probability at
+  which its word takes a paper in, 0.5 to start with, shown with how many of the papers it has answered each
+  value would take in; it is kept with the questions, as the in-scope question's cut), and the searches of
   each source: OpenAlex, PubMed, Europe PMC, Crossref, arXiv, and bioRxiv and medRxiv (searched through Europe
   PMC's preprint index, because bioRxiv's own API has no keyword search). A source other than OpenAlex only says
   which works match (DOIs and PMIDs); `litwik discover query [--source NAME]` then asks OpenAlex for each record,
@@ -966,12 +974,12 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   OpenAlex gives a search's first page only (up to 200 records, most relevant first) to a request without a key;
   the step then says how many records it left behind. With a key, a search is read in full. The key goes in the
   file the wiki's `[keys]` names or, for every wiki on this machine, in `~/.litwik/keys/openalex_key.txt`.
-- **Tags and questions.** The questions a decision model answers about each candidate (yes/no with a probability,
+- **Tags and questions** (under Advanced). The questions a decision model answers about each candidate (yes/no with a probability,
   or one of several named options), the sets a run asks, and the tags the answers assign. Each question shows how
   many papers have an answer to its wording; answers are stored per name and wording, so the screen says how many
   would be asked again before a rewording is saved. A save keeps the earlier version beside the file, as
   `facets-<version>.json`.
-- **Models.** A seat is a job a model does for the wiki, set in `wiki.toml` (`[models]` and `[seats.*]`, edited
+- **Models** (under Advanced). A seat is a job a model does for the wiki, set in `wiki.toml` (`[models]` and `[seats.*]`, edited
   with their comments kept): embeddings, reranker, the decision model, the reading agent, the chat agent. The
   last three are pickers: a connection from the Agents view, then one of its models, listed with its price and a
   rough cost of the work. The decision seat can be reached three ways (`provider`): TypeSafe's own service
@@ -983,53 +991,98 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
   another in the pane. Keys are added or replaced under Agents. A wiki
   with no key file of its own uses the shared one, `~/.litwik/keys/<service>_key.txt`. A new wiki points at a
   model cache already on the machine, so the embedding and reranking models are not downloaded again.
-- **Pipeline.** The stages from finding candidates to checks, with the numbers that say how far each has come.
-  A step is one litwik tool started as its own process on that wiki, with its output kept under
-  `<kb dir>/jobs/` and shown while it runs; one step runs per wiki at a time, and only the steps listed in
-  `jobs.py` can be started. A step that is billed needs a second click, and the screening steps have a practice
-  run that makes answers up and sends nothing. The stages an agent does (screening the calibration sample, the
-  LLM check of the shortlist, checking uncertain duplicate pairs, ingest) put a prepared request into the chat pane.
-  The stages, in order:
-  1. Find candidates: the sources' queries, and the citations of what is already included; missing abstracts and
-     missing author lists are filled in.
-  2. Prefilter: a local score against the probes.
-  3. Decision-model verdict: an in-scope probability for each undecided candidate.
-  4. Calibration: a random sample of the undecided candidates, drawn within rank strata and screened twice and
-     independently, says how many in-scope papers the pool holds (`discovery/calib-report.md`) and how well the
-     verdict finds them (`discovery/facets-eval-<version>.md`), so the cut is chosen from a measured recall. A
-     pool of a few hundred can be screened whole this way.
-  5. Shortlist and LLM check: the cut makes the shortlist, an agent screens it, the decisions are imported.
-  6. Duplicates: a work's preprint, published article and other records are grouped, so each work is ingested
-     once (`discovery/dedupe-report.md`). Uncertain pairs go to two blind checkers.
-  7. Tags.
-  8. Index: works in scope can be fetched and indexed ahead of the wiki (`litwik ahead plan`, `fetch`, `index`,
-     `tidy`: Layers, above); the papers of the wiki are parsed into passages and figure legends and indexed
-     (`litwik build`); the cutoff for "nothing close in the corpus" is set again (`litwik calibrate`, after the
-     corpus has grown); and each work's status is written to the database (`litwik status sync`).
-  9. Ingest (a wiki that builds its pages only), 10. Checks.
-
-  The stages are shown under the layer they build (Layers, above): 1 to 7 under Scope, 8 under Search, 9 under
-  Wiki, each layer with what it holds, where the app shows it, what it costs and how much is in it. The checks
-  come last and say which layer each concerns. A search-only wiki shows the Wiki layer as off.
+- **Updates.** One page in place of the Pipeline and Weekly run tabs (2026-11-24: "the person using it doesn't
+  have to spend time deliberating between options we already found were nice").
+  - **Update now** runs one chain on the wiki, in a fixed order (`updates.py`). Before each step it asks, from
+    what the knowledge base holds, whether the step has anything to do; one that has not is skipped, and the
+    record says why. The chain:
+    1. *Find new papers*: `discover seed`; `discover query` when a search is due (every `[discovery]
+       every_weeks`, counted from `last_run`, which an update writes like a scheduled run does) or asked for
+       ("Search now"); `snowball links` and `fetch` for included papers whose citations were not followed;
+       `discover abstracts`, `discover authors`.
+    2. *Screen them*: `facets ask --set screen --sample pool` for every undecided candidate without a
+       probability; `python -m litwik.screen accept --json`, which takes the decision model's word: a paper
+       it gives the wiki's cut or more is in scope, the rest are parked (workflows README, "Screening"). No
+       agent reads titles and abstracts. Then `discover embed`; duplicates (`dedupe links`, `score`, `plan`,
+       `apply`) when the works in scope have changed, merging what the rules and the model are sure of and
+       leaving the unsure pairs apart; tags (`facets ask --set tags --sample included`, `facets tags`).
+    3. *Make them searchable*: `ahead fetch`, `ahead fetch --pdf`, `ahead index`, `ahead tidy`; `calibrate`
+       (the search's cutoff) when the wiki has calibration statements and papers have come in; `status sync`.
+    4. *Read them into the wiki* (a wiki that builds pages): `python -m litwik.wikiindex`.
+    5. *Check the result*: `discover report`; `eval` when there is a gold set; `lint` when the wiki has pages.
+  - Previews and estimates are not steps: a billed tool estimates for itself. A full `litwik build` and
+    `litwik snowball rank` are never part of an update.
+  - **It does not ask.** Every judgement is made by rule and recorded with its reason. What only you can supply
+    is one list, **Needs you**: a missing key or sign-in, a piece missing on this computer, PDFs only you can
+    get, money past the limit. None of it stops an update: the steps that need it are skipped or do part, and
+    the rest goes on. Papers the full-text readers could not place (`<kb dir>/ingest/held.jsonl`) are left out
+    and listed, each with **Take it in**, which queues the paper for the next run as your own choice. After the
+    first screening the page shows **what is coming in** and what is left out, by kind of paper, with example
+    titles and reasons: a view, not a question.
+  - **A failure** stops the update. The page names the line, the step and the reason in words ("the knowledge
+    base was busy: another program was writing to it"), and **Try again** goes on from that step; what was done
+    before it is not done again. An update cut off by a restart of the service is picked up the same way.
+  - **Each line opens to its record**: what came in and from where; what the model took in and what it
+    parked, the parked papers nearest to the cut first, each with its probability; the papers a reader left
+    out, with the reason; the record pairs left apart; the works with no full text and what was tried; and
+    each step of the last update with its output. The record is kept in `<kb dir>/updates/` (`state.json`, `history.jsonl`, `lines.json`,
+    `marks.json`); the steps' output stays in `<kb dir>/jobs/`.
+  - **For an agent.** A search-only wiki's update needs no agent at all. Reading papers into the wiki is an
+    agent's work, and so is a re-read of titles and abstracts where someone began one under Advanced. The app
+    does not start agent runs: the work waits for the wiki's scheduled run, or goes into the chat as one
+    combined request ("Put it to the chat"), to be changed or sent as it is. A wiki whose runs have recorded
+    nothing has no scheduled run, and the page says so.
+  - While an update runs, nothing else can be started on that wiki.
+- **The spending limit** (`spend.py`). One limit a month for everything billed by use on this computer: the
+  decision model, and any model reached with a key (the chat's metered models). Default $10; the Updates page
+  shows it with the month's running total and changes it; `python -m litwik.spend [--json]` shows it and
+  `python -m litwik.spend limit DOLLARS` sets it. It is kept in `~/.litwik/spend.toml`, and every billed call is
+  logged in `~/.litwik/spend.sqlite` with its wiki, tool, model, tokens and price.
+  - It is enforced in the tools themselves (`litwik facets ask`, `litwik dedupe score`, the chat), so a terminal,
+    an update and an agent are all held to it. A tool estimates first, does what the month has room for, and says
+    what is left and what it would cost; its last line (`spend: {...}`) says the same as data. At the limit the
+    free parts of an update go on, the page says what the rest would cost, and one click raises the limit.
+  - Prices: TypeSafe's from its list; OpenRouter's from its public list of models (kept for a day), or the cost
+    its response states; `price_in_per_m` and `price_out_per_m` on an agent in `~/.litwik/agents.toml` for any
+    other endpoint; a model on this computer is free. A model with no known price is logged with its tokens
+    and not counted, and the page says how many such calls there were.
+  - litwik counts tokens times a list price and cannot see the bill. Keep a limit at the provider too: only
+    that one holds if a key leaks, or for what another program spends with it.
+- **Advanced.** Everything an update does, one step at a time, with each step's options: every step of
+  `jobs.py` under the line it belongs to, closed until opened. A step is one litwik tool started as its own
+  process on that wiki, with its output kept under `<kb dir>/jobs/` and shown while it runs; one step runs per
+  wiki at a time, and only the steps listed in `jobs.py` can be started. Two kinds want a yes first, in the app
+  and from any program that calls the route: a step that is billed (the screening steps also have a practice
+  run that makes answers up and sends nothing), and a step that rewrites a lot, which says what it would
+  rewrite: `litwik build`, `litwik snowball rank`, `litwik facets shortlist --apply`, `litwik dedupe apply`,
+  and `python -m litwik.screen accept` (not when it only counts, with `--dry-run`).
+  (An update gives that yes itself for the two that are part of its chain: the model's word, and the merge of
+  duplicate records.) The optional extras are here: a re-read of titles and abstracts by agents, from the
+  likeliest down, whose decisions replace the model's (`python -m litwik.screen next`), and sending unsure
+  duplicate pairs to checkers; each carries its request for the chat. Tags and questions, and Models, are here
+  too.
+- **What became of the prefilter and the calibration** (2026-11-24). Both left the app and the chain.
+  - *Prefilter.* The decision model is asked about every undecided candidate, the parked ones included, so a
+    local score against scope probes changed nothing once a decision model was there. Probes are no longer part
+    of the scope the app edits, of the setup the chat reads and fills in, or of a new wiki's scope file; a scope
+    file that has them keeps them. `litwik discover prefilter` still runs from a terminal (with no probes it
+    scores against the topic sentence).
+  - *Calibration.* A sample screened twice to choose a cut on the probability is gone: the decision model's
+    word settles the screening at one number, 0.5 unless the wiki sets its own (`litwik.screen accept`), and a
+    wiki's papers are judged again on the full text when they are read. `litwik snowball sample | merge | calib` and `litwik facets eval` still run from a
+    terminal, to measure a screening. `litwik calibrate` is another thing (the search's cutoff for "nothing
+    close in the corpus") and stays in the chain.
+  - A wiki screened with a cut before goes over with `python -m litwik.screen adopt`.
 
   The screening workflows (`src/litwik/workflows/`) take the wiki's topic as `args.topic`; without it their
   prompts are the AC wiki's, for which they were first written.
-  On a new wiki the steps adapt to what is not there yet:
-  - the prefilter scores every candidate against the probes and parks none until 20 papers are known to be in
-    scope, because its cutoff comes from those papers;
-  - the shortlist works from the cut you give it and says that, with no calibration sample, it cannot estimate
-    how much of the in-scope literature that cut keeps;
-  - "Import the screening decisions" (`litwik discover import` with no file) reads every decisions file in
-    `<kb dir>/decisions`;
-  - "Make the included works comparable" (`litwik discover embed`) stores the embeddings that the library's
-    similar-works lists and its ranking by a description read. On a wiki that has run the citation snowball they
-    exist already.
-- **Weekly run.** A wiki can be kept up to date by a scheduled run: a Claude desktop scheduled task, Sundays at
-  07:00 local time (Claude desktop starts it a few minutes late on purpose), after the plan's weekly allowance
-  resets. It works through the backlog, ingests the next
-  batch and, every few weeks, searches for new sources. The app never starts it; this tab sets the limits it
-  keeps to and shows what it did (`runs.py`).
-  - The limits live in `wiki.toml`, and the tab writes only these keys, every other line of the file keeping its
+- **The scheduled run.** A wiki can also be kept up to date by a scheduled run: a Claude desktop scheduled task,
+  Sundays at 07:00 local time (Claude desktop starts it a few minutes late on purpose), after the plan's weekly
+  allowance resets. It works through the backlog, ingests the next
+  batch and, every few weeks, searches for new sources. The app never starts it; the Updates page shows its next
+  start, pauses it, sets the limits it keeps to (under the spending limit: "The scheduled run: ...") and shows what
+  it did (under "Read them into the wiki") (`runs.py`).
+  - The limits live in `wiki.toml`, and the page writes only these keys, every other line of the file keeping its
     bytes:
     ```
     [runs]
@@ -1050,7 +1103,7 @@ are `builder.py`, `tomlfile.py`, `jobs.py` and `sources.py`, served under `/api/
     `<kb dir>/runs/`: `status.json` for the latest run (written when it starts and when it ends) and
     `history.jsonl`, one line per finished run, with the weekly use before and after, the list-price cost, the
     papers ingested and excluded, the pages made and split, the items flagged, whether it searched, what it
-    stopped on, its digest, and any question it has for you. The tab shows the next start, the last run (its
+    stopped on, its digest, and any question it has for you. The page shows the next start, the last run (its
     question first) and every run; a run still marked running a day after it started is flagged.
   - The run's side: `litwik runs show --json` gives the limits as the run applies them, what the wiki's runs have
     used this week (since the last scheduled start) and what the caps leave, the points and dollars a paper,
@@ -1145,9 +1198,11 @@ that are refused; and, when Word is installed, a file Word itself saved.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
-`tests/test_builder.py` covers the builder (126 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
+`tests/test_builder.py` covers the builder (129 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
 the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
+the steps under the five lines of an update (no prefilter and no calibration among them; the billed ones and the
+ones that rewrite a lot refused without a yes),
 steps run as processes (a report, a practice run of the screening question), the decision seat against an
 OpenAI-compatible stand-in on this computer, and the other literature sources and `discover query` against a
 stood-in network, a trial search on each source, keys pasted in and checked, and the setup checklist. With Node.js installed it also runs every workflow script with stand-in agents, to check that
@@ -1178,6 +1233,23 @@ in a temp folder, so it reads and writes no real wiki and needs no GPU:
 
 ```
 litwik's Python:  python tests/test_pdfs.py
+```
+
+`tests/test_updates.py` covers an update, its page and the spending limit (56 checks) on two wikis in a temp folder
+with its own `LITWIK_HOME`, so it touches no real wiki, no real limit and no ledger, and sends nothing anywhere.
+In its first part every step is a stand-in that notes its call: the chain's order, what is skipped and why, the
+follow-ups of the next update and an update with nothing to do, a failure named by line and reason and Try again
+from that step, a stop, an update that takes the model's word and merges duplicate records unasked and never
+rebuilds, the view of what is coming in, the screening against a stand-in for `litwik.screen`, money past the
+limit and a decision model with no key as "Needs you" entries that stop nothing, the held papers and Take it in.
+In its second part the real `litwik facets ask`, `litwik.screen` and `litwik discover report` run against a
+decision model on this computer with a price put on it: the estimate, a partial run, the ledger, the limit
+holding from the command line and in an update, the model's word taken on what it has answered, the cut counted
+and lowered, the optional re-read handed out and taken in until the module says done, and the chat's metered
+model refused at the limit and logged under it.
+
+```
+litwik's Python:  python tests/test_updates.py
 ```
 
 `tests/test_runs.py` covers the weekly run's settings, records and ingest queue (135 checks) on small wikis in a

@@ -582,8 +582,8 @@ def cmd_prefilter(conn) -> None:
         return
     model = embedder()
     kw = {"prompt_name": QUERY_STYLE["prompt_name"]} if "prompt_name" in QUERY_STYLE else {}
-    probes = model.encode(scope()["probes"] if kw else [QUERY_STYLE["prefix"] + p for p in scope()["probes"]],
-                          normalize_embeddings=True, **kw)
+    statements = scope().get("probes") or [scope()["topic"]]  # a wiki made since 2026-11-24 has no probes: its topic sentence stands in
+    probes = model.encode(statements if kw else [QUERY_STYLE["prefix"] + p for p in statements], normalize_embeddings=True, **kw)
 
     def scores(items) -> np.ndarray:
         docs = [f"{r['title']}. {r['abstract'][:3000]}" for r in items]
@@ -758,6 +758,28 @@ def cut_audit(conn) -> dict | None:
     return {"cut": cut, "n": n, "k": k, "p": p, "lo": max(0.0, centre - half), "hi": centre + half, "parked": parked}
 
 
+def stop_rule(conn) -> list[str]:
+    """What screening from the likeliest down found, round by round (screen.py): how many were read and found in scope,
+    where reading stopped, and what the random sample of the unread papers (audit_of = 'stop') says was missed."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'screen_rounds'").fetchone() is None:
+        return []
+    from . import screen  # here, not at import: screen imports this module
+
+    out = []
+    for r in screen.status(conn, screen.facets.MODEL):
+        said = f"screening round {r['round']} ({r['state']}): {r['read']} of {r['pool']} candidates read, {r['found']} in scope"
+        if r["floor"] is not None:
+            said += f", down to a probability of {r['floor']:.2f}"
+        said += f"; {r['left']} left unread"
+        if r["checked"]:
+            said += (f"; check: {r['check_found']} of {r['checked']} sampled from the rest in scope, est. {r['missed']} missed "
+                     f"(95% CI {r['missed_low']}-{r['missed_high']}), {r['share_missed']:.0%} of all in scope")
+        if r["skipped"]:
+            said += f"; {r['skipped']} got no decision"
+        out.append(said)
+    return out
+
+
 def cmd_report(conn) -> None:
     q = lambda sql: conn.execute(sql).fetchall()  # noqa: E731
     print("status:", dict(q("SELECT status, count(*) FROM candidates GROUP BY status")))
@@ -774,6 +796,8 @@ def cmd_report(conn) -> None:
     if ca:
         print(f"Jev cut {ca['cut']}: {ca['k']} of {ca['n']} audit papers included; est. {ca['p'] * ca['parked']:.0f} in-scope "
               f"(95% CI {ca['lo'] * ca['parked']:.0f}-{ca['hi'] * ca['parked']:.0f}) among {ca['parked']} parked")
+    for line in stop_rule(conn):
+        print(line)
     DISCOVERY.mkdir(exist_ok=True)
     cols = ["openalex", "doi", "pmid", "pmcid", "title", "year", "venue", "type", "cited_by", "first_author",
             "oa_status", "found_via", "round", "score", "status", "audit", "audit_of", "decision", "reason", "themes",

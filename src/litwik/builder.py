@@ -2,7 +2,7 @@
 
   wikis      the wikis this machine knows, a new wiki made from a topic, an existing folder registered
   settings   one wiki's wiki.toml: title, models, where things are kept, the model in each seat
-  scope      the scope file: the rules screeners apply, prefilter probes, the queries each source runs
+  scope      the scope file: the rules screeners apply, the queries each source runs
   facets     the decision model's questions, the named sets of them, and the tags their answers assign
 
 Everything here is plain files: wiki.toml keeps its comments (tomlfile.py), and a JSON file is written back with
@@ -129,7 +129,7 @@ def _db_state(wiki: Wiki) -> tuple:
 
 def _kept(what: str, wiki: Wiki, read):
     """A value read from the knowledge base, read again only when the database has changed. On a large base the
-    counts take seconds, and the Pipeline screen asks for them every few seconds."""
+    counts take seconds, and the Updates page asks for them every few seconds."""
     key, state, now = (what, str(wiki.db_path)), _db_state(wiki), time.time()
     hit = _KEPT.get(key)
     if hit and (hit[0] == state or now - hit[2] < KEEP_WHILE_CHANGING):
@@ -324,8 +324,8 @@ def first_rules(topic: str, brief: str = "") -> str:
 def create(name: str, title: str, folder: str, topic: str, kb_dir: str = "", wiki_layer: bool = True, brief: str = "") -> Wiki:
     """A new wiki from a topic: the folder with its manual, empty pages and starting config, registered by name.
     `wiki_layer` False makes it search only: the papers are found, screened and indexed, and no pages are written
-    about them. It can be turned on later (Build, Pipeline). `brief` is the person's own account of the goal and
-    of what to cover and leave out; it is kept in the scope file, for the rules, probes, searches and tags to be
+    about them. It can be turned on later (Build, Advanced). `brief` is the person's own account of the goal and
+    of what to cover and leave out; it is kept in the scope file, for the rules, searches and tags to be
     drafted from. With no `folder`, the wiki is made in Wikis/<name> in the home folder."""
     title, topic, brief = title.strip(), " ".join(topic.split()), " ".join(brief.split())
     name = name.strip().lower() or slug(title)  # the short name follows the title unless one is given
@@ -390,11 +390,10 @@ calibration = "config/calibration.json"
     _write_json(root / "config" / "scope.json", {
         "_doc": "Scope for discovery. 'topic' is the one sentence screening agents are told the knowledge base is about; "
                 "'brief' is the person's own account of the goal and coverage, which the rest is drafted from; "
-                "'rules' is the text screeners apply; 'probes' are statements the local embedding model scores abstracts "
-                "against for the prefilter; 'queries' are OpenAlex title/abstract searches; 'source_queries' are searches of the other sources, "
-                "by source. Edit in the app (Build, Scope and sources) or here, then run discovery again.",
+                "'rules' is the text screeners apply; 'queries' are OpenAlex title/abstract searches; 'source_queries' are searches of "
+                "the other sources, by source. Edit in the app (Build, Scope and sources) or here, then update the wiki.",
         "changelog": {today: "Created with the wiki. The rules are a first draft from the topic sentence: make them specific."},
-        "topic": topic, **({"brief": brief} if brief else {}), "rules": rules, "probes": [topic], "queries": {}, "source_queries": {}}, 2)
+        "topic": topic, **({"brief": brief} if brief else {}), "rules": rules, "queries": {}, "source_queries": {}}, 2)
     _write_json(root / "config" / "facets.json", {
         "_doc": "Questions about one candidate (title and abstract), answered with probabilities by the decision model. Answers are stored "
                 "per question and per exact wording, so rewording a question means asking it again. 'sets' name the questions a run asks; "
@@ -691,12 +690,12 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
         state = (loaded or {}).get(model, "")
         add("Search", f"model-{kind}", f"{'Embedding' if kind == 'embed' else 'Reranking'} model", "ok" if here or state == "loaded" else "missing",
             f"{model}: {'loaded' if state == 'loaded' else 'downloaded' if here else 'not downloaded yet'} ({wiki.hf_home})",
-            "search, the prefilter, similar works and the citation check",
+            "search, similar works and the citation check",
             "The app does not download models on its own. Close it and start it once with `litwik service --online --open`: it then fetches the "
             "model from Hugging Face (1 to 2 GB) and keeps it. A wiki can also use another wiki's model folder (hf_home in its wiki.toml).")
     add("Search", "kb", "This wiki's knowledge base", "ok" if wiki.db_path.is_file() else "optional",
         str(wiki.db_path) if wiki.db_path.is_file() else "Not built yet.", "search and the reader",
-        "It is made by the first discovery step or by Build, Pipeline, Rebuild the knowledge base.")
+        "It is made by the wiki's first update (Build, Updates).")
     on_disk = sum(1 for _ in (wiki.root / "wiki").rglob("*.md")) if (wiki.root / "wiki").is_dir() else 0
     indexed = 0
     if wiki.db_path.is_file():
@@ -712,7 +711,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     add("Search", "wiki-layer", "The wiki's own pages in the search", "ok" if on_disk and indexed >= on_disk else "optional",
         f"{indexed} of {on_disk} pages indexed." if on_disk else "The wiki has no pages yet.",
         "the chat's \"The wiki\" choice, and searches that cover the wiki beside the papers",
-        "Run Build, Pipeline, \"Index the wiki's pages for search\". Run it again after pages are added or changed.")
+        "An update does it (Build, Updates), whenever pages were added or changed.")
     # keys
     for slot in key_slots(wiki):
         have = slot["present"] or slot["in_environment"]
@@ -720,13 +719,23 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
         seat_needs_it = (slot["id"] == "typesafe" and (seat.get("provider") or "typesafe") == "typesafe"
                          or slot["id"] == f"agent:{seat.get('agent')}" and seat.get("provider") in ("decisions", "openai-compatible"))
         fix = {"openalex": "Paste it in above. Without it a discovery search stops at its first 200 hits. A key is free at openalex.org.",
-               "typesafe": "Paste it in under Agents. Without it the decision-model steps cannot run. The decision seat can also be given to a model "
-                           "reached through OpenRouter or another endpoint (Models)."}.get(
+               "typesafe": "Paste it in under Agents. Without it new papers cannot be screened or tagged. The decision seat can also be given to a "
+                           "model reached through OpenRouter or another endpoint (Build, Advanced, Models)."}.get(
             slot["id"], "Paste it in under Agents." + (" The decision seat is given to a model of this service." if seat_needs_it else
                                                        " It is only needed to use this service."))
         add("Keys", f"key-{slot['id']}", f"Key: {slot['label']}", "ok" if have else ("missing" if seat_needs_it else "optional"),
             (f"Kept in {slot['file']}" if slot["present"] else f"Set in the environment ({slot['env']})") if have else "No key yet.",
             slot["used_for"], fix)
+    # screening: a wiki needs a decision model (there is no prefilter to fall back on)
+    from . import updates
+
+    ready, why = updates.decision_ready(wiki)
+    seat = wiki.seat("decision")
+    named = seat.get("model") or ("jev-1.14.0" if (seat.get("provider") or "typesafe") == "typesafe" else "no model named")
+    add("Screening", "decision-model", "Decision model", "ok" if ready else "missing",
+        f"{named}: ready to be asked." if ready else f"{named}: {why}.", "screening every new candidate and tagging the works in scope",
+        "Choose a decision model under Build, Advanced, Models, and paste its key in under Agents. A model on this computer needs no key "
+        "(how well one screens is untested).")
     # agents
     for agent in agents.describe():
         add("Chat agents", f"agent-{agent['id']}", agent["label"], "ok" if agent["available"] else "optional",
@@ -774,15 +783,17 @@ def scope(wiki: Wiki) -> dict:
     per_source = {"openalex": dict(data.get("queries", {}))} | {s: dict(q) for s, q in data.get("source_queries", {}).items()}
     return {"path": str(wiki.file("scope")), "exists": wiki.file("scope").is_file(), "topic": data.get("topic", ""),
             "brief": data.get("brief", ""), "rules": data.get("rules", ""),
-            "probes": list(data.get("probes", [])), "limits": dict(data.get("source_limits", {})),
+            "limits": dict(data.get("source_limits", {})),
             "sources": [{"id": s, **info, "queries": per_source.get(s, {})} for s, info in SOURCES.items()],
             "changelog": data.get("changelog", {})}
 
 
 def save_scope(wiki: Wiki, data: dict, note: str = "", check_only: bool = False) -> dict:
-    """Write the scope file: topic, rules, probes and each source's queries. `data` may hold any of 'topic' (one
-    sentence: what the knowledge base is about), 'brief' (the person's own account of goal and coverage), 'rules',
-    'probes', 'queries' ({source: {name: query}}) and 'limits' ({source: most hits to take per query}).
+    """Write the scope file: topic, rules and each source's queries. `data` may hold any of 'topic' (one sentence:
+    what the knowledge base is about), 'brief' (the person's own account of goal and coverage), 'rules', 'queries'
+    ({source: {name: query}}) and 'limits' ({source: most hits to take per query}). A scope file written before
+    2026-11-24 may hold 'probes' (statements for `litwik discover prefilter`, which the app no longer runs): they
+    are left in the file as they are.
 
     The in-scope question a new wiki starts with is worded from its topic and rules. While that question is still
     the one made that way and no paper has an answer to it, a change of topic or rules words it again."""
@@ -805,11 +816,6 @@ def save_scope(wiki: Wiki, data: dict, note: str = "", check_only: bool = False)
         if not str(data["rules"]).strip():
             raise BuilderError("the scope rules cannot be empty: screeners apply them to every candidate")
         new["rules"] = str(data["rules"]).strip()
-    if "probes" in data:
-        probes = [" ".join(str(p).split()) for p in data["probes"] if str(p).strip()]
-        if len(set(probes)) != len(probes):
-            raise BuilderError("two probes are the same")
-        new["probes"] = probes
     if "queries" in data:
         for source, queries in dict(data["queries"]).items():
             if source not in SOURCES:

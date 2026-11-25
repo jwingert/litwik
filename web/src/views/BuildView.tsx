@@ -3,36 +3,30 @@ import { type FormEvent, type JSX, useCallback, useEffect, useRef, useState } fr
 import { Link, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 
 import type { WikiInfo } from '../api';
-import { type BuilderState, builderApi, type Seat, type Settings, type WikiRow } from '../builderApi';
+import { builderApi, type WikiRow } from '../builderApi';
+import { AdvancedTab } from '../components/builder/AdvancedTab';
 import { NewWikiForm } from '../components/builder/NewWikiForm';
-import { PipelineTab } from '../components/builder/PipelineTab';
-import { QuestionsTab } from '../components/builder/QuestionsTab';
-import { RunsTab } from '../components/builder/RunsTab';
 import { ScopeTab } from '../components/builder/ScopeTab';
-import { SeatPicker } from '../components/builder/SeatPicker';
 import { SetupTab } from '../components/builder/SetupTab';
-import { Empty, ErrorNote, Spinner } from '../components/common';
-import { connectionsApi, type Use } from '../connectionsApi';
-import { settingsChanges } from '../lib/build';
+import { UpdatesTab } from '../components/builder/UpdatesTab';
+import { ErrorNote, Spinner } from '../components/common';
+import { type BuildTab, showSetup, tabOf } from '../lib/updates';
 import { setupAddress } from './FirstWikiView';
 
-const TABS = [
-  { id: 'wikis', label: 'Wikis' },
-  { id: 'setup', label: 'Setup' },
-  { id: 'scope', label: 'Scope and sources' },
-  { id: 'questions', label: 'Tags and questions' },
-  { id: 'models', label: 'Models' },
-  { id: 'pipeline', label: 'Pipeline' },
-  { id: 'runs', label: 'Weekly run' },
-] as const;
-type Tab = (typeof TABS)[number]['id'];
+const LABELS: Record<BuildTab, string> = { updates: 'Updates', scope: 'Scope and sources', wikis: 'Wikis', setup: 'Setup', advanced: 'Advanced' };
 
-/** Build: the wikis on this machine, and for the open one its scope, sources, questions, tags, models, pipeline and weekly run. */
+/** Build: one page that keeps the open wiki up to date (Updates), what belongs in it (Scope and sources), the wikis on
+    this machine, and, out of the way, single steps, questions and models (Advanced). Setup shows when something is missing. */
 export function BuildView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
   const [params, setParams] = useSearchParams();
-  const tab = (TABS.find((t) => t.id === params.get('tab'))?.id ?? 'wikis') as Tab;
+  const { tab, open } = tabOf(params.get('tab'), params.get('open'));
   const state = useQuery({ queryKey: ['builder', wiki.name], queryFn: () => builderApi.state(wiki.name), staleTime: 0 });
+  // Setup is a tab only while something is missing on this computer (or while it is the tab that is open)
+  const setup = useQuery({ queryKey: ['setup', wiki.name], queryFn: () => builderApi.setup(wiki.name), staleTime: 60_000 });
+  const openalex = setup.data?.keys.find((k) => k.id === 'openalex');
+  const withSetup = showSetup(setup.data?.counts.missing ?? 0, !openalex || openalex.present || openalex.in_environment, tab === 'setup');
+  const tabs = (['updates', 'scope', 'wikis', 'setup', 'advanced'] as const).filter((t) => t !== 'setup' || withSetup);
   const queryClient = useQueryClient();
   const reload = useCallback((): void => void queryClient.invalidateQueries({ queryKey: ['builder', wiki.name] }), [queryClient, wiki.name]);
   // what is typed in a tab and not saved yet, and whether the chat has changed the saved setup meanwhile
@@ -42,6 +36,7 @@ export function BuildView(): JSX.Element {
   useEffect(() => {
     const onChanged = (): void => {
       void queryClient.invalidateQueries({ queryKey: ['pipeline', wiki.name] });
+      void queryClient.invalidateQueries({ queryKey: ['updates', wiki.name] });
       if (dirty.current) setBehind(true); // a reload would drop what is typed: the person chooses when
       else reload();
     };
@@ -52,14 +47,14 @@ export function BuildView(): JSX.Element {
     <div className="page build">
       <h1>Build</h1>
       <p className="sub">
-        What goes into <b>{wiki.title}</b> and how: the topic's scope, where candidates are searched for, the questions a decision model answers about each one, the tags
-        those answers assign, and the model in each seat. Everything here is kept in plain files in the wiki's folder. The models themselves are connected under{' '}
-        <Link to={`/${wiki.name}/agents`}>Agents</Link>.
+        What goes into <b>{wiki.title}</b>, and keeping it up to date: one button finds new papers, screens them and makes them searchable. Everything here is kept in plain
+        files in the wiki's folder. The models themselves are connected under <Link to={`/${wiki.name}/agents`}>Agents</Link>.
       </p>
       <div className="tabs build__tabs" role="tablist">
-        {TABS.map((t) => (
-          <button type="button" role="tab" key={t.id} aria-selected={tab === t.id} onClick={() => setParams({ tab: t.id })}>
-            {t.label}
+        {tabs.map((t) => (
+          <button type="button" role="tab" key={t} aria-selected={tab === t} onClick={() => setParams({ tab: t })}>
+            {LABELS[t]}
+            {t === 'setup' && (setup.data?.counts.missing ?? 0) > 0 ? <span className="badge bad build__count">{setup.data?.counts.missing}</span> : null}
           </button>
         ))}
       </div>
@@ -79,15 +74,13 @@ export function BuildView(): JSX.Element {
           <span className="muted small">What you have typed here and not saved is dropped.</span>
         </p>
       ) : null}
+      {tab === 'updates' ? <UpdatesTab wiki={wiki.name} /> : null}
       {tab === 'wikis' ? <WikisTab current={wiki.name} /> : null}
-      {tab !== 'wikis' && state.isLoading ? <Spinner /> : null}
-      {tab !== 'wikis' && state.isError ? <ErrorNote error={state.error} /> : null}
-      {state.data && tab === 'scope' ? <ScopeTab key={state.dataUpdatedAt} wiki={wiki.name} scope={state.data.scope} onSaved={reload} onDirty={setDirty} /> : null}
-      {state.data && tab === 'questions' ? <QuestionsTab key={state.dataUpdatedAt} wiki={wiki.name} facets={state.data.facets} onSaved={reload} onDirty={setDirty} /> : null}
-      {state.data && tab === 'models' ? <ModelsTab key={state.dataUpdatedAt} wiki={wiki.name} state={state.data} onSaved={reload} /> : null}
+      {tab === 'scope' && state.isLoading ? <Spinner /> : null}
+      {(tab === 'scope' || tab === 'advanced') && state.isError ? <ErrorNote error={state.error} /> : null}
+      {state.data && tab === 'scope' ? <ScopeTab key={state.dataUpdatedAt} wiki={wiki.name} scope={state.data.scope} facets={state.data.facets} onSaved={reload} onDirty={setDirty} /> : null}
+      {tab === 'advanced' ? <AdvancedTab wiki={wiki.name} state={state.data} stamp={state.dataUpdatedAt} open={open} onSaved={reload} onDirty={setDirty} /> : null}
       {tab === 'setup' ? <SetupTab wiki={wiki.name} /> : null}
-      {tab === 'pipeline' ? <PipelineTab wiki={wiki.name} /> : null}
-      {tab === 'runs' ? <RunsTab wiki={wiki.name} /> : null}
     </div>
   );
 }
@@ -215,121 +208,6 @@ function WikisTab({ current }: { current: string }): JSX.Element {
           </button>
         </div>
       </form>
-    </div>
-  );
-}
-
-function ModelsTab({ wiki, state, onSaved }: { wiki: string; state: BuilderState; onSaved: () => void }): JSX.Element {
-  const saved = state.settings;
-  const connections = useQuery({ queryKey: ['connections', wiki], queryFn: () => connectionsApi.list(wiki), staleTime: 20_000 });
-  const [title, setTitle] = useState(saved.title);
-  const [embed, setEmbed] = useState(saved.models.embed);
-  const [rerank, setRerank] = useState(saved.models.rerank);
-  const [documents, setDocuments] = useState(saved.documents_dir);
-  const [seats, setSeats] = useState<Settings['seats']>(saved.seats);
-  const [error, setError] = useState<unknown>(null);
-  const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => setNote(''), [title, embed, rerank, documents, seats]);
-
-  const changes = settingsChanges(saved, { title, embed, rerank, documents_dir: documents, seats });
-  const seat = (name: keyof Settings['seats'], change: Partial<Seat>): void => setSeats((now) => ({ ...now, [name]: { ...now[name], ...change } }));
-  const save = async (): Promise<void> => {
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await builderApi.saveSettings(wiki, changes);
-      setNote(result.note || 'Saved.');
-      onSaved();
-    } catch (e) {
-      setError(e);
-    } finally {
-      setBusy(false);
-    }
-  };
-  // a seat is given to one of the connections set up under Agents, and to one of its models
-  const picker = (use: Use): JSX.Element =>
-    connections.data ? (
-      <SeatPicker use={use} wiki={wiki} seat={seats[use]} connections={connections.data.connections} onChange={(next) => seat(use, next)} />
-    ) : connections.isError ? (
-      <ErrorNote error={connections.error} />
-    ) : (
-      <Spinner label="Asking which models are connected" />
-    );
-
-  return (
-    <div className="build__tab">
-      {error ? <ErrorNote error={error} /> : null}
-      <h2>Seats</h2>
-      <p className="muted small">
-        A seat is a job a model does for this wiki. Each can be given to another model without changing anything else. The models to choose from are the ones connected
-        on this computer under <Link to={`/${wiki}/agents`}>Agents</Link>; prices are per million tokens, and each estimate says what it assumes.
-      </p>
-      <div className="card seats">
-        <div className="seat">
-          <h3>Decision model</h3>
-          <p className="muted small">{saved.seat_notes.decision}</p>
-          {picker('decision')}
-          <p className="muted small">
-            Titles, abstracts, journal names and publication types go to the model chosen. Answers are kept per model, so nothing already answered is lost when it changes.
-          </p>
-        </div>
-        <div className="seat">
-          <h3>Reading agent</h3>
-          <p className="muted small">{saved.seat_notes.reading}</p>
-          {picker('reading')}
-        </div>
-        <div className="seat">
-          <h3>Chat</h3>
-          <p className="muted small">{saved.seat_notes.chat}</p>
-          {picker('chat')}
-          <p className="muted small">The chat pane starts with this agent and model until you choose another one there.</p>
-        </div>
-        <div className="seat">
-          <h3>Embeddings</h3>
-          <p className="muted small">{saved.seat_notes.embed}</p>
-          <input className="input" aria-label="Embedding model" value={embed} onChange={(e) => setEmbed(e.target.value)} />
-          {embed.trim() !== saved.models.embed ? (
-            <p className="flag small">A different embedding model makes the stored vectors unusable: after saving, restart the service and rebuild the knowledge base.</p>
-          ) : (
-            <p className="muted small">A model from Hugging Face, by organisation/name. It runs on this computer.</p>
-          )}
-        </div>
-        <div className="seat">
-          <h3>Reranker</h3>
-          <p className="muted small">{saved.seat_notes.rerank}</p>
-          <input className="input" aria-label="Reranking model" value={rerank} onChange={(e) => setRerank(e.target.value)} />
-          <p className="muted small">A model from Hugging Face. It runs on this computer; a change takes effect when the service restarts.</p>
-        </div>
-      </div>
-
-      <h2>Keys and sign-ins</h2>
-      <p className="muted small">
-        Keys for model services, Claude Code's sign-in and local model servers are set up once for this computer, under <Link to={`/${wiki}/agents`}>Agents</Link>. The key
-        of a literature source (OpenAlex) is under <Link to="?tab=setup">Setup</Link>.
-      </p>
-
-      <h2>This wiki</h2>
-      <div className="card form-card">
-        <label className="field">
-          <span>Title</span>
-          <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
-        </label>
-        <label className="field">
-          <span>Folder for documents written in the app (empty: the usual one)</span>
-          <input className="input" value={documents} onChange={(e) => setDocuments(e.target.value)} />
-        </label>
-        <div className="field wide muted small">
-          Folder {saved.root} · settings {saved.config} · knowledge base {saved.db} {saved.has_kb ? '' : '(not built yet)'}
-        </div>
-      </div>
-      {Object.keys(saved.files).length === 0 ? <Empty>No topic files are named in wiki.toml.</Empty> : null}
-      <div className="savebar">
-        <span className="muted small">{note || (Object.keys(changes).length ? 'Changes not saved yet.' : 'Nothing to save.')}</span>
-        <button type="button" className="btn primary" disabled={busy || Object.keys(changes).length === 0} onClick={() => void save()}>
-          Save to wiki.toml
-        </button>
-      </div>
     </div>
   );
 }

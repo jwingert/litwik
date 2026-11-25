@@ -97,9 +97,10 @@ export function toolSummary(input: Record<string, unknown>): string {
 
 /** The Build tabs where the wiki's setup is edited, as the agent is told them. */
 const BUILD_TABS: Record<string, string> = {
-  scope: 'Scope and sources (topic, rules, probes, each source\'s searches)',
+  scope: 'Scope and sources (topic, rules, each source\'s searches)',
   questions: 'Tags and questions (the decision model\'s questions and the tags they assign)',
-  pipeline: 'Pipeline (the stages from finding candidates to checks; the user starts its steps)',
+  updates: 'Updates (one button updates the wiki: new papers found, screened and made searchable; the user starts it)',
+  advanced: 'Advanced (single steps, tags and questions, models; the user starts the steps)',
   setup: 'Setup (what this computer has of what litwik uses)',
 };
 
@@ -120,7 +121,10 @@ export function viewContext(pathname: string, search: string, documentsDir = '')
       + 'put into the page with one click. In text for it, write citations as [@citekey] or, with the supporting passage, [@citekey#p12].';
   }
   if (view === 'build') {
-    const tab = new URLSearchParams(search).get('tab') ?? 'wikis';
+    const query = new URLSearchParams(search);
+    // the tab as the address names it; addresses from before the Updates page name its earlier tabs
+    const named = query.get('tab') ?? 'updates';
+    const tab = named === 'pipeline' || named === 'runs' ? 'updates' : named === 'advanced' && query.get('open') === 'questions' ? 'questions' : named;
     const at = BUILD_TABS[tab];
     if (!at) return '';
     return `The user has Build open, at ${at}: this wiki's setup. Read it with setup_status, read_scope and read_questions, and try a search with try_search. `

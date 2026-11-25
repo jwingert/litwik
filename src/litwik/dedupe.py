@@ -407,12 +407,28 @@ def cmd_score(conn, dry_run: bool, workers: int, limit: int | None) -> None:
     chars = cfg["candidates"]["abstract_chars"]
     request = lambda p: {"model": facets.MODEL, "questions": {"same_work": q},  # noqa: E731
                          "state": pair_state(rows[p.split("~")[0]], rows[p.split("~")[1]], chars)}
-    est = sum(len(json.dumps(request(p))) / 4 * facets.TOKEN_FACTOR for p in todo)
+    from . import spend
+
+    meter = spend.Meter(WIKI.name, "dedupe score", facets.MODEL, spend.decision_rate(WIKI), facets.PROVIDER)
+    sizes = [len(json.dumps(request(p))) / 4 * facets.TOKEN_FACTOR for p in todo]
+    est = sum(sizes)
+    said = lambda tokens: "no list price known" if meter.cost(tokens) is None else f"${meter.cost(tokens):.2f}"  # noqa: E731
     kinds = Counter(re.split(r" [\d(]|, ", why)[0] for why in pairs.values())
-    print(f"score: {len(pairs)} candidate pairs ({dict(kinds.most_common())}); {len(todo)} still to ask Jev; "
-          f"~{est / 1e6:.1f}M input tokens, ~${est / 1e6 * facets.PRICE_PER_MTOK:.2f}", flush=True)
-    if dry_run or not todo:
+    print(f"score: {len(pairs)} candidate pairs ({dict(kinds.most_common())}); {len(todo)} still to ask the decision model; "
+          f"~{est / 1e6:.1f}M input tokens, ~{said(est)}", flush=True)
+    fit = meter.fits(sizes)
+    left, left_tokens = len(todo) - fit, sum(sizes[fit:])
+    if left:
+        print(f"score: the month's limit for services billed by use (${meter.limit:,.2f}, ${meter.before:,.2f} spent) has room for "
+              f"{fit} of these {len(todo)} pairs", flush=True)
+    if dry_run:
         return
+    if not todo[:fit]:
+        if left:
+            spend.print_report(meter, meter.report(0, left, left_tokens, "pairs"))
+        return
+    size_of = dict(zip(todo, sizes))
+    todo = todo[:fit]
     key, url = facets.service()
     tokens, failures, saved, stopped = 0, [], 0, False
     stop = threading.Event()  # set: queued pairs return unasked. (Cancelling queued futures instead would leave
@@ -429,6 +445,7 @@ def cmd_score(conn, dry_run: bool, workers: int, limit: int | None) -> None:
             try:
                 res = fut.result()
                 if res is skipped:
+                    left, left_tokens = left + 1, left_tokens + size_of[p]
                     continue
                 ans = res["answers"]["same_work"]
                 float(ans["noul"])
@@ -437,6 +454,7 @@ def cmd_score(conn, dry_run: bool, workers: int, limit: int | None) -> None:
                 if isinstance(res, dict):  # answered but unusable: billed all the same
                     used = int(res.get("usage", {}).get("input_tokens", 0))
                     conn.execute("INSERT INTO facet_requests VALUES (?, ?, 1, ?, ?)", (p, facets.MODEL, used, now()))
+                    meter.add(used, int(res.get("usage", {}).get("output_tokens", 0)), ref=p, usd=res.get("usage", {}).get("cost"))
                     tokens += used
                 if len(failures) >= 25 and len(failures) > saved // 10:
                     stopped = True
@@ -447,18 +465,22 @@ def cmd_score(conn, dry_run: bool, workers: int, limit: int | None) -> None:
             conn.execute("INSERT OR REPLACE INTO pair_qa VALUES (?, 'same_work', ?, ?, ?, ?)",
                          (p, qh, facets.MODEL, json.dumps(ans), stamp))
             conn.execute("INSERT INTO facet_requests VALUES (?, ?, 1, ?, ?)", (p, facets.MODEL, used, stamp))
+            meter.add(used, int(res.get("usage", {}).get("output_tokens", 0)), ref=p, usd=res.get("usage", {}).get("cost"))
+            if meter.over():
+                stop.set()  # the month's limit is reached: pairs not yet sent are left unasked
             tokens += used
             saved += 1
             if saved % 250 == 0:
                 conn.commit()
-                print(f"  {saved}/{len(todo)} pairs, {tokens / 1e6:.2f}M tokens (${tokens / 1e6 * facets.PRICE_PER_MTOK:.2f})",
-                      flush=True)
+                print(f"  {saved}/{len(todo)} pairs, {tokens / 1e6:.2f}M tokens ({said(tokens)})", flush=True)
     finally:
         stop.set()  # also on Ctrl-C or an error here: nothing queued is sent
         ex.shutdown(wait=True)
         conn.commit()
+        meter.close()
     print(f"score: {saved} pairs answered, {len(failures)} failed, {tokens / 1e6:.2f}M input tokens "
-          f"(${tokens / 1e6 * facets.PRICE_PER_MTOK:.2f})" + (f"; first failure: {failures[0]}" if failures else ""))
+          f"({said(tokens)})" + (f"; first failure: {failures[0]}" if failures else ""))
+    spend.print_report(meter, meter.report(saved, left, left_tokens, "pairs"))
     if stopped:
         sys.exit(f"score: stopped after {len(failures)} failures; queued pairs were not sent; last: {failures[-1]}")
 
