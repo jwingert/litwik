@@ -53,6 +53,26 @@ export interface Section {
   passages: Passage[];
 }
 
+/** The kinds of text in a paper's file that the search leaves out, with the heading the reader gives each: a
+    peer-review file and the replies to it, and a paper's back matter (funding, contributions, data availability).
+    They can still be read here and fetched by ID. */
+export const LEFT_OUT: Record<string, string> = { review: 'Peer review and replies', back: 'Back matter' };
+
+export interface LeftOut {
+  kind: string;
+  title: string;
+  passages: Passage[];
+}
+
+/** A paper's passages as its own text, and what the search leaves out of it, kind by kind. */
+export function ownAndLeftOut(passages: Passage[]): { own: Passage[]; leftOut: LeftOut[] } {
+  const own = passages.filter((p) => !Object.hasOwn(LEFT_OUT, p.kind));
+  const leftOut = Object.entries(LEFT_OUT)
+    .map(([kind, title]) => ({ kind, title, passages: passages.filter((p) => p.kind === kind) }))
+    .filter((group) => group.passages.length > 0);
+  return { own, leftOut };
+}
+
 /** Group a paper's passages (document order) into runs that share a section heading. */
 export function sections(passages: Passage[]): Section[] {
   const out: Section[] = [];

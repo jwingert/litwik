@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Passage } from '../api';
-import { authorLine, authorsShort, figureLabel, highlight, listField, plural, sections, shortCite, splitTag , wikiText } from './text';
+import { authorLine, authorsShort, figureLabel, highlight, listField, ownAndLeftOut, plural, sections, shortCite, splitTag , wikiText } from './text';
 
 const passage = (pid: string, section: string, kind = 'body'): Passage => ({
   pid,
@@ -109,5 +109,26 @@ describe('wikiText', () => {
     expect(wikiText('> [!warning] Contradiction\n> A and B differ.\n\n| Source | Finding |\n|---|---|\n| [[a\\|A 2010]] | strong |\n![[fig1.jpg]]')).toBe(
       'Contradiction A and B differ. Source Finding A 2010 strong',
     );
+  });
+});
+
+describe('ownAndLeftOut', () => {
+  const passage = (pid: string, kind: string) => ({ pid, kind, section: '', label: '', text: pid, ord: 0, has_image: false, figures: [] });
+
+  it("keeps a paper's own text apart from what the search leaves out, kind by kind", () => {
+    const all = [passage('k#a1', 'abstract'), passage('k#p1', 'body'), passage('k#p2', 'review'), passage('k#fig1', 'figure'),
+      passage('k#p3', 'back'), passage('k#p4', 'review'), passage('k#s1', 'supplement')];
+    const { own, leftOut } = ownAndLeftOut(all);
+    expect(own.map((p) => p.pid)).toEqual(['k#a1', 'k#p1', 'k#fig1', 'k#s1']);
+    expect(leftOut.map((g) => [g.kind, g.title, g.passages.map((p) => p.pid)])).toEqual([
+      ['review', 'Peer review and replies', ['k#p2', 'k#p4']],
+      ['back', 'Back matter', ['k#p3']],
+    ]);
+  });
+
+  it('gives no group for a paper whose text is all its own, and takes no other word for a kind', () => {
+    const { own, leftOut } = ownAndLeftOut([passage('k#p1', 'body'), passage('k#p2', 'toString'), passage('k#t1', 'table')]);
+    expect(own).toHaveLength(3);
+    expect(leftOut).toEqual([]);
   });
 });

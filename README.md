@@ -605,6 +605,9 @@ What it has so far:
   number counts as a PMID only when it is the whole query and longer than a year.
 - **Reader**: a paper's parsed text with passage IDs, its figures, its PDF and its wiki page, beside the related
   works: similar by content, cited by, cites, and the reference list.
+  What the search leaves out of a paper's file (its peer-review file and the replies, its back matter) is shown
+  after the paper's own text, under headings that are closed and say it is not searched; a link by passage ID
+  that leads into one opens it.
 - **Wiki pages**: the wiki's own pages, with links, callouts and embedded figures.
 - **Write**: documents that cite the corpus, written on a page as in Word. A toolbar sets paragraph styles, fonts,
   sizes, colours, alignment, indents, spacing and lists; dialogs set a paragraph's indents and spacing and the

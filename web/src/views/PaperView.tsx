@@ -7,7 +7,7 @@ import { api, type Paper, type Passage, type WikiInfo } from '../api';
 import { ErrorNote, Spinner } from '../components/common';
 import { RelatedPanel } from '../components/RelatedPanel';
 import { WikiPage } from '../components/WikiPage';
-import { authorLine, figureLabel, listField, sections } from '../lib/text';
+import { authorLine, figureLabel, listField, ownAndLeftOut, plural, sections } from '../lib/text';
 import { LINK_ORDER, pdfsApi } from '../pdfsApi';
 
 type Tab = 'text' | 'figures' | 'pdf' | 'page';
@@ -177,8 +177,11 @@ function Article({
   cite: string;
   onFigure: (pid: string) => void;
 }): JSX.Element {
-  const abstract = passages.filter((p) => p.kind === 'abstract');
-  const body = sections(passages.filter((p) => p.kind !== 'abstract' && p.kind !== 'figure' && p.kind !== 'table'));
+  // what the search leaves out of a paper's file (its peer review, its back matter) is shown after the paper's own
+  // text, closed, and said to be so; a link by ID that leads into it opens it
+  const { own, leftOut } = ownAndLeftOut(passages);
+  const abstract = own.filter((p) => p.kind === 'abstract');
+  const body = sections(own.filter((p) => p.kind !== 'abstract' && p.kind !== 'figure' && p.kind !== 'table'));
   return (
     <article className="article">
       {abstract.length ? (
@@ -199,6 +202,21 @@ function Article({
           </section>
         );
       })}
+      {leftOut.map((group) => (
+        <details key={group.kind} className="leftout" open={group.passages.some((p) => p.pid === target) || undefined}>
+          <summary>
+            {group.title}: {plural(group.passages.length, 'passage')}, not searched
+          </summary>
+          {sections(group.passages).map((s, i) => (
+            <section key={`${i}-${s.title}`}>
+              {s.title ? <h4>{s.title}</h4> : null}
+              {s.passages.map((p) => (
+                <PassageBlock key={p.pid} wiki={wiki} passage={p} target={p.pid === target} cite={cite} onFigure={onFigure} />
+              ))}
+            </section>
+          ))}
+        </details>
+      ))}
     </article>
   );
 }

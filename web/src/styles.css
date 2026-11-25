@@ -3982,3 +3982,16 @@ mark {
 .askq .input {
   width: 100%;
 }
+
+/* The reader: what the search leaves out of a paper's file (peer review, back matter), closed until asked for */
+.article details.leftout {
+  margin-top: 28px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.article details.leftout > summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 14px;
+}
