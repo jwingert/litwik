@@ -21,7 +21,9 @@ What is left unread is parked. A reworded in-scope question, or another decision
 Each `next` takes in what the agents have decided and says the one thing to do now, from what the database holds, so
 that a run can stop anywhere and go on later:
 
-  python -m litwik.screen accept [--cut 0.5] [--dry-run]   the model's decisions, for every undecided candidate it has answered
+  python -m litwik.screen accept [--cut X] [--dry-run]     the model's decisions, for every undecided candidate it has answered.
+                                                           The cut is the in-scope question's in the question file
+                                                           ("thresholds"), else 0.5. A dry run also counts other cuts
   python -m litwik.screen next [--json] [--go-on]          the re-read:
       ask     candidates lack a probability: run the command it names (billed), then next again. --go-on leaves out
               those that still lack one
@@ -58,7 +60,8 @@ CHECK_MIN, CHECK_SHARE = 300, 0.02  # the random sample of the rest
 MISSED = 0.10                       # the share of the in-scope papers that may be missed, by the sample, before reading goes on
 FILE_SIZE = 100                     # papers in a batch file, as the screening agents have had them
 TRIES = 3                           # how often a paper is handed out before it is left without a decision
-CUT = 0.5                           # accept: at this probability, the model's own "more likely than not", a paper is in scope
+CUT = 0.5                           # accept: at this probability, the model's own "more likely than not", a paper is in scope,
+                                    # unless the wiki sets the in-scope question's cut ("thresholds" in its question file)
 DECISIONS = KB_DIR / "decisions"
 DDL = """
 CREATE TABLE IF NOT EXISTS screen_rounds (round INTEGER PRIMARY KEY, qhash TEXT, model TEXT, state TEXT, pool INTEGER,
@@ -345,9 +348,15 @@ def status(conn, model: str) -> list[dict]:
     return [summary(conn, dict(r)) for r in conn.execute("SELECT * FROM screen_rounds WHERE qhash = ? AND model = ? ORDER BY round", (question()[1], model))]
 
 
-def accept(conn, model: str, cut: float = CUT, dry_run: bool = False) -> dict:
+def wiki_cut() -> float:
+    """The probability at which the model's word takes a paper in: the wiki's, else CUT."""
+    return float((facets.load_qset().get("thresholds") or {}).get(question()[0], CUT))
+
+
+def accept(conn, model: str, cut: float | None = None, dry_run: bool = False) -> dict:
     """The decision model's word on every undecided candidate it has answered: in scope at `cut` or more, else parked (and
     undecided, so that a re-read can still take it). A paper out with the agents waits for their decision."""
+    cut = wiki_cut() if cut is None else cut
     p = probabilities(conn, model)
     out = {r[0] for r in conn.execute("SELECT i.openalex FROM screen_items i JOIN screen_rounds r USING (round) WHERE r.state != 'done' AND "
                                       "i.kind IN ('read', 'check')")}
@@ -359,7 +368,9 @@ def accept(conn, model: str, cut: float = CUT, dry_run: bool = False) -> dict:
                          "WHERE openalex = ?", [(f"{model}: {q:.2f}", f"model:{model}", q, now(), oa) for q, oa in inside])
         conn.executemany("UPDATE candidates SET status = 'parked', score = ? WHERE openalex = ?", outside)
         conn.commit()
-    return {"in": len(inside), "parked": len(outside), "without": len(pool) - len(inside) - len(outside), "waiting": len(out), "cut": cut, "model": model}
+    known = [p[oa] for oa in pool if oa in p]
+    return {"in": len(inside), "parked": len(outside), "without": len(pool) - len(known), "waiting": len(out), "cut": cut, "model": model,
+            **({"at": {f"{x / 10:.1f}": sum(q >= x / 10 for q in known) for x in range(1, 10)}} if dry_run else {})}
 
 
 def adopt(conn, model: str) -> str:
@@ -396,7 +407,7 @@ def adopt(conn, model: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="litwik screen", description="Screen candidates from the likeliest down, and stop when it runs dry.")
     parser.add_argument("cmd", choices=["accept", "next", "status", "adopt"])
-    parser.add_argument("--cut", type=float, default=CUT, help="accept: the probability at which a paper is in scope")
+    parser.add_argument("--cut", type=float, help="accept: the probability at which a paper is in scope (default: the wiki's)")
     parser.add_argument("--dry-run", action="store_true", help="accept: count, and change nothing")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--go-on", action="store_true", help="next: leave out candidates that have no probability")
@@ -413,7 +424,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "accept":
         s = accept(conn, a.model, a.cut, a.dry_run)
         print(json.dumps(s) if a.json else f"accept{' (dry run)' if a.dry_run else ''}: {s['in']} in scope by {s['model']} (probability {s['cut']} or more), "
-              f"{s['parked']} parked" + (f", {s['without']} without a probability" if s["without"] else "") + (f", {s['waiting']} out with the agents" if s["waiting"] else ""))
+              f"{s['parked']} parked" + (f", {s['without']} without a probability" if s["without"] else "") + (f", {s['waiting']} out with the agents" if s["waiting"] else "")
+              + (". At other cuts: " + ", ".join(f"{k}: {v}" for k, v in s["at"].items()) if "at" in s else ""))
         return 0
     if a.cmd == "status":
         rounds = status(conn, a.model)

@@ -285,9 +285,15 @@ conn.commit()
 p = screen.probabilities(conn, MODEL)
 high = [oa for oa, x in p.items() if x >= 0.5 and oa != "Q1"]
 dry = screen.accept(conn, MODEL, dry_run=True)
-check(dry["in"] == len(high) and value("SELECT count(*) FROM candidates WHERE decision = 'include'") == 0, f"a dry run counts and changes nothing ({dry})")
+check(dry["in"] == len(high) and value("SELECT count(*) FROM candidates WHERE decision = 'include'") == 0, "a dry run counts and changes nothing")
+check(dry["at"]["0.5"] == len(high) and dry["at"]["0.9"] == sum(p[oa] >= 0.9 for oa in p if oa != "Q1") and dry["at"]["0.1"] > dry["at"]["0.5"], f"and says what other cuts would take in ({dry['at']})")
+real_qset = facets.load_qset
+facets.load_qset = lambda *a: {**real_qset(), "thresholds": {screen.question()[0]: 0.8}}
+check(screen.wiki_cut() == 0.8 and screen.accept(conn, MODEL, dry_run=True)["in"] == sum(p[oa] >= 0.8 for oa in p if oa != "Q1")
+      and screen.accept(conn, MODEL, 0.6, dry_run=True)["cut"] == 0.6, "the wiki's own cut is used where its question file sets one; --cut wins over it")
+facets.load_qset = real_qset
 s = screen.accept(conn, MODEL)
-check(s["in"] == len(high) and s["parked"] == 400 - len(high) and s["without"] == 1, f"0.5 or more is in scope, the rest parked, one has no probability ({s})")
+check(s["in"] == len(high) and s["parked"] == 400 - len(high) and s["without"] == 1 and "at" not in s, "0.5 or more is in scope, the rest parked, one has no probability")
 row = conn.execute("SELECT decision, status, reason, screened_by, score FROM candidates WHERE openalex = ?", (high[0],)).fetchone()
 check(row["decision"] == "include" and row["status"] == "screened" and row["screened_by"] == f"model:{MODEL}" and row["reason"] == f"{MODEL}: {p[high[0]]:.2f}",
       f"with the model and its probability as the reason ({row['reason']})")
