@@ -172,6 +172,49 @@ with contextlib.redirect_stdout(out):
 first, second = [json.loads(x) for x in out.getvalue().splitlines()]
 check(first["at"]["5"]["works"] > 0 and second == {"focus": True, "parked": 0, "kept": 2}, "as JSON, from the command line")
 
+print("\n== 5b. a work with several records")
+for oa, dup, by in (("R1", None, "model:jev"), ("R1p", "R1", "model:jev"), ("R2", None, "dedupe"), ("R2p", "R2", "model:jev"), ("R3", None, "dedupe"), ("R3p", "R3", "agents"),
+                    ("R4", None, "model:jev"), ("R4p", "R4", "dedupe")):
+    conn.execute("INSERT INTO candidates (openalex, title, decision, status, screened_by, duplicate_of) VALUES (?, 'Running', 'include', 'screened', ?, ?)", (oa, by, dup))
+for c in ("C1", "C2", "C3"):
+    conn.execute("INSERT OR IGNORE INTO work_links VALUES ('R4', ?)", (c,))
+conn.commit()
+s = ties.apply(conn)
+got = {r[0]: (r[1], r[2], r[3]) for r in conn.execute("SELECT openalex, decision, status, reason FROM candidates WHERE openalex LIKE 'R%'")}
+why = "out of focus: 0 ties to the auditory system, of 3"
+check(s["parked"] == 2 and all(got[x] == (None, "parked", why) for x in ("R1", "R1p", "R2", "R2p")),
+      f"a work out of focus is parked with all its records, also where the merge of duplicates took its kept record in ({s})")
+check(all(got[x][0] == "include" for x in ("R3", "R3p", "R4", "R4p")), "a work one of whose records an agent decided stays, and a tied one with its records")
+check(ties.apply(conn)["parked"] == 0, "applying again does nothing more")
+
+print("\n== 5c. the merge of duplicates does not bring it back")
+from litwik import dedupe, facets  # noqa: E402
+
+dedupe.DIR, dedupe.DISCOVERY, dedupe.SOURCES, dedupe.PAIRS_PATH = T / "dedupe", ties.DISCOVERY, ties.SOURCES, T / "pairs.json"
+dedupe.DIR.mkdir()
+dedupe.PAIRS_PATH.write_text(json.dumps({"questions": {}, "candidates": {"abstract_chars": 1500}}), encoding="utf-8")
+conn.execute("DELETE FROM candidates")
+conn.executescript(facets.DDL + common.LINKS_DDL + dedupe.PAIR_DDL)
+common.migrate_candidates(conn)
+for oa, kind, doi in (("D1", "article", "10.1/published"), ("D2", "preprint", "10.1101/preprint")):
+    conn.execute("INSERT INTO candidates (openalex, title, type, doi, first_author, year, decision, status, screened_by, reason) VALUES (?, 'Running and the visual cortex in the dark', "
+                 "?, ?, 'Ng', 2020, 'include', 'screened', 'model:jev', 'jev: 0.90')", (oa, kind, doi))
+conn.commit()
+
+
+def merge():
+    with contextlib.redirect_stdout(io.StringIO()):
+        dedupe.cmd_apply(conn, False)
+    return [tuple(r) for r in conn.execute("SELECT openalex, decision, duplicate_of, screened_by FROM candidates ORDER BY openalex")]
+
+
+check(merge() == [("D1", "include", None, "model:jev"), ("D2", "include", "D1", "model:jev")], "a preprint and its published article are one work")
+check(ties.apply(conn)["parked"] == 1 and merge() == [("D1", None, None, None), ("D2", None, None, None)], "parked as out of focus, the next merge leaves it out")
+conn.execute("UPDATE candidates SET decision = 'include', status = 'screened', screened_by = 'model:jev' WHERE openalex = 'D2'")
+conn.commit()
+check(merge() == [("D1", "include", None, "dedupe"), ("D2", "include", "D1", "model:jev")] and ties.apply(conn)["parked"] == 1
+      and merge() == [("D1", None, None, None), ("D2", None, None, None)], "and a work the model took in by its preprint alone is parked too")
+
 print("\n== 6. a wiki without a focus")
 SCOPE.pop("focus")
 check(ties.apply(conn) == {"focus": False, "parked": 0, "kept": 0} and ties.numbers(conn, [3]) == {"focus": False}

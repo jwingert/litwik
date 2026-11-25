@@ -304,6 +304,8 @@ Anything without tooling yet is listed in the digest, not improvised.
 
 **Screening** (`litwik.screen`, since 2026-11-24; no prefilter, no cut to choose, no calibration sample: the user's decision of that day). The wiki's decision model settles it: `litwik facets ask --set screen --sample pool` (billed), then `python -m litwik.screen accept`, which takes in what it gives 0.5 or more and parks the rest. A wiki's papers are judged again when they are read in full. AC was screened with agents, and stays so until the human says otherwise.
 
+After the in-scope question is reworded, the decision model is changed or the cut is raised (an update in the app does this by itself): `litwik facets ask --set screen --sample model` (billed), then `python -m litwik.screen rejudge`. A work in scope on the model's word alone goes by the best of its records' new answers, and below the cut it is parked with all its records. What agents, a person or the full text decided stays. `ties apply` parks by work in the same way: a record left in scope would bring the others back when duplicates are next merged.
+
 **The optional re-read, from the likeliest down:**
 1. Every undecided candidate has its probability, as above.
 2. `screen-adjudicate.js` with `loop: { command: 'cd "<vault>" && "<python>" -X utf8 -m litwik.screen next --json --go-on', maxPapers? }` in place of batches, and the other arguments as below (decisions go to `<kb>/decisions`). A small agent runs the command, which imports what was decided and names the next batch files; screening agents read them; and so on until it says `done`. It can stop anywhere: the next run goes on from what the database holds. A paper an agent leaves out is handed out again, three times at most.

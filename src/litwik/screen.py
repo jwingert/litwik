@@ -27,7 +27,8 @@ that a run can stop anywhere and go on later:
   python -m litwik.screen rejudge [--cut X] [--dry-run]    the model's word once more on the works it took in itself, after
                                                            the in-scope question was reworded or the cut raised: by its
                                                            answer to the question as now worded, a work below the cut is
-                                                           parked again, and one it has not answered yet is left as it is
+                                                           parked again with all its records, and one it has not answered
+                                                           yet is left as it is. A dry run also counts other cuts
   python -m litwik.screen next [--json] [--go-on]          the re-read:
       ask     candidates lack a probability: run the command it names (billed), then next again. --go-on leaves out
               those that still lack one
@@ -78,6 +79,13 @@ CREATE INDEX IF NOT EXISTS screen_items_round ON screen_items(round, kind);
 # (or a floor an earlier round found). read_to: where reading goes on to when the check found too much.
 # screen_items.kind: read, check (handed out to the agents), left (parked unread), skipped (no decision after TRIES).
 OPEN = "(c.decision IS NULL OR c.decision = 'borderline' OR c.screened_by LIKE 'model:%')"  # a paper the agents have not settled
+# A work in scope on the decision model's word alone, by its kept record. The merge of duplicate records (`litwik dedupe
+# apply`) gives a record its work's decision (screened_by 'dedupe'): that counts as the model's where the model took in
+# another record of the work. A work of which agents, a person or the full text decided any record is not the model's.
+MODEL_WORK = ("decision = 'include' AND duplicate_of IS NULL AND coalesce(citekey, '') = '' AND (screened_by LIKE 'model:%' OR (screened_by = 'dedupe' AND "
+              "openalex IN (SELECT duplicate_of FROM candidates WHERE decision = 'include' AND screened_by LIKE 'model:%'))) AND openalex NOT IN (SELECT "
+              "duplicate_of FROM candidates WHERE duplicate_of IS NOT NULL AND decision IS NOT NULL AND coalesce(screened_by, '') != 'dedupe' AND "
+              "coalesce(screened_by, '') NOT LIKE 'model:%')")
 REREAD = facets.SAMPLES["pool"] + " OR (decision = 'include' AND screened_by LIKE 'model:%' AND citekey IS NULL)"  # what they may read
 
 
@@ -364,15 +372,33 @@ def out_with_agents(conn, model: str) -> set[str]:
                                        "i.kind IN ('read', 'check') AND r.qhash = ? AND r.model = ?", (question()[1], model))}
 
 
+def model_works(conn) -> dict[str, list[str]]:
+    """The works in scope on the model's word alone: each one's kept record, and all its records (it first). Whoever parks
+    a work parks them all: a record left in scope brings the others back when duplicates are next merged."""
+    works = {r[0]: [r[0]] for r in conn.execute(f"SELECT openalex FROM candidates WHERE {MODEL_WORK} ORDER BY openalex")}
+    for oa, kept in conn.execute("SELECT openalex, duplicate_of FROM candidates WHERE duplicate_of IS NOT NULL ORDER BY openalex"):
+        if kept in works:
+            works[kept].append(oa)
+    return works
+
+
 def accept(conn, model: str, cut: float | None = None, dry_run: bool = False) -> dict:
     """The decision model's word on every undecided candidate it has answered: in scope at `cut` or more, else parked (and
-    undecided, so that a re-read can still take it). A paper out with the agents waits for their decision."""
+    undecided, so that a re-read can still take it). The record kept for a work comes in with any other record of it. A
+    paper out with the agents waits for their decision."""
     cut = wiki_cut() if cut is None else cut
     p = probabilities(conn, model)
     out = out_with_agents(conn, model)
     pool = [r[0] for r in conn.execute(f"SELECT openalex FROM candidates WHERE {facets.SAMPLES['pool']}") if r[0] not in out]
     inside = [(p[oa], oa) for oa in pool if oa in p and p[oa] >= cut]
-    outside = [(p[oa], oa) for oa in pool if oa in p and p[oa] < cut]
+    of = dict(conn.execute("SELECT openalex, duplicate_of FROM candidates WHERE duplicate_of IS NOT NULL").fetchall())
+    with_it: dict[str, float] = {}  # the kept record of a work whose other record is in: the merge would give it that decision
+    for q, oa in inside:
+        if oa in of:
+            with_it[of[oa]] = max(q, with_it.get(of[oa], 0.0))
+    undecided = set(pool) - {oa for _, oa in inside}
+    inside += [(q, oa) for oa, q in with_it.items() if oa in undecided]
+    outside = [(p[oa], oa) for oa in pool if oa in p and p[oa] < cut and oa not in with_it]
     if not dry_run:
         conn.executemany("UPDATE candidates SET status = 'screened', decision = 'include', reason = ?, screened_by = ?, score = ?, updated = ? "
                          "WHERE openalex = ?", [(f"{model}: {q:.2f}", f"model:{model}", q, now(), oa) for q, oa in inside])
@@ -386,27 +412,32 @@ def accept(conn, model: str, cut: float | None = None, dry_run: bool = False) ->
 
 
 def rejudge(conn, model: str, cut: float | None = None, dry_run: bool = False) -> dict:
-    """The decision model's word once more, on the works it took in itself: after the in-scope question was reworded, the
-    decision model changed, or the cut was raised. By its answer to the question as now worded, a work it gives less than
-    `cut` is parked again (undecided, as `accept` leaves a paper below the cut), and one at the cut or more stays, with
-    the new probability as its reason. A work it has not answered under this wording keeps the verdict it has, so nothing
-    leaves scope for want of an answer. What agents or a person decided, the wiki's own papers and papers out with the
-    agents are left alone.
-
-    It judges the record kept for each work (facets.SAMPLES["model"] names every record the model took in, so that a
-    preprint whose published version is kept is asked too). Parking by work, with all of a work's records, is to come."""
+    """The decision model's word once more, on the works in scope on its word alone (`model_works`): after the in-scope
+    question was reworded, the decision model changed, or the cut was raised. A work goes by the highest answer among its
+    records to the question as now worded, as the records it took in settled it the first time. Below `cut` all its
+    records are parked again (undecided, as `accept` leaves a paper below the cut); at the cut or more it stays, with the
+    new probability as its reason. A work that would be parked while a record the model took in has no answer under this
+    wording keeps the verdict it has, so nothing leaves scope for want of an answer. What agents or a person decided, the
+    wiki's own papers and works with a record out with the agents are left alone. A dry run also counts, for other cuts,
+    the works that would be parked."""
     cut = wiki_cut() if cut is None else cut
     p = probabilities(conn, model)
     out = out_with_agents(conn, model)
-    mine = [r[0] for r in conn.execute(f"SELECT openalex FROM candidates WHERE {facets.SAMPLES['model']} AND duplicate_of IS NULL") if r[0] not in out]
-    stay = [(p[oa], oa) for oa in mine if oa in p and p[oa] >= cut]
-    park = [(p[oa], oa) for oa in mine if oa in p and p[oa] < cut]
+    works = {k: rows for k, rows in model_works(conn).items() if not out.intersection(rows)}
+    best = {k: max(p[x] for x in rows if x in p) for k, rows in works.items() if any(x in p for x in rows)}
+    mine = {r[0] for r in conn.execute(f"SELECT openalex FROM candidates WHERE {facets.SAMPLES['model']}")}
+    whole = [k for k in best if not any(x in mine and x not in p for x in works[k])]  # every answer it can go by is there
+    stay = {k: q for k, q in best.items() if q >= cut}
+    park = [k for k in whole if best[k] < cut]
     if not dry_run:
-        conn.executemany("UPDATE candidates SET reason = ?, screened_by = ?, score = ? WHERE openalex = ?",
-                         [(f"{model}: {q:.2f}", f"model:{model}", q, oa) for q, oa in stay])
-        conn.executemany("UPDATE candidates SET decision = NULL, status = 'parked', screened_by = NULL, reason = NULL, score = ? WHERE openalex = ?", park)
+        said_of = [*stay.items(), *((x, p[x]) for k in stay for x in works[k][1:] if x in p)]
+        conn.executemany("UPDATE candidates SET reason = ?, screened_by = ?, score = ? WHERE openalex = ? AND screened_by LIKE 'model:%'",
+                         [(f"{model}: {q:.2f}", f"model:{model}", q, oa) for oa, q in said_of])
+        conn.executemany("UPDATE candidates SET decision = NULL, status = 'parked', screened_by = NULL, reason = NULL, score = coalesce(?, score) "
+                         "WHERE openalex = ?", [(p.get(x), x) for k in park for x in works[k]])
         conn.commit()
-    return {"works": len(mine), "parked": len(park), "stay": len(stay), "unanswered": len(mine) - len(stay) - len(park), "cut": cut, "model": model}
+    return {"works": len(works), "parked": len(park), "stay": len(stay), "unanswered": len(works) - len(stay) - len(park), "cut": cut, "model": model,
+            **({"at": {f"{x / 10:.1f}": sum(best[k] < x / 10 for k in whole) for x in range(1, 10)}} if dry_run else {})}
 
 
 def adopt(conn, model: str) -> str:
@@ -467,7 +498,8 @@ def main(argv: list[str] | None = None) -> int:
         s = rejudge(conn, a.model, a.cut, a.dry_run)
         print(json.dumps(s) if a.json else f"rejudge{' (dry run)' if a.dry_run else ''}: of {s['works']} works {s['model']} took in, {s['parked']} are parked "
               f"again (under {s['cut']} by the question as now worded) and {s['stay']} stay"
-              + (f"; {s['unanswered']} have no answer under this wording yet and are left as they are" if s["unanswered"] else ""))
+              + (f"; {s['unanswered']} have no answer under this wording yet and are left as they are" if s["unanswered"] else "")
+              + (". Parked at other cuts: " + ", ".join(f"{k}: {v}" for k, v in s["at"].items()) if "at" in s else ""))
         return 0
     if a.cmd == "status":
         rounds = status(conn, a.model)

@@ -321,6 +321,80 @@ kept = [oa for oa in high if oa not in read and oa != high[1]]
 check(value("SELECT count(*) FROM candidates WHERE decision = 'include' AND screened_by LIKE 'model:%' AND status = 'screened'") == len(kept) + 1,
       f"what the re-read did not reach keeps the model's ({len(kept)} papers)")
 
+print("\n== 9b. a work with several records")
+fresh_wiki()
+
+
+def record(name, p, kept=None, decision=None, by=None, citekey=None, reason=None):
+    add(name, p, True, "screened" if decision else "harvested")
+    conn.execute("UPDATE candidates SET duplicate_of = ?, decision = ?, screened_by = ?, citekey = ?, reason = ? WHERE openalex = ?", (kept, decision, by, citekey, reason, name))
+
+
+def states(*names):
+    return [tuple(conn.execute("SELECT decision, status, screened_by, reason FROM candidates WHERE openalex = ?", (n,)).fetchone()) for n in names]
+
+
+record("K1", 0.2)                # the kept record is below the cut, its preprint above
+record("K1p", 0.9, kept="K1")
+record("K2", 0.9)                # the other way round
+record("K2p", 0.2, kept="K2")
+record("K3", 0.2, decision="exclude", by="screen-1")  # an agent decided the kept record
+record("K3p", 0.9, kept="K3")
+record("K4", 0.3, reason="out of focus: 2 ties to the auditory system, of 8")
+record("K5", 0.3, reason="something else")
+conn.commit()
+check(screen.accept(conn, MODEL, dry_run=True)["in"] == 4, "a dry run counts the record that comes in with another")
+screen.accept(conn, MODEL)
+check(states("K1", "K1p") == [("include", "screened", f"model:{MODEL}", f"{MODEL}: 0.90")] * 2, "the record kept for a work comes in with its other record, on that record's answer")
+check(states("K2p")[0][0] is None and states("K3")[0][:3] == ("exclude", "screened", "screen-1"), "a record below the cut does not come in with the kept one; a decided one is left")
+check(states("K4", "K5") == [(None, "parked", None, None), (None, "parked", None, "something else")], "one parked as out of focus that is below the cut loses that reason, and only that")
+
+fresh_wiki()
+record("A1", 0.9, decision="include", by="model:old")                       # on its own
+record("B1", 0.3, decision="include", by="dedupe")                          # kept record by the merge, its preprint taken in
+record("B1p", 0.8, kept="B1", decision="include", by="model:old")
+record("C1", 0.3, decision="include", by="model:old")                       # both below the cut now
+record("C1p", 0.2, kept="C1", decision="include", by="dedupe")
+record("C1q", None, kept="C1")                                              # a third record, undecided
+record("D1", 0.3, decision="include", by="model:old")                       # an agent decided its other record
+record("D1p", 0.2, kept="D1", decision="include", by="screen-1")
+record("E1", 0.3, decision="include", by="dedupe")                          # the merge of two records, neither the model's
+record("E1p", 0.2, kept="E1", decision="include", by="screen-1")
+record("F1", 0.1, decision="include", by="model:old", citekey="f-2020-paper")  # in the wiki
+record("G1", None, decision="include", by="model:old")                      # not asked under this wording
+record("H1", 0.1, decision="include", by="dedupe-adjudicated")              # checkers decided
+record("I1", None, decision="include", by="model:old")                      # its preprint was asked, the kept record not yet
+record("I1p", 0.2, kept="I1", decision="include", by="model:old")
+conn.commit()
+check(screen.model_works(conn) == {"A1": ["A1"], "B1": ["B1", "B1p"], "C1": ["C1", "C1p", "C1q"], "G1": ["G1"], "I1": ["I1", "I1p"]}, "the works in scope on the model's word alone, with their records")
+before = states("A1", "B1", "B1p", "C1", "C1p", "D1", "E1", "F1", "G1", "H1", "I1", "I1p")
+s = screen.rejudge(conn, MODEL, dry_run=True)
+check(s == {"works": 5, "parked": 1, "stay": 2, "unanswered": 2, "cut": 0.5, "model": MODEL, "at": {"0.1": 0, "0.2": 0, "0.3": 0, "0.4": 1, "0.5": 1, "0.6": 1, "0.7": 1, "0.8": 1, "0.9": 2}} and states("A1", "B1", "B1p", "C1", "C1p", "D1", "E1", "F1", "G1", "H1", "I1", "I1p") == before,
+      f"judged again, counted by work, and a dry run changes nothing ({s})")
+screen.rejudge(conn, MODEL)
+check(states("C1", "C1p", "C1q") == [(None, "parked", None, None)] * 3, "a work below the cut is parked with all its records")
+check(states("A1") == [("include", "screened", f"model:{MODEL}", f"{MODEL}: 0.90")] and states("B1")[0][:3] == ("include", "screened", "dedupe")
+      and states("B1p") == [("include", "screened", f"model:{MODEL}", f"{MODEL}: 0.80")], "a work stays by the best answer among its records, and the model's records say so")
+check(states("D1", "E1", "F1", "G1", "H1", "I1", "I1p") == before[5:], "an agent's, a checker's and the wiki's own works, and those not asked yet or in part, are left as they are")
+check(screen.rejudge(conn, MODEL)["parked"] == 0 and screen.accept(conn, MODEL)["in"] == 0, "judged once more nothing changes, and accept does not take them back")
+check(screen.rejudge(conn, MODEL, cut=0.85)["parked"] == 1 and states("B1", "B1p") == [(None, "parked", None, None)] * 2, "a raised cut")
+
+fresh_wiki()
+record("P1", 0.9)
+record("P2", 0.9, decision="include", by="model:old")
+for n, (h, model) in enumerate((("other-wording", MODEL), (screen.question()[1], "other-model")), 1):
+    conn.execute("INSERT INTO screen_rounds (round, qhash, model, state) VALUES (?, ?, ?, 'reading')", (n, h, model))
+conn.execute("INSERT INTO screen_items VALUES ('P1', 1, 'read', 1, 0.9, 'b', 1)")
+conn.execute("INSERT INTO screen_items VALUES ('P2', 2, 'read', 1, 0.9, 'b', 1)")
+conn.commit()
+check(screen.out_with_agents(conn, MODEL) == set() and screen.rejudge(conn, MODEL, dry_run=True)["works"] == 1 and screen.accept(conn, MODEL)["in"] == 1,
+      "papers of a round under an earlier wording, or another model, wait for nobody")
+conn.execute("INSERT INTO screen_rounds (round, qhash, model, state) VALUES (3, ?, ?, 'reading')", (screen.question()[1], MODEL))
+conn.execute("UPDATE screen_items SET round = 3 WHERE openalex = 'P2'")
+conn.commit()
+check(screen.out_with_agents(conn, MODEL) == {"P2"} and screen.rejudge(conn, MODEL)["works"] == 1 and states("P2")[0][2] == "model:old",
+      "those of the round that is open now do (P1, taken in above, is judged; P2 is left)")
+
 print("\n== 10. the command line")
 fresh_wiki()
 pool(60, seed=2)

@@ -20,8 +20,10 @@ the papers indexed here, and the ones discovery's snowballing found (`cite_edges
   python -m litwik.ties apply [--dry-run] [--json]      works the decision model took in (`litwik.screen accept`) that are out of
                                                  focus are parked again, with their ties as the reason. The next `accept`
                                                  takes them in and the next `apply` looks again, so a work comes back when
-                                                 enough core works are tied to it. Decisions of agents and of the human,
-                                                 and papers with a citekey, are left alone
+                                                 enough core works are tied to it. A work goes with all its records (a
+                                                 record left in scope would bring the others back at the next merge of
+                                                 duplicates). Decisions of agents and of the human, and papers with a
+                                                 citekey, are left alone
   python -m litwik.ties exclusions [--out FILE]  a decisions file for `litwik discover import`: the works in scope and out of
                                                  focus that are not in the wiki. It only writes the file
 
@@ -39,7 +41,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import discover
+from . import discover, screen
 from .common import DISCOVERY, KB_DIR, SOURCES, connect
 
 IN_SCOPE = "decision = 'include' AND duplicate_of IS NULL"
@@ -196,17 +198,18 @@ def report(conn, at: list[int]) -> str:
 
 
 def apply(conn, dry_run: bool = False) -> dict:
-    """Park the works the decision model took in that are out of focus."""
+    """Park the works in scope on the decision model's word alone that are out of focus, each with all its records."""
     cfg = settings()
     if not cfg:
         return {"focus": False, "parked": 0, "kept": 0}
     j = judge(conn, cfg)
-    mine = {r[0] for r in conn.execute(f"SELECT openalex FROM candidates WHERE {IN_SCOPE} AND screened_by LIKE 'model:%' AND citekey IS NULL")}
-    out = [(f"out of focus: {j[oa]['ties']} ties to {cfg.get('core', 'the core topic')}, of {cfg['ties']}", oa) for oa in sorted(mine) if not j[oa]["focus"]]
+    works = screen.model_works(conn)
+    out = [oa for oa in sorted(works) if not j[oa]["focus"]]
     if not dry_run:
         with conn:
-            conn.executemany("UPDATE candidates SET decision = NULL, status = 'parked', screened_by = NULL, reason = ? WHERE openalex = ?", out)
-    return {"focus": True, "parked": len(out), "kept": len(mine) - len(out)}
+            conn.executemany("UPDATE candidates SET decision = NULL, status = 'parked', screened_by = NULL, reason = ? WHERE openalex = ?",
+                             [(f"out of focus: {j[oa]['ties']} ties to {cfg.get('core', 'the core topic')}, of {cfg['ties']}", x) for oa in out for x in works[oa]])
+    return {"focus": True, "parked": len(out), "kept": len(works) - len(out)}
 
 
 def exclusions(conn, out: Path) -> int:

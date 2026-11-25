@@ -828,6 +828,8 @@ check(did["screen-accept"]["result"]["in"] == 2 and did["focus-tags-ask"]["state
       and decided(RDB)["W24"][0] == "include",
       "a work that comes back keeps the tag answers it had: it is not asked again" + f" ({did['ties-apply'].get('result')}; {out})")
 
+check(updates.MODEL_WORK == screen.MODEL_WORK and updates.MODEL_IN == screen.facets.SAMPLES["model"], "the chain goes by the same works and records as the screening")
+
 print("\n== 9e. The model's word follows the scope: a reworded in-scope question, or a raised cut, judges again what the model took in (the real tools)")
 MARKS = T / "kb" / "real" / "updates" / "marks.json"
 

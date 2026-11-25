@@ -77,10 +77,15 @@ POOL = "decision IS NULL AND status IN ('harvested', 'parked', 'pending')"  # ev
 OPEN = "(c.decision IS NULL OR c.decision = 'borderline' OR c.screened_by LIKE 'model:%')"  # a paper the agents have not settled (screen.py)
 PARKED = "decision IS NULL AND status = 'parked'"  # judged and left out by the decision model (or left unread by a re-read)
 UNFOCUSED = "decision IS NULL AND status = 'parked' AND reason LIKE 'out of focus:%'"  # taken in by the model, parked by `ties apply` (ties.py)
-# every record the decision model took in itself (facets.SAMPLES["model"]): what is asked again after a rewording, and what
-# `litwik.screen rejudge` judges once more. A preprint whose published version is kept is among them; WORKS counts works.
+# every record the decision model took in itself (facets.SAMPLES["model"]): what is asked again after a rewording. A
+# preprint whose published version is kept is among them.
 MODEL_IN = "decision = 'include' AND screened_by LIKE 'model:%' AND coalesce(citekey, '') = ''"
-WORKS = "count(DISTINCT coalesce(duplicate_of, openalex))"
+# a work in scope on the model's word alone, by its kept record (screen.MODEL_WORK, word for word): what `litwik.screen
+# rejudge` judges once more, and what `ties apply` parks when it is out of focus, each with all the work's records
+MODEL_WORK = ("decision = 'include' AND duplicate_of IS NULL AND coalesce(citekey, '') = '' AND (screened_by LIKE 'model:%' OR (screened_by = 'dedupe' AND "
+              "openalex IN (SELECT duplicate_of FROM candidates WHERE decision = 'include' AND screened_by LIKE 'model:%'))) AND openalex NOT IN (SELECT "
+              "duplicate_of FROM candidates WHERE duplicate_of IS NOT NULL AND decision IS NOT NULL AND coalesce(screened_by, '') != 'dedupe' AND "
+              "coalesce(screened_by, '') NOT LIKE 'model:%')")
 DEFAULT_CUT = 0.5  # screen.CUT: the probability at which the model's word takes a paper in, unless the wiki sets its own
 NO_XML = ("no-xml", "mismatch", "failed")  # ahead.py: PMC's XML is not to be had
 # The chain, in order. "screening" is two steps (ask the in-scope question, take the model's word); the others are steps of jobs.STEPS.
@@ -326,7 +331,7 @@ def _rejudge(conn, wiki: Wiki, marks: dict) -> dict:
     wording, cut = _wording(wiki), wiki_cut(wiki)
     reworded = bool(wording) and marks.get("accept_under") not in (None, wording)
     raised = isinstance(marks.get("rejudge_cut"), (int, float)) and cut > marks["rejudge_cut"]
-    works = _one(conn, f"SELECT {WORKS} FROM candidates WHERE {MODEL_IN}") if reworded or raised else 0
+    works = _one(conn, f"SELECT count(*) FROM candidates WHERE {MODEL_WORK}") if reworded or raised else 0
     records = _one(conn, f"SELECT count(*) FROM candidates WHERE {MODEL_IN}") if works else 0
     lacking = _unanswered(conn, wiki, MODEL_IN, _questions(wiki, "screen")) if reworded and works else 0
     return {"reworded": reworded, "raised": raised, "works": works, "records": records, "lacking": lacking, "cut": cut, "wording": wording}
@@ -510,7 +515,7 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
             if not (run.ran("screen-accept", "ties-collect") or run.marks.get("ties") != _focus_sig(conn, wiki)):
                 return False, "neither the focus nor the works in scope have changed since they were last looked at", {}
             questions = _questions(wiki, "tags") if focus.get("tags") or focus.get("questions") else []
-            untagged = _unanswered(conn, wiki, f"{KEPT} AND screened_by LIKE 'model:%' AND coalesce(citekey, '') = ''", questions) if questions else 0
+            untagged = _unanswered(conn, wiki, MODEL_WORK, questions) if questions else 0
             if untagged:  # a work's tags and answers say whether it is core: one that was never asked is not parked for lack of them
                 return False, (f"{untagged} works the decision model took in have no tag answers yet, and those say whether a work is on "
                                f"{core}: nothing is parked until they have them (Needs you says what is missing)"), {}
@@ -1428,7 +1433,7 @@ def cut_preview(wiki: Wiki) -> dict:
     out |= {k: found.get(k) for k in ("in", "parked", "without", "waiting", "at")} | {"cut": found.get("cut", out["cut"]), "counted": True, "note": ""}
     # the works the model took in itself: how many would stay and how many would be parked again at this cut (`rejudge --dry-run`)
     with _db(wiki) as conn:
-        mine = _one(conn, f"SELECT count(*) FROM candidates WHERE {MODEL_IN}")
+        mine = _one(conn, f"SELECT count(*) FROM candidates WHERE {MODEL_WORK}")
     if mine:
         code, printed = _screen(wiki, "rejudge", "--dry-run", "--json")
         found = json_in(printed) if code == 0 else None
