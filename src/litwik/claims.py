@@ -33,6 +33,8 @@ Usage, from inside the wiki (each command takes --help):
   litwik claims check <file> ...         check extractor output: spans, figures, fields, general findings (exit 1 on failures)
   litwik claims import [<citekey> ...]   load extractor output and support verdicts into the knowledge base
   litwik claims recheck [<citekey> ...]  re-run the span check on stored claims (build does this after re-indexing)
+  litwik claims stale [<citekey> ...]    verified claims the span check of today would not pass; changes nothing
+  litwik claims override <citekey> ...   apply overrides.jsonl to stored claims; import nothing
   litwik claims show <citekey>           a paper's verified claims, for writing its page (--all, --json)
   litwik claims report [<citekey> ...]   counts per paper and every flagged claim with its reason (--md <file>)
   litwik claims publish <citekey> ...    install lean papers' pages as wiki source pages (--force for reviewed pages)
@@ -356,8 +358,8 @@ def _text(field) -> str:
 def check_claim(claim: dict, citekey: str, paras: dict, figs: dict, cfg: dict) -> dict:
     """The span check for one extracted claim: {'problems': [...] (empty when it passes), 'match': 'exact' | 'loose'
     | '', 'span': the passage's own characters (or the claim's span when not found), 'pid': the paragraph anchor,
-    'context_pids': anchors}."""
-    problems = []
+    'context_pids': anchors, 'numbers': those of the claim that its sources do not give}."""
+    problems, extra = [], []
     for key in ("id", "kind", "claim", "span", "pid"):
         if not _text(claim.get(key)):
             problems.append(f"missing {key}")
@@ -433,18 +435,65 @@ def check_claim(claim: dict, citekey: str, paras: dict, figs: dict, cfg: dict) -
             problems.append(f"numbers not in the span, the cited figure's legend or the context passages: "
                             f"{', '.join(extra)} (quote the sentence that gives them, cite the panel whose legend "
                             "gives them, or make them their own claim)")
-    return {"problems": problems, "match": match, "span": stored, "pid": anchor, "context_pids": context}
+    return {"problems": problems, "match": match, "span": stored, "pid": anchor, "context_pids": context, "numbers": extra}
 
 
 _FIGREF = re.compile(r"\b(?:extended data |supplementary )?(?:fig(?:ure)?s?|tables?)\.?\s*s?\d+[a-z]?", re.I)
-_NUMBER = re.compile(r"(?<![\w./])\d+(?:[.,]\d+)*(?!\w)")
+# A number: thousands in groups of three, decimals. "24,26" is two numbers, "4,247" is one.
+_DIGITS = r"(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?"
+_ASKED = re.compile(rf"(?<![\w./]){_DIGITS}(?!\.?\d)|(?<![\w.])\.\d+")  # never cut short: 0.32 of "0.32π", or nothing
+_GIVEN = re.compile(rf"(?<![^\W_]){_DIGITS}(?!\d)|(?<!\d)\.\d+")  # any number that does not follow a letter: "5.47.10-4" gives 5.47, 10, 4
+# What a claim may have glued to a number it gives ("900ms"). With other letters it is part of a name ("2P", "5xFAD"),
+# and a single letter after a small number is a figure's panel ("Fig. 3e vs 3a").
+_UNIT = re.compile(r"(?:[munpkμ]?m|[munpμ]s|secs?|mins?|hrs?|[kmg]?hz|[mkunμ]g|[munμ]l|[mkunμ]v|[mkunμ]w|[munpμ]a|[munμ]?mol|cm|db|cd|deg|"
+                   r"fold|x|[shglvw])\d?(?!\w)", re.I)
+_EXPONENT = re.compile(r"(?<=\d)e(?=[-+] ?\d|\d)", re.I)
+_TEN_TO = re.compile(r"(?<![\w.])1(?:\.0+)?e(?=[-+] ?\d|\d)", re.I)
+_SMALL = ("two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
+          "nineteen").split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_COUNTED = {w: str(i) for i, w in enumerate(_SMALL, 2)} | {w: str(10 * i) for i, w in enumerate(_TENS, 2)} | {
+    f"{t}{sep}{u}": str(10 * i + j) for i, t in enumerate(_TENS, 2) for j, u in enumerate(["one", *_SMALL[:8]], 1) for sep in "- "}
+_COUNT = re.compile(r"\b(" + "|".join(sorted(_COUNTED, key=len, reverse=True)) + r")\b", re.I)
+_ONE = re.compile(r"\bone[ -](?:milli)?(?:second|minute|hour|day|week|month|year|octave)", re.I)
+
+
+def _number(text: str) -> str:
+    """A number as it is compared: 0.80 is 0.8, .05 is 0.05, 4,247 is 4247."""
+    whole, _, part = text.replace(",", "").partition(".")
+    part = part.rstrip("0")
+    return (whole.lstrip("0") or "0") + (f".{part}" if part else "")
+
+
+def _numbers_asked(claim: str) -> list[str]:
+    """The numbers a claim gives, as it writes them (figure and table labels, and numbers that are part of a name, aside)."""
+    text = _FIGREF.sub(" ", normalize(claim))
+    text = _EXPONENT.sub(" ", _TEN_TO.sub("10", text))  # 8.9e-5 asks for 8.9 and 5; 1e-5 for 10 and 5
+    text = re.sub(r"(?<=\d)/\d[\d,]*(?:\.\d+)?", " ", text)  # of a fraction, and of layers 2/3, what stands first
+    out = []
+    for m in _ASKED.finditer(text):
+        tail, n = text[m.end():m.end() + 8], m.group()
+        if not tail or not (tail[0].isalnum() or tail[0] == "_"):
+            out.append(n)
+        elif (unit := _UNIT.match(tail)) and (len(unit.group()) > 1 or "." in n or len(n) > 1):
+            out.append(n)
+    return out
 
 
 def numbers_not_in(claim: str, source: str) -> list[str]:
-    """The numbers a claim gives that its source text does not (figure and table labels aside)."""
-    def numbers(text: str) -> set[str]:
-        return {n.replace(",", "") for n in _NUMBER.findall(_FIGREF.sub(" ", normalize(text)))}
-    return sorted(numbers(claim) - numbers(source))
+    """The numbers a claim gives that its source text does not, as the claim writes them.
+
+    The source is read in full: a unit may be glued to a number (900ms), a number may be half of a fraction (174/329) or
+    of a pair (24,26), and a count may be a word (five mice). Until 2026-11-24 these were not read, and numbers that stood
+    in the span were reported as missing from it. "One" is 1 only with a unit (one second): it is seldom a count."""
+    text = _FIGREF.sub(" ", normalize(source))
+    if "·" in text:  # a decimal point in some journals (0·05), a times sign in others (5·10)
+        text += " " + re.sub(r"(?<=\d)·(?=\d)", ".", text)
+    text = re.sub(r"(?<=\d)x(?=\d)", " x ", _EXPONENT.sub(" 10 ", text), flags=re.I)
+    have = {_number(n) for n in _GIVEN.findall(text)} | {_COUNTED[w.lower()] for w in _COUNT.findall(text)}
+    if _ONE.search(text):
+        have.add("1")
+    return sorted({n for n in _numbers_asked(claim) if _number(n) not in have})
 
 
 def id_problems(ids: list[str]) -> dict[str, str]:
@@ -951,29 +1000,61 @@ def cmd_import(conn, citekeys: list[str], model: str, verifier: str, cfg: dict, 
     return code
 
 
-def recheck(conn, key: str, cfg: dict | None = None) -> tuple[int, int]:
-    """Re-run the span check on a paper's stored claims against its passages now; returns (claims, failing).
-    The support verdict stands: it judged the span text, which a passing span check shows is unchanged."""
-    rows = conn.execute("SELECT * FROM claims WHERE citekey = ?", (key,)).fetchall()
-    if not rows:
-        return 0, 0
-    cfg = cfg or settings()
-    paras, figs = paragraphs(conn, key), figure_set(conn, key)
+def checked_now(conn, key: str, cfg: dict, paras: dict) -> list[tuple]:
+    """Each of a paper's stored claims with its span check against the paper's passages now: (row, check_claim's result)."""
+    rows, figs = conn.execute("SELECT * FROM claims WHERE citekey = ?", (key,)).fetchall(), figure_set(conn, key)
     row = conn.execute("SELECT version FROM papers WHERE citekey = ?", (key,)).fetchone()
     version = (row["version"] if row else None) or "published"
     ids = id_problems([r["cid"] or "" for r in rows])
+    out = []
+    for r in rows:
+        claim = {"id": r["cid"], "kind": r["kind"], "claim": r["claim"], "span": r["span"], "pid": r["pid"],
+                 "figure": r["figure"], "state_variable": r["state_variable"], "direction": r["direction"],
+                 "context_pids": r["context_pids"]}
+        res = check_claim(claim, key, paras, figs, cfg)
+        if (r["cid"] or "") in ids and ids[r["cid"] or ""] not in res["problems"]:
+            res["problems"].append(ids[r["cid"] or ""])
+        if (r["version"] or "published") != version:
+            res["problems"].append(f"extracted from the {r['version']} version; the paper is now the {version} version")
+        out.append((r, res))
+    return out
+
+
+def stale_claims(conn, key: str, cfg: dict) -> list[dict]:
+    """A paper's verified claims that the span check of today would not pass, accepted under an earlier rule (a `recheck`
+    or an import would flag them): row, problems, numbers (those its sources do not give) and at (the passages of the
+    paper's own text that hold all of these numbers). Changes nothing."""
+    if not conn.execute("SELECT 1 FROM claims WHERE citekey = ? AND verified_span = 1 AND verified_support = 1", (key,)).fetchone():
+        return []
+    paras = paragraphs(conn, key)
+    return [{"row": r, "problems": res["problems"], "numbers": res["numbers"],
+             "at": [a for a, p in paras.items() if p["kind"] not in owntext.MARKED
+                    and not numbers_not_in("; ".join(res["numbers"]), p["text"])] if res["numbers"] else []}
+            for r, res in checked_now(conn, key, cfg, paras) if res["problems"] and r["verified_span"] == 1 and r["verified_support"] == 1]
+
+
+def cmd_stale(conn, citekeys: list[str], cfg: dict) -> int:
+    n = papers = 0
+    for key in citekeys or [r[0] for r in conn.execute("SELECT DISTINCT citekey FROM claims ORDER BY citekey")]:
+        found = stale_claims(conn, key, cfg)
+        if found:
+            print(f"  {key}: " + "; ".join(f"{x['row']['cid']} (" + (f"numbers {', '.join(x['numbers'])}" if x["numbers"] else x["problems"][0]) + ")" for x in found))
+            n, papers = n + len(found), papers + 1
+    print(f"{n} verified claims in {papers} papers would not pass the span check of today" if n
+          else "every verified claim passes the span check of today")
+    return 0
+
+
+def recheck(conn, key: str, cfg: dict | None = None) -> tuple[int, int]:
+    """Re-run the span check on a paper's stored claims against its passages now; returns (claims, failing).
+    The support verdict stands: it judged the span text, which a passing span check shows is unchanged."""
+    rows = checked_now(conn, key, cfg or settings(), paragraphs(conn, key))
+    if not rows:
+        return 0, 0
     failing = 0
     with conn:
-        for r in rows:
-            claim = {"id": r["cid"], "kind": r["kind"], "claim": r["claim"], "span": r["span"], "pid": r["pid"],
-                     "figure": r["figure"], "state_variable": r["state_variable"], "direction": r["direction"],
-                     "context_pids": r["context_pids"]}
-            res = check_claim(claim, key, paras, figs, cfg)
+        for r, res in rows:
             problems = res["problems"]
-            if (r["cid"] or "") in ids and ids[r["cid"] or ""] not in problems:
-                problems.append(ids[r["cid"] or ""])
-            if (r["version"] or "published") != version:
-                problems.append(f"extracted from the {r['version']} version; the paper is now the {version} version")
             failing += bool(problems)
             note = "; ".join(problems) or ("loose match" if res["match"] == "loose" else "")
             conn.execute("UPDATE claims SET verified_span = ?, span_note = ?, span = ?, pid = ? WHERE id = ?",
@@ -1347,6 +1428,8 @@ def main() -> int:
     p.add_argument("--dir", default=str(WORK / "out"))
     p = sub.add_parser("recheck", help="re-run the span check on stored claims")
     p.add_argument("citekeys", nargs="*")
+    p = sub.add_parser("stale", help="verified claims the span check of today would not pass (nothing is changed)")
+    p.add_argument("citekeys", nargs="*")
     p = sub.add_parser("show", help="a paper's claims (verified only, unless --all)")
     p.add_argument("citekey")
     p.add_argument("--all", action="store_true")
@@ -1378,6 +1461,8 @@ def main() -> int:
         return cmd_override(conn, args.citekeys, Path(args.dir))
     if args.cmd == "recheck":
         return cmd_recheck(conn, args.citekeys, cfg)
+    if args.cmd == "stale":
+        return cmd_stale(conn, args.citekeys, cfg)
     if args.cmd == "show":
         return cmd_show(conn, args.citekey, args.all, args.json)
     if args.cmd == "flagged":

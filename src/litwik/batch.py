@@ -24,7 +24,9 @@ Usage, from inside the wiki:
                                            reader calls borderline waits for the rejudge-scope workflow (rejudge-args.json;
                                            save its result as rejudge-results.json and run drafts again)
   litwik batch build <batch>               litwik build for the papers in scope, ten per process (GPU memory)
-  litwik batch repair <batch> --round r2   repair-round inputs for papers with flagged items (repair-r2.json)
+  litwik batch repair <batch> --round r2   repair-round inputs for papers with flagged items (repair-r2.json, and the
+                                           workflow's args in repair-r2-args.json). --stale: for verified claims the span
+                                           check of today would not pass, instead of flagged items
   litwik batch merge <batch> --round r2    the round's recheck verdicts over the earlier ones, by id
   litwik batch checklist <batch>           text-only papers onto wiki/pdf-checklist.md
   litwik batch reread <batch> [--keys K ...] [--pending]  papers read without figures whose PDF has been filed: inputs
@@ -714,10 +716,88 @@ def write_flags(conn, k: str, rnd: str) -> tuple[int, int]:
     return len(cl), len(gf)
 
 
+def write_stale(k: str, rnd: str, stale: list[dict]) -> None:
+    """A paper's verified claims that the span check of today would not pass, as a round's verdict files: each with what it
+    lacks and, for numbers, the passages that hold them. The paper's flagged items are not among them."""
+    with open(CLAIMS_OUT / f"{k}.{rnd}-verdicts.jsonl", "w", encoding="utf-8", newline="\n") as f:
+        for x in stale:
+            other = [q for q in x["problems"] if not q.startswith("numbers not in")]
+            note = " ".join(["Accepted before today's span check.", *(f"{q}." for q in other)])
+            if x["numbers"]:
+                note += f" Numbers in neither the span, the cited figure's legend nor the context passages: {', '.join(x['numbers'])}."
+                note += (f" They stand together in: {', '.join(x['at'][:8])}." if x["at"] else "") + (
+                    " Add to context_pids the passage that gives them for this claim, or quote the sentence that does, or cite the "
+                    "panel whose legend does; where the claim rounds or converts a number, give the paper's own; a number that no "
+                    "passage gives for this claim comes out. Change nothing else in the claim.")
+            f.write(json.dumps({"id": x["row"]["cid"], "claim_start": " ".join((x["row"]["claim"] or "").split()[:8]), "verdict": "partly",
+                                "problems": ["not-in-span"], "note": note}, ensure_ascii=False) + "\n")
+    (CLAIMS_OUT / f"{k}.{rnd}-gverdicts.jsonl").write_text("", encoding="utf-8")
+    (CLAIMS_OUT / f"{k}.{rnd}-page-review.json").write_text(
+        json.dumps({"page_problems": [], "missing_results": [], "missing_controls": []}), encoding="utf-8")
+
+
+def save_repair(b: Path, rnd: str, papers: list[dict]) -> Path:
+    """The round's papers (repair-<round>.json, which `merge` reads) and the args of its lean-ingest workflow."""
+    from .claims import CONFIG, WORK as CLAIMS
+    from .common import ASSETS, WIKI
+    save(b / f"repair-{rnd}.json", papers)
+    tool = f'"{Path(sys.executable).as_posix()}" -X utf8 -m litwik --wiki "{WIKI.config_path.as_posix()}"'
+    save(b / f"repair-{rnd}-args.json", {
+        "configFile": str(CONFIG), "checker": f"{tool} claims check", "figures": f"{tool} figures", "index": str(WIKI.root / "index.md"),
+        "claimsRoot": str(CLAIMS), "date": time.strftime("%Y-%m-%d"), "from": "repair", "round": rnd,
+        "dirs": {"out": str(CLAIMS_OUT), "input": str(CLAIMS / "input"), "sources": str(SOURCES), "assets": str(ASSETS)}, "papers": papers})
+    return b / f"repair-{rnd}-args.json"
+
+
+def cmd_repair_stale(batch: str, rnd: str, keys: list[str] | None = None) -> int:
+    """Inputs for a repair round on verified claims that the span check of today would not pass: accepted before one of its
+    rules, they would be flagged unrepaired by the next import or build of their paper. For each paper (default: all that
+    have such claims) the text as it is indexed now, its published page as the page to correct, and the round's verdict
+    files; everything the round will change is archived first. Then as in any repair round: the lean-ingest workflow, merge,
+    import, publish."""
+    from . import claims as C
+    b = bdir(batch)
+    conn, cfg = connect(), C.settings()
+    keys = keys or [r[0] for r in conn.execute("SELECT DISTINCT citekey FROM claims ORDER BY citekey")]
+    todo, left, stamp = [], [], time.strftime("%Y%m%d-%H%M%S")
+    for k in keys:
+        stale = C.stale_claims(conn, k, cfg)
+        if not stale:
+            continue
+        page = SOURCES / f"{k}.md"
+        text = page.read_text(encoding="utf-8-sig").replace("\r\n", "\n") if page.exists() else ""
+        ids = {c.get("id"): c.get("claim") for c in C.load_jsonl(CLAIMS_OUT / f"{k}.claims.jsonl")[0]} if (CLAIMS_OUT / f"{k}.claims.jsonl").exists() else {}
+        why = [w for w, bad in (("no source page", not text), ("no claims file", not ids),
+                                ("its claims file is not what is stored: import it first", ids and any(ids.get(x["row"]["cid"]) != x["row"]["claim"] for x in stale)),
+                                ("its page is human-reviewed: ask first", re.search(r"^human_reviewed:\s*true\s*$", text, re.M)),
+                                ("this round has been run on it", (CLAIMS_OUT / f"{k}.{rnd}-repair.json").exists())) if bad]
+        if why:
+            left.append(f"{k}: {'; '.join(why)}")
+            continue
+        todo.append((k, stale, text))
+    if todo:  # the text as it is indexed now, without what is not searched; earlier output stays where it is
+        C.cmd_prepare(conn, [k for k, _, _ in todo], cfg, keep_out=True)
+    papers = []
+    for k, stale, text in todo:
+        archive = C.WORK / "archive" / f"repair-{rnd}-{stamp}"
+        archive.mkdir(parents=True, exist_ok=True)
+        for old in sorted(CLAIMS_OUT.glob(f"{k}.*")):
+            shutil.copy2(old, archive / old.name)
+        (CLAIMS_OUT / f"{k}.page.md").write_text(strip_flagged(text), encoding="utf-8", newline="\n")
+        write_stale(k, rnd, stale)
+        papers.append({"citekey": k, "words": len((C.WORK / "input" / f"{k}.txt").read_text(encoding="utf-8").split())})
+    print(f"{len(papers)} papers; {sum(len(s) for _, s, _ in todo)} verified claims that the span check of today would not pass; "
+          f"workflow args in {save_repair(b, rnd, papers)}")
+    for line in left:
+        print(f"  left out: {line}")
+    return 0
+
+
 def cmd_repair(batch: str, rnd: str, keys: list[str] | None = None) -> int:
     """Inputs for a repair round (the lean-ingest workflow started from its repair step, with `round`): for each paper
     that still has flagged claims or general findings, <key>.<round>-verdicts.jsonl, -gverdicts.jsonl and
-    -page-review.json in <kb dir>/claims/out, then repair-<round>.json listing the papers."""
+    -page-review.json in <kb dir>/claims/out, then repair-<round>.json listing the papers and repair-<round>-args.json
+    with the workflow's args."""
     b = bdir(batch)
     keys = keys or keys_in(b)
     conn = connect()
@@ -734,8 +814,7 @@ def cmd_repair(batch: str, rnd: str, keys: list[str] | None = None) -> int:
         papers.append({"citekey": k})
         nc += c
         ng += g
-    save(b / f"repair-{rnd}.json", papers)
-    print(f"{len(papers)} papers; {nc} claims and {ng} general findings flagged; written {b / f'repair-{rnd}.json'}")
+    print(f"{len(papers)} papers; {nc} claims and {ng} general findings flagged; workflow args in {save_repair(b, rnd, papers)}")
     return 0
 
 
@@ -1388,7 +1467,8 @@ def main() -> int:
         p.add_argument("batch")
         p.add_argument("--round", required=True, help="e.g. r2")
         if name == "repair":
-            p.add_argument("--keys", nargs="*", help="papers (default: the batch's papers in scope)")
+            p.add_argument("--keys", nargs="*", help="papers (default: the batch's papers in scope; with --stale: all)")
+            p.add_argument("--stale", action="store_true", help="verified claims that the span check of today would not pass, instead of flagged items")
     p = sub.add_parser("reread", help="inputs for re-reading papers against the figures of their newly filed PDF")
     p.add_argument("batch")
     p.add_argument("--keys", nargs="*", help="papers (default: every paper that waits for a re-read)")
@@ -1430,7 +1510,7 @@ def main() -> int:
     if a.cmd == "build":
         return cmd_build(a.batch)
     if a.cmd == "repair":
-        return cmd_repair(a.batch, a.round, a.keys)
+        return (cmd_repair_stale if a.stale else cmd_repair)(a.batch, a.round, a.keys)
     if a.cmd == "merge":
         return cmd_merge(a.batch, a.round)
     if a.cmd == "reread":

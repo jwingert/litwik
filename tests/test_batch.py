@@ -269,6 +269,43 @@ check(set(batch._jsonl(OUT / f"{K}.fig-recheck-verdicts.jsonl", "id")) == {"c002
 quiet(batch.cmd_reread_done, "p1")
 check(K not in batch.pending_rereads() and len(batch.pending_rereads()) == 3, "a paper recorded as re-read no longer waits")
 
+print("\n== 6d. a repair round on claims accepted before a rule")
+said = io.StringIO()
+fake = {"one-2020-running": [], "five-2020-running": [{"row": {"cid": "c001", "claim": CLAIMS[0]["claim"]}, "problems": ["numbers not in the span: 20"],
+                                                        "numbers": ["20"], "at": ["five-2020-running#p7"]}],
+        "two-2020-running": [{"row": {"cid": "c001", "claim": CLAIMS[0]["claim"]}, "problems": ["x"], "numbers": [], "at": []}],
+        "four-2020-running": [{"row": {"cid": "c001", "claim": "x"}, "problems": ["x"], "numbers": [], "at": []}],
+        "three-2020-running": [{"row": {"cid": "c001", "claim": "another text than the file's"}, "problems": ["x"], "numbers": [], "at": []}]}
+prepared = []
+real = claims_mod.stale_claims, claims_mod.cmd_prepare
+claims_mod.stale_claims = lambda conn, k, cfg: fake.get(k, [])
+claims_mod.cmd_prepare = lambda conn, keys, cfg, keep_out=False: prepared.append((keys, keep_out))
+(OUT / "five-2020-running.page.md").write_text("the page as it was first written", encoding="utf-8")
+with contextlib.redirect_stdout(said):
+    batch.cmd_repair_stale("s1", "num", list(fake))
+args = batch.load(T / "kb" / "ingest" / "s1" / "repair-num-args.json")
+check([p["citekey"] for p in args["papers"]] == ["five-2020-running"] and batch.load(T / "kb" / "ingest" / "s1" / "repair-num.json") == args["papers"],
+      "only a paper with such claims that can be repaired is in the round")
+check(args["from"] == "repair" and args["round"] == "num" and {"out", "input", "sources", "assets"} <= set(args["dirs"]) and args["checker"].endswith("claims check"),
+      "the workflow's args start it at its repair step")
+check(all(x in said.getvalue() for x in ("two-2020-running: its page is human-reviewed", "four-2020-running: no claims file", "three-2020-running: its claims file is not what is stored")),
+      "the others are named, each with its reason")
+flags = [json.loads(x) for x in (OUT / "five-2020-running.num-verdicts.jsonl").read_text(encoding="utf-8").splitlines()]
+check(len(flags) == 1 and flags[0]["id"] == "c001" and flags[0]["claim_start"] == " ".join(CLAIMS[0]["claim"].split()[:8]) and "five-2020-running#p7" in flags[0]["note"]
+      and "context_pids" in flags[0]["note"], "the round's verdicts hold those claims, what each lacks and where it stands; the flagged c002 is not among them")
+check((OUT / "five-2020-running.num-gverdicts.jsonl").read_text(encoding="utf-8") == "" and batch.load(OUT / "five-2020-running.num-page-review.json")["page_problems"] == [],
+      "no general finding and no page problem is in the round")
+check(prepared == [(["five-2020-running"], True)], "the text is prepared again, and earlier output stays")
+page = (OUT / "five-2020-running.page.md").read_text(encoding="utf-8")
+kept = list((T / "kb" / "claims" / "archive").glob("repair-num-*/five-2020-running.page.md"))
+check("Flagged by the reviewer" not in page and "Running lowered tone responses" in page and len(kept) == 1 and kept[0].read_text(encoding="utf-8") == "the page as it was first written",
+      "the page to correct is the published one; the earlier draft is archived")
+(OUT / "five-2020-running.num-repair.json").write_text("{}", encoding="utf-8")
+with contextlib.redirect_stdout(said):
+    batch.cmd_repair_stale("s1", "num", ["five-2020-running"])
+check("five-2020-running: this round has been run on it" in said.getvalue(), "a paper the round has been run on is not prepared again")
+claims_mod.stale_claims, claims_mod.cmd_prepare = real
+
 print("\n== 6c. corrections carried to the pages that cite the paper")
 topic = VAULT / "wiki" / "concepts" / "a1-movement.md"
 topic.parent.mkdir(parents=True, exist_ok=True)

@@ -182,6 +182,25 @@ check(problems(dict(good, state_variable="locomotion; arousal", figure="Fig. 2g;
 short = dict(good, span="In awake head-fixed mice, locomotion reduced tone-evoked firing of L2/3 neurons", context_pids=[])
 check(problems(short) == [], "a number from the cited figure's legend passes (n = 17 is in the fig2 legend)")
 check(any("numbers not in" in p for p in problems(dict(short, figure=""))), "the same number with no figure cited fails")
+for claim, source, missing in [
+    ("tones of 100 ms at 900 ms intervals", "pure tones (100ms duration, 900ms inter-stimulus interval)", []),
+    ("a craniotomy 2.3 mm posterior, 4.2 mm lateral", "(coordinates, 2.3mm posterior and 4.2mm lateral to bregma)", []),
+    ("a craniotomy 2 mm posterior", "(coordinates, 2.3mm posterior)", ["2"]),
+    ("174 of 329 neurons", "(n = 174/329 AC neurons)", []), ("174 of 392 neurons", "(n = 174/329 AC neurons)", ["392"]),
+    ("24 sites and 26 sites", "4247, 4383 24,26 19,23", []), ("1,050 axons", "1,050 axons", []), ("1050 axons", "1,050 axons", []),
+    ("50 axons", "1,050 axons", ["50"]), ("r = 0.80-0.92", "r=0.8±0.02 and r=0.92±0.01", []), ("p < 0.05", "p < .05", []), ("p < 0.05", "p < 0·05", []),
+    ("p = 8.9e-5", "p = 8.9×10−5 KS test", []), ("p = 8.9e-4", "p = 8.9×10−5 KS test", ["4"]), ("p < 1e-5", "p<10−5", []),
+    ("p = 5.47e-4", "(paired t-test, P = 5.47.10−4)", []), ("p = 7.58e-4", "p=7.58e- 4", []),
+    ("5 mice and 25 cells", "five mice, twenty-five cells", []), ("6 mice", "five mice", ["6"]), ("20 mice", "twenty-five mice", ["20"]),
+    ("about 1 s", "for approximately one second", []), ("1 mouse", "one of the factors", ["1"]),
+    ("a 16-channel probe", "(NeuroNexus A1x16-100-177-3mm)", []), ("100 x 100 voxels", "100x100 voxels", []),
+    ("only the first 565ms", "the full duration of each motif", ["565"]), ("0.32π ± 0.05π radians", "0.32π ± 0.05π radians", []),
+    ("2P imaging of L2/3 in C57BL/6 with AAV2/1, GCaMP6s and 5xFAD", "imaging", []), ("trials lasted 1.5secs", "trials lasted 1.5secs", []),
+    ("the pattern (Fig. 3e vs 3a)", "the pattern", []), ("1,603/14,172 cells", "1,603/14,172 cells", []), ("layers 2/3 neurons", "layers 2/3", [])]:
+    got = claims.numbers_not_in(claim, source)
+    check(got == missing, f"numbers of {claim!r} not in {source!r}: {missing}" + ("" if got == missing else f", not {got}"))
+res = claims.check_claim(dict(short, figure=""), CK, paras, figs, CFG)
+check(res["numbers"] == ["17"] and claims.check_claim(short, CK, paras, figs, CFG)["numbers"] == [], "the check names the numbers that are missing")
 res = claims.check_claim(dict(cross, pid=f" {CK}#p2.1 "), CK, paras, figs, CFG)
 check(res["problems"] == [] and res["pid"] == f"{CK}#p2", "a pid with stray spaces is stored as its clean anchor")
 res = claims.check_claim(dict(good, kind=["finding"], claim="The A state reduced L1-mediated input by 64 mV with 5 μM TTX.", span='The "A" state reduced L1-mediated input by -64 mV with 5 μM TTX.',
@@ -574,6 +593,26 @@ ofile.unlink()
 check(run(["litwik claims", "override", CK])[0] == 1, "with no override there is nothing to do, and that is said")
 jsonl(ffile, [g1])
 run(["litwik claims", "import", CK])
+code, out = run(["litwik claims", "stale", CK])
+check(code == 0 and out.strip() == "every verified claim passes the span check of today", "stale: nothing to list")
+before = [tuple(r) for r in conn.execute("SELECT cid, claim FROM claims WHERE citekey = ? ORDER BY cid", (CK,))]
+with conn:  # a claim accepted before the rule on numbers; a flagged one with the same fault is not the list's business
+    conn.execute("UPDATE claims SET claim = claim || ' This held in 41 sessions.' WHERE citekey = ? AND cid IN ('c001', 'c002')", (CK,))
+    conn.execute("UPDATE claims SET verified_support = 0 WHERE citekey = ? AND cid = 'c002'", (CK,))
+code, out = run(["litwik claims", "stale"])
+check(code == 0 and "c001 (numbers 41)" in out and "c002" not in out and "1 verified claims in 1 papers" in out, f"stale lists the verified claim and its number ({out.strip()[:120]})")
+now = [tuple(r) for r in conn.execute("SELECT verified_span, verified_support FROM claims WHERE citekey = ? AND cid = 'c001'", (CK,))]
+check(now == [(1, 1)], "and changes nothing")
+found = claims.stale_claims(conn, CK, CFG)
+check(found[0]["at"] == [] and found[0]["numbers"] == ["41"], "a number that stands nowhere in the paper has no passage")
+with conn:
+    conn.execute("UPDATE claims SET claim = replace(claim, '41 sessions', '64 mV') WHERE citekey = ?", (CK,))
+found = claims.stale_claims(conn, CK, CFG)
+check(len(found) == 1 and found[0]["at"] and all("64" in paras[a]["text"] for a in found[0]["at"]), f"one that stands in the paper comes with its passages ({found[0]['at']})")
+n, failing = claims.recheck(conn, CK, CFG)
+check(failing >= 1 and claims.stale_claims(conn, CK, CFG) == [], "a recheck flags them, and then none is left")
+run(["litwik claims", "import", CK, "--force"])
+check([tuple(r) for r in conn.execute("SELECT cid, claim FROM claims WHERE citekey = ? ORDER BY cid", (CK,))] == before, "an import puts the paper's claims back")
 with conn:
     conn.execute("UPDATE claims SET verified_support = 0 WHERE citekey = ? AND cid IN ('c001', 'c002')", (CK,))
 claims.recheck(conn, CK, CFG)
