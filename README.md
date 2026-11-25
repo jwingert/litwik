@@ -393,6 +393,63 @@ litwik wikiindex [PAGE ...] [--all] [--no-embed]      (python -m litwik.wikiinde
   wiki's synthesis: the way to the page, whose own citations are what to follow.
 - A knowledge base with no wiki pages indexed answers exactly as before.
 
+### What is indexed: a paper's own text
+
+A search returns passages as the paper's own words, and claims rest on them. A paper's files hold other text too, and
+the parser leaves it out (`owntext.py`, `parse.py`, `pdftext.py`). It goes by what a file says, never by its name, since
+publishers number supplements as they like. `litwik build` and `litwik ahead index` say what they left out, paper by
+paper; `litwik parse <citekey>` says it without indexing anything:
+
+```
+  zhang-2019-...: left out, not the paper's own text: zhang-2019-...-supp-2.pdf (peer review, 207 passages)
+  lai-2021-...: left out, ...: section 'Synthesis' (review, 33 passages); section 'Author Response' (reply to the reviewers, 368 passages)
+```
+
+- **Supplements.** A peer-review file or a reply to the reviewers opens as one ("Peer Review File", "Reviewer #1
+  (Remarks to the Author)", "Dear Dr. Smith, dear reviewers") and speaks of reviewers at least once in a thousand words;
+  without such an opening it takes four in a thousand. A reporting form (Nature's reporting summary, eLife's form, MDAR
+  and ARRIVE checklists, and the page a viewer shows for a form it cannot open) is known by a form's own sentences near
+  its top. A supplement that repeats the abstract is a copy of the article. Nothing else is left out.
+- **XML.** Sub-articles (decision letters, reviews, replies) were never read; their figures, tables and references now
+  are not either ("Author response table 1" stood in the index as the paper's Table 1). Sections of the back matter that
+  hold reviews or the reply to them (eNeuro's "Synthesis" and "Author Response") are left out when their title and their
+  text both say so; a paper's own section called "Synthesis" stays.
+- **PDFs.** What a journal prints of the review with the paper (eLife's reviewed preprints: the assessment, the public
+  reviews, the reply) is known by its headings.
+- **Markup.** A formula is read once: its LaTeX source goes where MathML says the same, and is read as characters where it
+  stands alone. The instructions of Word's fields go; a reference manager's data holds other papers' abstracts, word for
+  word. Letters and numbers stay as they are.
+- **A supplement's legend ends** at the next figure's label, the label of a table or a note, or a heading, and at the latest
+  after 6,000 characters (what is embedded of a passage). What follows is text, and a label opens the next legend. A
+  figure labelled more than once (a contents list, a page's foot) has the legend with the most running text.
+- **Numbers stay.** Claims and documents cite `#p12` and `#s7`, so what is left out keeps the numbers it had, unused: nothing
+  after it is renumbered, and a file that turns out to be the paper's own gets them back. Text that stood in another
+  passage is numbered after everything else, and its row says where it stood (`passages.was`). The span check looks
+  there too, and the claim is given the passage its words are in now. A paragraph with fewer words has fewer windows
+  (`#p12.3` may be gone; `#p12` is what is cited).
+- **Claims.** A build re-runs the span check, and flags and counts only what the build itself broke. A claim that failed the
+  check before it (a rule younger than its import) keeps its verdict, and the build says how many there are; `litwik claims
+  recheck` holds every claim to today's rules.
+
+Measured 2026-11-24 on the AC wiki. All 288 supplement files of its papers were read and labelled by hand: 44 are reviews or
+replies, 45 are forms, and the recogniser takes exactly those; it takes none of the 2,899 articles' own texts for one. On the
+index of that day:
+
+| | before | after |
+|---|---|---|
+| passages | 192,333 | 182,873 |
+| of reviews, replies and forms (wiki / ahead) | 6,884 / 3,183 | 605 / 0 |
+| passages with LaTeX sources of formulas | 1,668 | 1 |
+| longest legend of a supplement | 139,305 characters | 5,900 |
+| gold questions, all papers: hit@1 / hit@10 / paper@10 | 0.584 / 0.886 / 0.964 | 0.602 / 0.886 / 0.964 |
+| gold questions, the wiki's papers only: the same | 0.584 / 0.934 / 0.976 | 0.596 / 0.940 / 0.982 |
+| passages of supplements among the first ten hits of the 166 questions | 71 | 38 |
+
+369 papers were built again (65 of the wiki's 281, 304 of the 2,694 ahead). What is left is in nine papers of the wiki that were
+not: four are due to leave it, five hold claims that rest on such text, which is for a person to decide. No claim's verdict
+changed; 22 claims were given the passage their words are in now. Thirteen questions changed rank, seven up and six down: one
+came into the first ten (99 to 7) and one left it (10 to 11).
+
 ### Search at scale
 
 A wiki's corpus grows from a few hundred papers to a few thousand. A search that only compares a question with every
@@ -684,6 +741,7 @@ litwik ahead fetch --limit 300  the XML of each, into the full-text store, under
 litwik ahead fetch --pdf        for the works PMC gives no XML for: the open PDF their record names
 litwik ahead add FILE.pdf ...   a PDF you have, for the work in scope whose DOI it names (--work ID when it names none)
 litwik ahead index              parse and index what was fetched (about 100 passages a paper, on the graphics card)
+litwik ahead index KEY ...      these papers again, after a change to the parser
 litwik ahead tidy               drop what no longer belongs: a work that left scope, a paper the wiki has since read
 litwik ahead drop KEY ... | --all
 ```
@@ -759,8 +817,9 @@ litwik ahead drop KEY ... | --all
     they were until its reading is deleted on purpose.
   - Its limits: nothing is known of bold or italic, so a heading set in the paragraph's own line is missed;
     equations and tables come through as fragments; a scanned PDF has no text and is refused (`no-text`).
-- **Known limit.** Some publishers put the peer-review file in the article's XML (a `sub-article`, or sections named
-  "Author Response"). The parser indexes it with the paper, here as for the wiki's papers.
+- **Reviews in the file.** Some publishers put the peer-review file in the article's XML (a `sub-article`, or sections
+  named "Synthesis" and "Author Response"), or print it with the PDF. It is left out, and the run says so (above, "What is
+  indexed").
 
 ## PDFs the scripts cannot fetch
 
@@ -999,7 +1058,17 @@ boosts, the search with and without its first stage, what agents and the app are
 litwik's Python:  python tests/test_retrieval.py
 ```
 
-`tests/test_ahead.py` covers full text ahead of the wiki (57 checks) in a temp wiki, with stand-ins for the downloads
+`tests/test_owntext.py` covers what of a paper's files is its own text (93 checks) in a temp wiki, with no model and no GPU:
+review files, replies and forms told from supplements that only mention them, formulas and Word's field codes, review
+sections and sub-articles of the XML, the numbers that stay when something is left out, where a legend ends, what the
+build says, claims whose words moved to another passage or were left out, verdicts a build does not touch, and a PDF
+that prints its reviews.
+
+```
+litwik's Python:  python tests/test_owntext.py
+```
+
+`tests/test_ahead.py` covers full text ahead of the wiki (58 checks) in a temp wiki, with stand-ins for the downloads
 and the embedding model; its fixtures are four real JATS XML files of the AC wiki's `raw/papers`, which are only read,
 and PDFs made on the spot (`tests/paperpdf.py`). It covers which PMC record is kept, the reserved names, the index
 rows, what agents and the search are told, a build of the wiki leaving these papers alone, the takeover when a paper
@@ -1008,11 +1077,11 @@ not, a PDF added from disk, its index rows from the work's record, the kept read
 index run that stops half way, which leaves the papers it had done whole; a site that refuses programs being
 left alone; and a PDF the browser extension handed over being taken in by the index step.
 
-`tests/test_pdftext.py` covers reading a paper from its PDF (22 checks), on a three-page paper made on the spot:
+`tests/test_pdftext.py` covers reading a paper from its PDF (25 checks), on a three-page paper made on the spot:
 what each block is taken for (abstract, paragraphs, headings, legends, references; running heads, page numbers, a
 download stamp and print inside a figure left out), a paragraph and a word broken by the page's end, a reference
-list with and without its heading, the passage IDs, the kept reading, and files that cannot be read. It needs
-Poppler and is skipped without it.
+list with and without its heading, the passage IDs, the kept reading, a PDF that prints its reviews, and files that
+cannot be read. It needs Poppler and is skipped without it.
 
 `tests/test_authors.py` covers author lists (17 checks) in a temp wiki with stand-ins for Europe PMC and OpenAlex:
 what each source gives, a new record bringing its authors, the fill-in and what it asks of whom, and finding a work by
