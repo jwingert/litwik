@@ -39,8 +39,10 @@ a `wiki.toml`, normally at the top of that folder:
     provider = "typesafe"             # typesafe, decisions (a decision model through an agent's decisions route),
     model = "jev-1.14.0"              # or openai-compatible (a language model asked for JSON)
     # agent = "openrouter"            # decisions, openai-compatible: the agent in ~/.litwik/agents.toml that gives endpoint and key
-    [seats.reading]                   # the agent that reads full text and maintains the wiki's pages
-    agent = "claude"
+    [seats.reading]                   # the wiki builder: the model that reads papers in full and writes and maintains
+    agent = "claude"                  # the wiki's pages, one piece of work at a time (harness.py). `agent` is a
+    # model = "sonnet"                # connection of ~/.litwik/agents.toml: Claude Code on your own sign-in, a keyed
+                                      # endpoint such as OpenRouter, or a model on this computer. `model` is one of its models
     [seats.chat]                      # the agent the app's chat opens with (and, with `model`, its model)
     agent = "claude"
 
@@ -119,7 +121,8 @@ class Wiki:
         return self.kb_dir / "fulltext"
 
     def seat(self, job: str) -> dict:
-        """The model or agent in a seat (decision, reading, chat), with the defaults for what wiki.toml leaves out."""
+        """The model or agent in a seat (decision, reading, chat), with the defaults for what wiki.toml leaves out.
+        The reading seat is the wiki builder (harness.py)."""
         return DEFAULT_SEATS.get(job, {}) | {k: v for k, v in self.seats.get(job, {}).items() if v not in ("", None)}
 
     def file(self, kind: str) -> Path:

@@ -7,11 +7,16 @@ computer, whichever wiki and whichever program made the call:
     ~/.litwik/spend.toml       monthly_limit_usd = 10     (the app sets it under Build, Updates; a file without the
                                                            key, or no file, means 10)
     ~/.litwik/spend.sqlite     every billed call: when, for which wiki, by which tool, to which model, its tokens
-                               and its price
+                               and its price; and, in a table of its own, the work that was not billed (below)
 
 The limit is kept in the tools themselves (`litwik facets ask`, `litwik dedupe score`, the chat's metered models), so
 a terminal, the app's update and an agent are all held to it. A tool estimates first, does what the month still has
 room for, and says what is left and what that would cost. Nothing is ever sent because of this module.
+
+Work that is not billed is logged too, apart from the billed calls (the table `unbilled`), and never counts against
+the limit. Two kinds: an estimate, which is what work done on a plan (Claude Code on your own sign-in) would have
+cost at list prices, as the Claude Agent SDK works it out; and free, the tokens of a model that costs nothing (one
+on this computer). An estimate is not money spent: it says what the same work would cost if it were billed by use.
 
 What it cannot do. It counts tokens times a list price; it does not see the bill. A model whose price it does not
 know (an endpoint that lists none) is logged with its tokens and without a price, and is not counted. Only a limit
@@ -56,7 +61,11 @@ DDL = """
 CREATE TABLE IF NOT EXISTS calls (at TEXT NOT NULL, wiki TEXT, tool TEXT, provider TEXT, model TEXT, ref TEXT,
   input_tokens INTEGER, output_tokens INTEGER, usd REAL, priced INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS calls_at ON calls(at);
+CREATE TABLE IF NOT EXISTS unbilled (at TEXT NOT NULL, wiki TEXT, tool TEXT, provider TEXT, model TEXT, ref TEXT,
+  input_tokens INTEGER, output_tokens INTEGER, usd REAL, basis TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS unbilled_at ON unbilled(at);
 """
+UNBILLED = ("estimate", "free")  # what work done on a plan would have cost at list prices; a model that costs nothing
 _LOCK = threading.RLock()
 
 
@@ -154,6 +163,53 @@ def record(wiki: str, tool: str, model: str, input_tokens: int, output_tokens: i
             conn.close()
 
 
+def record_unbilled(wiki: str, tool: str, model: str, input_tokens: int, output_tokens: int = 0, usd: float | None = None, *,
+                    basis: str = "estimate", provider: str = "", ref: str = "", at: str = "") -> None:
+    """Log work that was not billed: an estimate at list prices of work done on a plan, or the tokens of a model
+    that costs nothing. It is kept apart from the billed calls and never counts against the limit."""
+    if basis not in UNBILLED:
+        raise ValueError(f"unbilled work is one of {', '.join(UNBILLED)}, not {basis!r}")
+    with _LOCK:
+        conn = _connect()
+        try:
+            conn.execute("INSERT INTO unbilled VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (at or now(), wiki, tool, provider, model, ref, int(input_tokens or 0), int(output_tokens or 0),
+                          None if usd is None else float(usd), basis))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def unbilled(month: str = "", wiki: str = "", since: str = "") -> dict:
+    """The work that was not billed, in a month (default: this one) or since a time ("2026-11-23 07:00:00"), for
+    every wiki or one: the estimate at list prices of work done on a plan, and the tokens that cost nothing."""
+    month = month or month_of()
+    out = {"month": "" if since else month, "since": since, "estimated_usd": 0.0, "estimated_pieces": 0, "estimated_tokens": 0, "free_pieces": 0,
+           "free_tokens": 0, "by_wiki": {}, "by_tool": {}, "last": ""}
+    if not ledger_file().is_file():
+        return out
+    where, args = ("at >= ?", [since]) if since else ("at LIKE ?", [month + "%"])
+    if wiki:
+        where, args = where + " AND wiki = ?", [*args, wiki]
+    conn = _connect()
+    try:
+        for basis, n, tokens, usd, last in conn.execute(
+                f"SELECT basis, count(*), coalesce(sum(input_tokens + output_tokens), 0), coalesce(sum(usd), 0), coalesce(max(at), '') "
+                f"FROM unbilled WHERE {where} GROUP BY basis", args):
+            if basis == "estimate":
+                out |= {"estimated_usd": round(usd, 4), "estimated_pieces": n, "estimated_tokens": tokens}
+            else:
+                out |= {"free_pieces": n, "free_tokens": tokens}
+            out["last"] = max(out["last"], last)
+        out["by_wiki"] = {w or "": round(u, 4) for w, u in conn.execute(
+            f"SELECT wiki, sum(usd) FROM unbilled WHERE {where} AND basis = 'estimate' GROUP BY wiki ORDER BY 2 DESC", args)}
+        out["by_tool"] = {t or "": round(u, 4) for t, u in conn.execute(
+            f"SELECT tool, sum(usd) FROM unbilled WHERE {where} AND basis = 'estimate' GROUP BY tool ORDER BY 2 DESC", args)}
+    finally:
+        conn.close()
+    return out
+
+
 def spent(month: str = "") -> dict:
     """This month's spending: dollars, calls, by wiki and by tool, and the calls that could not be priced."""
     month = month or month_of()
@@ -198,8 +254,11 @@ def recent(n: int = 50, wiki: str = "") -> list[dict]:
 
 def state(wiki: str = "") -> dict:
     """Everything the app shows about the limit: the limit, the month's spending, what is left, this wiki's share."""
-    cap, used = limit(), spent()
-    return {"monthly_limit_usd": cap, "is_set": limit_is_set(), "default": DEFAULT_LIMIT, "month": used["month"], "spent_usd": used["usd"],
+    cap, used, apart = limit(), spent(), unbilled()
+    return {"estimated_usd": apart["estimated_usd"], "estimated_pieces": apart["estimated_pieces"], "free_pieces": apart["free_pieces"],
+            "estimate_note": "An estimate is what work done on your Claude plan would have cost at list prices. It is not money spent and "
+                             "does not count against the limit.",
+            "monthly_limit_usd": cap, "is_set": limit_is_set(), "default": DEFAULT_LIMIT, "month": used["month"], "spent_usd": used["usd"],
             "left_usd": round(max(cap - used["usd"], 0.0), 4), "reached": used["usd"] >= cap, "calls": used["calls"],
             "this_wiki_usd": used["by_wiki"].get(wiki, 0.0) if wiki else None, "by_wiki": used["by_wiki"], "by_tool": used["by_tool"],
             "unpriced_calls": used["unpriced_calls"], "unpriced_tokens": used["unpriced_tokens"],
@@ -442,6 +501,11 @@ def describe(s: dict) -> str:
     lines += [f"  by {tool}: ${usd:,.2f}" for tool, usd in s["by_tool"].items()]
     if s["unpriced_calls"]:
         lines.append(f"  {s['unpriced_calls']:,} calls ({s['unpriced_tokens']:,} tokens) to a model with no list price are logged and not counted")
+    if s.get("estimated_pieces"):
+        lines.append(f"  not billed: {s['estimated_pieces']:,} pieces of work on your Claude plan, about ${s['estimated_usd']:,.2f} at list prices "
+                     f"(an estimate, not money spent, and not counted)")
+    if s.get("free_pieces"):
+        lines.append(f"  not billed: {s['free_pieces']:,} pieces of work by a model that costs nothing")
     lines.append(f"  {s['note']}")
     lines.append(f"  limit: {s['file']}; every call: {s['ledger']}")
     return "\n".join(lines)

@@ -42,9 +42,11 @@ SEATS = {
     "embed": "Embeddings: turns passages and abstracts into vectors for search and for the related-works lists.",
     "rerank": "Reranker: reorders the first search hits by how well each passage answers the query.",
     "decision": "Decision model: answers the screening and tagging questions about each candidate's title and abstract.",
-    "reading": "Reading agent: reads full text at ingest, extracts claims, writes and maintains the wiki's pages.",
+    "reading": "Wiki builder: reads papers in full, extracts claims, writes and maintains the wiki's pages, one piece of work at a time. "
+               "Claude Code on your own sign-in, a model reached with a key, or a model on this computer.",
     "chat": "Chat: the agent the chat pane opens with.",
 }
+SEAT_NAMES = {"decision": "Decision model", "reading": "Wiki builder", "chat": "Chat"}  # what the app calls each seat
 KEYS = {
     "openalex": ("OpenAlex", "bibliographic records, discovery queries and citation links", "OPENALEX_API_KEY"),
     "typesafe": ("TypeSafe (Jev)", "the decision model: titles, abstracts, journal names and publication types are sent", "TYPESAFE_API_KEY"),
@@ -421,6 +423,14 @@ def _key_state(wiki: Wiki, service: str) -> dict:
             "env": env, "shared": str(config.shared_key_file(service))}
 
 
+def _wiki_builder(wiki: Wiki) -> dict:
+    """The wiki builder's seat as it resolves on this computer: connection, model, which of the three routes it is and
+    what its dollars are. Nothing is asked of a service here, so it does not say whether the seat can work right now."""
+    from . import harness
+
+    return harness.describe(wiki)
+
+
 def settings(wiki: Wiki) -> dict:
     return {"name": wiki.name, "title": wiki.title, "root": str(wiki.root), "config": str(wiki.config_path), "kb_dir": str(wiki.kb_dir),
             "db": str(wiki.db_path), "has_kb": wiki.db_path.is_file(), "documents_dir": str(wiki.documents_dir),
@@ -428,7 +438,7 @@ def settings(wiki: Wiki) -> dict:
             # whether the wiki layer is built on top of the search, and whether wiki.toml says so or the folder does
             "layers": {"wiki": wiki.builds_wiki(), "chosen": isinstance(wiki.layers.get("wiki"), bool)},
             "seats": {"decision": wiki.seat("decision"), "reading": wiki.seat("reading"), "chat": wiki.seat("chat")},
-            "seat_notes": SEATS,
+            "seat_notes": SEATS, "seat_names": SEAT_NAMES, "builder": _wiki_builder(wiki),
             "files": {kind: {"path": str(path), "exists": path.is_file()} for kind, path in sorted(wiki.files.items())},
             "keys": [_key_state(wiki, s) for s in KEYS]}
 
@@ -463,6 +473,14 @@ def save_settings(wiki: Wiki, changes: dict) -> Wiki:
                         raise BuilderError(f"a seat has a provider, a model and an agent, not '{field}'")
                     if field == "provider" and str(v) not in ("typesafe", "decisions", "openai-compatible", ""):
                         raise BuilderError("the decision model's provider is typesafe, decisions or openai-compatible")
+                    if field == "provider" and seat != "decision" and str(v).strip():
+                        raise BuilderError(f"the {SEAT_NAMES[seat].lower()} has a connection and a model, not a provider")
+                    if field == "agent" and seat != "decision" and str(v).strip():
+                        from . import agents
+
+                        if str(v).strip() not in agents.agents():
+                            raise BuilderError(f"the {SEAT_NAMES[seat].lower()} is given to a connection of this computer (Agents): "
+                                               f"{', '.join(agents.agents())}; there is no '{str(v).strip()}'")
                     edits.append((f"seats.{seat}", field, str(v).strip() or None))
         else:
             raise BuilderError(f"'{key}' is not a setting that can be changed here")

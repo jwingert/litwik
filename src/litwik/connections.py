@@ -33,6 +33,7 @@ from .builder import BuilderError
 from .config import Wiki
 
 USES = ("chat", "reading", "decision")
+USE_NAMES = {"chat": "Chat", "reading": "Wiki builder", "decision": "Decision model"}  # the seat each use fills, as the app names it
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 RESERVED = ("claude", "typesafe")  # connections that are not endpoints of agents.toml
 LOCAL_SERVERS = ("ollama", "llama-server")
@@ -44,8 +45,8 @@ LISTED = 40            # models shown for a use without a search
 ASSUME = {
     "decision": (900, 60, "1,000 candidates", "about 900 tokens in for each candidate (title, abstract and a question)"),
     "reading": (450_000, 50_000, "a paper read in full",
-                "about 450,000 tokens in and 50,000 out for a paper (the agents that write, review and repair its page): a rough "
-                "figure from this project's own runs"),
+                "about 450,000 tokens in and 50,000 out for a paper (the wiki builder's pieces of work that write, review and repair its "
+                "page): a rough figure from this project's own runs"),
     "chat": (30_000, 1_500, "a question with a few searches", "about 30,000 tokens in and 1,500 out for a question the agent searches for"),
 }
 STEPS = {
@@ -146,7 +147,7 @@ def listing(wiki: Wiki) -> dict:
             rows.append(_typesafe(slots.get("typesafe")))
     if "openrouter" not in specs:
         rows.insert(1, _typesafe(slots.get("typesafe")))
-    return {"home": str(config.home()), "file": str(_file()), "connections": rows}
+    return {"home": str(config.home()), "file": str(_file()), "connections": rows, "use_names": USE_NAMES}
 
 
 # ---------------------------------------------------------------------------------------------- keys and checks
@@ -381,7 +382,10 @@ def catalogue(wiki: Wiki, conn_id: str, use: str, search: str = "") -> dict:
         if use == "decision":
             return out | {"note": "Claude Code is not offered as a decision model: it answers in prose, one paper at a time."}
         names = {"": "Claude Code's default model"}
-        return out | {"source": "Claude Code", "unit": unit, "assumes": "it runs on your Claude plan, so nothing is billed per token",
+        plan = "it runs on your Claude plan, so nothing is billed per token"
+        if use == "reading":
+            plan += "; what the wiki builder's work would have cost at list prices is logged as an estimate, apart from what is billed"
+        return out | {"source": "Claude Code", "unit": unit, "assumes": plan,
                       "models": [_offer(m, names.get(m, m), cost, free=True, price_note="your Claude plan") for m in spec.get("models", [""])
                                  if search.lower() in m.lower()]}
     if conn_id == "openrouter" and "openrouter.ai" in str(spec.get("base_url", "")):
