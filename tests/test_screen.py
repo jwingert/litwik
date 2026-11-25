@@ -275,7 +275,46 @@ ids = [json.loads(x)["openalex"] for b in s["batches"] for x in Path(b["file"]).
 check(s["do"] == "read" and ids == ["N1"], "a new paper above the cut is read; one below it is not, but for the sample")
 check("already has rounds" in screen.adopt(conn, MODEL), "adopting twice does nothing")
 
-print("\n== 9. the command line")
+print("\n== 9. the model's word, and a re-read of it")
+fresh_wiki()
+pool(400, seed=21)
+add("Q0", None, True)
+conn.execute("INSERT INTO candidates (openalex, title, status, decision, screened_by) VALUES ('Q1', 'decided before', 'screened', 'exclude', 'snow3')")
+answer("Q1", 0.99)
+conn.commit()
+p = screen.probabilities(conn, MODEL)
+high = [oa for oa, x in p.items() if x >= 0.5 and oa != "Q1"]
+dry = screen.accept(conn, MODEL, dry_run=True)
+check(dry["in"] == len(high) and value("SELECT count(*) FROM candidates WHERE decision = 'include'") == 0, f"a dry run counts and changes nothing ({dry})")
+s = screen.accept(conn, MODEL)
+check(s["in"] == len(high) and s["parked"] == 400 - len(high) and s["without"] == 1, f"0.5 or more is in scope, the rest parked, one has no probability ({s})")
+row = conn.execute("SELECT decision, status, reason, screened_by, score FROM candidates WHERE openalex = ?", (high[0],)).fetchone()
+check(row["decision"] == "include" and row["status"] == "screened" and row["screened_by"] == f"model:{MODEL}" and row["reason"] == f"{MODEL}: {p[high[0]]:.2f}",
+      f"with the model and its probability as the reason ({row['reason']})")
+check(value("SELECT count(*) FROM candidates WHERE status = 'parked' AND decision IS NULL AND score < 0.5") == s["parked"]
+      and value("SELECT decision FROM candidates WHERE openalex = 'Q1'") == "exclude", "a parked paper stays undecided; one decided before is left alone")
+check(screen.accept(conn, MODEL)["in"] == 0, "asked again it takes in nothing more")
+add("Q2", 0.8, True)
+conn.commit()
+check(screen.accept(conn, MODEL)["in"] == 1, "and later a new paper")
+conn.execute("UPDATE candidates SET citekey = 'in-the-wiki' WHERE openalex = ?", (high[1],))
+conn.commit()
+first = screen.step(conn, MODEL, go_on=True)
+ids = [json.loads(x)["openalex"] for b in first["batches"] for x in Path(b["file"]).read_text(encoding="utf-8").splitlines()]
+check(first["do"] == "read" and all(p.get(i, 0.8) >= 0.5 for i in ids) and high[1] not in ids, "a re-read starts with what the model let in, but for a paper with a citekey")
+check(screen.accept(conn, MODEL)["waiting"] == len(ids), "papers out with the agents wait for them")
+for _ in range(100):
+    judge(first["batches"])
+    first = screen.step(conn, MODEL, go_on=True)
+    if first["do"] not in ("read", "check"):
+        break
+read = [r[0] for r in conn.execute("SELECT openalex FROM screen_items WHERE kind IN ('read', 'check')")]
+check(all((value("SELECT decision FROM candidates WHERE openalex = ?", i) == "include") == TRUE[i] for i in read), "the agents' decisions replace the model's")
+kept = [oa for oa in high if oa not in read and oa != high[1]]
+check(value("SELECT count(*) FROM candidates WHERE decision = 'include' AND screened_by LIKE 'model:%' AND status = 'screened'") == len(kept) + 1,
+      f"what the re-read did not reach keeps the model's ({len(kept)} papers)")
+
+print("\n== 10. the command line")
 fresh_wiki()
 pool(60, seed=2)
 out = io.StringIO()
