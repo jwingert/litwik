@@ -122,7 +122,7 @@ REVIEW_HEADING = re.compile(r"^(?:elife assessment|editor['’]?s['’]? (?:eval
                             r"reviewer\s*#?\s*\d+\s*\((?:public review|recommendations).*|recommendations for the authors|"
                             r"author response(?: to .*)?|authors['’] response|peer review(?: reports?| file)|reviewer comments?|decision letter)\s*[:.]?$", re.I)
 # A heading after which the text is the paper's again (reviews have a "Summary" of their own, so that word is not one).
-OWN_HEADING = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:introduction|background|significance(?: statement)?|results(?: and discussion)?|discussion|"
+OWN_HEADING = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:abstract|introduction|background|significance(?: statement)?|results(?: and discussion)?|discussion|"
                          r"(?:materials and |online |star[ ★+*]*|experimental )?methods(?: and materials)?|experimental procedures|"
                          r"acknowledge?ments?|references(?: and notes| cited)?)\s*[:.]?$", re.I)
 

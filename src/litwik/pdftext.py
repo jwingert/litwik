@@ -394,6 +394,7 @@ def read(pdf: Path, abstract: str = "") -> dict:
         mine = _squash(text)
         probe = mine[len(mine) // 2 - 30:len(mine) // 2 + 30]
         kind = "abstract" if (hint and len(mine) >= 80 and probe in hint) or (not hint and top.lower() in ("abstract", "summary")) else "body"
+        in_review = in_review and not (kind == "abstract" and hint)  # (an assessment printed before the abstract ends there)
         items.append({"kind": kind, "id": "", "section": "Abstract" if kind == "abstract" else section, "text": text,
                       "label": "", "page": block.page, "size": block.size()} | ({"review": True} if in_review else {}))
 

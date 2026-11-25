@@ -158,6 +158,16 @@ printed = pdftext.paper("k", seen)
 check([p.pid for p in printed.passages] == ["k#a1", "k#p2", "k#p3"] and [str(x) for x in printed.left_out] == ["reviews printed with the paper (peer review, 3 passages)"]
       and not pdftext.paper("k", bare_reading).left_out, "they are no passages, and their numbers stay unused")
 
+first: list = [(54, 735, 12, "eLife Assessment")]
+block, y = paperpdf.para(54, 717, REVIEW, 10, 95)
+first += block
+block, y = paperpdf.para(54, y, paperpdf.ABSTRACT, 10, 95)
+first += block + [(54, y, 12, "Introduction")]
+block, _ = paperpdf.para(54, y - 18, paperpdf.INTRO_1 + " " + paperpdf.DISCUSSION + " " + paperpdf.RESULTS_1, 10, 95)
+(T / "before.pdf").write_bytes(paperpdf.pdf([first + block]))
+kinds_now = [(it["kind"], bool(it.get("review"))) for it in pdftext.read(T / "before.pdf", paperpdf.ABSTRACT)["items"]]
+check(kinds_now[-2:] == [("abstract", False), ("body", False)], f"an assessment printed before the abstract ends with it: {kinds_now}")
+
 print("\n== 8. What cannot be read")
 (T / "thin.pdf").write_bytes(paperpdf.pdf([[(54, 700, 10, "Only a few words here")], [(54, 700, 10, "and a second page")]]))
 (T / "not.pdf").write_bytes(b"<html><body>Please enable JavaScript</body></html>")
