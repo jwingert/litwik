@@ -326,7 +326,7 @@ def first_rules(topic: str, brief: str = "") -> str:
 def create(name: str, title: str, folder: str, topic: str, kb_dir: str = "", wiki_layer: bool = True, brief: str = "") -> Wiki:
     """A new wiki from a topic: the folder with its manual, empty pages and starting config, registered by name.
     `wiki_layer` False makes it search only: the papers are found, screened and indexed, and no pages are written
-    about them. It can be turned on later (Build, Advanced). `brief` is the person's own account of the goal and
+    about them. It can be turned on later (Build). `brief` is the person's own account of the goal and
     of what to cover and leave out; it is kept in the scope file, for the rules, searches and tags to be
     drafted from. With no `folder`, the wiki is made in Wikis/<name> in the home folder."""
     title, topic, brief = title.strip(), " ".join(topic.split()), " ".join(brief.split())
@@ -873,6 +873,89 @@ def save_scope(wiki: Wiki, data: dict, note: str = "", check_only: bool = False)
         _write_json(path, new, indent)
         _follow_rules(wiki, current, new)
     return scope(wiki)
+
+
+def focus(wiki: Wiki) -> dict:
+    """The wiki's focus as the app shows it: the core topic's name, the tags that make a work core, and the number of
+    ties any other work needs (0: no focus applies). What else defines the core (screening questions, a pattern on
+    titles) and the papers kept by hand are counted, not shown: they are set in the scope file (ties.py)."""
+    data, _ = _read_json(wiki.file("scope"))
+    f = data.get("focus") if isinstance(data.get("focus"), dict) else {}
+    try:
+        ties = max(int(f.get("ties") or 0), 0)
+    except (TypeError, ValueError):
+        ties = 0
+    return {"on": ties > 0, "core": str(f.get("core") or ""), "tags": [str(t) for t in f.get("tags") or []], "ties": ties,
+            "questions": len(f.get("questions") or []), "words": bool(f.get("words")), "keep": len(f.get("keep") or [])}
+
+
+def save_focus(wiki: Wiki, data: dict) -> dict:
+    """Write the focus's name ('core'), its core tags ('tags') and its number of ties ('ties': 0 turns the focus off
+    and keeps its definition). Everything else under "focus" in the scope file is left as it is: the screening
+    questions, the pattern on titles, and above all the papers a person kept. Nothing is run: the next update
+    collects the ties and applies the focus (updates.py)."""
+    path = wiki.file("scope")
+    current, indent = _read_json(path)
+    f = dict(current["focus"]) if isinstance(current.get("focus"), dict) else {}
+    if "core" in data:
+        core = " ".join(str(data["core"]).split())[:80]
+        if core:
+            f["core"] = core
+        else:
+            f.pop("core", None)
+    if "tags" in data:
+        tags = data["tags"]
+        if not isinstance(tags, list) or not all(isinstance(t, str) and TAG.match(t) for t in tags):
+            raise BuilderError("the core's tags are tags of this wiki, as group/name")
+        f["tags"] = list(dict.fromkeys(tags))
+    if "ties" in data:
+        ties = data["ties"]
+        if isinstance(ties, bool) or not isinstance(ties, int) or not 0 <= ties <= 1000:
+            raise BuilderError("the number of ties is a whole number from 0 (no focus) to 1000")
+        f["ties"] = ties
+    if f.get("ties") and not (f.get("tags") or f.get("questions") or f.get("words")):
+        raise BuilderError("a focus needs its core: choose the tags that make a work core")
+    new = dict(current)
+    if f:
+        new["focus"] = f
+    else:
+        new.pop("focus", None)
+    if new != current:
+        if path.is_file():
+            (path.parent / "history").mkdir(exist_ok=True)
+            shutil.copyfile(path, path.parent / "history" / f"{path.stem}-{stamp()}{path.suffix}")
+        today = time.strftime("%Y-%m-%d")
+        log = dict(new.get("changelog", {}))
+        said = f"The focus set in the app: {f.get('core') or 'core'}, {f.get('ties', 0)} ties." if f.get("ties") else "The focus turned off in the app."
+        log[today] = (log[today] + " " if log.get(today) else "") + said
+        new["changelog"] = log
+        _write_json(path, new, indent)
+    return focus(wiki)
+
+
+def focus_report(wiki: Wiki, at: list[int]) -> dict:
+    """What the saved focus keeps at its own number of ties and at others, as `python -m litwik.ties report --json`
+    counts it: {focus, core_name, ties, works, core, wiki, wiki_core, at: {"8": {works, wiki}}}, or {focus: false}.
+    It reads the saved setting and changes nothing."""
+    import subprocess
+
+    if not wiki.db_path.is_file():
+        return {"focus": False}
+    numbers = [str(n) for n in at if isinstance(n, int) and 0 < n <= 1000][:8] or ["3", "5", "8", "10", "20"]
+    env = {k: v for k, v in os.environ.items() if k != "LITWIK_WIKI"} | {"LITWIK_WIKI": str(wiki.config_path), "PYTHONIOENCODING": "utf-8"}
+    try:
+        done = subprocess.run([sys.executable, "-m", "litwik.ties", "report", "--json", "--at", *numbers], capture_output=True, text=True, encoding="utf-8",
+                              env=env, cwd=str(wiki.root), timeout=180, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BuilderError(f"the focus could not be counted ({type(exc).__name__})", 502)
+    for line in reversed(done.stdout.splitlines()):
+        if line.strip().startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                break
+    last = (done.stderr or done.stdout).strip().splitlines()
+    raise BuilderError(f"the focus could not be counted: {last[-1] if last else 'the tool said nothing'}", 502)
 
 
 def _follow_rules(wiki: Wiki, before: dict, after: dict) -> bool:

@@ -993,6 +993,10 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     def builder_facets(request, data, name, wiki):
         return builder_mod.save_facets(wiki, data, str(data.get("note", "")), str(data.get("version", "")))
 
+    def builder_focus_report(request, data, name, wiki):
+        at = [int(x) for x in request.query_params.get("at", "").split(",") if x.strip().isdigit()]
+        return builder_mod.focus_report(wiki, at)
+
     def builder_try(request, data, name, wiki):
         return builder_mod.try_search(wiki, str(data.get("source", "")), str(data.get("query", "")))
 
@@ -1105,6 +1109,10 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route(f"{base}/builder/scope", builder_route(builder_scope, body=True), methods=["PUT"]),
         Route(f"{base}/builder/facets", builder_route(builder_facets, body=True), methods=["PUT"]),
         Route(f"{base}/builder/try-search", builder_route(builder_try, body=True), methods=["POST"]),
+        # the wiki's focus: a core topic and the number of citation ties any other work needs (ties.py)
+        Route(f"{base}/builder/focus", builder_route(lambda request, data, name, wiki: builder_mod.focus(wiki))),
+        Route(f"{base}/builder/focus", builder_route(lambda request, data, name, wiki: builder_mod.save_focus(wiki, data), body=True), methods=["PUT"]),
+        Route(f"{base}/builder/focus/report", builder_route(builder_focus_report)),
         Route(f"{base}/builder/start", builder_route(builder_start)),
         Route(f"{base}/builder/start/begin", builder_route(builder_begin, body=True), methods=["POST"]),
         Route(f"{base}/builder/setup", builder_route(builder_setup)),

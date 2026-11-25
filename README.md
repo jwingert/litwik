@@ -48,7 +48,7 @@ no tags. Filling it in is the real work of starting a wiki. The app does it in o
 **Build** (`/<wiki>/build`; a wiki made in the app opens on it, and so does any wiki nothing is built for yet).
 The page holds the box with what the wiki is about, Database or Database + wiki, the two models, one button and a
 bar. One press of **Build** does the rest:
-- The agent chosen on the page (the reading seat: "Drafts and reads") drafts the whole setup from the title and
+- The agent chosen on the page (the wiki builder, `[seats.reading]`) drafts the whole setup from the title and
   your words: it writes the scope rules, tries searches against each source and keeps the ones whose first titles
   are on topic, proposes tags with the questions that assign them, and saves each part as it goes. It asks
   nothing: open points are decided by the stated goal. Of what you wrote, the first sentence is the topic (told to
@@ -941,7 +941,7 @@ On the AC wiki's 95 filed PDFs, the legend search placed 574 of 581 main figures
 
 Three pages (since 2026-11-25; before that Build had tabs: Updates, Scope and sources, Wikis, Setup, Advanced).
 The app shows state and leaves the explaining out: numbers, a bar, and words only for what needs you right then
-(a missing key, a limit reached, a failure with Try again). Six things are yours to decide, and each is one
+(a missing key, a limit reached, a failure with Try again). Seven things are yours to decide, and each is one
 control:
 
 | What | Where |
@@ -951,6 +951,7 @@ control:
 | which model screens and tags, and which agent (the wiki builder) drafts and reads | Build |
 | what may be spent a month on services billed by use | Database |
 | how sure the screening must be, as one number | Database |
+| the wiki's focus: a core topic and a number of citation ties | Database |
 | how often new papers are looked for, and the wiki's share of the plan | Wiki |
 
 Two actions: **Refresh** (Database and Wiki) and **Rebuild from scratch** (Database; it asks first). Everything
@@ -959,8 +960,8 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
 `/api/wikis/<wiki>/builder`, `/updates`, `/runs`, `/pipeline`, `/jobs` and `/api/spend`.
 
 - **Build.** The box with what the wiki is about (read only once the build has begun), a line for each thing
-  that is missing, Database or Database + wiki, the decision model ("Screens and tags") and the reading agent
-  ("Drafts and reads"; for a database only it drafts the setup and is shown until the build begins), **Build**,
+  that is missing, Database or Database + wiki, the decision model ("Screens and tags") and the wiki builder
+  (for a database only it drafts the setup and is shown, as "Drafts the setup", until the build begins), **Build**,
   the bar, and the counts: found, in scope, searchable, pages. A change of the choice or of a model is saved as it
   is made. On a wiki that is built, Build brings it up to date, as Refresh does. ("Starting a new wiki", above,
   says what the first press does.)
@@ -973,6 +974,13 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     with. Moved, it says how many of the parked papers the new number would take in (counted by
     `litwik.screen accept --dry-run`). It is kept with the questions, as the in-scope question's cut, and the next
     update judges by it.
+  - *Focus* ("A wiki with a focus", below): the core topic's name, the tags that make a work core (a button
+    opens the wiki's tags to choose from), and the number of core works any other work must be tied to by
+    citation; 0 is no focus. With a focus on, it says how many works in scope the number keeps
+    (`python -m litwik.ties report --json`, for the saved core). The page writes `core`, `tags` and `ties` under
+    `focus` in the scope file and leaves the rest of it (the screening questions and the pattern on titles that
+    also make a work core, and the papers kept by hand) as it is; nothing is run, and the next update collects
+    the ties and applies the change (`GET` and `PUT /builder/focus`, `GET /builder/focus/report?at=8`).
   - *The record*: each update that has ended is one line (its day, and what it moved: "+26 in scope · +17
     searchable"), marked when it failed or was stopped; opened, it says what each line of the update did.
   - **Rebuild from scratch** asks, then starts an update that first parses and indexes every paper again
@@ -1360,7 +1368,7 @@ that are refused; and, when Word is installed, a file Word itself saved.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
-`tests/test_builder.py` covers the builder (129 checks) in a temp folder with its own `LITWIK_HOME`, so it needs no
+`tests/test_builder.py` covers the builder (136 checks, the focus as the Database page sets it among them) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
 the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
 the steps under the five lines of an update (no prefilter and no calibration among them; the billed ones and the
@@ -1397,7 +1405,7 @@ in a temp folder, so it reads and writes no real wiki and needs no GPU:
 litwik's Python:  python tests/test_pdfs.py
 ```
 
-`tests/test_updates.py` covers an update, what the pages read of it and the spending limit (64 checks) on two wikis in a temp folder
+`tests/test_updates.py` covers an update, what the pages read of it and the spending limit (78 checks) on two wikis in a temp folder
 with its own `LITWIK_HOME`, so it touches no real wiki, no real limit and no ledger, and sends nothing anywhere.
 In its first part every step is a stand-in that notes its call: the chain's order, what is skipped and why, the
 follow-ups of the next update and an update with nothing to do, a failure named by line and reason and Try again

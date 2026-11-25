@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { WikiInfo } from '../api';
 import type { Ended, Need, Progress } from '../updatesApi';
 import type { DraftProgress } from './build';
-import { barState, builtNumbers, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, signed, stretches } from './layout';
+import { barState, builtNumbers, dayOf, draftPart, focusProblem, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
 
 const wiki = (over: Partial<Pick<WikiInfo, 'started' | 'has_wiki'>> & { candidates?: number }): Pick<WikiInfo, 'started' | 'works' | 'has_wiki'> => ({
   works: { included: 0, ingested: 0, with_embedding: 0, candidates: over.candidates ?? 0 },
@@ -162,6 +162,25 @@ describe('what was built, and what an update moved', () => {
     expect(signed(1240)).toBe('+1,240');
     expect(signed(-4)).toBe('−4');
     expect(dayOf('2026-11-25 10:02:11')).toBe('2026-11-25');
+  });
+});
+
+describe('the focus, and a failure in words', () => {
+  it('can be saved off, or on with something that says which works are core', () => {
+    expect(focusProblem(0, false)).toBe('');
+    expect(focusProblem(8, true)).toBe('');
+    expect(focusProblem(8, false)).toBe('Choose the tags that make a work core.');
+    expect(focusProblem(-1, true)).not.toBe('');
+    expect(focusProblem(2.5, true)).not.toBe('');
+  });
+
+  it('names a failure by its stretch of the bar and says the reason as a sentence', () => {
+    expect(stretchLabel('screen')).toBe('Screen');
+    expect(stretchLabel('search')).toBe('Index');
+    expect(stretchLabel('rebuild')).toBe('Rebuild');
+    expect(sentence('a service asked for fewer requests: try again in a few minutes')).toBe('A service asked for fewer requests: try again in a few minutes.');
+    expect(sentence('It failed.')).toBe('It failed.');
+    expect(sentence('  ')).toBe('');
   });
 });
 

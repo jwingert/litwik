@@ -224,6 +224,37 @@ check(status == 200 and "arxiv" not in json.loads(scope_file.read_text(encoding=
 check(call(f"{W}/builder/scope", {"rules": "  "}, "PUT")[0] == 400 and call(f"{W}/builder/scope", {"queries": {"pubmed": {"Bad Name": "x"}}}, "PUT")[0] == 400
       and call(f"{W}/builder/scope", {"queries": {"scholar": {"a": "x"}}}, "PUT")[0] == 400 and call(f"{W}/builder/scope", {"limits": {"pubmed": 0}}, "PUT")[0] == 400, "empty rules, a bad search name, an unknown source or a limit of zero is refused")
 
+print("\n== 5b. The wiki's focus: a core topic and a number of ties, set from the Database page")
+status, none = call(f"{W}/builder/focus")
+check(status == 200 and none == {"on": False, "core": "", "tags": [], "ties": 0, "questions": 0, "words": False, "keep": 0},
+      "a wiki without a focus says so")
+check(call(f"{W}/builder/focus", {"core": "sleep", "ties": 5}, "PUT")[0] == 400 and "focus" not in json.loads(scope_file.read_text(encoding="utf-8")),
+      "a focus is not turned on without what makes a work core, and nothing is written")
+by_hand = json.loads(scope_file.read_text(encoding="utf-8"))
+by_hand["focus"] = {"core": "sleep", "questions": ["holistic_in_scope"], "words": "sleep|replay", "ties": 3, "keep": ["a-2011-sleep", "b-2012-sleep"]}
+scope_file.write_text(json.dumps(by_hand, indent=1), encoding="utf-8")
+status, set_now = call(f"{W}/builder/focus", {"core": "  sleep and   memory ", "tags": ["method/fmri", "species/mouse", "method/fmri"], "ties": 8}, "PUT")
+on_disk = json.loads(scope_file.read_text(encoding="utf-8"))
+check(status == 200 and set_now == {"on": True, "core": "sleep and memory", "tags": ["method/fmri", "species/mouse"], "ties": 8, "questions": 1, "words": True, "keep": 2}
+      and on_disk["focus"] == {"core": "sleep and memory", "questions": ["holistic_in_scope"], "words": "sleep|replay", "ties": 8,
+                               "keep": ["a-2011-sleep", "b-2012-sleep"], "tags": ["method/fmri", "species/mouse"]}
+      and on_disk["rules"] == by_hand["rules"] and on_disk["queries"] == by_hand["queries"],
+      "the page sets the core's name, its tags and the number of ties; the questions, the pattern on titles and the papers kept by hand stay as they are")
+check("The focus set in the app: sleep and memory, 8 ties." in "".join(on_disk["changelog"].values())
+      and any(json.loads(f.read_text(encoding="utf-8")).get("focus", {}).get("ties") == 3 for f in (scope_file.parent / "history").glob("scope-*.json")),
+      "the change is in the scope file's log, and the file it replaced is kept")
+status, off = call(f"{W}/builder/focus", {"ties": 0}, "PUT")
+check(status == 200 and off["on"] is False and off["tags"] == ["method/fmri", "species/mouse"] and off["keep"] == 2
+      and json.loads(scope_file.read_text(encoding="utf-8"))["focus"]["keep"] == ["a-2011-sleep", "b-2012-sleep"],
+      "0 ties turns the focus off and keeps its definition and the kept papers")
+check(call(f"{W}/builder/focus", {"tags": ["not a tag"]}, "PUT")[0] == 400 and call(f"{W}/builder/focus", {"ties": -1}, "PUT")[0] == 400
+      and call(f"{W}/builder/focus", {"ties": True}, "PUT")[0] == 400 and call(f"{W}/builder/focus", {"ties": 2.5}, "PUT")[0] == 400
+      and call(f"{W}/builder/focus")[1] == off, "a tag that is not one, or a number of ties that is not a whole number from 0, is refused and changes nothing")
+check(call(f"{W}/builder/focus/report?at=3,8")[1] == {"focus": False}, "with the focus off, or no knowledge base yet, there is nothing to count")
+by_hand = json.loads(scope_file.read_text(encoding="utf-8"))
+by_hand.pop("focus")
+scope_file.write_text(json.dumps(by_hand, indent=1), encoding="utf-8")
+
 print("\n== 6. Questions and tags")
 fa = state["facets"]
 facets_file = T / "wikis" / "sleep" / "config" / "facets.json"

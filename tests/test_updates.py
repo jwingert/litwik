@@ -497,7 +497,8 @@ print("\n== 7b. What the lean pages read: how far an update is, the cut, each en
 status, page = call(f"{W}/updates")
 ended = [json.loads(x) for x in (T / "kb" / "upd" / "updates" / "history.jsonl").read_text(encoding="utf-8").splitlines()]
 check(page["progress"]["done"] == page["progress"]["total"] == len(updates.CHAIN) and page["progress"]["line"] == "" and page["progress"]["rebuild"] is False
-      and [(x["id"], x["done"], x["total"]) for x in page["progress"]["lines"]] == [("find", 6, 6), ("screen", 8, 8), ("search", 6, 6), ("wiki", 1, 1), ("check", 3, 3)],
+      and [(x["id"], x["done"], x["total"]) for x in page["progress"]["lines"]]
+      == [(name, n, n) for name in jobs.LINE_IDS for n in [sum(of == name for of, _ in updates.CHAIN)]],
       "after an update that ended well every entry of the chain is done, counted in all and for each line")
 check(page["cut"] == {"value": 0.5, "question": "holistic_in_scope", "default": 0.5}, "the wiki's cut on the in-scope probability, and the question it is kept with")
 check([h["id"] for h in page["history"]] == [u["id"] for u in reversed(ended)][:12] and page["history"][0]["state"] == "done"
@@ -522,7 +523,8 @@ check([(s["step"], s["state"]) for s in line(page, "search")["steps"]][:2] == [(
       and dict((s["step"], s["why"]) for x in page["lines"] for s in x["steps"])["build"] == "no paper has a source page",
       "with the yes, the update begins by indexing every fetched paper again; a full build of source pages is skipped where there are none")
 check(during["rebuild"] is True and during["lines"][0]["id"] == "rebuild" and during["lines"][0]["total"] == 2 and during["line"] == "rebuild"
-      and next(x for x in during["lines"] if x["id"] == "search")["total"] == 6 and during["total"] == len(updates.CHAIN) + 2
+      and next(x for x in during["lines"] if x["id"] == "search")["total"] == sum(of == "search" for of, _ in updates.CHAIN)
+      and during["total"] == len(updates.CHAIN) + 2
       and page["progress"]["done"] == page["progress"]["total"] == len(updates.CHAIN) + 2 and page["update"]["state"] == "done",
       "a rebuild is a stretch of its own, in front of the chain's lines, and the update then goes on as always")
 plan(DB)

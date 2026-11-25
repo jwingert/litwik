@@ -24,8 +24,8 @@ names the line and the reason in words, and "Try again" goes on from that step.
 
 The screening needs no agent: the decision model in the wiki's seat settles it, and duplicate records are merged where
 the rules and the model are sure (the unsure ones stay apart). A search-only wiki's update is therefore whole. What an
-agent does is not started from here (Part 1): reading papers into the wiki, and, where someone began one under
-Advanced, a re-read of titles and abstracts. It waits for the wiki's scheduled run, or goes into the chat as one
+agent does is not started from here (Part 1): reading papers into the wiki, and, where someone began one, a
+re-read of titles and abstracts. It waits for the wiki's scheduled run, or goes into the chat as one
 request (`agent_work`).
 
 A wiki can name a core topic and let other work in only where the core literature is tied to it ("focus" in its scope

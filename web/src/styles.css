@@ -4111,6 +4111,30 @@ a.stat:hover {
   margin: 0;
 }
 
+.settings__core {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 260px;
+}
+
+.settings__ties {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+
+.settings__ties .input {
+  width: 64px;
+}
+
+.settings__tags {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
 .meter {
   position: relative;
   flex: 1 1 120px;

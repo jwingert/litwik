@@ -92,8 +92,8 @@ def new(argv: list[str]) -> int:
 
     parser = argparse.ArgumentParser(prog="litwik new", description=(
         "Make a new wiki: a folder with its manual, empty pages and a starting setup, added to this machine's list. "
-        "What is left out is asked for. Afterwards, `litwik service --open` shows it: its start page drafts the scope "
-        "rules, searches and tags in one run and shows you one page to accept, or you fill them in by hand under Build."))
+        "What is left out is asked for. Afterwards, `litwik service --open` shows it: its Build page drafts the scope "
+        "rules, searches and tags in one run and then builds it, on one press of Build."))
     parser.add_argument("title", nargs="?", help='its title, such as "Sleep and memory"')
     parser.add_argument("--about", help="what it is about, in a sentence or two")
     parser.add_argument("--coverage", help="its goal, and what to cover and leave out, in your own words (optional)")
@@ -127,8 +127,8 @@ def new(argv: list[str]) -> int:
         return 2
     print(f"Made \"{wiki.title}\" [{wiki.name}] in {wiki.root}")
     print(f"  knowledge base  {wiki.kb_dir}")
-    print("Next: `litwik service --open`. Its scope rules, searches and tags are a first draft: the wiki's start page "
-          "(Overview, \"Set it up and start\") drafts them in one run, or fill them in by hand under Build.")
+    print("Next: `litwik service --open`. Its scope rules, searches and tags are a first draft: the wiki's Build page "
+          "drafts them in one run and then builds it, on one press of Build.")
     return 0
 
 

@@ -193,6 +193,34 @@ export interface Facets {
   groups: string[];
 }
 
+/** A wiki's focus (ties.py): a core topic, and how many core works any other work must be tied to by citation. */
+export interface Focus {
+  /** ties is above 0 */
+  on: boolean;
+  /** the core topic's name, for people */
+  core: string;
+  /** a work with one of these tags is core */
+  tags: string[];
+  /** 0: no focus applies */
+  ties: number;
+  /** what else makes a work core, and the papers kept by hand: set in the scope file, counted here */
+  questions: number;
+  words: boolean;
+  keep: number;
+}
+
+/** What the saved focus keeps, at its own number of ties and at others (`litwik.ties report --json`). */
+export interface FocusReport {
+  focus: boolean;
+  core_name?: string;
+  ties?: number;
+  /** works in scope, and how many of them are core */
+  works?: number;
+  core?: number;
+  /** for each number of ties asked about: the works in scope that would stay */
+  at?: Record<string, { works: number; wiki: number }>;
+}
+
 export interface BuilderState {
   name: string;
   settings: Settings;
@@ -331,6 +359,9 @@ export const builderApi = {
   begin: (wiki: string) => send<{ update: { id: string; state: string }; state: StartState }>(`${of(wiki)}/builder/start/begin`, 'POST', {}),
   /** the probability at which the decision model's word takes a paper in: the in-scope question's entry among the cuts */
   saveCuts: (wiki: string, thresholds: Record<string, number>, note: string) => send<Facets>(`${of(wiki)}/builder/facets`, 'PUT', { thresholds, note }),
+  focus: (wiki: string) => send<Focus>(`${of(wiki)}/builder/focus`),
+  saveFocus: (wiki: string, focus: { core: string; tags: string[]; ties: number }) => send<Focus>(`${of(wiki)}/builder/focus`, 'PUT', focus),
+  focusReport: (wiki: string, at: number[]) => send<FocusReport>(`${of(wiki)}/builder/focus/report?at=${at.join(',')}`),
   trySearch: (wiki: string, source: string, query: string) => send<TrySearch>(`${of(wiki)}/builder/try-search`, 'POST', { source, query }),
   setup: (wiki: string) => send<Setup>(`${of(wiki)}/builder/setup`),
   saveKey: (wiki: string, slot: string, key: string, where: 'shared' | 'wiki') =>

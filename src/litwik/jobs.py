@@ -479,7 +479,7 @@ def numbers(wiki: Wiki) -> dict[str, list[tuple[str, int]]]:
 
 def pipeline(wiki: Wiki, jobs: Jobs, name: str) -> dict:
     """Every step under the line it belongs to, with the numbers that say how far each line has come: what Build >
-    Advanced shows, to start one step by hand."""
+    Advanced showed, and what a program reads to start one step by hand."""
     c = builder.counts(wiki)
     pages = len(pdfs.papers(wiki))
     seat = wiki.seat("decision")

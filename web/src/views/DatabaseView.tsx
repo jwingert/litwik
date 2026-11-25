@@ -4,19 +4,19 @@ import { type FormEvent, type JSX, useState } from 'react';
 import { Link, Navigate, useOutletContext } from 'react-router-dom';
 
 import type { WikiInfo } from '../api';
-import { builderApi } from '../builderApi';
-import { Spinner } from '../components/common';
+import { builderApi, type Focus } from '../builderApi';
+import { Spinner, Tag } from '../components/common';
 import { Needs } from '../components/Needs';
 import { UpdateBar } from '../components/UpdateBar';
 import { type Update, useUpdate } from '../components/useUpdate';
-import { dayOf, hasStarted, movedText, needsFor } from '../lib/layout';
+import { dayOf, focusProblem, hasStarted, movedText, needsFor } from '../lib/layout';
 import { cutProblem, dollars, limitProblem, stateBadge } from '../lib/updates';
 import { type Ended, type Spend, type UpdatesPage, updatesApi } from '../updatesApi';
 
 /**
- * Database: what was built, as numbers; Refresh, which finds, screens and indexes what is new; the two settings that
- * change it (what may be spent a month, and how sure the screening must be); each update as one line that opens;
- * and Rebuild from scratch, which asks first.
+ * Database: what was built, as numbers; Refresh, which finds, screens and indexes what is new; the three settings
+ * that change it (what may be spent a month, how sure the screening must be, and the wiki's focus); each update as
+ * one line that opens; and Rebuild from scratch, which asks first.
  */
 export function DatabaseView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
@@ -71,6 +71,7 @@ export function DatabaseView(): JSX.Element {
           <div className="card settings">
             <LimitRow spend={page.spend} onSaved={u.reload} />
             {page.cut?.question ? <CutRow key={page.cut.value} wiki={wiki.name} cut={page.cut} onSaved={u.reload} /> : null}
+            <FocusSetting wiki={wiki.name} />
           </div>
 
           {page.history?.length ? (
@@ -184,6 +185,85 @@ function CutRow({ wiki, cut, onSaved }: { wiki: string; cut: NonNullable<Updates
         </button>
       ) : null}
       {error ? <span className="flag">{error}</span> : null}
+    </div>
+  );
+}
+
+/** The wiki's focus, once it is read. */
+function FocusSetting({ wiki }: { wiki: string }): JSX.Element | null {
+  const queryClient = useQueryClient();
+  const focus = useQuery({ queryKey: ['focus', wiki], queryFn: () => builderApi.focus(wiki), staleTime: 0 });
+  if (!focus.data) return null;
+  return <FocusRow key={JSON.stringify(focus.data)} wiki={wiki} focus={focus.data} onSaved={(saved) => queryClient.setQueryData(['focus', wiki], saved)} />;
+}
+
+/**
+ * The focus: a core topic (its name, and the tags that make a work core) and the number of core works any other work
+ * must be tied to by citation; 0 ties is no focus. It says how many works in scope the number keeps, counted for the
+ * saved core. The next update applies a change.
+ */
+function FocusRow({ wiki, focus, onSaved }: { wiki: string; focus: Focus; onSaved: (saved: Focus) => void }): JSX.Element {
+  const [core, setCore] = useState(focus.core);
+  const [ties, setTies] = useState(String(focus.ties));
+  const [tags, setTags] = useState(focus.tags);
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  // the wiki's own tags, to choose the core's from
+  const builder = useQuery({ queryKey: ['builder', wiki], queryFn: () => builderApi.state(wiki), staleTime: 30_000, enabled: open });
+  const n = /^\d+$/.test(ties.trim()) ? Number(ties) : -1;
+  const sameCore = tags.length === focus.tags.length && tags.every((t) => focus.tags.includes(t));
+  const changed = core.trim() !== focus.core || n !== focus.ties || !sameCore;
+  const problem = focusProblem(n, tags.length > 0 || focus.questions > 0 || focus.words);
+  // counted by the tool for the saved core, so only while the core is as saved and a focus is on
+  const report = useQuery({
+    queryKey: ['focus-report', wiki, focus.ties, n],
+    queryFn: () => builderApi.focusReport(wiki, [n]),
+    staleTime: 60_000,
+    enabled: focus.on && sameCore && n > 0,
+  });
+  const kept = report.data?.focus ? report.data.at?.[String(n)]?.works : undefined;
+  const all = [...new Set([...Object.keys(builder.data?.facets.tag_map ?? {}), ...focus.tags])].sort();
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    setError('');
+    try {
+      onSaved(await builderApi.saveFocus(wiki, { core: core.trim(), tags, ties: n }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="settings__row settings__row--focus">
+      <label htmlFor="focus-core">Focus</label>
+      <input id="focus-core" className="input settings__core" placeholder="Core topic" aria-label="The core topic's name" value={core} onChange={(e) => setCore(e.target.value)} />
+      <button type="button" className="btn small" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {tags.length} core {tags.length === 1 ? 'tag' : 'tags'}
+      </button>
+      <span className="settings__ties">
+        <input className="input" type="number" min={0} max={1000} step={1} aria-label="Citation ties to core works that any other work needs (0: no focus)" value={ties} onChange={(e) => setTies(e.target.value)} />
+        ties
+      </span>
+      <span className="settings__said">
+        {n === 0 ? 'off' : kept !== undefined && report.data?.works !== undefined ? `${kept.toLocaleString('en-US')} of ${report.data.works.toLocaleString('en-US')} kept` : ''}
+      </span>
+      {changed ? (
+        <button type="button" className="btn small primary" disabled={busy || problem !== ''} onClick={() => void save()}>
+          Save
+        </button>
+      ) : null}
+      {changed && problem ? <span className="flag">{problem}</span> : error ? <span className="flag">{error}</span> : null}
+      {open ? (
+        <div className="settings__tags">
+          {builder.isLoading ? <Spinner /> : null}
+          {all.map((tag) => (
+            <Tag key={tag} tag={tag} pressed={tags.includes(tag)} onClick={() => setTags(tags.includes(tag) ? tags.filter((t) => t !== tag) : [...tags, tag])} />
+          ))}
+          {!builder.isLoading && all.length === 0 ? <span className="muted">This wiki has no tags yet</span> : null}
+        </div>
+      ) : null}
     </div>
   );
 }

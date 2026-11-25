@@ -170,7 +170,7 @@ export function BuildView(): JSX.Element {
             </div>
             {builds || !started ? (
               <div className="lean__seat">
-                <span>{builds ? 'Drafts and reads' : 'Drafts'}</span>
+                <span>{builds ? 'Wiki builder' : 'Drafts the setup'}</span>
                 <SeatPicker lean use="reading" wiki={name} seat={shownSeats.reading} connections={connections.data.connections} onChange={(next) => setSeat('reading', next)} />
               </div>
             ) : null}
