@@ -393,7 +393,7 @@ calibration = "config/calibration.json"
         "_doc": "Scope for discovery. 'topic' is the one sentence screening agents are told the knowledge base is about; "
                 "'brief' is the person's own account of the goal and coverage, which the rest is drafted from; "
                 "'rules' is the text screeners apply; 'queries' are OpenAlex title/abstract searches; 'source_queries' are searches of "
-                "the other sources, by source. Edit in the app (Build, Scope and sources) or here, then update the wiki.",
+                "the other sources, by source. Change it through the app's chat or here, then refresh the database.",
         "changelog": {today: "Created with the wiki. The rules are a first draft from the topic sentence: make them specific."},
         "topic": topic, **({"brief": brief} if brief else {}), "rules": rules, "queries": {}, "source_queries": {}}, 2)
     _write_json(root / "config" / "facets.json", {
@@ -520,7 +520,7 @@ def _fetch_trial(url: str) -> bytes:
             continue
         said = " ".join(re.sub(r"<[^>]+>", " ", body.decode("utf-8", "replace")).split())[:240]
         if status in (401, 403):  # in our words: what a service says when it refuses is written for its own users
-            why = " The OpenAlex key on file is not accepted: check it under Setup." if "openalex" in host and "api_key=" in url else ""
+            why = " The OpenAlex key on file is not accepted: paste another in under Build." if "openalex" in host and "api_key=" in url else ""
             raise BuilderError(f"{host} refused the request (HTTP {status}).{why}", 502)
         if status == 429:
             raise BuilderError(f"{host} is asking for fewer requests just now (HTTP 429). Try again in a minute.", 502)
@@ -567,7 +567,7 @@ def try_search(wiki: Wiki, source: str, query: str, n: int = 5) -> dict:
     note = ""
     if source == "openalex" and not key and (total or 0) > 200:
         limit = min(limit, 200)
-        note = "Without an OpenAlex key a search stops at its first 200 hits. Add a key under Setup to take them all."
+        note = "Without an OpenAlex key a search stops at its first 200 hits. Add a key under Build to take them all."
     elif source == "crossref":
         note = "Crossref matches free text loosely, so the count is large; only the most relevant hits up to the limit are taken."
     return {"source": source, "label": SOURCES[source]["label"], "query": query, "total": total, "items": found["items"],
@@ -713,7 +713,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
             "model from Hugging Face (1 to 2 GB) and keeps it. A wiki can also use another wiki's model folder (hf_home in its wiki.toml).")
     add("Search", "kb", "This wiki's knowledge base", "ok" if wiki.db_path.is_file() else "optional",
         str(wiki.db_path) if wiki.db_path.is_file() else "Not built yet.", "search and the reader",
-        "It is made by the wiki's first update (Build, Updates).")
+        "It is made when the wiki is built (Build).")
     on_disk = sum(1 for _ in (wiki.root / "wiki").rglob("*.md")) if (wiki.root / "wiki").is_dir() else 0
     indexed = 0
     if wiki.db_path.is_file():
@@ -729,7 +729,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     add("Search", "wiki-layer", "The wiki's own pages in the search", "ok" if on_disk and indexed >= on_disk else "optional",
         f"{indexed} of {on_disk} pages indexed." if on_disk else "The wiki has no pages yet.",
         "the chat's \"The wiki\" choice, and searches that cover the wiki beside the papers",
-        "An update does it (Build, Updates), whenever pages were added or changed.")
+        "The Wiki page's Refresh does it, whenever pages were added or changed.")
     # keys
     for slot in key_slots(wiki):
         have = slot["present"] or slot["in_environment"]
@@ -738,7 +738,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
                          or slot["id"] == f"agent:{seat.get('agent')}" and seat.get("provider") in ("decisions", "openai-compatible"))
         fix = {"openalex": "Paste it in above. Without it a discovery search stops at its first 200 hits. A key is free at openalex.org.",
                "typesafe": "Paste it in under Agents. Without it new papers cannot be screened or tagged. The decision seat can also be given to a "
-                           "model reached through OpenRouter or another endpoint (Build, Advanced, Models)."}.get(
+                           "model reached through OpenRouter or another endpoint (Build)."}.get(
             slot["id"], "Paste it in under Agents." + (" The decision seat is given to a model of this service." if seat_needs_it else
                                                        " It is only needed to use this service."))
         add("Keys", f"key-{slot['id']}", f"Key: {slot['label']}", "ok" if have else ("missing" if seat_needs_it else "optional"),
@@ -752,7 +752,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     named = seat.get("model") or ("jev-1.14.0" if (seat.get("provider") or "typesafe") == "typesafe" else "no model named")
     add("Screening", "decision-model", "Decision model", "ok" if ready else "missing",
         f"{named}: ready to be asked." if ready else f"{named}: {why}.", "screening every new candidate and tagging the works in scope",
-        "Choose a decision model under Build, Advanced, Models, and paste its key in under Agents. A model on this computer needs no key "
+        "Choose a decision model under Build, and paste its key in there or under Agents. A model on this computer needs no key "
         "(how well one screens is untested).")
     # agents
     for agent in agents.describe():

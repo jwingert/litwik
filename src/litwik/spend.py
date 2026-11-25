@@ -4,7 +4,7 @@ Some of what litwik calls is billed by use: the decision model that answers the 
 and any model reached with a key (a chat through OpenRouter, say). There is one limit a month for all of it, on this
 computer, whichever wiki and whichever program made the call:
 
-    ~/.litwik/spend.toml       monthly_limit_usd = 10     (the app sets it under Build, Updates; a file without the
+    ~/.litwik/spend.toml       monthly_limit_usd = 10     (the app sets it on its Database page; a file without the
                                                            key, or no file, means 10)
     ~/.litwik/spend.sqlite     every billed call: when, for which wiki, by which tool, to which model, its tokens
                                and its price; and, in a table of its own, the work that was not billed (below)
@@ -55,7 +55,7 @@ MAX_LIMIT = 100_000.0
 TYPESAFE_PER_M = 0.042  # dollars per million input tokens; output is free (docs.typesafe.ai/models, 2026-11-19)
 PRICE_TTL = 24 * 3600.0  # seconds a looked-up list price is kept
 FILE_HEAD = ("# What litwik may spend a month on services billed by use (the decision model, models reached with a key),\n"
-             "# for every wiki on this computer. The app sets it under Build, Updates. litwik counts tokens times a list\n"
+             "# for every wiki on this computer. The app sets it on its Database page. litwik counts tokens times a list\n"
              "# price and cannot see the bill: keep a limit at the provider too.\n")
 DDL = """
 CREATE TABLE IF NOT EXISTS calls (at TEXT NOT NULL, wiki TEXT, tool TEXT, provider TEXT, model TEXT, ref TEXT,
@@ -276,7 +276,7 @@ def reached_text() -> str:
     """Why nothing more is sent, for a tool or the chat to say."""
     s = state()
     return (f"the monthly limit for services billed by use (${s['monthly_limit_usd']:,.2f}) is reached: ${s['spent_usd']:,.2f} spent in "
-            f"{s['month']}. Raise it in the app (Build, Updates) or with `python -m litwik.spend limit DOLLARS`")
+            f"{s['month']}. Raise it in the app (Database) or with `python -m litwik.spend limit DOLLARS`")
 
 
 # ---------------------------------------------------------------------------------------------- prices

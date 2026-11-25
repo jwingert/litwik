@@ -493,6 +493,44 @@ check(status == 200 and [(h["openalex"], h["state"]) for h in took["held"]] == [
       and call(f"{W}/updates/held", {"openalex": "W99"})[0] == 404,
       "one click takes a paper in: it is queued, and the next run reads it as the person's own choice")
 
+print("\n== 7b. What the lean pages read: how far an update is, the cut, each ended update as one line, and a rebuild on a yes")
+status, page = call(f"{W}/updates")
+ended = [json.loads(x) for x in (T / "kb" / "upd" / "updates" / "history.jsonl").read_text(encoding="utf-8").splitlines()]
+check(page["progress"]["done"] == page["progress"]["total"] == len(updates.CHAIN) and page["progress"]["line"] == "" and page["progress"]["rebuild"] is False
+      and [(x["id"], x["done"], x["total"]) for x in page["progress"]["lines"]] == [("find", 6, 6), ("screen", 8, 8), ("search", 6, 6), ("wiki", 1, 1), ("check", 3, 3)],
+      "after an update that ended well every entry of the chain is done, counted in all and for each line")
+check(page["cut"] == {"value": 0.5, "question": "holistic_in_scope", "default": 0.5}, "the wiki's cut on the in-scope probability, and the question it is kept with")
+check([h["id"] for h in page["history"]] == [u["id"] for u in reversed(ended)][:12] and page["history"][0]["state"] == "done"
+      and set(page["history"][0]["moved"]) == {"candidates", "in_scope", "searchable", "pages"} and page["history"][-1]["moved"]["in_scope"] == 3
+      and [x["id"] for x in page["history"][-1]["lines"]] == ["find", "screen", "search", "wiki", "check"]
+      and page["history"][-1]["lines"][0]["summary"] == "2 new candidates (8 in all)" and any(h["state"] == "failed" for h in page["history"]),
+      "each ended update is one line, newest first: when, how it ended, what it moved; it opens to what each of its lines did")
+check(next(w for w in call("/api/wikis")[1] if w["name"] == "upd")["started"] is True, "a wiki with candidates has started its build, as the app is told")
+refused = call(f"{W}/updates", {"rebuild": True})
+check(refused[0] == 428 and "wants a yes first" in refused[1]["error"] and call(f"{W}/updates")[1]["running"] is False, "a rebuild is not started on a click alone")
+plan(DB, ahead_reindex={"print": ["index: 1 paper again"], "sleep": 1.0})
+status, started = call(f"{W}/updates", {"rebuild": True, "confirmed": True})
+until = time.time() + 30
+while time.time() < until and call(f"{W}/updates")[1]["progress"]["line"] != "rebuild":
+    time.sleep(0.1)
+during = call(f"{W}/updates")[1]["progress"]
+while call(f"{W}/updates")[1]["running"]:
+    time.sleep(0.3)
+status, page = call(f"{W}/updates")
+check([(s["step"], s["state"]) for s in line(page, "search")["steps"]][:2] == [("build", "skipped"), ("ahead-reindex", "done")]
+      and called()[0] == "ahead-reindex" and "build" not in called()
+      and dict((s["step"], s["why"]) for x in page["lines"] for s in x["steps"])["build"] == "no paper has a source page",
+      "with the yes, the update begins by indexing every fetched paper again; a full build of source pages is skipped where there are none")
+check(during["rebuild"] is True and during["lines"][0]["id"] == "rebuild" and during["lines"][0]["total"] == 2 and during["line"] == "rebuild"
+      and next(x for x in during["lines"] if x["id"] == "search")["total"] == 6 and during["total"] == len(updates.CHAIN) + 2
+      and page["progress"]["done"] == page["progress"]["total"] == len(updates.CHAIN) + 2 and page["update"]["state"] == "done",
+      "a rebuild is a stretch of its own, in front of the chain's lines, and the update then goes on as always")
+plan(DB)
+status, page = update()
+check("build" not in called() and "ahead-reindex" not in called() and page["progress"]["rebuild"] is False and page["progress"]["total"] == len(updates.CHAIN)
+      and not any(s["step"] in ("build", "ahead-reindex") for x in page["lines"] for s in x["steps"]),
+      "the update after it is an ordinary one: nothing is rebuilt unless it is asked for again")
+
 print("\n== 8. The spending limit holds from the command line (the real tool, a decision model with a price)")
 REAL = ("screen", "screen-accept", "screen-next", "screen-status", "report", "ties-apply", "tags-ask", "tags")
 stand_in(*REAL)
@@ -795,7 +833,7 @@ call("/api/spend", {"monthly_limit_usd": round(spent_now, 2)}, "PUT")
 sent_before = len(SEEN)
 events = turn(chat["id"], "What does sleep do for memory?")
 errors = [e["message"] for e in events if e["type"] == "error"]
-check(status == 200 and len(SEEN) == sent_before and errors and "Not sent" in errors[0] and "monthly limit" in errors[0] and "Build, Updates" in errors[0],
+check(status == 200 and len(SEEN) == sent_before and errors and "Not sent" in errors[0] and "monthly limit" in errors[0] and "(Database)" in errors[0],
       "at the limit a message to a model billed by use is not sent, and the chat says where the limit is raised")
 call("/api/spend", {"monthly_limit_usd": 5}, "PUT")
 events = turn(chat["id"], "What does sleep do for memory?")

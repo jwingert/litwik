@@ -4,7 +4,7 @@ The run is a Claude desktop scheduled task, Sundays at 07:00 local time (Claude 
 late on purpose), after the plan's weekly allowance resets. It works through the backlog, ingests the next batch and, every few weeks, searches for new sources. The
 app shows it and sets its limits; it never starts it.
 
-The run reads its limits from two tables of the wiki's wiki.toml, which the app's Build > Updates page writes:
+The run reads its limits from two tables of the wiki's wiki.toml, which the app's Wiki page writes:
 
     [runs]
     weekly_cap_percent = 50      # share of each week's plan allowance the wiki's runs may use; past it the run stops and asks the user
@@ -100,7 +100,7 @@ SPEC: dict[str, dict[str, dict]] = {
         "last_run": {"kind": "date", "default": "", "set_by": "run", "about": "written by the run: the day it last searched (YYYY-MM-DD)"},
     },
 }
-HEADS = {"runs": "the scheduled weekly run (a Claude desktop task); the app sets these under Build > Updates",
+HEADS = {"runs": "the scheduled weekly run (a Claude desktop task); the app sets these on its Wiki page",
          "discovery": "new sources, searched for by the weekly run"}
 COMMENT_AT = 29  # the column a key's comment starts in, when a table is first written
 
@@ -465,7 +465,7 @@ def estimates(runs: list[dict]) -> dict:
 
 
 def overview(wiki: config.Wiki, now: dt.datetime | None = None) -> dict:
-    """Everything the app shows of the scheduled run (Build > Updates): the settings and their limits, the estimates behind the
+    """Everything the app shows of the scheduled run (the Wiki page): the settings and their limits, the estimates behind the
     explanations, the wiki's use this week, the next run, when discovery is next due, the last run and the history."""
     now = now or _now()
     got = read(wiki)

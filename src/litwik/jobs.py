@@ -7,7 +7,8 @@ time, because they all write the same database.
 
 The steps belong to the five lines of an update (updates.py): find new papers, screen them, make them searchable,
 read them into the wiki, check the result. An update runs the ones that are due, in a fixed order, without asking.
-`pipeline(wiki)` is what Build > Advanced shows: every step under its line, to start one by hand.
+`pipeline(wiki)` lists every step under its line. The app no longer shows that list (its Advanced tab went with the
+lean layout, 2026-11-25): a single step is started from a terminal, or through the jobs route.
 
 Two kinds of step are not started on a click alone, from the app or by a program that calls the route:
   paid   it sends bibliographic data to a service that bills for it (and is held to the month's limit, spend.py)
@@ -196,11 +197,18 @@ STEPS: list[dict] = [
      "options": {"limit": {"kind": "int", "min": 1, "max": 100000, "label": "At most this many papers", "flag": "--limit"}}},
     {"id": "ahead-tidy", "line": "search", "label": "Take out what no longer belongs", "argv": ["ahead", "tidy"], "calls": [],
      "about": "Drops a paper indexed ahead whose work has left scope, or that the wiki has since read and indexed from its own files."},
+    {"id": "ahead-reindex", "line": "search", "label": "Index every fetched paper again", "argv": ["ahead", "index", "--all"], "calls": [],
+     "asks": "It parses every paper fetched ahead of the wiki again and rebuilds its passages, legends and embeddings. On a large "
+             "database that takes a long time.",
+     "about": "Every paper of the full-text store is parsed and indexed again, not only the newly fetched. Wanted after the embedding "
+              "model changes, or when the index is to be made anew. An update runs it only when a rebuild was asked for (the app's "
+              "Database page, Rebuild from scratch)."},
     {"id": "build", "line": "search", "label": "Rebuild the knowledge base", "argv": ["build"], "calls": [],
      "asks": "It parses every paper with a source page again and rebuilds their passages, legends and embeddings. On a large wiki that "
              "takes a long time, and claims whose quoted spans no longer match are flagged.",
      "about": "Parses every paper with a source page again and rebuilds the search index: passages, figure legends, embeddings. Wanted "
-              "after the embedding model changes. Papers indexed ahead of the wiki are left as they are. An update never runs it."},
+              "after the embedding model changes. Papers indexed ahead of the wiki are left as they are. An update runs it only when "
+              "a rebuild was asked for (the app's Database page, Rebuild from scratch)."},
     {"id": "cutoff", "line": "search", "label": "Set the cutoff for \"nothing close in the corpus\"", "argv": ["calibrate"], "calls": [],
      "about": "The writer's Check and the agents' draft check say a sentence is not covered when no passage scores above a cutoff. This "
               "sets it from the wiki's calibration statements (config/calibration.json: statements the corpus covers, and ones from the "

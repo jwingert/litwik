@@ -1,28 +1,33 @@
 import { useQuery } from '@tanstack/react-query';
 import type { JSX } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useOutletContext } from 'react-router-dom';
 
-import { api } from './api';
+import { api, type WikiInfo } from './api';
 import { WikiChat } from './components/ChatProvider';
 import { ErrorNote, Spinner } from './components/common';
-import { Shell } from './components/Shell';
+import { NEW_WIKI, Shell } from './components/Shell';
+import { homeOf } from './lib/layout';
 import { AgentsView } from './views/AgentsView';
 import { BuildView } from './views/BuildView';
+import { DatabaseView } from './views/DatabaseView';
 import { FirstWikiView } from './views/FirstWikiView';
-import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
 import { PaperView } from './views/PaperView';
 import { SearchView } from './views/SearchView';
-import { StartView } from './views/StartView';
 import { WikiView } from './views/WikiView';
 import { WorkView } from './views/WorkView';
 import { WriteView } from './views/WriteView';
 
-/** Addresses: /<wiki> then start (a wiki not built yet: its draft, on one page), library (with ?pdf=missing: the papers whose PDF is still to get), search, paper/<citekey>, work/<id>, wiki/<page>, write/<document>, agents, build. */
+/**
+ * Addresses: /<wiki> then library (with ?pdf=missing: the papers whose PDF is still to get), database, wiki/<page>,
+ * write/<document>, agents, build; search (the top bar's results), paper/<citekey> and work/<id> have no item in the
+ * navigation. /<wiki> alone opens the Library, or Build while nothing is built. /_new makes a wiki.
+ */
 export function App(): JSX.Element {
   return (
     <Routes>
       <Route path="/" element={<Landing />} />
+      <Route path={NEW_WIKI} element={<FirstWikiView />} />
       <Route
         path="/:wiki"
         element={
@@ -31,8 +36,9 @@ export function App(): JSX.Element {
           </WikiChat>
         }
       >
-        <Route index element={<HomeView />} />
+        <Route index element={<Home />} />
         <Route path="library" element={<LibraryView />} />
+        <Route path="database" element={<DatabaseView />} />
         <Route path="search" element={<SearchView />} />
         <Route path="paper/:citekey" element={<PaperView />} />
         <Route path="work/:id" element={<WorkView />} />
@@ -43,10 +49,16 @@ export function App(): JSX.Element {
         <Route path="pdfs" element={<Navigate to="../library?pdf=missing" replace />} />
         <Route path="agents" element={<AgentsView />} />
         <Route path="build" element={<BuildView />} />
-        <Route path="start" element={<StartView />} />
+        <Route path="start" element={<Navigate to="../build" replace />} />
       </Route>
     </Routes>
   );
+}
+
+/** A wiki's own address: its Library, or Build while nothing is built yet. */
+function Home(): JSX.Element {
+  const wiki = useOutletContext<WikiInfo>();
+  return <Navigate to={`/${wiki.name}/${homeOf(wiki)}`} replace />;
 }
 
 function Landing(): JSX.Element {

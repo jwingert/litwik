@@ -380,15 +380,25 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             return default
 
     def describe(name: str) -> dict:
-        wiki, row, has = wikis[name], {}, ready(kbs[name])
+        wiki, row, has, counted = wikis[name], {}, ready(kbs[name]), works[name].counts()
         if has:
             conn = kbs[name].conn()
             row = {"papers": conn.execute("SELECT count(*) FROM papers").fetchone()[0],
                    "passages": conn.execute(f"SELECT count(*) FROM passages WHERE {wiki.searched()}").fetchone()[0]}
         return {"name": name, "title": wiki.title, "folder": str(wiki.root), "database": has,
                 "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/" if name in servers else None, **row,
-                "works": works[name].counts(), "documents_dir": str(wiki.documents_dir), "has_wiki": wiki.builds_wiki(),
+                "works": counted, "documents_dir": str(wiki.documents_dir), "has_wiki": wiki.builds_wiki(),
+                "started": bool(counted.get("candidates")) or pressed(wiki),
                 "chat": {k: v for k, v in wiki.seat("chat").items() if k in ("agent", "model")}}
+
+    def pressed(wiki: config.Wiki) -> bool:
+        """Whether the person pressed Build on this wiki (buildtools.mark_started). With candidates in, or this, a
+        wiki's build has begun, as buildtools.start_state reads it: the app shows its Database and Wiki pages from then on."""
+        try:
+            start = json.loads((wiki.file("scope").parent / "start.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, KeyError):
+            return False
+        return isinstance(start, dict) and bool(start.get("started"))
 
     def health(request):
         # a model that was loaded and has since been let go (idle) is "idle": the next search loads it again
@@ -1057,7 +1067,11 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     ]
 
     def update_start(request, data, name, wiki):
-        updates.start(name, wiki, resume=data.get("resume") is True, search=data.get("search") is True)
+        rebuild = data.get("rebuild") is True
+        if rebuild and data.get("confirmed") is not True:  # as a step that rewrites a lot: not on a click alone
+            raise updates_mod.UpdateError("A rebuild wants a yes first. It parses every paper again and rebuilds its passages, legends and "
+                                          "embeddings, which takes a long time on a large database.", 428)
+        updates.start(name, wiki, resume=data.get("resume") is True, search=data.get("search") is True, rebuild=rebuild)
         return updates_mod.overview(updates, name, wiki, dict(MODELS))
 
     def update_stop(request, data, name, wiki):

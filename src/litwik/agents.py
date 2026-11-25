@@ -363,7 +363,7 @@ class WikiTools:
         from .search import has_wiki_layer
 
         if not has_wiki_layer(self.kb.conn()):
-            return [{"note": "This wiki's pages are not in the search index yet (an update puts them there: Build, Updates). "
+            return [{"note": "This wiki's pages are not in the search index yet (the Wiki page's Refresh puts them there). "
                              "Until then, find pages with list_wiki_pages and read them with read_wiki_page."}]
         return self.kb.search_literature(query, k=max(1, min(k, 20)), layer="wiki", page_types=page_types)
 

@@ -41,9 +41,10 @@ export interface Chat {
   writing: boolean;
   /**
    * send what is in the box, or `given` (a request made with one click elsewhere; it waits in the box when the agent cannot take it now).
-   * `setup` makes it a setup run: the agent drafts the wiki's setup, saves without asking and asks nothing; `fresh` starts a new chat for it.
+   * `setup` makes it a setup run: the agent drafts the wiki's setup, saves without asking and asks nothing; `fresh` starts a new chat for it;
+   * `agent` and `model` name who does it (Build's own choice), and the pane then shows that agent.
    */
-  send: (given?: string, run?: { setup: true; fresh?: boolean }) => Promise<void>;
+  send: (given?: string, run?: { setup: true; fresh?: boolean; agent?: string; model?: string }) => Promise<void>;
   stop: () => void;
   /** end this conversation and start with an empty pane */
   reset: () => void;
@@ -109,7 +110,8 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const accepter = useRef<() => boolean>(() => false); // and the latest `accept`
   const waiting = useRef<string | null>(null); // a one-click request made before the list of agents had arrived
 
-  const agent: AgentInfo | undefined = agents.data?.find((a) => a.id === choice.agent) ?? agents.data?.[0];
+  const chosen: AgentInfo | undefined = agents.data?.find((a) => a.id === choice.agent) ?? agents.data?.[0];
+  const agent = chosen;
   const view = viewContext(location.pathname, location.search, documentsDir);
   const writing = /\/write\/[^/]+$/.test(location.pathname);
 
@@ -167,9 +169,12 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     }
   };
 
-  const send = async (given?: string, run?: { setup: true; fresh?: boolean }): Promise<void> => {
+  const send = async (given?: string, run?: { setup: true; fresh?: boolean; agent?: string; model?: string }): Promise<void> => {
     const text = (given ?? draft).trim();
     if (!text) return;
+    // a run that names its agent is done by that one, whatever the pane was last set to
+    const agent = (run?.agent ? agents.data?.find((a) => a.id === run.agent) : undefined) ?? chosen;
+    const model = run?.agent && agent?.id === run.agent ? (run.model ?? '') : choice.model;
     if (given !== undefined && !run && !agents.data && !agents.isError) {
       waiting.current = text; // the agents are still being listed (the service asks each one): it goes out when they are known
       return;
@@ -179,6 +184,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
       return;
     }
     const fresh = run?.fresh === true; // a first draft is a chat of its own: what was said before plays no part in it
+    if (run?.agent && agent.id === run.agent && (choice.agent !== agent.id || choice.model !== model)) setChoice((now) => ({ ...now, agent: agent.id, model }));
     if (fresh) {
       turn.current += 1;
       if (session) void agentApi.close(session).catch(() => undefined);
@@ -196,7 +202,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     try {
       let id = fresh ? null : session;
       if (!id) {
-        const opened = await agentApi.open(wiki, agent.id, choice.model || agent.model, mode);
+        const opened = await agentApi.open(wiki, agent.id, model || agent.model, mode);
         if (!current()) {
           void agentApi.close(opened.id).catch(() => undefined);
           return;

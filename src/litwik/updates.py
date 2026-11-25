@@ -1,6 +1,6 @@
 """An update: one chain, in a fixed order, that does what is due and skips what has nothing to do.
 
-The app's Build > Updates page shows five lines and one button. "Update now" runs this chain on the wiki:
+Build (a wiki's first build) and Refresh (its Database and Wiki pages) run this chain on the wiki:
 
   Find new papers          seed, query (when a search is due, or asked for), links, fetch, abstracts, authors
   Screen them              the in-scope question, then the decision model's word on it (`litwik.screen accept`);
@@ -14,6 +14,8 @@ Each entry is a step of jobs.STEPS, started as its own process exactly as from a
 chain asks whether it is due, from what the knowledge base holds; a step with nothing to do is skipped, and the
 record says why. Previews and estimates are not steps: a billed tool estimates for itself and does what the
 month's limit has room for (spend.py). A full `litwik build` and `litwik snowball rank` are never in the chain.
+A rebuild is the one exception, and only on the person's yes (the Database page's "Rebuild from scratch"): the update
+then starts with `litwik build` and `litwik ahead index --all`, and goes on with the chain as always.
 
 The update does not ask. Every judgement is made by rule and recorded with its reason. What only the person can
 supply (a key, a sign-in, a PDF, money past the limit) is listed under "Needs you" and never stops the rest: the
@@ -87,6 +89,8 @@ assert not any(step in NEVER for _, step in CHAIN)
 # A wiki with a focus tags its works before the focus is applied; the same two steps come round again after the duplicates.
 ENTRY_STEP = {"focus-tags-ask": ("tags-ask", "Ask the tag questions, before the focus is applied"),
               "focus-tags": ("tags", "Assign the tags, before the focus is applied")}
+# What an update starts with when the person asked for a rebuild, and only then: every paper parsed and indexed again.
+REBUILD = [("search", "build"), ("search", "ahead-reindex")]
 SCREENING_LABEL = "Take the decision model's word"
 ENDED = ("done", "failed", "stopped", "interrupted")
 SETTLED = ("done", "skipped", "partial", "waiting")  # states a resumed update does not go back to
@@ -99,6 +103,13 @@ FAILURES = [
     (r"connection failed|could not be reached|getaddrinfo|timed out|URLError|ConnectionError", "a service could not be reached (is this computer online?)"),
     (r"No module named", "a part of litwik's Python is missing"),
 ]
+
+
+def chain_of(wiki: Wiki, state: dict | None) -> list[tuple[str, str]]:
+    """The entries one update goes through, in order: the chain, without the wiki's line for a search-only wiki, and
+    with the two steps of a rebuild in front when the person asked for one."""
+    chain = [(line, step) for line, step in CHAIN if line != "wiki" or wiki.builds_wiki()]
+    return (REBUILD if (state or {}).get("rebuild") else []) + chain
 
 
 class UpdateError(Exception):
@@ -180,7 +191,7 @@ def decision_ready(wiki: Wiki) -> tuple[bool, str]:
     seat = wiki.seat("decision")
     provider = seat.get("provider") or "typesafe"
     if provider != "typesafe" and not decision_model(wiki):
-        return False, "the decision seat names no model (Advanced, Models)"
+        return False, "the decision seat names no model (Build)"
     for slot in jobs_mod.needed_keys(wiki):
         if slot["id"] != "openalex" and not (slot["present"] or slot["in_environment"]):
             return False, f"the decision model ({slot['label']}) has no key yet (Agents)"
@@ -188,7 +199,7 @@ def decision_ready(wiki: Wiki) -> tuple[bool, str]:
         from . import agents
 
         if seat.get("agent") not in agents.agents():
-            return False, "the decision seat names no connection (Advanced, Models)"
+            return False, "the decision seat names no connection (Build)"
     return True, ""
 
 
@@ -365,6 +376,12 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
         tables = _tables(conn)
         has = "candidates" in tables
         included = _one(conn, f"SELECT count(*) FROM candidates WHERE {KEPT}") if has else 0
+        if step == "build":  # only ever asked about in a rebuild
+            pages = len(pdfs.papers(wiki)) if wiki.builds_wiki() else 0
+            return (True, f"a rebuild was asked for: {pages} papers with a source page", {}) if pages else (False, "no paper has a source page", {})
+        if step == "ahead-reindex":
+            n = _one(conn, "SELECT count(*) FROM ahead WHERE file IS NOT NULL") if "ahead" in tables else 0
+            return (True, f"a rebuild was asked for: {n} papers fetched ahead of the wiki", {}) if n else (False, "no paper was fetched ahead of the wiki", {})
         if step == "seed":
             if not wiki.builds_wiki():
                 return False, "a search-only wiki has no pages to take in", {}
@@ -375,7 +392,7 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
         if step == "query":
             searches = sum(len(s["queries"]) for s in builder.scope(wiki)["sources"])
             if not searches:
-                return False, "no search is set up yet (Scope and sources)", {}
+                return False, "no search is set up yet", {}
             settings = runs.read(wiki)["settings"]
             if run.state.get("search") or runs.discovery_due(settings, dt.date.today()):
                 return True, f"{searches} searches", {}
@@ -404,7 +421,7 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
             return (True, f"{n} works in scope without an author list", {}) if n else (False, "every work in scope has its authors", {})
         if step == "screening":
             if not _questions(wiki, "screen"):
-                return False, "the wiki has no in-scope question (Advanced, Tags and questions)", {}
+                return False, "the wiki has no in-scope question", {}
             lacking = _unanswered(conn, wiki, POOL, _questions(wiki, "screen")) if has else 0
             fresh, recut, again = _waiting(conn, wiki, run.marks)
             cut = wiki_cut(wiki)
@@ -456,7 +473,7 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
         if step == "tags-ask":
             questions = _questions(wiki, "tags")
             if not questions:
-                return False, "no tag questions are set up (Advanced, Tags and questions)", {}
+                return False, "no tag questions are set up", {}
             n = _unanswered(conn, wiki, KEPT, questions) if has else 0
             if not n:
                 return False, "every work in scope has its tag answers", {}
@@ -465,7 +482,7 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
         if step == "tags":
             facets = builder.facets(wiki)
             if not facets["tag_map"]:
-                return False, "no tags are set up (Advanced, Tags and questions)", {}
+                return False, "no tags are set up", {}
             answered = _tag_answered(conn, tables)
             sig = f"{included}:{answered}:{facets['version']}:{_pages_sig(wiki)}"
             if not included or not (answered or pdfs.papers(wiki)):
@@ -667,9 +684,10 @@ class Updates:
         return state
 
     # ---- starting and stopping
-    def start(self, name: str, wiki: Wiki, resume: bool = False, search: bool = False) -> dict:
+    def start(self, name: str, wiki: Wiki, resume: bool = False, search: bool = False, rebuild: bool = False) -> dict:
         """Start an update. `resume`: go on from the step the last one failed or was stopped at. `search`: look for new
-        papers now, whether or not a search is due."""
+        papers now, whether or not a search is due. `rebuild`: parse and index every paper again first (the person's
+        own yes: the route asks for it)."""
         with self._lock:
             live = self._live.get(name)
             if live and live["thread"].is_alive():
@@ -683,7 +701,9 @@ class Updates:
                 done = [e for e in last.get("done", [])]
                 kept = [s for s in last["steps"] if s.get("entry") in done]
                 search = search or bool(last.get("search"))
+                rebuild = rebuild or bool(last.get("rebuild"))
             state = {"id": time.strftime("%Y%m%d-%H%M%S"), "started": now(), "ended": "", "state": "running", "search": bool(search),
+                     "rebuild": bool(rebuild),
                      "resumed": last["id"] if done and last else "", "steps": kept, "done": done, "failed": None,
                      "before": (last.get("before") if done and last else None) or snapshot(wiki), "after": None, "from": len(kept)}
             _write(folder(wiki) / "state.json", state)
@@ -820,14 +840,12 @@ class Updates:
             run.marks = {}
         ended, failed = "done", None
         try:
-            for line, step in CHAIN:
+            for line, step in chain_of(wiki, state):
                 if step in state["done"]:  # finished in the update this one goes on from
                     continue
                 if stop.is_set():
                     ended = "stopped"
                     break
-                if line == "wiki" and not wiki.builds_wiki():
-                    continue
                 label = SCREENING_LABEL if step == "screening" else ""
                 try:
                     is_due, why, options = due(step, run)
@@ -1059,7 +1077,7 @@ def needs_you(name: str, wiki: Wiki, state: dict | None, loaded: dict | None = N
     searches = sum(len(s["queries"]) for s in builder.scope(wiki)["sources"])
     if "openalex" in slots and not (slots["openalex"]["present"] or slots["openalex"]["in_environment"]) and searches:
         out.append({"id": "openalex", "kind": "key", "to": "setup",
-                    "text": "No OpenAlex key: each search stops at its first 200 hits. A key is free at openalex.org; paste it in under Setup."})
+                    "text": "No OpenAlex key: each search stops at its first 200 hits. A key is free at openalex.org; paste it in under Build."})
 
     def signed_in() -> str:
         from . import agents
@@ -1085,7 +1103,7 @@ def needs_you(name: str, wiki: Wiki, state: dict | None, loaded: dict | None = N
     missing = _slow("setup", wiki, 60, missing_setup)
     if missing:
         out.append({"id": "setup", "kind": "setup", "to": "setup",
-                    "text": f"Missing on this computer: {', '.join(missing)}. Setup says what to do about {'it' if len(missing) == 1 else 'each'}."})
+                    "text": f"Missing on this computer: {', '.join(missing)}."})
     if wiki.builds_wiki():
         missing_pdfs = sum(p["status"] == "missing" for p in pdfs.papers(wiki))  # the pages' own state; the inbox is not read for this
         if missing_pdfs:
@@ -1123,7 +1141,7 @@ def schedule(wiki: Wiki) -> dict:
 
 # ---------------------------------------------------------------------------------------------- what the page shows
 def overview(updates: Updates, name: str, wiki: Wiki, loaded: dict | None = None) -> dict:
-    """Everything Build > Updates shows: whether an update is running, the five lines with the last result of each,
+    """Everything the app shows of an update (Build, Database, the Wiki page): whether one is running, how far it is, the five lines with the last result of each,
     what needs the person, what waits for an agent, the limits, the papers left out for the person, what is coming in."""
     state = updates.current(name, wiki)
     running = updates.running(name)
@@ -1144,12 +1162,59 @@ def overview(updates: Updates, name: str, wiki: Wiki, loaded: dict | None = None
                       "numbers": [{"label": k, "value": v} for k, v in counted[line["id"]]]})
     sched = schedule(wiki)
     c = builder.counts(wiki)
+    questions = _questions(wiki, "screen")
     return {"wiki": name, "title": wiki.title, "builds_wiki": builds, "has_kb": wiki.db_path.is_file(), "running": running,
+            "progress": progress(wiki, state), "cut": {"value": wiki_cut(wiki), "question": questions[0][0] if questions else "", "default": DEFAULT_CUT},
+            "history": came_in(wiki),
             "update": ({k: v for k, v in state.items() if k != "steps"} | {"steps": len(state["steps"])}) if state else None,
             "can_resume": bool(state and not running and state["state"] in ("failed", "stopped", "interrupted")),
             "lines": lines, "needs": needs_you(name, wiki, state, loaded), "agent": agent_work(wiki), "spend": spend.state(name),
             "schedule": sched, "held": held(wiki) if builds else [], "coming": coming(wiki) if c.get("included") else None,
             "searches": sum(len(s["queries"]) for s in builder.scope(wiki)["sources"]), "folder": str(folder(wiki))}
+
+
+def progress(wiki: Wiki, state: dict | None) -> dict:
+    """How far the update that is running, or the last one, has come: entries of its chain finished, of how many, in
+    all and for each line, and the step in hand. An entry is finished when it did its work or had none to do."""
+    chain = chain_of(wiki, state)
+    done = set((state or {}).get("done", []))
+    at = next((s for s in reversed((state or {}).get("steps", [])) if s["state"] == "running"), None)
+    rebuild = bool((state or {}).get("rebuild"))
+    first = [step for _, step in REBUILD] if rebuild else []  # a rebuild's two steps come first, and are shown as a stretch of their own
+    lines = [{"id": "rebuild", "title": "Rebuild", "done": sum(step in done for step in first), "total": len(first)}] if first else []
+    for line in jobs_mod.LINES:
+        mine = [step for of, step in chain if of == line["id"] and step not in first]
+        if mine:
+            lines.append({"id": line["id"], "title": line["title"], "done": sum(step in done for step in mine), "total": len(mine)})
+    return {"done": sum(step in done for _, step in chain), "total": len(chain), "lines": lines,
+            "line": ("rebuild" if at["step"] in first else at["line"]) if at else "", "label": at["label"] if at else "", "rebuild": rebuild}
+
+
+def came_in(wiki: Wiki, most: int = 12) -> list[dict]:
+    """The updates that have ended, newest first, each as one line (when, how it ended, what it moved) that opens to
+    what each line of the update did."""
+    path = folder(wiki) / "history.jsonl"
+    if not path.is_file():
+        return []
+    titles = {line["id"]: line["title"] for line in jobs_mod.LINES}
+    out = []
+    for text in reversed(path.read_text(encoding="utf-8").splitlines()):
+        try:
+            u = json.loads(text)
+        except ValueError:
+            continue
+        if not isinstance(u, dict):
+            continue
+        before, after = u.get("before") or {}, u.get("after") or u.get("before") or {}
+        steps = [s for s in u.get("steps", []) if isinstance(s, dict)]
+        did = [{"id": line, "title": titles[line], "summary": line_summary(line, u, [s for s in steps if s.get("line") == line])}
+               for line in jobs_mod.LINE_IDS if any(s.get("line") == line and s.get("state") not in ("skipped", "pending") for s in steps)]
+        out.append({"id": u.get("id"), "ended": u.get("ended") or u.get("started") or "", "state": u.get("state"),
+                    "moved": {k: after.get(k, 0) - before.get(k, 0) for k in ("candidates", "in_scope", "searchable", "pages")},
+                    "now": {k: after.get(k, 0) for k in ("candidates", "in_scope", "searchable", "pages")}, "lines": did})
+        if len(out) >= most:
+            break
+    return out
 
 
 def record(updates: Updates, name: str, wiki: Wiki, line: str) -> dict:

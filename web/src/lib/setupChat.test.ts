@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { answersRequest, changeRequest, changesSetup, draftProgress, lastTurn, SETUP_DRAFT, SETUP_REQUESTS } from './build';
+import { changesSetup, draftProgress, lastTurn, SETUP_DRAFT, SETUP_REQUESTS } from './build';
 import type { AskedQuestion } from '../agentApi';
 import { answerQuestion, applyEvent, type Block, questionAnswers, toolSummary, viewContext } from './chat';
 
 describe('setting a wiki up with the chat', () => {
-  it('offers requests for each Build tab, each saying to show the proposal before saving', () => {
+  it('has requests about the scope and the questions, each saying to show the proposal before saving', () => {
     expect(SETUP_REQUESTS.scope.map((r) => r.id)).toEqual(['rules', 'searches']);
     expect(SETUP_REQUESTS.questions.map((r) => r.id)).toEqual(['tags', 'verdict']);
     for (const request of [...SETUP_REQUESTS.scope, ...SETUP_REQUESTS.questions.slice(0, 1)]) expect(request.prompt).toContain('before you save anything');
@@ -22,18 +22,16 @@ describe('setting a wiki up with the chat', () => {
     expect(changesSetup('mcp__litwik-docs__edit_document')).toBe(false);
   });
 
-  it('tells the agent that Build is open, at which tab, and how the setup is read and changed', () => {
-    const scope = viewContext('/mgb/build', '?tab=scope');
-    expect(scope).toContain('Build open, at Scope and sources');
-    expect(scope).toContain('setup_status');
-    expect(scope).toContain('save_scope');
-    expect(scope).toContain('when it may not, give what you propose in your answer');
-    expect(viewContext('/mgb/build', '?tab=questions')).toContain('Tags and questions');
-    expect(viewContext('/mgb/build', '?tab=advanced&open=questions')).toContain('Tags and questions');
-    expect(viewContext('/mgb/build', '?tab=pipeline')).toContain('one button updates the wiki'); // the Pipeline tab is the Updates page now
-    expect(viewContext('/mgb/build', '')).toContain('Updates (one button'); // Build opens at Updates
-    expect(viewContext('/mgb/build', '?tab=wikis')).toBe(''); // the list of wikis is not one wiki's setup
-    expect(viewContext('/mgb/build', '?tab=models')).toBe('');
+  it('tells the agent that Build or Database is open, and how the setup is read and changed', () => {
+    const build = viewContext('/mgb/build', '');
+    expect(build).toContain('Build open');
+    expect(build).toContain('setup_status');
+    expect(build).toContain('save_scope');
+    expect(build).toContain('when it may not, give what you propose in your answer');
+    expect(viewContext('/mgb/build', '?tab=scope')).toBe(build); // an address from before the tabs went still opens Build
+    const database = viewContext('/mgb/database', '');
+    expect(database).toContain('Database open');
+    expect(database).toContain('read_questions');
   });
 
   it('shows a change by its reason when it has nothing shorter to show', () => {
@@ -76,7 +74,7 @@ describe("the agent's questions to the person", () => {
   });
 });
 
-describe('the start page: a wiki drafted in one run', () => {
+describe('Build: a wiki drafted in one run', () => {
   it('asks for the whole setup at once, with nothing asked of the person', () => {
     expect(SETUP_DRAFT).toContain('This is a setup run');
     expect(SETUP_DRAFT).toContain('without asking me anything');
@@ -84,17 +82,6 @@ describe('the start page: a wiki drafted in one run', () => {
     expect(SETUP_DRAFT).toContain('start_summary');
     expect(SETUP_DRAFT).toContain('at most three choices');
     expect(SETUP_DRAFT).not.toContain('probe');
-  });
-
-  it('turns the answers that differ from the defaults into one request, and a wanted change into another', () => {
-    const asked = answersRequest([
-      { question: 'Should reviews be in scope?', answer: 'No, primary papers only' },
-      { question: 'Which years?', answer: 'From 2000 on' },
-    ]);
-    expect(asked).toContain('"Should reviews be in scope?": No, primary papers only; "Which years?": From 2000 on.');
-    expect(asked).toContain('start_summary again');
-    expect(asked).toContain('Ask nothing');
-    expect(changeRequest('  Leave out studies of birds. ')).toContain('without asking: Leave out studies of birds. Then call start_summary again');
   });
 
   it('reads how far a run has come from the tools it used', () => {

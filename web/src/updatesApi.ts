@@ -179,7 +179,31 @@ export interface UpdateInfo {
   /** the update this one went on from */
   resumed: string;
   search: boolean;
+  /** it began by parsing and indexing every paper again (Database, Rebuild from scratch) */
+  rebuild?: boolean;
   failed: { line: string; line_title: string; step: string; label: string; reason: string } | null;
+}
+
+/** How far the update that is running, or the last one, has come: entries of its chain finished, in all and by line. */
+export interface Progress {
+  done: number;
+  total: number;
+  /** the lines of the update, with 'rebuild' first when it began by indexing everything again */
+  lines: { id: LineId | 'rebuild'; title: string; done: number; total: number }[];
+  /** the line and the step in hand; '' when none is running */
+  line: LineId | 'rebuild' | '';
+  label: string;
+  rebuild: boolean;
+}
+
+/** An update that has ended, as one line: when, how it ended, what it moved; `lines` is what it opens to. */
+export interface Ended {
+  id: string;
+  ended: string;
+  state: UpdateInfo['state'];
+  moved: { candidates: number; in_scope: number; searchable: number; pages: number };
+  now: { candidates: number; in_scope: number; searchable: number; pages: number };
+  lines: { id: LineId; title: string; summary: string }[];
 }
 
 export interface UpdatesPage {
@@ -190,6 +214,12 @@ export interface UpdatesPage {
   running: boolean;
   update: UpdateInfo | null;
   can_resume: boolean;
+  /** absent from a service older than the app */
+  progress?: Progress;
+  /** the probability at which the decision model's word takes a paper in, and the question it is kept with */
+  cut?: { value: number; question: string; default: number };
+  /** the updates that have ended, newest first */
+  history?: Ended[];
   lines: Line[];
   needs: Need[];
   agent: { items: { id: string; text: string }[]; request: string };
@@ -260,8 +290,9 @@ const of = (wiki: string): string => `/api/wikis/${encodeURIComponent(wiki)}/upd
 
 export const updatesApi = {
   get: (wiki: string, signal?: AbortSignal) => send<UpdatesPage>(of(wiki), 'GET', undefined, signal),
-  /** resume: go on from the step the last update failed or was stopped at; search: look for new papers now, due or not */
-  start: (wiki: string, how: { resume?: boolean; search?: boolean } = {}) => send<UpdatesPage>(of(wiki), 'POST', how),
+  /** resume: go on from the step the last update failed or was stopped at; search: look for new papers now, due or not;
+      rebuild (with confirmed, the person's yes): parse and index every paper again first */
+  start: (wiki: string, how: { resume?: boolean; search?: boolean; rebuild?: boolean; confirmed?: boolean } = {}) => send<UpdatesPage>(of(wiki), 'POST', how),
   stop: (wiki: string) => send<UpdatesPage>(`${of(wiki)}/stop`, 'POST', {}),
   record: (wiki: string, line: LineId, signal?: AbortSignal) => send<LineRecord>(`${of(wiki)}/record/${line}`, 'GET', undefined, signal),
   log: (wiki: string, file: string) => send<{ file: string; log: string }>(`${of(wiki)}/log?file=${encodeURIComponent(file)}`),

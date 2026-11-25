@@ -499,6 +499,8 @@ status, page = call(f"{W2}/builder/start")
 check(status == 200 and page["summary"] is None and not page["drafted"] and not page["ready"] and not page["started"] and page["searches"]["count"] == 0,
       "a wiki just made has nothing on its start page yet")
 check(call(f"{W2}/builder/start/begin", {})[0] == 409, "and it cannot be started: no search is saved")
+check({w["name"]: w["started"] for w in call("/api/wikis")[1]}[W2.rsplit("/", 1)[-1]] is False,
+      "the app is told that its build has not started: it shows no Database or Wiki page for it yet")
 check(agents.mode_of(True) == "edit" and agents.mode_of(False) == "read" and agents.mode_of("setup") == "setup" and agents.mode_of("anything") == "read",
       "a chat reads, makes changes that are put to the person, or drafts a setup; anything else reads")
 RULES2 = ("IN SCOPE: recordings from the auditory thalamus in any species, and reviews of them. Borderline, in: thalamic slices. "
@@ -575,6 +577,8 @@ ran = [s["step"] for s in update2["steps"] if s["state"] == "done"]
 check(status == 200 and begun["update"]["state"] == "running" and begun["state"]["started"] and call(f"{W2}/builder/start")[1]["started"]
       and "started" in json.loads((ROOT2 / "config" / "start.json").read_text(encoding="utf-8")),
       "Start begins the wiki's first update, and the page says that the build has begun")
+check({w["name"]: w["started"] for w in call("/api/wikis")[1]}[W2.rsplit("/", 1)[-1]] is True,
+      "and the app is told that the build has started, before any candidate is in")
 check(update2["search"] is True and update2["state"] == "done" and "query" in ran and call(f"{W2}/builder/start/begin", {})[0] == 200
       and call(f"{W2}/updates/stop", {})[0] in (200, 409),
       f"the update looks for the papers whether or not a search is due, and runs to its end ({len(ran)} steps ran, the rest had nothing to do)")

@@ -320,6 +320,8 @@ export const builderApi = {
   saveSettings: (wiki: string, changes: Record<string, unknown>) => send<Settings>(`${of(wiki)}/builder/settings`, 'PUT', changes),
   saveScope: (wiki: string, scope: { topic: string; brief?: string; rules: string; queries: Record<string, Record<string, string>>; limits: Record<string, number>; note: string }) =>
     send<Scope>(`${of(wiki)}/builder/scope`, 'PUT', scope),
+  /** the person's own words about the wiki: one sentence (the topic) and their whole account (the brief) */
+  savePrompt: (wiki: string, topic: string, brief: string) => send<Scope>(`${of(wiki)}/builder/scope`, 'PUT', { topic, brief, note: '' }),
   saveFacets: (
     wiki: string,
     facets: { questions: Record<string, Question>; sets: Record<string, string[]>; tag_map: Record<string, string[]>; thresholds: Record<string, number>; note: string; version: string },

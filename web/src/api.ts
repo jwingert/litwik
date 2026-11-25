@@ -30,6 +30,9 @@ export interface WikiInfo {
   /** whether this wiki builds the wiki layer (pages) on top of the search; false: search only. Absent from a
       service older than the app, which is read as true. */
   has_wiki?: boolean;
+  /** whether its build has begun (candidates are in, or Build was pressed): its Database page, and its Wiki page when
+      it builds pages, exist from then on. Absent from a service older than the app. */
+  started?: boolean;
   /** the wiki's chat seat: the agent and model the chat pane starts with when none was chosen there */
   chat?: { agent?: string; model?: string };
 }

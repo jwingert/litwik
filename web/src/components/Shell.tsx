@@ -1,12 +1,26 @@
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, FileText, Home, Library, MessageSquare, PenLine, Plug, Search, Settings2 } from 'lucide-react';
+import { BookOpen, Database, FileText, Hammer, Library, type LucideIcon, MessageSquare, PenLine, Plug, Search } from 'lucide-react';
 import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { api } from '../api';
+import { type NavItem, navItems } from '../lib/layout';
 import { AgentPane } from './AgentPane';
+import { BuildRunner } from './BuildRunner';
 import { ErrorNote, Spinner } from './common';
 import { Logo } from './Logo';
+
+/** Where the form that makes a wiki lives. No wiki can have this name: a wiki's name starts with a letter. */
+export const NEW_WIKI = '/_new';
+
+const NAV: Record<NavItem, { label: string; icon: LucideIcon }> = {
+  library: { label: 'Library', icon: Library },
+  database: { label: 'Database', icon: Database },
+  wiki: { label: 'Wiki', icon: BookOpen },
+  write: { label: 'Write', icon: PenLine },
+  agents: { label: 'Agents', icon: Plug },
+  build: { label: 'Build', icon: Hammer },
+};
 
 /** The frame around every view of one wiki: the rail (wiki, navigation, service state) and the search bar. */
 export function Shell(): JSX.Element {
@@ -25,7 +39,7 @@ export function Shell(): JSX.Element {
     localStorage.setItem('litwik.agent.open', open ? '1' : '0');
   };
   useEffect(() => setText(shownQuery), [shownQuery]);
-  // a request prepared elsewhere in the app (the Build screen's agent stages) opens the chat pane; the chat takes the text
+  // a request prepared elsewhere in the app (the Wiki page's Refresh) opens the chat pane; the chat takes the text
   useEffect(() => {
     const onAsk = (): void => {
       setAgentOpen(true);
@@ -55,51 +69,39 @@ export function Shell(): JSX.Element {
   return (
     <div className={`shell${beside ? ' shell--agent' : ''}`}>
       <aside className="rail">
-        <Link className="brand" to={`/${wiki}`} title="litwik: to this wiki's overview">
-          <Logo label="litwik, overview" />
+        <Link className="brand" to={`/${wiki}`} title="litwik">
+          <Logo label="litwik" />
           <small>{health.data ? `v${health.data.version}` : ''}</small>
         </Link>
-        <select aria-label="Wiki" value={wiki} onChange={(e) => navigate(`/${e.target.value}`)}>
+        <select aria-label="Wiki" value={wiki} onChange={(e) => navigate(e.target.value === NEW_WIKI ? NEW_WIKI : `/${e.target.value}`)}>
           {(wikis.data ?? []).map((w) => (
             <option key={w.name} value={w.name}>
               {w.title}
             </option>
           ))}
+          <option value={NEW_WIKI}>New wiki…</option>
         </select>
         <nav>
-          <NavLink to={`/${wiki}`} end>
-            <Home size={16} /> Overview
-          </NavLink>
-          <NavLink to={`/${wiki}/library`}>
-            <Library size={16} /> Library
-            <span className="count">{current?.works.included.toLocaleString('en-US') ?? ''}</span>
-          </NavLink>
-          <NavLink to={`/${wiki}/search`}>
-            <Search size={16} /> Search
-          </NavLink>
-          {current?.has_wiki === false ? null : (
-            <NavLink to={`/${wiki}/wiki`}>
-              <BookOpen size={16} /> Wiki pages
-            </NavLink>
-          )}
-          <NavLink to={`/${wiki}/write`}>
-            <PenLine size={16} /> Write
-          </NavLink>
-          <NavLink to={`/${wiki}/agents`}>
-            <Plug size={16} /> Agents
-          </NavLink>
-          <NavLink to={`/${wiki}/build`}>
-            <Settings2 size={16} /> Build
-          </NavLink>
+          {navItems(current).map((item) => {
+            const Icon = NAV[item].icon;
+            return (
+              <NavLink key={item} to={`/${wiki}/${item}`} title={NAV[item].label}>
+                <Icon size={16} /> <span className="label">{NAV[item].label}</span>
+                {item === 'library' ? <span className="count">{current?.works.included.toLocaleString('en-US') ?? ''}</span> : null}
+              </NavLink>
+            );
+          })}
         </nav>
         <div className="foot">
           <span className={`dot ${failed ? 'bad' : ready || idle ? 'ok' : ''}`} />
-          {failed ? 'Service problem' : ready ? 'Models loaded' : idle ? 'Models idle (load on the next search)' : 'Loading models'}
-          {current ? (
-            <div style={{ marginTop: 4 }}>
-              <FileText size={11} /> {current.papers ?? 0} papers with full text
-            </div>
-          ) : null}
+          <span className="label">
+            {failed ? 'Service problem' : ready ? 'Models loaded' : idle ? 'Models idle (load on the next search)' : 'Loading models'}
+            {current ? (
+              <div style={{ marginTop: 4 }}>
+                <FileText size={11} /> {current.papers ?? 0} papers with full text
+              </div>
+            ) : null}
+          </span>
         </div>
       </aside>
       <div className="main">
@@ -116,7 +118,7 @@ export function Shell(): JSX.Element {
           </form>
           {onDocument ? (
             <button type="button" className="btn" title="Chat with an agent about this document: it is the Chat tab beside the page" onClick={() => window.dispatchEvent(new CustomEvent('litwik:chat', { detail: 'toggle' }))}>
-              <MessageSquare size={15} /> Chat
+              <MessageSquare size={15} /> <span className="label">Chat</span>
             </button>
           ) : (
             <button
@@ -126,7 +128,7 @@ export function Shell(): JSX.Element {
               title="Chat with an agent about this wiki, its papers and what you have open"
               onClick={() => toggleAgent(!agentOpen)}
             >
-              <MessageSquare size={15} /> Chat
+              <MessageSquare size={15} /> <span className="label">Chat</span>
             </button>
           )}
         </header>
@@ -149,6 +151,7 @@ export function Shell(): JSX.Element {
         </main>
       </div>
       {beside && current ? <AgentPane onClose={() => toggleAgent(false)} /> : null}
+      {current ? <BuildRunner wiki={current.name} /> : null}
     </div>
   );
 }

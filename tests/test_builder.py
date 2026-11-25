@@ -296,11 +296,11 @@ gone = {"prefilter", "calib-sample", "calib-merge", "calib-report", "screen-labe
 check(not gone & set(steps) and all("prefilter" not in s["label"].lower() and "calibration sample" not in s["label"].lower() for s in steps.values())
       and all(call(f"{W}/jobs", {"step": step, "confirmed": True})[0] == 404 for step in sorted(gone)),
       "the prefilter and the calibration sample are not steps of the app any more: nothing lists them and nothing starts them")
-check({k for k, s in steps.items() if s["asks"]} == {"build", "rank", "shortlist", "dedupe-apply", "screen-accept", "ties-apply"}
-      and all(len(steps[k]["asks"]) > 40 for k in ("build", "rank", "shortlist", "dedupe-apply", "screen-accept", "ties-apply")) and steps["screen-accept"]["dry"] == "dry"
-      and steps["ties-apply"]["dry"] == "dry",
-      "the steps that rewrite a lot say what they rewrite: build, rank, the shortlist, the merge of duplicate records, taking the model's word, and "
-      "parking what is out of focus")
+check({k for k, s in steps.items() if s["asks"]} == {"build", "ahead-reindex", "rank", "shortlist", "dedupe-apply", "screen-accept", "ties-apply"}
+      and all(len(steps[k]["asks"]) > 40 for k in ("build", "ahead-reindex", "rank", "shortlist", "dedupe-apply", "screen-accept", "ties-apply"))
+      and steps["screen-accept"]["dry"] == "dry" and steps["ties-apply"]["dry"] == "dry",
+      "the steps that rewrite a lot say what they rewrite: build, indexing every fetched paper again, rank, the shortlist, the merge of duplicate records, "
+      "taking the model's word, and parking what is out of focus")
 asked_first = {step: call(f"{W}/jobs", {"step": step}) for step in ("build", "rank", "shortlist", "dedupe-apply", "screen-accept", "screen", "dedupe-score", "tags-ask")}
 check(all(status == 428 and "yes first" in body["error"] for status, body in asked_first.values()) and call(f"{W}/pipeline")[1]["recent"] == []
       and "rebuilds" in asked_first["build"][1]["error"] and "bills" in asked_first["screen"][1]["error"],
@@ -912,7 +912,7 @@ check(s0["settings"]["layers"] == {"wiki": True, "chosen": True} and p0["builds_
 check(layer_of == {"find": "scope", "screen": "scope", "search": "search", "wiki": "wiki", "check": ""},
       "every line belongs to one layer: finding and screening to the scope, making searchable to the search, reading to the wiki")
 steps0 = by_line(p0)
-check(steps0["search"] == ["ahead-plan", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "build", "cutoff", "status"] and steps0["wiki"] == ["wikiindex"] and steps0["check"] == ["report", "eval", "lint"]
+check(steps0["search"] == ["ahead-plan", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "ahead-reindex", "build", "cutoff", "status"] and steps0["wiki"] == ["wikiindex"] and steps0["check"] == ["report", "eval", "lint"]
       and all(layer["about"] and layer["shows"] and layer["cost"] and layer["numbers"] for layer in p0["layers"]),
       "fetching and indexing ahead of the wiki, rebuilding the index, setting the cutoff and writing the status are search steps, indexing the pages a wiki step; each layer says what it holds, shows and costs")
 status, off = call(f"{W}/builder/settings", {"wiki_layer": False}, "PUT")
@@ -922,7 +922,7 @@ steps1 = by_line(p1)
 check(status == 200 and off["layers"] == {"wiki": False, "chosen": True} and "[layers]" in (T / "wikis" / "sleep" / "wiki.toml").read_text(encoding="utf-8")
       and p1["builds_wiki"] is False and [layer["on"] for layer in p1["layers"]] == [True, True, False],
       "a wiki can be made search only: the setting is written to wiki.toml and the wiki layer is off")
-check("wiki" not in steps1 and steps1["check"] == ["report", "eval"] and steps1["search"] == ["ahead-plan", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "build", "cutoff", "status"]
+check("wiki" not in steps1 and steps1["check"] == ["report", "eval"] and steps1["search"] == ["ahead-plan", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "ahead-reindex", "build", "cutoff", "status"]
       and next(w for w in listed1 if w["name"] == "sleep")["has_wiki"] is False,
       "a search-only wiki leaves out the line that reads papers into the wiki and the check of the pages, and the app is told it has no wiki")
 check(call(f"{W}/builder/settings", {"wiki_layer": "yes"}, "PUT")[0] == 400, "the wiki layer is on or off, nothing else")

@@ -142,8 +142,8 @@ export interface SetupRequest {
 const SHOW_FIRST = 'Show me what you propose and why before you save anything, and save it when I agree.';
 
 /**
- * What the start page sends: one run that drafts a new wiki's whole setup, asks nothing, and ends with the summary
- * the person reads before the build starts.
+ * What Build sends for a wiki that has no setup yet: one run that drafts the whole of it and asks nothing. Its summary
+ * (start_summary) marks the draft as ready, and is kept in config/start.json.
  */
 export const SETUP_DRAFT =
   'This is a setup run. Draft this wiki\'s whole setup now, from its topic and my account of its goal and coverage (setup_status, read_scope), without asking me anything and without waiting for an answer. Decide every open point by what serves the stated goal. ' +
@@ -152,17 +152,6 @@ export const SETUP_DRAFT =
   '3. Draft a small tag vocabulary and the question that assigns each tag. Save it. ' +
   '4. Call start_summary: what is in and what is out in plain words, example titles on each side copied from the searches you tried, and at most three choices that stay open, each with the option you built in as its default. ' +
   'Then say in two sentences what you set up.';
-
-/** What Start sends first when the person picked another answer than a default: the draft follows their answers, then the build begins. */
-export function answersRequest(changed: { question: string; answer: string }[]): string {
-  const list = changed.map((c) => `"${c.question}": ${c.answer}`).join('; ');
-  return `This is a setup run. On the start page I chose differently from your defaults. ${list}. Apply this to the scope rules, and to the searches and tags where it follows; try any search you add. Then call start_summary again with what now holds, leaving out the questions I have answered. Ask nothing.`;
-}
-
-/** What "Change something" on the start page sends. */
-export function changeRequest(text: string): string {
-  return `This is a setup run. Change the draft as follows, without asking: ${text.trim()} Then call start_summary again with what now holds.`;
-}
 
 /** How far a setup run has come, read from the chat's blocks of that run. */
 export interface DraftProgress {

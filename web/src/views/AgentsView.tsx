@@ -46,8 +46,8 @@ export function AgentsView(): JSX.Element {
         <Plug size={19} /> Agents
       </h1>
       <p className="sub">
-        Connect the models and agents this computer can reach. Each wiki then chooses among them under{' '}
-        <Link to={`/${wiki.name}/build?tab=advanced&open=models`}>Build, Advanced, Models</Link>. What is set up here holds for every wiki on this computer.
+        Connect the models and agents this computer can reach. Each wiki then chooses among them under <Link to={`/${wiki.name}/build`}>Build</Link>. What is set up here holds
+        for every wiki on this computer.
       </p>
       {list.isLoading ? <Spinner label="Asking each one how it stands" /> : null}
       {list.isError ? <ErrorNote error={list.error} /> : null}
@@ -70,7 +70,7 @@ export function AgentsView(): JSX.Element {
       {data ? (
         <p className="muted small">
           Endpoints added here are kept in <span className="path">{data.file}</span>, keys in files under <span className="path">{data.home}</span>. A key for a literature source
-          (OpenAlex) is under <Link to={`/${wiki.name}/build?tab=setup`}>Build, Setup</Link>.
+          (OpenAlex) is pasted in under <Link to={`/${wiki.name}/build`}>Build</Link> while it is missing.
         </p>
       ) : null}
     </div>

@@ -1,0 +1,195 @@
+import { describe, expect, it } from 'vitest';
+
+import type { WikiInfo } from '../api';
+import type { Ended, Need, Progress } from '../updatesApi';
+import type { DraftProgress } from './build';
+import { barState, builtNumbers, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, signed, stretches } from './layout';
+
+const wiki = (over: Partial<Pick<WikiInfo, 'started' | 'has_wiki'>> & { candidates?: number }): Pick<WikiInfo, 'started' | 'works' | 'has_wiki'> => ({
+  works: { included: 0, ingested: 0, with_embedding: 0, candidates: over.candidates ?? 0 },
+  ...('started' in over ? { started: over.started as boolean } : {}),
+  ...('has_wiki' in over ? { has_wiki: over.has_wiki as boolean } : {}),
+});
+
+describe('the navigation', () => {
+  it('shows Database and Wiki only once a build has started', () => {
+    expect(navItems(wiki({ started: false }))).toEqual(['library', 'write', 'agents', 'build']);
+    expect(navItems(wiki({ started: true }))).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'build']);
+    expect(navItems(undefined)).toEqual(['library', 'write', 'agents', 'build']);
+  });
+
+  it('shows no Wiki for a wiki that builds no pages', () => {
+    expect(navItems(wiki({ started: true, has_wiki: false }))).toEqual(['library', 'database', 'write', 'agents', 'build']);
+  });
+
+  it('reads a service that does not say whether a build has started by its candidates', () => {
+    expect(hasStarted(wiki({ candidates: 12 }))).toBe(true);
+    expect(hasStarted(wiki({ candidates: 0 }))).toBe(false);
+    expect(hasStarted(wiki({ started: true, candidates: 0 }))).toBe(true); // Build was pressed: nothing is found yet
+  });
+
+  it('opens a wiki on its Library, or on Build while nothing is built', () => {
+    expect(homeOf(wiki({ started: true }))).toBe('library');
+    expect(homeOf(wiki({ started: false }))).toBe('build');
+  });
+});
+
+describe('what the wiki is about, in one box', () => {
+  it('takes the first sentence as the topic and the whole text as the brief', () => {
+    const parts = promptParts('How sleep stages and replay consolidate memories.  For a review; rodents and humans.\nNo clinical sleep medicine.');
+    expect(parts.topic).toBe('How sleep stages and replay consolidate memories');
+    expect(parts.brief).toBe('How sleep stages and replay consolidate memories. For a review; rodents and humans. No clinical sleep medicine.');
+  });
+
+  it('has no brief when one sentence is all there is', () => {
+    expect(promptParts('How sleep stages and replay consolidate memories.')).toEqual({ topic: 'How sleep stages and replay consolidate memories', brief: '' });
+    expect(promptParts('  Sleep and memory in rodents  ')).toEqual({ topic: 'Sleep and memory in rodents', brief: '' });
+  });
+
+  it('does not end the topic at an abbreviation or an initial', () => {
+    expect(promptParts('How sleep stages (e.g. REM) shape memory in mice. Rodents only.').topic).toBe('How sleep stages (e.g. REM) shape memory in mice');
+    expect(promptParts('Work by A. Smith et al. on sleep and replay. From 2000 on.').topic).toBe('Work by A. Smith et al. on sleep and replay');
+  });
+
+  it('asks for a sentence when there is too little to go on', () => {
+    expect(promptProblem('Sleep')).not.toBe('');
+    expect(promptProblem('')).not.toBe('');
+    expect(promptProblem('Sleep and memory in rodents')).toBe('');
+  });
+
+  it('shows what is saved as one text, and gives it back unchanged', () => {
+    expect(promptOf('How sleep consolidates memory', '')).toBe('How sleep consolidates memory');
+    expect(promptOf('How sleep consolidates memory', 'For a review. Rodents and humans.')).toBe('How sleep consolidates memory. For a review. Rodents and humans.');
+    const whole = 'How sleep consolidates memory. For a review. Rodents and humans.';
+    const parts = promptParts(whole);
+    expect(promptOf(parts.topic, parts.brief)).toBe(whole); // what was typed comes back as it was saved
+  });
+});
+
+const progress = (done: Record<string, number>): Progress => ({
+  done: Object.values(done).reduce((a, b) => a + b, 0),
+  total: 23,
+  lines: [
+    { id: 'find', title: 'Find new papers', done: done.find ?? 0, total: 6 },
+    { id: 'screen', title: 'Screen them', done: done.screen ?? 0, total: 8 },
+    { id: 'search', title: 'Make them searchable', done: done.search ?? 0, total: 6 },
+    { id: 'check', title: 'Check the result', done: done.check ?? 0, total: 3 },
+  ],
+  line: '',
+  label: '',
+  rebuild: false,
+});
+
+describe('the bar', () => {
+  const none: DraftProgress = { read: false, rules: false, tried: 0, searches: false, tags: false, summary: false, failed: '' };
+
+  it('moves through the draft by its saved parts, and by the searches tried in between', () => {
+    expect(draftPart(none, false)).toBe(0);
+    expect(draftPart({ ...none, read: true, rules: true }, false)).toBeCloseTo(0.4);
+    const trying = draftPart({ ...none, read: true, rules: true, tried: 6 }, false);
+    expect(trying).toBeGreaterThan(0.4);
+    expect(trying).toBeLessThan(0.6);
+    expect(draftPart({ ...none, read: true, rules: true, tried: 9, searches: true, tags: true, summary: true }, false)).toBeLessThan(1); // not done until the setup is ready
+    expect(draftPart(none, true)).toBe(1);
+  });
+
+  it('has a stretch for the draft and one for each line of the update, and names them shortly', () => {
+    const list = stretches(progress({}), 0.4, true);
+    expect(list.map((s) => s.label)).toEqual(['Draft', 'Find', 'Screen', 'Index', 'Check']);
+    expect(list.map((s) => s.state)).toEqual(['now', 'todo', 'todo', 'todo', 'todo']);
+    expect(stretches(progress({}), null, false).map((s) => s.id)).toEqual(['find', 'screen', 'search', 'check']); // a refresh drafts nothing
+  });
+
+  it('marks the first unfinished stretch as the one in hand, only while something runs', () => {
+    const running = stretches(progress({ find: 6, screen: 2 }), 1, true);
+    expect(running.map((s) => s.state)).toEqual(['done', 'done', 'now', 'todo', 'todo']);
+    expect(stretches(progress({ find: 6, screen: 2 }), 1, false).map((s) => s.state)).toEqual(['done', 'done', 'todo', 'todo', 'todo']);
+  });
+
+  it('follows the step in hand, and gives a rebuild a stretch of its own', () => {
+    const rebuilding: Progress = { ...progress({}), lines: [{ id: 'rebuild', title: 'Rebuild', done: 1, total: 2 }, ...progress({}).lines], line: 'rebuild' };
+    const list = stretches(rebuilding, null, true);
+    expect(list.map((s) => s.label)).toEqual(['Rebuild', 'Find', 'Screen', 'Index', 'Check']);
+    expect(list[0]).toMatchObject({ state: 'now', part: 0.5 });
+    // a step of a later line that runs while an earlier one has entries left (a resumed update) is the one lit
+    const later = stretches({ ...progress({ find: 5, screen: 8 }), line: 'search' }, null, true);
+    expect(later.map((s) => s.state)).toEqual(['todo', 'done', 'now', 'todo']);
+  });
+
+  it('is full when every entry is done, and when the wiki was built before its updates were recorded', () => {
+    expect(fraction(stretches(progress({ find: 6, screen: 8, search: 6, check: 3 }), 1, false))).toBe(1);
+    expect(fraction(stretches(progress({}), 1, false, true))).toBe(1);
+    expect(fraction(stretches(progress({}), 0, false))).toBe(0);
+    const half = fraction(stretches(progress({ find: 6, screen: 4 }), 1, true));
+    expect(half).toBeGreaterThan(0.4);
+    expect(half).toBeLessThan(0.6);
+  });
+
+  it('takes its state from the update', () => {
+    expect(barState(true, { state: 'running' })).toBe('running');
+    expect(barState(false, null)).toBe('idle');
+    expect(barState(false, null, true)).toBe('done');
+    expect(barState(false, { state: 'done' })).toBe('done');
+    expect(barState(false, { state: 'failed' })).toBe('failed');
+    expect(barState(false, { state: 'stopped' })).toBe('stopped');
+    expect(barState(false, { state: 'interrupted' })).toBe('stopped');
+  });
+});
+
+describe('what was built, and what an update moved', () => {
+  it('reads the few counts from the lines of an update', () => {
+    const lines = [
+      { id: 'find', numbers: [{ label: 'candidates', value: 1240 }] },
+      { id: 'screen', numbers: [{ label: 'in scope', value: 312 }] },
+      { id: 'search', numbers: [{ label: 'searchable papers', value: 180 }] },
+      { id: 'wiki', numbers: [{ label: 'with a source page', value: 12 }] },
+    ];
+    expect(builtNumbers(lines, true)).toEqual([
+      { label: 'found', value: 1240 },
+      { label: 'in scope', value: 312 },
+      { label: 'searchable', value: 180 },
+      { label: 'pages', value: 12 },
+    ]);
+    expect(builtNumbers(lines, false).map((n) => n.label)).toEqual(['found', 'in scope', 'searchable']);
+    expect(builtNumbers([], false).every((n) => n.value === 0)).toBe(true);
+  });
+
+  it('says what an update moved as a few counts', () => {
+    const moved = (m: Partial<Ended['moved']>): Pick<Ended, 'moved'> => ({ moved: { candidates: 0, in_scope: 0, searchable: 0, pages: 0, ...m } });
+    expect(movedText(moved({ candidates: 900, in_scope: 312, searchable: 180 }))).toBe('+312 in scope · +180 searchable');
+    expect(movedText(moved({ candidates: 40 }))).toBe('+40 found');
+    expect(movedText(moved({}))).toBe('no change');
+    expect(signed(1240)).toBe('+1,240');
+    expect(signed(-4)).toBe('−4');
+    expect(dayOf('2026-11-25 10:02:11')).toBe('2026-11-25');
+  });
+});
+
+describe('what needs the person', () => {
+  const need = (over: Partial<Need>): Need => ({ id: 'decision', kind: 'key', text: '', to: 'agents', ...over });
+
+  it('puts each thing on the page it concerns', () => {
+    const all = [need({}), need({ id: 'pdfs', kind: 'pdfs', to: 'library' }), need({ id: 'money', kind: 'money', to: 'limit' }), need({ id: 'sign-in', kind: 'sign-in' })];
+    expect(needsFor('build', all).map((n) => n.id)).toEqual(['decision', 'money', 'sign-in']);
+    expect(needsFor('database', all).map((n) => n.id)).toEqual(['decision', 'money', 'sign-in']);
+    expect(needsFor('wiki', all).map((n) => n.id)).toEqual(['pdfs', 'sign-in']);
+  });
+
+  it('links to another page only for what is settled there', () => {
+    expect(needLink('mgb', { to: 'library', kind: 'pdfs' })).toEqual({ to: '/mgb/library?pdf=missing', label: 'Library' });
+    expect(needLink('mgb', { to: 'agents', kind: 'sign-in' })).toEqual({ to: '/mgb/agents', label: 'Agents' });
+    expect(needLink('mgb', { to: 'limit', kind: 'money' })).toBeNull(); // the limit is raised in place
+    expect(needLink('mgb', { to: 'setup', kind: 'setup' })).toBeNull();
+  });
+
+  it('says each in a few words', () => {
+    expect(needText({ id: 'openalex', kind: 'key', text: 'No OpenAlex key: each search stops at its first 200 hits. A key is free at openalex.org; paste it in under Setup.' })).toBe(
+      'No OpenAlex key: searches stop at 200 hits',
+    );
+    expect(needText({ id: 'sign-in', kind: 'sign-in', text: 'Claude Code is not signed in (Agents).' })).toBe('Claude Code is not signed in');
+    expect(needText({ id: 'money', kind: 'money', text: "The month's limit for services billed by use ($10.00) is reached: $10.02 spent in 2026-11. Nothing billed is sent until it is raised." })).toBe(
+      "The month's limit for services billed by use ($10.00) is reached: $10.02 spent in 2026-11",
+    );
+    expect(needText({ id: 'pdfs', kind: 'pdfs', text: '12 papers of the wiki have no PDF on file, and only you can get them: the Library lists them (Missing PDFs), each one a click.' })).toBe('12 papers without a PDF');
+  });
+});

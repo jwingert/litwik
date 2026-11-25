@@ -5,6 +5,7 @@ import { Link, NavLink, useOutletContext, useParams } from 'react-router-dom';
 import { api, type PageInfo, type WikiInfo } from '../api';
 import { ErrorNote, Spinner } from '../components/common';
 import { WikiPage } from '../components/WikiPage';
+import { WikiStrip } from '../components/WikiStrip';
 
 const ORDER = ['overview', 'debate', 'concept', 'circuit', 'method', 'synthesis', 'source', 'meta'];
 const HEADINGS: Record<string, string> = {
@@ -18,15 +19,13 @@ const HEADINGS: Record<string, string> = {
   meta: 'Lists and maps',
 };
 
-/** The wiki's own pages: the synthesis the agent maintains, readable here as in Obsidian. */
+/** Wiki: the wiki's own pages, readable here as in Obsidian, under the strip that shows and steers its update. */
 export function WikiView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
   const { slug } = useParams();
   const pages = useQuery({ queryKey: ['pages', wiki.name], queryFn: ({ signal }) => api.pages(wiki.name, signal), staleTime: 60_000 });
   const papers = useQuery({ queryKey: ['papers', wiki.name], queryFn: ({ signal }) => api.papers(wiki.name, signal), staleTime: 60_000 });
 
-  if (pages.isLoading) return <div className="page"><Spinner /></div>;
-  if (pages.isError) return <div className="page"><ErrorNote error={pages.error} /></div>;
   const all = pages.data ?? [];
   const groups = new Map<string, PageInfo[]>();
   for (const p of all) {
@@ -37,32 +36,45 @@ export function WikiView(): JSX.Element {
   const inCorpus = papers.data?.some((p) => p.citekey === current) ?? false;
 
   return (
-    <div className="wikilayout">
-      <nav className="pagelist" aria-label="Wiki pages">
-        {ORDER.filter((t) => groups.has(t)).map((type) => (
-          <div key={type}>
-            <h4>{HEADINGS[type]}</h4>
-            {(groups.get(type) ?? [])
-              .slice()
-              .sort((a, b) => a.title.localeCompare(b.title))
-              .map((p) => (
-                <NavLink key={p.slug} to={`/${wiki.name}/wiki/${p.slug}`} title={p.title} className={p.slug === current ? 'active' : ''}>
-                  {p.title}
-                </NavLink>
-              ))}
+    <div className="wikiview">
+      <WikiStrip wiki={wiki} />
+      {pages.isLoading ? (
+        <div className="page">
+          <Spinner />
+        </div>
+      ) : pages.isError ? (
+        <div className="page">
+          <ErrorNote error={pages.error} />
+        </div>
+      ) : (
+        <div className="wikilayout">
+          <nav className="pagelist" aria-label="Wiki pages">
+            {ORDER.filter((t) => groups.has(t)).map((type) => (
+              <div key={type}>
+                <h4>{HEADINGS[type]}</h4>
+                {(groups.get(type) ?? [])
+                  .slice()
+                  .sort((a, b) => a.title.localeCompare(b.title))
+                  .map((p) => (
+                    <NavLink key={p.slug} to={`/${wiki.name}/wiki/${p.slug}`} title={p.title} className={p.slug === current ? 'active' : ''}>
+                      {p.title}
+                    </NavLink>
+                  ))}
+              </div>
+            ))}
+          </nav>
+          <div style={{ minHeight: 0, overflow: 'auto' }}>
+            {inCorpus && current ? (
+              <p style={{ maxWidth: 800, margin: '16px auto -10px', padding: '0 32px' }}>
+                <Link className="btn small" to={`/${wiki.name}/paper/${current}`}>
+                  Open this paper in the reader
+                </Link>
+              </p>
+            ) : null}
+            {current ? <WikiPage wiki={wiki.name} slug={current} /> : <div className="empty">No pages yet</div>}
           </div>
-        ))}
-      </nav>
-      <div style={{ minHeight: 0, overflow: 'auto' }}>
-        {inCorpus && current ? (
-          <p style={{ maxWidth: 800, margin: '16px auto -10px', padding: '0 32px' }}>
-            <Link className="btn small" to={`/${wiki.name}/paper/${current}`}>
-              Open this paper in the reader
-            </Link>
-          </p>
-        ) : null}
-        {current ? <WikiPage wiki={wiki.name} slug={current} /> : <div className="page"><p className="muted">This wiki has no pages yet.</p></div>}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

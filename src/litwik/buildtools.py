@@ -149,11 +149,11 @@ class BuildTools:
             to_do.append("No start summary yet. When the rules, the searches and the tags are saved, call start_summary: the person "
                          "then sees on one page what the wiki will hold, and starts the build there.")
         if searches and not counts.get("candidates"):
-            to_do.append("No candidates have been found yet. The person starts the build on the wiki's start page.")
+            to_do.append("No candidates have been found yet. The person starts the build on the wiki's Build page.")
         elif counts.get("candidates") and not counts.get("included"):
             to_do.append("Candidates are in and none is decided yet: the screening comes next (Build).")
         elif counts.get("included") and not counts.get("papers"):
-            to_do.append("Works are in scope and none is searchable yet: an update (Build, Updates) fetches and indexes "
+            to_do.append("Works are in scope and none is searchable yet: a refresh (Database) fetches and indexes "
                          "their full text.")
         if counts.get("papers"):
             if len(checks["covered"]) < 5 or len(checks["not_covered"]) < 5:
@@ -319,7 +319,7 @@ class BuildTools:
         kept = {k: v for k, v in self._start().items() if k == "started"}
         builder._write_json(self._start_file(), {"made": time.strftime("%Y-%m-%d %H:%M"), **summary, **kept}, 1)
         return {"saved": True, "questions": len(summary["questions"]),
-                "next": "The person reads the start page and presses Start. Ask nothing further; say in two sentences what you set up."}
+                "next": "The build begins when this run ends (the person pressed Build). Ask nothing further; say in two sentences what you set up."}
 
     def start_state(self) -> dict:
         """What the start page shows: the summary, the searches with the records they would bring, the tags, what
@@ -581,8 +581,8 @@ class BuildTools:
         """THE WIKI'S SETUP: A CHANGE, put to the person to allow. Add to what checks the search, once papers are
         indexed. `covered`: statements this corpus supports, each a sentence you have confirmed with search_papers.
         `not_covered`: statements from the same field that it does not cover. About ten of each set the cutoff
-        below which the writer's Check says nothing in the corpus is close (the person then runs "Set the cutoff"
-        under Build, Updates). `gold`: questions that measure retrieval, each {"q": a question that says which
+        below which the writer's Check says nothing in the corpus is close (the Database page's Refresh then sets
+        the cutoff). `gold`: questions that measure retrieval, each {"q": a question that says which
         study it means, "citekey": its paper, "must": a short distinctive string copied from the passage that
         answers it, optional "kind": results, methods or legend}; the answer must be in the body or a figure legend,
         not the abstract, and the string is checked against the paper's passages before it is saved. `remove`: the
@@ -604,7 +604,7 @@ class BuildTools:
             return {"error": str(exc)}
         return {"saved": True, "calibration_covered": len(new["covered"]), "calibration_not_covered": len(new["not_covered"]),
                 "gold_questions": len(new["gold"]),
-                "next": "The person runs 'Set the cutoff' and 'Measure retrieval accuracy' under Build, Updates."}
+                "next": "The Database page's Refresh sets the cutoff and measures retrieval accuracy."}
 
     @staticmethod
     def _keep(path) -> None:

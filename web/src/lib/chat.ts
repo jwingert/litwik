@@ -95,14 +95,10 @@ export function toolSummary(input: Record<string, unknown>): string {
   return first === undefined ? '' : String(first).slice(0, 120);
 }
 
-/** The Build tabs where the wiki's setup is edited, as the agent is told them. */
-const BUILD_TABS: Record<string, string> = {
-  scope: 'Scope and sources (topic, rules, each source\'s searches)',
-  questions: 'Tags and questions (the decision model\'s questions and the tags they assign)',
-  updates: 'Updates (one button updates the wiki: new papers found, screened and made searchable; the user starts it)',
-  advanced: 'Advanced (single steps, tags and questions, models; the user starts the steps)',
-  setup: 'Setup (what this computer has of what litwik uses)',
-};
+/** How the wiki's setup is read and changed, as the agent is told on the pages that show it. */
+const SETUP_TOOLS =
+  'Read the setup with setup_status, read_scope and read_questions, and try a search with try_search. '
+  + 'When this chat may make changes, fill the setup in with save_scope, save_questions and save_checks, after showing what you propose; when it may not, give what you propose in your answer.';
 
 /** What the user is looking at, as one sentence for the agent, from the app's address. */
 export function viewContext(pathname: string, search: string, documentsDir = ''): string {
@@ -120,16 +116,11 @@ export function viewContext(pathname: string, search: string, documentsDir = '')
       + 'make changes, change it with edit_document, not by editing its files; when it may not, give the new text in your answer, which the user can '
       + 'put into the page with one click. In text for it, write citations as [@citekey] or, with the supporting passage, [@citekey#p12].';
   }
-  if (view === 'build') {
-    const query = new URLSearchParams(search);
-    // the tab as the address names it; addresses from before the Updates page name its earlier tabs
-    const named = query.get('tab') ?? 'updates';
-    const tab = named === 'pipeline' || named === 'runs' ? 'updates' : named === 'advanced' && query.get('open') === 'questions' ? 'questions' : named;
-    const at = BUILD_TABS[tab];
-    if (!at) return '';
-    return `The user has Build open, at ${at}: this wiki's setup. Read it with setup_status, read_scope and read_questions, and try a search with try_search. `
-      + 'When this chat may make changes, fill the setup in with save_scope, save_questions and save_checks, after showing what you propose; when it may not, give what you propose in your answer.';
-  }
+  // The app shows the setup as a few controls only (what the wiki is about, what it builds, its models; the month's
+  // limit and the screening's cut): its scope rules, searches, tags and questions are read and changed through this chat.
+  if (view === 'build') return `The user has Build open: what this wiki is about, what it builds and its models. The user starts the build there. ${SETUP_TOOLS}`;
+  if (view === 'database')
+    return `The user has Database open: what was built, as numbers, with Refresh (find, screen and index what is new), the month's spending limit and the screening's cut. ${SETUP_TOOLS}`;
   if (view === 'search') {
     const q = new URLSearchParams(search).get('q');
     return q ? `The user is looking at search results for "${q}".` : '';
