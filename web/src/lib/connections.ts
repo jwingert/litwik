@@ -12,7 +12,7 @@ export const ENDPOINT_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 
 export const USE_LABEL: Record<Use, string> = {
   chat: 'the chat',
-  reading: 'the reading agent',
+  reading: 'the wiki builder',
   decision: 'the decision model',
 };
 
@@ -27,7 +27,7 @@ export function stateTone(state: Connection['state']): 'ok' | 'warn' | '' {
   return state === 'ok' ? 'ok' : state === 'missing' ? 'warn' : '';
 }
 
-/** "the chat, the reading agent and the decision model" */
+/** "the chat, the wiki builder and the decision model" */
 export function usesInWords(uses: Use[]): string {
   const words = uses.map((u) => USE_LABEL[u]);
   if (words.length <= 1) return words[0] ?? 'nothing yet';

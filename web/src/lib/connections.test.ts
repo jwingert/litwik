@@ -57,8 +57,8 @@ const offer = (over: Partial<ModelOffer>): ModelOffer => ({
 describe('connections and seats', () => {
   it('says what a connection can fill, and how it stands', () => {
     expect(usesInWords(['chat'])).toBe('the chat');
-    expect(usesInWords(['chat', 'reading'])).toBe('the chat and the reading agent');
-    expect(usesInWords(['chat', 'reading', 'decision'])).toBe('the chat, the reading agent and the decision model');
+    expect(usesInWords(['chat', 'reading'])).toBe('the chat and the wiki builder');
+    expect(usesInWords(['chat', 'reading', 'decision'])).toBe('the chat, the wiki builder and the decision model');
     expect(usesInWords([])).toBe('nothing yet');
     expect([stateTone('ok'), stateTone('missing'), stateTone('off')]).toEqual(['ok', 'warn', '']);
     expect(connectionOption({ label: 'OpenRouter', state: 'ok' })).toBe('OpenRouter');
