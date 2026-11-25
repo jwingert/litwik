@@ -38,6 +38,13 @@ answers (no key, or the month's limit), nothing is parked. `screen accept` takes
 runs, so they are looked at again each time; and it runs for them alone when the focus, or what is in scope, has
 changed.
 
+The model's word follows the scope as it is now. `accept` judges only the undecided, so the works the model took in
+itself are judged once more (`litwik.screen rejudge`) when the in-scope question was reworded, the decision model changed,
+or the cut was raised, since an update last recorded them (marks.json: `accept_under`, `rejudge_cut`): they are asked the
+question as now worded, as many as the month's limit has room for, and each one that has its new answer stays or is
+parked by it. One that is not asked yet keeps its verdict, so nothing leaves scope, or the search, for want of an
+answer. The first update with this only records the wording and the cut. What agents or a person decided is left alone.
+
 Files, in <kb dir>/updates/:
   state.json      the update that is running, or the last one: its steps, each with its state and what it said
   history.jsonl   one line per update that has ended
@@ -68,10 +75,12 @@ from .config import Wiki
 KEPT = "decision = 'include' AND duplicate_of IS NULL"  # one record per included work (status.py)
 POOL = "decision IS NULL AND status IN ('harvested', 'parked', 'pending')"  # every undecided candidate (facets.py)
 OPEN = "(c.decision IS NULL OR c.decision = 'borderline' OR c.screened_by LIKE 'model:%')"  # a paper the agents have not settled (screen.py)
-OUT = ("EXISTS (SELECT 1 FROM screen_items i JOIN screen_rounds r USING (round) WHERE i.openalex = c.openalex AND r.state != 'done' "
-       "AND i.kind IN ('read', 'check'))")  # a paper out with agents for a re-read
 PARKED = "decision IS NULL AND status = 'parked'"  # judged and left out by the decision model (or left unread by a re-read)
 UNFOCUSED = "decision IS NULL AND status = 'parked' AND reason LIKE 'out of focus:%'"  # taken in by the model, parked by `ties apply` (ties.py)
+# every record the decision model took in itself (facets.SAMPLES["model"]): what is asked again after a rewording, and what
+# `litwik.screen rejudge` judges once more. A preprint whose published version is kept is among them; WORKS counts works.
+MODEL_IN = "decision = 'include' AND screened_by LIKE 'model:%' AND coalesce(citekey, '') = ''"
+WORKS = "count(DISTINCT coalesce(duplicate_of, openalex))"
 DEFAULT_CUT = 0.5  # screen.CUT: the probability at which the model's word takes a paper in, unless the wiki sets its own
 NO_XML = ("no-xml", "mismatch", "failed")  # ahead.py: PMC's XML is not to be had
 # The chain, in order. "screening" is two steps (ask the in-scope question, take the model's word); the others are steps of jobs.STEPS.
@@ -238,13 +247,23 @@ def wiki_cut(wiki: Wiki) -> float:
         return DEFAULT_CUT
 
 
+def _out(wiki: Wiki) -> str:
+    """SQL that says of a candidate `c`: it is out with agents for a re-read, in a round of the in-scope question as now
+    worded and the wiki's decision model (screen.out_with_agents). A round of an earlier wording, or another model, that
+    was left open is never gone on with, so its papers are not waited for."""
+    questions = _questions(wiki, "screen")
+    h, model = (questions[0][1] if questions else ""), decision_model(wiki).replace("'", "''")
+    return ("EXISTS (SELECT 1 FROM screen_items i JOIN screen_rounds r USING (round) WHERE i.openalex = c.openalex AND r.state != 'done' "
+            f"AND i.kind IN ('read', 'check') AND r.qhash = '{h}' AND r.model = '{model}')")
+
+
 def _judgeable(conn, wiki: Wiki, where: str) -> int:
     """Undecided candidates matching `where` that the decision model has answered and that are not out with agents."""
     questions, tables = _questions(wiki, "screen"), _tables(conn)
     if not questions or "facet_qa" not in tables or "candidates" not in tables:
         return 0
     name, h = questions[0]
-    out = f" AND NOT {OUT}" if "screen_items" in tables else ""
+    out = f" AND NOT {_out(wiki)}" if "screen_items" in tables else ""
     return _one(conn, f"SELECT count(*) FROM candidates c WHERE {where}{out} AND EXISTS (SELECT 1 FROM facet_qa q WHERE q.openalex = c.openalex "
                       "AND q.question = ? AND q.qhash = ? AND q.model = ?)", (name, h, decision_model(wiki)))
 
@@ -290,6 +309,51 @@ def _waiting(conn, wiki: Wiki, marks: dict) -> tuple[int, int, int]:
     recut = _judgeable(conn, wiki, PARKED) if marks.get("accept_cut") not in (None, wiki_cut(wiki)) else 0
     again = _judgeable(conn, wiki, UNFOCUSED) if _focus_sig(conn, wiki) != (marks.get("ties") or "") else 0
     return fresh, recut, again
+
+
+def _wording(wiki: Wiki) -> str:
+    """What the decision model's word stands under: the in-scope question's name, the hash of its wording, the model.
+    "" for a wiki without an in-scope question."""
+    questions = _questions(wiki, "screen")
+    return f"{questions[0][0]}:{questions[0][1]}:{decision_model(wiki)}" if questions else ""
+
+
+def _rejudge(conn, wiki: Wiki, marks: dict) -> dict:
+    """Whether the works the decision model took in itself are to be judged once more: the in-scope question was reworded
+    (or the model changed), or the cut was raised, since an update recorded them. `works`: how many such works there are;
+    `records`: their records the model took in (a work can have a preprint and a published version); `lacking`: how many
+    of those records have no answer to the question as now worded."""
+    wording, cut = _wording(wiki), wiki_cut(wiki)
+    reworded = bool(wording) and marks.get("accept_under") not in (None, wording)
+    raised = isinstance(marks.get("rejudge_cut"), (int, float)) and cut > marks["rejudge_cut"]
+    works = _one(conn, f"SELECT {WORKS} FROM candidates WHERE {MODEL_IN}") if reworded or raised else 0
+    records = _one(conn, f"SELECT count(*) FROM candidates WHERE {MODEL_IN}") if works else 0
+    lacking = _unanswered(conn, wiki, MODEL_IN, _questions(wiki, "screen")) if reworded and works else 0
+    return {"reworded": reworded, "raised": raised, "works": works, "records": records, "lacking": lacking, "cut": cut, "wording": wording}
+
+
+def _rejudge_words(rej: dict) -> str:
+    """Why the works the model took in are judged again, for the record."""
+    if not rej["works"]:
+        return ""
+    why = [x for x in ("the in-scope question was reworded" if rej["reworded"] else "", f"the cut was raised to {rej['cut']:g}" if rej["raised"] else "") if x]
+    return f"{' and '.join(why)}: {rej['works']} works the decision model took in are judged again"
+
+
+def note_screening(run: Run) -> None:
+    """Record what the model's word stands under, where nothing has to be judged for it: the first time (so that a later
+    change is seen, and a wiki screened before this was written is not asked again by surprise), and after a change while
+    no work in scope is the model's own."""
+    wiki, marks = run.wiki, run.marks
+    with _db(wiki) as conn:
+        rej = _rejudge(conn, wiki, marks)
+    before = (marks.get("accept_under"), marks.get("rejudge_cut"))
+    if rej["wording"] and ("accept_under" not in marks or (rej["reworded"] and not rej["works"])):
+        marks["accept_under"] = rej["wording"]
+    if "rejudge_cut" not in marks or (rej["raised"] and not rej["works"]):
+        marks["rejudge_cut"] = rej["cut"]
+    if before != (marks.get("accept_under"), marks.get("rejudge_cut")):
+        _write(folder(wiki) / "marks.json", marks)
 
 
 def _tag_answered(conn, tables: set[str]) -> int:
@@ -424,12 +488,13 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
                 return False, "the wiki has no in-scope question", {}
             lacking = _unanswered(conn, wiki, POOL, _questions(wiki, "screen")) if has else 0
             fresh, recut, again = _waiting(conn, wiki, run.marks)
+            rej = _rejudge(conn, wiki, run.marks)
             cut = wiki_cut(wiki)
-            if not (lacking or fresh or recut or again):
+            if not (lacking or fresh or recut or again or rej["works"]):
                 return False, "no candidate is waiting to be screened", {}
             said = [f"{lacking} candidates have no probability yet" if lacking else "", f"{fresh} have one and are not judged yet" if fresh else "",
                     f"the cut is now {cut:g}, and {recut} parked candidates are judged by it again" if recut else "",
-                    _again_words(wiki, again)]
+                    _again_words(wiki, again), _rejudge_words(rej)]
             return True, "; ".join(x for x in said if x), {}
         if step in ("ties-collect", "ties-apply"):
             focus = focus_of(wiki)
@@ -567,9 +632,16 @@ def mark(step: str, run: Run) -> None:
             run.marks["abstracts"] = _one(conn, "SELECT count(*) FROM candidates WHERE (abstract IS NULL OR abstract = '') AND status IN "
                                                 "('pending', 'parked', 'harvested') AND (coalesce(pmid, '') != '' OR coalesce(doi, '') != '')")
         elif step == "screen-accept":
-            run.marks["accept_cut"] = wiki_cut(wiki)
+            cut = wiki_cut(wiki)
+            run.marks["accept_cut"] = cut
+            # the lowest cut the model's word has taken works in under since they were last judged again: a cut above it is a raise
+            run.marks["rejudge_cut"] = min(run.marks["rejudge_cut"], cut) if isinstance(run.marks.get("rejudge_cut"), (int, float)) else cut
             if not focus_of(wiki):  # the model's word has taken in again what a focus, since taken off, had parked
                 run.marks.pop("ties", None)
+        elif step == "screen-rejudge":
+            run.marks["rejudge_cut"] = wiki_cut(wiki)
+            if not _unanswered(conn, wiki, MODEL_IN, _questions(wiki, "screen")):  # every work of the model's has been judged under this wording
+                run.marks["accept_under"] = _wording(wiki)
         elif step == "ties-collect":
             run.marks["ties_collect"] = _focus_works(conn)
         elif step == "ties-apply":
@@ -799,8 +871,9 @@ class Updates:
     def _screening(self, name: str, wiki: Wiki, run: Run, why: str, stop: threading.Event) -> str:
         """The in-scope question for every undecided candidate that lacks an answer (as many as the month's limit has
         room for); then the decision model's word on those it has answered (`litwik.screen accept`): in scope at the
-        wiki's cut or more, parked below it. No agent reads anything. Returns "" to go on with the chain, or the state
-        that ends the update (failed, stopped)."""
+        wiki's cut or more, parked below it. After a rewording of the question or a raised cut, the works the model took
+        in itself are asked and judged once more (`litwik.screen rejudge`). No agent reads anything. Returns "" to go on
+        with the chain, or the state that ends the update (failed, stopped)."""
         ready, not_ready = decision_ready(wiki)
         with _db(wiki) as conn:
             lacking = _unanswered(conn, wiki, POOL, _questions(wiki, "screen")) if "candidates" in _tables(conn) else 0
@@ -814,22 +887,51 @@ class Updates:
         cut = wiki_cut(wiki)
         with _db(wiki) as conn:
             fresh, recut, again = _waiting(conn, wiki, run.marks)
+            rej = _rejudge(conn, wiki, run.marks)
+        # the works the model took in itself, after a rewording: asked the question as it is now worded, while they stay in scope
+        if rej["lacking"] and ready:
+            ask = self._step(name, wiki, run, "screen", "screen-rejudge-ask", {}, f"the in-scope question was reworded: {rej['lacking']} papers the decision "
+                             "model took in have no answer under the new wording", stop, "", "screening")
+            ask.pop("output", None)
+            if ask["state"] in ("failed", "stopped"):
+                return ask["state"]
+        elif rej["lacking"]:
+            self._skip(wiki, run, "screen", "screen-rejudge-ask", f"{not_ready}: {rej['lacking']} papers the decision model took in are not asked under the "
+                       "new wording, and keep their verdict", "", "decision", "screening")
         waiting = fresh + max(recut, again)  # the parked ones a new cut judges again include those parked as out of focus
-        if not waiting:
+        if waiting:
+            rec = self._step(name, wiki, run, "screen", "screen-accept", {}, "; ".join(x for x in (
+                f"{waiting} candidates with a probability; a paper is in at {cut:g} or more", _again_words(wiki, again)) if x), stop, "", "screening")
+            if rec["state"] in ("failed", "stopped"):
+                return rec["state"]
+            out = json_in(rec.pop("output", "")) or {}
+            rec["result"] = {k: out.get(k) for k in ("in", "parked", "without", "waiting", "cut", "model") if k in out}
+            if "in" in out:
+                rec["said"] = (f"{out['in']:,} in scope by {out.get('model')}'s word (a probability of {out.get('cut'):g} or more), {out.get('parked', 0):,} parked"
+                               + (f"; {out['without']:,} have no probability yet" if out.get("without") else "")
+                               + (f"; {out['waiting']:,} are out with agents for a re-read" if out.get("waiting") else ""))
+            with contextlib.suppress(sqlite3.Error, OSError):
+                mark("screen-accept", run)
+        else:
             self._skip(wiki, run, "screen", "screen-accept", "no candidate has a probability that is not judged yet", "", "", "screening")
-            return ""
-        rec = self._step(name, wiki, run, "screen", "screen-accept", {}, "; ".join(x for x in (
-            f"{waiting} candidates with a probability; a paper is in at {cut:g} or more", _again_words(wiki, again)) if x), stop, "", "screening")
-        if rec["state"] in ("failed", "stopped"):
-            return rec["state"]
-        out = json_in(rec.pop("output", "")) or {}
-        rec["result"] = {k: out.get(k) for k in ("in", "parked", "without", "waiting", "cut", "model") if k in out}
-        if "in" in out:
-            rec["said"] = (f"{out['in']:,} in scope by {out.get('model')}'s word (a probability of {out.get('cut'):g} or more), {out.get('parked', 0):,} parked"
-                           + (f"; {out['without']:,} have no probability yet" if out.get("without") else "")
-                           + (f"; {out['waiting']:,} are out with agents for a re-read" if out.get("waiting") else ""))
-        with contextlib.suppress(sqlite3.Error, OSError):
-            mark("screen-accept", run)
+        if rej["works"]:  # the model's word once more on its own works: each one that has its new answer stays or is parked by it
+            with _db(wiki) as conn:
+                unasked = _unanswered(conn, wiki, MODEL_IN, _questions(wiki, "screen")) if rej["reworded"] else 0
+            if rej["reworded"] and not rej["raised"] and unasked >= rej["records"]:  # no record of theirs has a new answer
+                self._skip(wiki, run, "screen", "screen-rejudge", f"none of the {rej['works']} works the decision model took in has an answer under the new "
+                           "wording yet: they keep their verdict until they are asked", "", "", "screening")
+            else:
+                rec = self._step(name, wiki, run, "screen", "screen-rejudge", {}, _rejudge_words(rej), stop, "", "screening")
+                if rec["state"] in ("failed", "stopped"):
+                    return rec["state"]
+                out = json_in(rec.pop("output", "")) or {}
+                rec["result"] = {k: out.get(k) for k in ("works", "parked", "stay", "unanswered", "cut", "model") if k in out}
+                if "parked" in out:
+                    rec["said"] = (f"of {out.get('works', 0):,} works {out.get('model')} took in, {out['parked']:,} are parked again (under "
+                                   f"{out.get('cut'):g} by the question as now worded) and {out.get('stay', 0):,} stay"
+                                   + (f"; {out['unanswered']:,} are not asked yet and keep their verdict" if out.get("unanswered") else ""))
+                with contextlib.suppress(sqlite3.Error, OSError):
+                    mark("screen-rejudge", run)
         self._save(wiki, run.state)
         return ""
 
@@ -847,6 +949,9 @@ class Updates:
                     ended = "stopped"
                     break
                 label = SCREENING_LABEL if step == "screening" else ""
+                if step == "screening":
+                    with contextlib.suppress(sqlite3.Error, OSError):
+                        note_screening(run)
                 try:
                     is_due, why, options = due(step, run)
                 except (sqlite3.Error, OSError) as exc:
@@ -1243,7 +1348,7 @@ def record(updates: Updates, name: str, wiki: Wiki, line: str) -> dict:
                     "focus": {"on": bool(focus), "core": (focus or {}).get("core", ""), "ties": (focus or {}).get("ties", 0), "parked": unfocused, "works": []},
                     "undecided": max(decision.get("undecided", 0) - parked, 0), "merged": c.get("duplicates", 0), "rounds": rounds, "cut": wiki_cut(wiki),
                     "model": decision_model(wiki), "pairs_apart": pairs, "conflicts_apart": conflicts,
-                    "out_now": _one(conn, f"SELECT count(*) FROM candidates c WHERE {OUT}") if "screen_items" in tables else 0,
+                    "out_now": _one(conn, f"SELECT count(*) FROM candidates c WHERE {_out(wiki)}") if "screen_items" in tables else 0,
                     "excluded": [], "included": [], "near": [], "report": str(wiki.root / "discovery" / "candidates.jsonl")}
             if "candidates" in tables:
                 cols = "openalex, title, year, reason, score, screened_by, updated"
@@ -1320,7 +1425,16 @@ def cut_preview(wiki: Wiki) -> dict:
     found = json_in(printed)
     if code != 0 or not found:
         return out | {"note": f"The count could not be made: {said(printed) or 'the tool said nothing'}"}
-    return out | {k: found.get(k) for k in ("in", "parked", "without", "waiting", "at")} | {"cut": found.get("cut", out["cut"]), "counted": True, "note": ""}
+    out |= {k: found.get(k) for k in ("in", "parked", "without", "waiting", "at")} | {"cut": found.get("cut", out["cut"]), "counted": True, "note": ""}
+    # the works the model took in itself: how many would stay and how many would be parked again at this cut (`rejudge --dry-run`)
+    with _db(wiki) as conn:
+        mine = _one(conn, f"SELECT count(*) FROM candidates WHERE {MODEL_IN}")
+    if mine:
+        code, printed = _screen(wiki, "rejudge", "--dry-run", "--json")
+        found = json_in(printed) if code == 0 else None
+        if found:
+            out["taken_in"] = {k: found.get(k) for k in ("works", "parked", "stay", "unanswered")}
+    return out
 
 
 def log_of(wiki: Wiki, name: str) -> dict:

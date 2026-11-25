@@ -24,6 +24,10 @@ that a run can stop anywhere and go on later:
   python -m litwik.screen accept [--cut X] [--dry-run]     the model's decisions, for every undecided candidate it has answered.
                                                            The cut is the in-scope question's in the question file
                                                            ("thresholds"), else 0.5. A dry run also counts other cuts
+  python -m litwik.screen rejudge [--cut X] [--dry-run]    the model's word once more on the works it took in itself, after
+                                                           the in-scope question was reworded or the cut raised: by its
+                                                           answer to the question as now worded, a work below the cut is
+                                                           parked again, and one it has not answered yet is left as it is
   python -m litwik.screen next [--json] [--go-on]          the re-read:
       ask     candidates lack a probability: run the command it names (billed), then next again. --go-on leaves out
               those that still lack one
@@ -353,24 +357,56 @@ def wiki_cut() -> float:
     return float((facets.load_qset().get("thresholds") or {}).get(question()[0], CUT))
 
 
+def out_with_agents(conn, model: str) -> set[str]:
+    """The papers handed out to agents and not settled, in a round of the question as now worded and this model. A round
+    of an earlier wording, or of another model, that was left open is never gone on with, so its papers are not waited for."""
+    return {r[0] for r in conn.execute("SELECT i.openalex FROM screen_items i JOIN screen_rounds r USING (round) WHERE r.state != 'done' AND "
+                                       "i.kind IN ('read', 'check') AND r.qhash = ? AND r.model = ?", (question()[1], model))}
+
+
 def accept(conn, model: str, cut: float | None = None, dry_run: bool = False) -> dict:
     """The decision model's word on every undecided candidate it has answered: in scope at `cut` or more, else parked (and
     undecided, so that a re-read can still take it). A paper out with the agents waits for their decision."""
     cut = wiki_cut() if cut is None else cut
     p = probabilities(conn, model)
-    out = {r[0] for r in conn.execute("SELECT i.openalex FROM screen_items i JOIN screen_rounds r USING (round) WHERE r.state != 'done' AND "
-                                      "i.kind IN ('read', 'check')")}
+    out = out_with_agents(conn, model)
     pool = [r[0] for r in conn.execute(f"SELECT openalex FROM candidates WHERE {facets.SAMPLES['pool']}") if r[0] not in out]
     inside = [(p[oa], oa) for oa in pool if oa in p and p[oa] >= cut]
     outside = [(p[oa], oa) for oa in pool if oa in p and p[oa] < cut]
     if not dry_run:
         conn.executemany("UPDATE candidates SET status = 'screened', decision = 'include', reason = ?, screened_by = ?, score = ?, updated = ? "
                          "WHERE openalex = ?", [(f"{model}: {q:.2f}", f"model:{model}", q, now(), oa) for q, oa in inside])
-        conn.executemany("UPDATE candidates SET status = 'parked', score = ? WHERE openalex = ?", outside)
+        # a work `ties apply` parked as out of focus that the model now gives less than the cut is below the cut, not out of focus
+        conn.executemany("UPDATE candidates SET status = 'parked', score = ?, reason = CASE WHEN reason LIKE 'out of focus:%' THEN NULL ELSE reason END "
+                         "WHERE openalex = ?", outside)
         conn.commit()
     known = [p[oa] for oa in pool if oa in p]
     return {"in": len(inside), "parked": len(outside), "without": len(pool) - len(known), "waiting": len(out), "cut": cut, "model": model,
             **({"at": {f"{x / 10:.1f}": sum(q >= x / 10 for q in known) for x in range(1, 10)}} if dry_run else {})}
+
+
+def rejudge(conn, model: str, cut: float | None = None, dry_run: bool = False) -> dict:
+    """The decision model's word once more, on the works it took in itself: after the in-scope question was reworded, the
+    decision model changed, or the cut was raised. By its answer to the question as now worded, a work it gives less than
+    `cut` is parked again (undecided, as `accept` leaves a paper below the cut), and one at the cut or more stays, with
+    the new probability as its reason. A work it has not answered under this wording keeps the verdict it has, so nothing
+    leaves scope for want of an answer. What agents or a person decided, the wiki's own papers and papers out with the
+    agents are left alone.
+
+    It judges the record kept for each work (facets.SAMPLES["model"] names every record the model took in, so that a
+    preprint whose published version is kept is asked too). Parking by work, with all of a work's records, is to come."""
+    cut = wiki_cut() if cut is None else cut
+    p = probabilities(conn, model)
+    out = out_with_agents(conn, model)
+    mine = [r[0] for r in conn.execute(f"SELECT openalex FROM candidates WHERE {facets.SAMPLES['model']} AND duplicate_of IS NULL") if r[0] not in out]
+    stay = [(p[oa], oa) for oa in mine if oa in p and p[oa] >= cut]
+    park = [(p[oa], oa) for oa in mine if oa in p and p[oa] < cut]
+    if not dry_run:
+        conn.executemany("UPDATE candidates SET reason = ?, screened_by = ?, score = ? WHERE openalex = ?",
+                         [(f"{model}: {q:.2f}", f"model:{model}", q, oa) for q, oa in stay])
+        conn.executemany("UPDATE candidates SET decision = NULL, status = 'parked', screened_by = NULL, reason = NULL, score = ? WHERE openalex = ?", park)
+        conn.commit()
+    return {"works": len(mine), "parked": len(park), "stay": len(stay), "unanswered": len(mine) - len(stay) - len(park), "cut": cut, "model": model}
 
 
 def adopt(conn, model: str) -> str:
@@ -406,9 +442,9 @@ def adopt(conn, model: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="litwik screen", description="Screen candidates from the likeliest down, and stop when it runs dry.")
-    parser.add_argument("cmd", choices=["accept", "next", "status", "adopt"])
-    parser.add_argument("--cut", type=float, help="accept: the probability at which a paper is in scope (default: the wiki's)")
-    parser.add_argument("--dry-run", action="store_true", help="accept: count, and change nothing")
+    parser.add_argument("cmd", choices=["accept", "rejudge", "next", "status", "adopt"])
+    parser.add_argument("--cut", type=float, help="accept, rejudge: the probability at which a paper is in scope (default: the wiki's)")
+    parser.add_argument("--dry-run", action="store_true", help="accept, rejudge: count, and change nothing")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--go-on", action="store_true", help="next: leave out candidates that have no probability")
     parser.add_argument("--model", default=facets.MODEL, help="whose probabilities to use (default: the wiki's decision model)")
@@ -426,6 +462,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(s) if a.json else f"accept{' (dry run)' if a.dry_run else ''}: {s['in']} in scope by {s['model']} (probability {s['cut']} or more), "
               f"{s['parked']} parked" + (f", {s['without']} without a probability" if s["without"] else "") + (f", {s['waiting']} out with the agents" if s["waiting"] else "")
               + (". At other cuts: " + ", ".join(f"{k}: {v}" for k, v in s["at"].items()) if "at" in s else ""))
+        return 0
+    if a.cmd == "rejudge":
+        s = rejudge(conn, a.model, a.cut, a.dry_run)
+        print(json.dumps(s) if a.json else f"rejudge{' (dry run)' if a.dry_run else ''}: of {s['works']} works {s['model']} took in, {s['parked']} are parked "
+              f"again (under {s['cut']} by the question as now worded) and {s['stay']} stay"
+              + (f"; {s['unanswered']} have no answer under this wording yet and are left as they are" if s["unanswered"] else ""))
         return 0
     if a.cmd == "status":
         rounds = status(conn, a.model)

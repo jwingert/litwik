@@ -81,6 +81,23 @@ STEPS: list[dict] = [
      "options": {"cut": {"kind": "float", "min": 0.05, "max": 0.95, "label": "Another cut than the wiki's, for this run", "flag": "--cut"},
                  "dry": {"kind": "flag", "label": "Count only: change nothing, and say what other cuts would take in", "flag": "--dry-run"},
                  "model": {"kind": "choice", "choices": ["", "mock"], "label": "Read the made-up answers of a practice run", "flag": "--model"}}},
+    {"id": "screen-rejudge-ask", "line": "screen", "group": "The decision model's verdict", "label": "Ask the in-scope question again of what the model took in",
+     "argv": ["facets", "ask", "--set", "screen", "--sample", "model"], "calls": [JEV], "paid": True,
+     "about": "After the in-scope question was reworded, or the decision model changed: the works in scope that the model took in itself "
+              "are asked the question as it is now worded. Titles, abstracts, journal names and publication types are sent. It asks as "
+              "many as the month's limit has room for; a work that is not asked yet keeps the verdict it has.",
+     "options": {"limit": {"kind": "int", "min": 1, "max": 1000000, "label": "At most this many papers", "flag": "--limit"}, "backend": PRACTICE}},
+    {"id": "screen-rejudge", "line": "screen", "group": "The decision model's verdict", "label": "Take the decision model's word again",
+     "module": "litwik.screen", "argv": ["rejudge", "--json"], "calls": [], "dry": "dry",
+     "asks": "It judges again every work in scope that the decision model took in itself, by its answer to the in-scope question as now "
+             "worded: those it now gives less than the cut are parked. (What an agent or a person decided, and the wiki's own papers, "
+             "are left alone.)",
+     "about": "After the in-scope question was reworded or the cut raised: a work the decision model took in stays when its answer to the "
+              "question as now worded is the wiki's cut or more, with that probability as its reason, and is parked again, undecided, "
+              "when it is less. A work it has not answered under this wording yet is left as it is.",
+     "options": {"cut": {"kind": "float", "min": 0.05, "max": 0.95, "label": "Another cut than the wiki's, for this run", "flag": "--cut"},
+                 "dry": {"kind": "flag", "label": "Count only: change nothing", "flag": "--dry-run"},
+                 "model": {"kind": "choice", "choices": ["", "mock"], "label": "Read the made-up answers of a practice run", "flag": "--model"}}},
     {"id": "embed", "line": "screen", "group": "The decision model's verdict", "label": "Make the included works comparable",
      "argv": ["discover", "embed"], "calls": [],
      "about": "Stores an embedding of title and abstract for each included work that lacks one. The library's similar-works lists, its "

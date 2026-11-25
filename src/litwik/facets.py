@@ -87,6 +87,9 @@ SAMPLES = {
     "included": "decision = 'include' AND duplicate_of IS NULL",  # one record per work (dedupe.py)
     "pending": "status = 'pending'",
     "pool": "decision IS NULL AND status IN ('harvested', 'parked', 'pending')",
+    # every record the decision model took in itself (a preprint whose published version is kept among them): asked again
+    # after the in-scope question is reworded (screen.py, `rejudge`)
+    "model": "decision = 'include' AND screened_by LIKE 'model:%' AND coalesce(citekey, '') = ''",
     "all": "1 = 1",
 }
 # Screener theme each question should agree with (diagnostics in `eval` only).

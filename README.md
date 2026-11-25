@@ -993,7 +993,11 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     edited (Build then brings the wiki up to date, as Refresh does). A changed rule, question, tag, cut or
     citation filter does not search again: the chain's own checks (`due`) find what the change made due, the
     papers a reworded question must be asked again, the tags, the cut, the ties. Papers the decision model has
-    already taken in are not judged again after a rule is reworded; that is not built yet.
+    already taken in are judged again too, after a rule or the question is reworded and after the cut is raised:
+    they are asked under the new wording and stay or are parked by the answer, and one that is not asked yet
+    keeps its verdict ("The model's word follows the scope as it is now", below). The undecided candidates are
+    asked under a new wording as well, which on a large pool is the larger bill; the month's limit is what
+    holds it.
   - Before the build has begun, a scope someone wrote by hand (rules, a search or a question changed) is built
     as it is; a changed purpose alone goes to the wiki builder to draft the rest from.
 - **Database** (once a build has started). Four numbers, in the order a paper passes them, each with a few
@@ -1074,10 +1078,10 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     (`GET /pipeline` lists them; `POST /jobs` starts one, with its output kept under `<kb dir>/jobs/`). Two kinds
     want a yes first from any program that calls the route: a step that is billed, and a step that rewrites a
     lot, which says what it would rewrite: `litwik build`, `litwik ahead index --all`, `litwik snowball rank`,
-    `litwik facets shortlist --apply`, `litwik dedupe apply`, `python -m litwik.screen accept` and
-    `python -m litwik.ties apply` (not when they only count, with `--dry-run`). An update gives that yes itself
-    for the three that are part of its chain (the model's word, parking what is out of focus, and the merge of
-    duplicate records). The optional extras are started the same way: a re-read
+    `litwik facets shortlist --apply`, `litwik dedupe apply`, `python -m litwik.screen accept` and `rejudge`,
+    and `python -m litwik.ties apply` (not when they only count, with `--dry-run`). An update gives that yes
+    itself for the four that are part of its chain (the model's word, the first time and again; parking what is
+    out of focus; and the merge of duplicate records). The optional extras are started the same way: a re-read
     of titles and abstracts by agents, from the likeliest down, whose decisions replace the model's
     (`python -m litwik.screen next`), and sending unsure duplicate pairs to checkers.
 - **An update.** What Build (after the draft) and Refresh run (2026-11-24: "the person using it doesn't have to
@@ -1130,6 +1134,23 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     - The line says how many were left out as out of focus, and its record lists them apart from the papers
       the model itself parked. A wiki without a focus skips these steps and tags its works once, after the
       duplicates.
+  - **The model's word follows the scope as it is now.** `accept` judges only the undecided, so a change of the
+    scope would leave what the model already took in as it was. An update therefore judges those works once
+    more (`python -m litwik.screen rejudge`) in two cases:
+    - *The in-scope question was reworded* (a changed rule, a changed wording, another decision model). The
+      works in scope that the model took in itself are asked the question as now worded (`facets ask --set
+      screen --sample model`), as many as the month's limit has room for, and each one that has its new answer
+      stays, with the new probability as its reason, or is parked again. A work that is not asked yet keeps
+      its verdict, so nothing leaves scope, or the search, for want of an answer; the next update goes on.
+      The undecided candidates, the parked ones among them, are asked under the new wording as well, as they
+      always were: on a large pool that is the larger bill, and `litwik facets dry --set screen --sample pool`
+      estimates it.
+    - *The cut was raised.* What the model took in below the new cut is parked; nothing is asked. A lower cut
+      brings such works back, as it takes in any parked work at or above it.
+    - What agents or a person decided, and the wiki's own papers, are left alone. The update compares the
+      question (its name, the hash of its wording, the model) and the cut with what it last recorded
+      (`accept_under` and `rejudge_cut` in `<kb dir>/updates/marks.json`); the first update that knows of this
+      only records them, so a wiki screened earlier is not asked again by surprise.
   - **It does not ask.** Every judgement is made by rule and recorded with its reason. What only you can supply
     (a missing key or sign-in, a piece missing on this computer, PDFs only you can get, money past the limit)
     never stops an update: the steps that need it are skipped or do part, and the rest goes on. Papers the
@@ -1430,7 +1451,7 @@ in a temp folder, so it reads and writes no real wiki and needs no GPU:
 litwik's Python:  python tests/test_pdfs.py
 ```
 
-`tests/test_updates.py` covers an update, what the pages read of it and the spending limit (79 checks) on two wikis in a temp folder
+`tests/test_updates.py` covers an update, what the pages read of it and the spending limit (88 checks) on two wikis in a temp folder
 with its own `LITWIK_HOME`, so it touches no real wiki, no real limit and no ledger, and sends nothing anywhere.
 In its first part every step is a stand-in that notes its call: the chain's order, what is skipped and why, the
 follow-ups of the next update and an update with nothing to do, a failure named by line and reason and Try again
@@ -1447,7 +1468,10 @@ real `litwik.ties apply`, a stand-in for the reference lists: what is parked and
 while nothing changes, a work coming back when a core work arrives or the focus is loosened, everything coming
 back when it is taken off; then with the real tag tools: the tag questions asked before the focus is applied, a
 new paper kept because its tag says it is core, nothing parked while tag answers are missing, and a work that
-comes back not asked again), and the chat's metered model refused at the limit and logged under it.
+comes back not asked again), the model's word taken again after the in-scope question is reworded or the cut
+raised (only recorded the first time; asked and judged after a rewording; a work that could not be asked keeping
+its verdict; a raised cut taking works out and a lowered one bringing them back), and the chat's metered model
+refused at the limit and logged under it.
 
 ```
 litwik's Python:  python tests/test_updates.py

@@ -140,8 +140,10 @@ class Fake(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             return
         sent = json.loads(body["messages"][1]["content"])
-        likely = int(sent["paper"]["title"].rsplit(" ", 1)[-1]) % 2 == 1  # "Sleep study 3": the odd ones are in scope, to this model
-        reply = {"choices": [{"message": {"content": json.dumps({"answers": {name: 0.9 if likely else 0.2 for name in sent["questions"]}})}}],
+        number = int(sent["paper"]["title"].rsplit(" ", 1)[-1])
+        strict = "numbered above 30" in body["messages"][1]["content"].lower()  # a wording of the question that lets in only the later studies
+        likely = number % 2 == 1 and (number > 30 or not strict)  # "Sleep study 3": the odd ones are in scope, to this model
+        reply = {"choices": [{"message": {"content": json.dumps({"answers": {name: 0.9 if likely else 0.05 if strict else 0.2 for name in sent["questions"]}})}}],
                  "usage": {"prompt_tokens": 210, "completion_tokens": 12}}
         data = json.dumps(reply).encode()
         self.send_response(200)
@@ -538,7 +540,7 @@ check("build" not in called() and "ahead-reindex" not in called() and page["prog
       "the update after it is an ordinary one: nothing is rebuilt unless it is asked for again")
 
 print("\n== 8. The spending limit holds from the command line (the real tool, a decision model with a price)")
-REAL = ("screen", "screen-accept", "screen-next", "screen-status", "report", "ties-apply", "tags-ask", "tags")
+REAL = ("screen", "screen-accept", "screen-rejudge-ask", "screen-rejudge", "screen-next", "screen-status", "report", "ties-apply", "tags-ask", "tags")
 stand_in(*REAL)
 status, made = call("/api/builder/wikis", {"name": "real", "title": "Real tools", "folder": str(T / "wikis" / "real"), "topic": TOPIC, "kb_dir": str(T / "kb" / "real"),
                                            "wiki_layer": False})
@@ -639,6 +641,12 @@ check(job["ok"] and said.get("do") == "read" and said.get("n") == 5 and job["com
       and [i["id"] for i in page["agent"]["items"]] == ["screen"] and "5 papers in 1 batch file" in page["agent"]["items"][0]["text"]
       and "re-read" in page["agent"]["request"].lower(),
       "a re-read hands out the papers the model took in, likeliest first, and the page then says that agents have papers out")
+asked_twice = step("screen-next", {"go_on": True})
+said_twice = updates.json_in(asked_twice["log"]) or {}
+check(asked_twice.get("ok") is True and said_twice.get("do") == "read"
+      and [b["name"] for b in said_twice.get("batches", [])] == [b["name"] for b in said.get("batches", [])],
+      "asked again while those papers are out, it names the same batch files (the module's own `again`, which the new `rejudge` must not replace)"
+      + f" ({said_twice.get('do')}; {asked_twice.get('log', '')[-300:] if not asked_twice.get('ok') else ''})")
 status, page = update(wiki_path=R)
 check(dict(steps_of(page))["screen-accept"] == "skipped" and all(d[0] == "include" for d in decided(RDB).values()),
       "an update leaves the papers that are out with agents to them")
@@ -819,6 +827,108 @@ check(did["screen-accept"]["result"]["in"] == 2 and did["focus-tags-ask"]["state
       and did["focus-tags"]["state"] == "done" and did["ties-apply"]["result"] == {"focus": True, "parked": 1, "kept": 7} and sorted(out) == ["W42"]
       and decided(RDB)["W24"][0] == "include",
       "a work that comes back keeps the tag answers it had: it is not asked again" + f" ({did['ties-apply'].get('result')}; {out})")
+
+print("\n== 9e. The model's word follows the scope: a reworded in-scope question, or a raised cut, judges again what the model took in (the real tools)")
+MARKS = T / "kb" / "real" / "updates" / "marks.json"
+
+
+def reword(more: str) -> str:
+    """Word the in-scope question again, as a save of the scope would; returns what the model's word then stands under."""
+    data = json.loads(FACETS.read_text(encoding="utf-8"))
+    data["questions"]["holistic_in_scope"]["instructions"] += more
+    FACETS.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    return f"holistic_in_scope:{builder.qhash(data['questions']['holistic_in_scope'])}:fake-model"
+
+
+def marks_now() -> dict:
+    return json.loads(MARKS.read_text(encoding="utf-8"))
+
+
+def scores(db: Path) -> dict:
+    return {oa: (reason, score) for oa, reason, score in rows(db, "SELECT openalex, reason, score FROM candidates")}
+
+
+def set_cut(value: float) -> None:
+    call(f"{R}/builder/facets", {"thresholds": {"holistic_in_scope": value}, "note": f"the in-scope cut set to {value}"}, "PUT")
+
+
+focus(None)
+plan(RDB)
+update(wiki_path=R)  # W42 comes back: eight works in scope are the model's own
+kept = marks_now()
+recorded = kept.get("accept_under")
+MARKS.write_text(json.dumps({k: v for k, v in kept.items() if k not in ("accept_under", "rejudge_cut")}), encoding="utf-8")  # as an older litwik left it
+candidates(RDB, 51, 51)
+first = reword(" (Worded once more.)")
+sent_before = len(SEEN)
+status, page = update(wiki_path=R)
+did, now = screen_entries(page), decided(RDB)
+mine = sorted(oa for oa, d in now.items() if d[2] == "model:fake-model")
+check(recorded and recorded.endswith(":fake-model") and "screen-rejudge-ask" not in did and "screen-rejudge" not in did and did["screen"]["state"] == "done"
+      and mine == ["W21", "W22", "W23", "W24", "W25", "W31", "W41", "W42", "W51"] and marks_now().get("accept_under") == first and marks_now().get("rejudge_cut") == 0.15
+      and len(SEEN) == sent_before + 2,
+      "the first update that knows of this only records the wording and the cut: the undecided are asked as always, and what the model took in is not asked again"
+      + f" ({mine}; asked {len(SEEN) - sent_before})")
+second = reword(" Take only studies numbered above 30.")
+sent_before = len(SEEN)
+status, page = update(wiki_path=R)
+did, now, sc = screen_entries(page), decided(RDB), scores(RDB)
+check(did["screen-rejudge-ask"]["state"] == "done" and len(SEEN) == sent_before + 9 and did["screen-accept"]["state"] == "skipped"
+      and "the in-scope question was reworded: 9 works the decision model took in" in did["screen-rejudge"]["why"]
+      and did["screen-rejudge"].get("result") == {"works": 9, "parked": 6, "stay": 3, "unanswered": 0, "cut": 0.15, "model": "fake-model"}
+      and did["screen-rejudge"]["said"] == "of 9 works fake-model took in, 6 are parked again (under 0.15 by the question as now worded) and 3 stay",
+      "after the in-scope question is reworded, the works the model took in are asked under the new wording and its word is taken again"
+      + f" ({did['screen-rejudge'].get('result')}; asked {len(SEEN) - sent_before})")
+check(sorted(oa for oa, d in now.items() if d[0] == "include" and d[2] == "model:fake-model") == ["W31", "W41", "W51"]
+      and all(now[oa] == (None, "parked", None) and sc[oa] == (None, 0.05) for oa in ("W21", "W22", "W23", "W24", "W25", "W42"))
+      and sc["W31"] == ("fake-model: 0.90", 0.9) and now["W1"] == ("include", "screened", "screen-1") and now["W2"][0] == "exclude"
+      and marks_now()["accept_under"] == second and "-6 in scope" in line(page, "screen")["summary"],
+      "a work it now gives less than the cut is parked again, one it still takes stays with the new probability as its reason, and what agents decided is left alone"
+      + f" ({line(page, 'screen')['summary']})")
+status, cut = call(f"{R}/updates/cut")
+sent_before = len(SEEN)
+status, page = update(wiki_path=R)
+did = screen_entries(page)
+check(cut.get("taken_in") == {"works": 3, "parked": 0, "stay": 3, "unanswered": 0} and did["screen-accept"]["state"] == "skipped"
+      and "no candidate is waiting to be screened" in did["screen-accept"]["why"] and "screen-rejudge" not in did and len(SEEN) == sent_before,
+      "once every such work is judged under the new wording nothing is asked or judged again; the cut's count says how many of them would stay")
+set_cut(0.95)
+sent_before = len(SEEN)
+status, page = update(wiki_path=R)
+did, now = screen_entries(page), decided(RDB)
+check("the cut was raised to 0.95: 3 works the decision model took in are judged again" in did["screen-rejudge"]["why"]
+      and did["screen-rejudge"]["result"]["parked"] == 3 and did["screen-rejudge"]["result"]["stay"] == 0 and "screen-rejudge-ask" not in did
+      and not [oa for oa, d in now.items() if d[2] == "model:fake-model"] and scores(RDB)["W31"] == (None, 0.9) and len(SEEN) == sent_before
+      and marks_now()["rejudge_cut"] == 0.95,
+      "a raised cut takes out what the model took in below it, and asks nothing" + f" ({did['screen-rejudge'].get('result')})")
+set_cut(0.15)
+status, page = update(wiki_path=R)
+did, now = screen_entries(page), decided(RDB)
+check(did["screen-accept"]["result"]["in"] == 3 and "screen-rejudge" not in did and marks_now()["rejudge_cut"] == 0.15
+      and sorted(oa for oa, d in now.items() if d[2] == "model:fake-model") == ["W31", "W41", "W51"],
+      "and the cut lowered again brings those back: a work parked this way is never dropped")
+third = reword(" (Numbered above 30, as before.)")
+NOT_ASKED_AGAIN = "spend: " + json.dumps({"tool": "facets ask --set screen", "what": "papers", "done": 0, "left": 3, "left_usd": 0.06, "usd": 0.0, "limit_usd": 5.0,
+                                          "month_usd": 5.0, "limit_reached": True, "free": False, "priced": True, "basis": "a list price"})
+stand_in(*[s for s in REAL if s != "screen-rejudge-ask"])  # the month's limit has no room for the works the model took in
+plan(RDB, screen_rejudge_ask={"print": ["ask: 0 papers answered", NOT_ASKED_AGAIN]})
+status, page = update(wiki_path=R)
+did, now = screen_entries(page), decided(RDB)
+check(page["update"]["state"] == "done" and did["screen-rejudge-ask"]["state"] == "partial" and did["screen-rejudge"]["state"] == "skipped"
+      and "none of the 3 works the decision model took in has an answer under the new wording yet" in did["screen-rejudge"]["why"]
+      and sorted(oa for oa, d in now.items() if d[0] == "include" and d[2] == "model:fake-model") == ["W31", "W41", "W51"]
+      and marks_now()["accept_under"] == second and any(n["id"] == "money" for n in page["needs"]),
+      "a work that could not be asked under the new wording keeps its verdict and stays in scope: nothing leaves for want of an answer"
+      + f" ({did['screen-rejudge']['why']})")
+stand_in(*REAL)
+plan(RDB)
+sent_before = len(SEEN)
+status, page = update(wiki_path=R)
+did = screen_entries(page)
+by_hand = call(f"{R}/jobs", {"step": "screen-rejudge"})[0]
+check(did["screen-rejudge-ask"]["state"] == "done" and len(SEEN) == sent_before + 3 and did["screen-rejudge"]["result"]["stay"] == 3
+      and did["screen-rejudge"]["result"]["parked"] == 0 and marks_now()["accept_under"] == third and by_hand == 428,
+      "the next update asks them and takes the model's word; by hand that step wants a yes first")
 
 print("\n== 10. The chat's metered models are held to the same limit")
 status, chat = call(f"{R}/agent/sessions", {"agent": "priced", "model": "fake-model"})
