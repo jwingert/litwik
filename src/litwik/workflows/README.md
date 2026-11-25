@@ -300,8 +300,10 @@ Anything without tooling yet is listed in the digest, not improvised.
 
 **Failures.** A step that fails twice stops the run: record `failed` with the step and its error, write what was done in the digest, and notify. Unverified claims never reach topic pages, whatever fails.
 
-**Screening from the likeliest down** (`litwik.screen`, since 2026-11-24; no prefilter, no cut to choose, no calibration sample: the user's decision of that day):
-1. `litwik facets ask --set screen --sample pool` gives every undecided candidate its probability (billed).
+**Screening** (`litwik.screen`, since 2026-11-24; no prefilter, no cut to choose, no calibration sample: the user's decision of that day). The wiki's decision model settles it: `litwik facets ask --set screen --sample pool` (billed), then `python -m litwik.screen accept`, which takes in what it gives 0.5 or more and parks the rest. A wiki's papers are judged again when they are read in full. AC was screened with agents, and stays so until the human says otherwise.
+
+**The optional re-read, from the likeliest down:**
+1. Every undecided candidate has its probability, as above.
 2. `screen-adjudicate.js` with `loop: { command: 'cd "<vault>" && "<python>" -X utf8 -m litwik.screen next --json --go-on', maxPapers? }` in place of batches, and the other arguments as below (decisions go to `<kb>/decisions`). A small agent runs the command, which imports what was decided and names the next batch files; screening agents read them; and so on until it says `done`. It can stop anywhere: the next run goes on from what the database holds. A paper an agent leaves out is handed out again, three times at most.
 3. `python -m litwik.screen status` gives the digest's numbers: the blocks read and their share in scope, what was found, what the check says was missed.
 
