@@ -889,7 +889,9 @@ status, cut = call(f"{R}/updates/cut")
 sent_before = len(SEEN)
 status, page = update(wiki_path=R)
 did = screen_entries(page)
-check(cut.get("taken_in") == {"works": 3, "parked": 0, "stay": 3, "unanswered": 0} and did["screen-accept"]["state"] == "skipped"
+taken = cut.get("taken_in") or {}  # it may also carry "at", the count at each other cut, which the page reads when it is there
+check({k: taken.get(k) for k in ("works", "parked", "stay", "unanswered")} == {"works": 3, "parked": 0, "stay": 3, "unanswered": 0}
+      and isinstance(taken.get("at", {}), dict) and did["screen-accept"]["state"] == "skipped"
       and "no candidate is waiting to be screened" in did["screen-accept"]["why"] and "screen-rejudge" not in did and len(SEEN) == sent_before,
       "once every such work is judged under the new wording nothing is asked or judged again; the cut's count says how many of them would stay")
 set_cut(0.95)

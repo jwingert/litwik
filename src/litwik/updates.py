@@ -1433,7 +1433,8 @@ def cut_preview(wiki: Wiki) -> dict:
         code, printed = _screen(wiki, "rejudge", "--dry-run", "--json")
         found = json_in(printed) if code == 0 else None
         if found:
-            out["taken_in"] = {k: found.get(k) for k in ("works", "parked", "stay", "unanswered")}
+            # "at": how many of them would be parked again at each other cut, once the tool's dry run counts that
+            out["taken_in"] = {k: found[k] for k in ("works", "parked", "stay", "unanswered", "at") if k in found}
     return out
 
 
