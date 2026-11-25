@@ -1214,9 +1214,12 @@ paper's text not telling it otherwise.
 On the keyed and local routes these tools are Python functions that litwik's loop calls for the model. On the
 Claude route the session gets Claude Code's own file tools (Read, Glob, Grep, Write, Edit) and litwik's `litwik`
 tool, and nothing else exists in it: no Bash, no web tools, no subagents, none of your or the folder's Claude Code
-settings, hooks or MCP servers. Nobody is asked anything (permission mode `dontAsk`: what is not allowed outright
-is refused), and a guard that Claude Code calls before every tool (a `PreToolUse` hook) holds each call to the
-same limits, in the same code, whatever the allow rules say. A call the guard does not know is refused.
+settings, hooks, skills, memory or MCP servers. Nobody is asked anything (permission mode `dontAsk`: what is not
+allowed outright is refused), and a guard that Claude Code calls before every tool (a `PreToolUse` hook) holds
+each call to the same limits, in the same code, whatever the allow rules say. A call the guard does not know is
+refused. Bash is left out and not merely disallowed for a reason the trial showed: Claude Code runs the commands
+it takes as read-only (`echo`, `cat`, `ls`, `grep` and the like) without any rule, in every permission mode, so
+`dontAsk` alone refused a Write and still ran a shell command.
 
 **Dollars** (`spend.py`). Every piece is logged with its tokens and its price. A keyed route's calls go into the
 ledger one by one as they are made, under the tool `builder`, and count against the month's limit; at the limit a
@@ -1236,6 +1239,13 @@ yet.
 **The record.** Each piece is one line of `<kb dir>/builder/pieces.jsonl`: its name, route and model, whether it
 came back done or why not, its tokens and dollars and what kind they are, the tools it used and every call the
 limits refused. No key is ever in it.
+
+**Tried for real** (2026-11-25, one small piece and a check of the limits each, on a throwaway wiki): the keyed
+route (OpenRouter, a small Claude model: 9 calls, $0.004 billed) and the Claude route (Sonnet on a plan: $0.13 to
+$0.19 at list prices for the small piece, about $0.04 of it what a new session costs before it does anything).
+Every try past the limits was refused on both. Each Claude session reports the week's reset time with its first
+answer; a warning or a refused call has not been seen yet, so the pause is tested against the SDK's types only.
+The local route has not been tried with a real model.
 
 **Not built or not measured yet.** The ingest's steps as pieces of work (the order of work itself), the dollar
 budget of a run, going on after a pause, and the entry in the app. How well models other than Claude write claims
@@ -1417,7 +1427,7 @@ answers applied in the same run, Start, and a setup run changing nothing once ca
 litwik's Python:  python tests/test_setup.py
 ```
 
-`tests/test_harness.py` covers the wiki builder (105 checks) on a wiki in a temp folder with its own `LITWIK_HOME`;
+`tests/test_harness.py` covers the wiki builder (107 checks) on a wiki in a temp folder with its own `LITWIK_HOME`;
 nothing is billed and no sign-in is used. A stand-in plays each route: one small server on this computer for the
 keyed and the local route, and a stand-in for the Agent SDK's client that puts every tool call to the harness's
 guard, as Claude Code does. It covers the limits without any model (paths by `..`, in full, through `kb:` and

@@ -41,7 +41,8 @@ for name in ("LITWIK_WIKI", "LITWIK_SPEND_DIR", "LITWIK_KB_DIR", "LITWIK_DB"):
 os.environ["LITWIK_HOME"] = str(T / "home")
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ["PYTHONPATH"] = os.pathsep.join([str(SRC), os.environ.get("PYTHONPATH", "")])  # `litwik lint` below runs this checkout
-from claude_agent_sdk import AssistantMessage, RateLimitEvent, RateLimitInfo, ResultMessage, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage  # noqa: E402
+from claude_agent_sdk import (AssistantMessage, RateLimitEvent, RateLimitInfo, ResultMessage, SystemMessage, TextBlock, ToolResultBlock, ToolUseBlock,  # noqa: E402
+                              UserMessage)
 
 from litwik import agents, builder, config, connections, harness, spend, worktools  # noqa: E402
 from litwik.harness import KB, READ, RUN, WRITE, Piece  # noqa: E402
@@ -553,6 +554,7 @@ OPTIONS: list = []
 PROMPTS: list[str] = []
 VERDICTS: dict[str, str] = {}   # what the guard said to each call the stand-in put to it: "" (go on) or the reason it was refused
 TOOL_ANSWERS: dict[str, dict] = {}
+SAYS: dict = {"source": "none"}  # what a session says at its start about a key: "none" is the plan's sign-in; None: it says nothing
 RESET = int(time.time()) + 3600
 USAGE = {"claude-sonnet-stand-in": {"inputTokens": 1200, "outputTokens": 300, "cacheReadInputTokens": 5000, "cacheCreationInputTokens": 800, "webSearchRequests": 0,
                                     "costUSD": 0.0421, "contextWindow": 200000, "maxOutputTokens": 32000}}
@@ -638,7 +640,12 @@ class StandIn:
             yield result("The page is written.")
         elif "[turns]" in first:
             yield result("", is_error=True, subtype="error_max_turns")
+        elif "[key in use]" in first:
+            yield SystemMessage(subtype="init", data={"apiKeySource": "ANTHROPIC_API_KEY", "permissionMode": "dontAsk"})
+            yield result(json.dumps({"page": PAGE, "lines": 3}))
         else:
+            if SAYS["source"] is not None:
+                yield SystemMessage(subtype="init", data={"apiKeySource": SAYS["source"], "permissionMode": "dontAsk"})
             runs = await self.ask("summary read", "Read", {"file_path": str(PAPER)})
             yield AssistantMessage(content=[ToolUseBlock(id="t1", name="Read", input={"file_path": str(PAPER)})], model="stand-in")
             yield UserMessage(content=[ToolResultBlock(tool_use_id="t1", content="the paper", is_error=not runs)])
@@ -677,8 +684,10 @@ check(done.ok and done.result == {"page": PAGE, "lines": 3} and (ROOT / PAGE).re
       and [c["tool"] for c in done.calls] == ["Read", "Write"] and all(c["ok"] for c in done.calls),
       "the same piece of work is done by Claude Code")
 check(o.permission_mode == "dontAsk" and o.can_use_tool is None and o.setting_sources == [] and o.strict_mcp_config and Path(o.cwd) == ROOT and o.model == "sonnet"
-      and o.cli_path == "claude-stand-in" and o.add_dirs == [str(KBDIR)],
-      "its session asks nobody (dontAsk), loads no settings of the folder or the user, and runs in the wiki's folder with the seat's model")
+      and o.cli_path == "claude-stand-in" and o.add_dirs == [str(KBDIR)] and o.skills == [] and o.env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY") == "1",
+      "its session asks nobody (dontAsk), loads no settings, skills or memory of the folder or the user, and runs in the wiki's folder with the seat's model")
+check(str(ROOT) in o.system_prompt and str(KBDIR) in o.system_prompt and "full paths" in o.system_prompt,
+      "it is told the wiki's folder and the knowledge-base folder in full, because its file tools take full paths")
 check(o.tools == ["Glob", "Read", "Grep", "Write", "Edit"] and o.allowed_tools == ["Glob", "Read", "Grep", "Write", "Edit", f"mcp__{harness.SERVER}__litwik"]
       and {"Bash", "WebFetch", "WebSearch", "Agent", "NotebookEdit"} <= set(o.disallowed_tools) and set(o.mcp_servers) == {harness.SERVER},
       "only the piece's tools exist in the session and only they are allowed outright; Bash, the web and other agents are named as never")
@@ -745,7 +754,12 @@ rejected = claude(summary_piece("[rejected] claude"), on=h)
 check(not rejected.ok and rejected.stopped == "rate-limit" and rejected.limit["status"] == "rejected" and rejected.limit["type"] == "seven_day" and h.paused["status"] == "rejected"
       and "hit your limit" in rejected.error, "a call the plan refuses fails the piece as rate-limit, and pauses the builder")
 
+billed_before, estimates_before = spend.spent(), spend.unbilled()["estimated_pieces"]
+said_so = claude(summary_piece("[key in use] claude"))
+check(said_so.ok and said_so.dollars == "billed" and abs(spend.spent()["usd"] - billed_before["usd"] - 0.0421) < 1e-9 and spend.unbilled()["estimated_pieces"] == estimates_before,
+      "a session that says itself that it runs on a key is logged as billed, whatever the sign-in looked like beforehand")
 agents._CLAUDE_STATUS[:] = [time.time() + 10 ** 9, {"loggedIn": True, "authMethod": "api_key"}]
+SAYS["source"] = None  # an older Claude Code that does not say: what its sign-in looked like decides
 billed_before, estimates_before = spend.spent(), spend.unbilled()["estimated_pieces"]
 keyed_claude = claude(summary_piece("summary:claude-on-a-key"))
 check(keyed_claude.ok and keyed_claude.dollars == "billed" and not keyed_claude.estimate and abs(spend.spent()["usd"] - billed_before["usd"] - 0.0421) < 1e-9

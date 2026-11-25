@@ -165,7 +165,8 @@ def recording_client():
                 if isinstance(message, SystemMessage) and message.subtype == "init":
                     data = message.data
                     print(f"  [sdk] session given: permissionMode={data.get('permissionMode')}, tools={data.get('tools')}, "
-                          f"mcp={[(s.get('name'), s.get('status')) for s in data.get('mcp_servers', [])]}, model={data.get('model')}")
+                          f"mcp={[(s.get('name'), s.get('status')) for s in data.get('mcp_servers', [])]}, model={data.get('model')}, "
+                          f"apiKeySource={data.get('apiKeySource')}, skills listed={len(data.get('skills') or [])}, memory={data.get('memory_paths')}")
                 elif isinstance(message, RateLimitEvent):
                     print(f"  [sdk] rate-limit event: {json.dumps(plain(message.rate_limit_info))}")
                 elif isinstance(message, ResultMessage):
@@ -236,7 +237,7 @@ async def main() -> int:
           f"${apart2['estimated_usd'] - apart['estimated_usd']:.4f} in {apart2['estimated_pieces'] - apart['estimated_pieces']} pieces; free pieces "
           f"{apart2['free_pieces'] - apart['free_pieces']}")
     if args.raw and seat.route == "claude":
-        if not h.paused:
+        if not h.paused and not args.only:
             await unguarded()
         (T / "sdk-messages.json").write_text(json.dumps(RAW, indent=1, default=str), encoding="utf-8")
         print(f"every SDK message: {T / 'sdk-messages.json'}")
