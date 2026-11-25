@@ -41,33 +41,52 @@ A wiki starts from a title and a sentence on what it is about. Two ways, with th
   with `--coverage`, `--name`, `--folder`, `--kb-dir` and `--search-only` as options; what is left out is asked
   for. Then `litwik service --open`.
 
-A new wiki's setup is a first draft: scope rules made from the sentence, one probe, no searches, the one
-in-scope question, no tags. Filling it in is the real work of starting a wiki, and there are two ways to do it:
+A new wiki's setup is a first draft: scope rules made from the sentence, no searches, the one in-scope question,
+no tags. Filling it in is the real work of starting a wiki. The app does it in one run and asks nothing on the way.
 
-- **By hand**, in the forms under Build (Scope and sources, Tags and questions), described below.
-- **With the chat.** A wiki made in the app opens on Build with a request waiting in the chat pane: to read where
-  the setup stands, ask what you have not said, and work through the rules, the probes, each source's searches
-  and the tags. Each Build tab also has one-click requests ("Ask the chat to draft the rules", "suggest probes",
-  "suggest searches", "suggest tags"). The agent has the setup as tools (`buildtools.py`):
-  - `setup_status`: what the wiki holds and what is still to do, in order, with a line on what a good version
-    of each part looks like;
-  - `read_scope`, `read_questions`: a part in full, each source with its own query syntax;
-  - `try_search`: what a search finds in its source (the count and the first titles), before it is saved;
-  - `save_scope`, `save_questions`, `save_checks`: fill a part in. Only a chat with "Let it change ..." switched
-    on is offered these, and each call is put to you first, in words: the new rules, the searches and questions
-    added, changed or removed, the stored answers a rewording would set aside, and the agent's reason. A save
-    goes through the same checks as the forms and keeps the version it replaces; an open Build tab shows the
-    result at once, unless you have typed something there that is not saved yet.
+**The start page** (`/<wiki>/start`; a wiki made in the app opens on it, and an empty wiki's Overview links to it).
+- The agent in the chat seat drafts the whole setup from the title, the sentence and your goal and coverage: it
+  writes the scope rules, tries searches against each source and keeps the ones whose first titles are on topic,
+  proposes tags with the questions that assign them, and saves each part as it goes. It asks nothing: open points
+  are decided by the stated goal. Nothing is built yet and every version is kept, so nothing is put to you part
+  by part.
+- The page then says what the wiki will hold: what is in and what is out in plain words, example titles on each
+  side (real titles that the tried searches returned; one that no search returned is refused), how many records
+  the saved searches bring before duplicates are merged, how many tags, and what the first screening costs at the
+  decision model's list price.
+- At most three choices are left open, asked together, each with the option already built into the rules as its
+  default. **Start** accepts them. If you picked another answer, the agent applies it to the rules, searches and
+  tags first; then the searches of every source are run (`discover query`) and the build goes on under Build.
+- "Something to change?" takes a sentence and redrafts; "Every detail" opens the forms.
+- The run is a chat mode of its own, `setup` (`agents.py`): only the setup's tools can change anything in it, they
+  save without asking while the wiki has no candidates, and Claude Code's own question tool is turned down. Once
+  candidates are in, a setup run changes nothing.
+- Tried on 2026-11-24 with Claude Code (Sonnet) on a new wiki about grid cells: seven minutes, 29 searches tried
+  and 18 kept, 8 tags, three open choices, no question and no approval asked; about 0.9M tokens.
 
-  A read-only chat proposes in its answer and saves nothing. The agent starts no pipeline step and handles no
-  key: those stay with you. When Claude Code asks you something (which species, which years, what to leave
-  out), its questions appear in the chat as a card: options to pick, one or several, and a field for your own
-  words; Skip has it ask in its reply instead. A change the checks would refuse (a badly named option, an
-  unknown source) goes back to the agent with the reason and is not put to you. Your account of goal and coverage is kept in the scope file (`brief`) and shown on
-  the Scope tab, so a later request can be drafted from it again.
+**By hand**, in the forms under Build (Scope and sources, Tags and questions), described below.
 
-After the setup: a key for OpenAlex (Build, Setup), a decision model (Agents, then Build, Models), and the
-stages under Build, Pipeline, from "Run the sources' queries" on.
+**In the chat, for a wiki that is already being built.** Each Build tab has one-click requests ("Ask the chat to
+draft the rules", "suggest searches", "suggest tags"). The agent has the setup as tools (`buildtools.py`):
+- `setup_status`: what the wiki holds and what is still to do, in order, with a line on what a good version of
+  each part looks like;
+- `read_scope`, `read_questions`: a part in full, each source with its own query syntax;
+- `try_search`: what a search finds in its source (the count and the first titles), before it is saved;
+- `save_scope`, `save_questions`, `save_checks`: fill a part in. Only a chat with "Let it change ..." switched on
+  is offered these, and each call is put to you first, in words: the new rules, the searches and questions added,
+  changed or removed, the stored answers a rewording would set aside, and the agent's reason. A save goes through
+  the same checks as the forms and keeps the version it replaces; an open Build tab shows the result at once,
+  unless you have typed something there that is not saved yet;
+- `start_summary`: the account of the wiki that the start page shows.
+
+A read-only chat proposes in its answer and saves nothing. The agent starts no pipeline step and handles no key:
+those stay with you. When Claude Code asks you something in a chat, its questions appear as a card: options to
+pick, one or several, and a field for your own words; Skip has it ask in its reply instead. A change the checks
+would refuse (a badly named option, an unknown source) goes back to the agent with the reason and is not put to
+you. Your account of goal and coverage is kept in the scope file (`brief`) and shown on the Scope tab.
+
+After Start: a key for OpenAlex (Build, Setup) and a decision model (Agents, then Build, Models), if they are not
+there yet.
 
 ## Running the tools
 
@@ -1186,13 +1205,16 @@ litwik's Python:  python tests/test_lookup.py
 client, so it spends nothing and needs no sign-in. `LITWIK_TEST_CLAUDE=1` adds one real, read-only message through
 your signed-in Claude Code.
 
-`tests/test_setup.py` covers starting a wiki (68 checks) in a temp folder with its own `LITWIK_HOME`: a service
+`tests/test_setup.py` covers starting a wiki (82 checks) in a temp folder with its own `LITWIK_HOME`: a service
 started with no wiki, the first wiki made through it and the whole service taking over without a restart,
 `litwik new`, the setup tools (status, reading, a trial search against a stood-in source, saves with their
 merging, validation and kept versions, the in-scope question following the rules, gold questions checked against
 a paper's passages), and both kinds of chat agent: a read-only chat is offered no tool that changes the setup,
 one that may make changes asks first, in words, a change that could not be saved is not put to the person, and
-Claude Code's questions to the person are shown and their answers handed back.
+Claude Code's questions to the person are shown and their answers handed back. And the start page: a setup run
+that saves the rules, searches and tags and writes the summary without one request to the person, example
+titles checked against what the tried searches returned, the page's numbers and cost, the person's other
+answers applied in the same run, Start, and a setup run changing nothing once candidates are in.
 
 ```
 litwik's Python:  python tests/test_setup.py

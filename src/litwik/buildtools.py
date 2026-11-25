@@ -2,20 +2,24 @@
 
 What shapes a wiki is plain files the Build screens edit: what is in scope, where candidates are searched for, the
 questions a decision model answers and the tags they assign, and the statements and questions that check the
-search. These tools hand the same to the agent in the chat pane, so that a person can set a wiki up by talking it
-through: the agent reads the setup, tries a search against its source, proposes, and, in a chat that may make
-changes, fills the setup in.
+search. These tools hand the same to the app's agent. It reads the setup, tries a search against its source, and
+fills the setup in.
 
   setup_status      what the wiki holds so far and what is still to do, in order
-  read_scope        the topic, the person's own brief, the rules, the probes, each source's searches
+  read_scope        the topic, the person's own brief, the rules, each source's searches
   read_questions    the decision model's questions, the sets, the tags and the cuts
   try_search        what one search finds in one source: the count and the first titles; nothing is taken or saved
-  save_scope        (a change) topic, brief, rules, probes, searches, limits
+  save_scope        (a change) topic, brief, rules, searches, limits
   save_questions    (a change) questions, sets, tags, cuts
   save_checks       (a change) the statements and gold questions that check the search
+  start_summary     what the wiki will hold, for the person: in and out in plain words, example titles on each side,
+                    and at most three open choices, each with its default
 
-A change is put to the person first, in words (`describe`), and goes through builder.py, which checks it and keeps
-the version it replaces. Nothing here starts a pipeline step, sends a paper anywhere or touches a key.
+Two ways of working. A new wiki is drafted in one run (the start page): the agent saves each part without asking,
+since nothing is built yet and every version is kept, and ends with start_summary; the person reads one page and
+presses Start. Once a wiki has candidates, a change is put to the person first, in words (`describe`). Either way a
+change goes through builder.py, which checks it and keeps the version it replaces. Nothing here starts a pipeline
+step, sends a paper anywhere or touches a key.
 """
 
 from __future__ import annotations
@@ -23,6 +27,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
+from pathlib import Path
 from typing import Any, Callable
 
 from . import builder
@@ -30,12 +36,14 @@ from .config import Wiki
 
 READS = ("setup_status", "read_scope", "read_questions", "try_search")
 WRITES = ("save_scope", "save_questions", "save_checks")
+FREES = ("start_summary",)  # written without asking: it describes the setup for the person and changes nothing that is built
+JEV_USD_PER_MTOK = 0.042  # the decision model's list price per million tokens read (facets.PRICE_PER_MTOK)
+PAPER_TOKENS = 450  # a title and abstract as the decision model reads them, on average
+TRIED_KEPT = 400  # tried searches remembered, the latest
 SHOWN = 2400  # characters of one long text (the rules) shown in a request to allow a change
 GUIDE = {
     "rules": "One text in the form 'IN SCOPE: ... OUT OF SCOPE: ...'. Say which subjects, which kinds of study and which kinds of paper, "
              "and name the borderline cases with the side each falls on. Screeners apply it to a title and abstract.",
-    "probes": "Ten to twenty statements a paper in scope would support, one finding each, spanning the topic. An abstract far from "
-              "every probe is parked before any model is paid to read it.",
     "searches": "Several narrow searches per source do better than one broad one: a core term for the field AND one facet of the topic "
                 "each, in that source's own syntax. Try each one: the first titles should be on topic, and a search that brings "
                 "tens of thousands is too loose. OpenAlex is the reference index; PubMed or Europe PMC suit biomedicine; arXiv suits "
@@ -50,6 +58,11 @@ GUIDE = {
               "'not_covered' are claims from the same field it does not: about ten each set the cutoff for 'nothing close in the "
               "corpus'. A gold question names its paper and a distinctive string of the passage that answers it, from the body or a "
               "legend and not the abstract.",
+    "start": "start_summary ends a first setup. In and out: two to eight short sentences each, in words a newcomer to the field "
+             "understands, saying the same as the rules. Examples: titles copied exactly from try_search results, three to eight "
+             "the rules take in and two to eight they leave out (a title a broader search returns and the rules exclude). "
+             "Questions: at most three, only choices that would change which papers come in and that the person's words do "
+             "not settle; each with two to four options and, as its default, the one already built into the rules.",
 }
 
 
@@ -76,6 +89,7 @@ class BuildTools:
         self.wiki = wiki
         self.reads: dict[str, Callable[..., Any]] = {name: getattr(self, name) for name in READS}
         self.writes: dict[str, Callable[..., Any]] = {name: getattr(self, name) for name in WRITES}
+        self.frees: dict[str, Callable[..., Any]] = {name: getattr(self, name) for name in FREES}
 
     # ------------------------------------------------------------------------------------------ reading
     def _checks(self) -> dict:
@@ -95,7 +109,7 @@ class BuildTools:
 
     def setup_status(self) -> dict:
         """THE WIKI'S SETUP. Where this wiki's setup stands: its topic and the person's own brief (goal and coverage,
-        in their words), how much each part holds (scope rules, probes, each source's searches, the decision
+        in their words), how much each part holds (scope rules, each source's searches, the decision
         model's questions, tags, the checks of the search), how far the pipeline has come (candidates found, works
         in scope, papers searchable, pages written), and `to_do`: what is still missing, in the order to do it.
         Best for: starting to help someone set a wiki up, and saying what comes next. `guide` says what a good
@@ -117,9 +131,7 @@ class BuildTools:
             to_do.append("The wiki has no topic sentence: screeners are told it before the rules (save_scope topic).")
         if first_draft:
             to_do.append("The scope rules are still a first draft from the topic sentence. Make them specific: what is in, what is out, "
-                         "and the borderline cases (save_scope rules). Ask the person about coverage they have not stated.")
-        if len(scope["probes"]) < 8:
-            to_do.append(f"Probes: {len(scope['probes'])} so far; ten to twenty spanning the topic work well (save_scope probes).")
+                         "and the borderline cases, each decided by what serves the person's stated goal (save_scope rules).")
         if not searches:
             to_do.append("No source has a search yet, so nothing can be found. Draft searches in each source's syntax, try each with "
                          "try_search, and save the ones that bring a workable, on-topic set (save_scope queries).")
@@ -134,13 +146,15 @@ class BuildTools:
         if any(not have for slot, have in keys.items() if slot != "openalex"):
             to_do.append("The decision model has no key or connection yet (Agents, then Build, Models): the verdict and tag steps "
                          "cannot run until it has. The person sets that up.")
+        if searches and not first_draft and not counts.get("candidates") and not self._start():
+            to_do.append("No start summary yet. When the rules, the searches and the tags are saved, call start_summary: the person "
+                         "then sees on one page what the wiki will hold, and starts the build there.")
         if searches and not counts.get("candidates"):
-            to_do.append("No candidates have been found yet. The person starts 'Run the sources' queries' under Build, Pipeline.")
+            to_do.append("No candidates have been found yet. The person starts the build on the wiki's start page.")
         elif counts.get("candidates") and not counts.get("included"):
-            to_do.append("Candidates are in and none is decided yet: the next steps are the prefilter, the decision-model verdict and "
-                         "the check of the shortlist (Build, Pipeline, in that order).")
+            to_do.append("Candidates are in and none is decided yet: the screening comes next (Build).")
         elif counts.get("included") and not counts.get("papers"):
-            to_do.append("Works are in scope and none is searchable yet: the Index stage under Build, Pipeline fetches and indexes "
+            to_do.append("Works are in scope and none is searchable yet: an update (Build, Updates) fetches and indexes "
                          "their full text.")
         if counts.get("papers"):
             if len(checks["covered"]) < 5 or len(checks["not_covered"]) < 5:
@@ -153,29 +167,29 @@ class BuildTools:
             "wiki": {"name": wiki.name, "title": wiki.title, "folder": str(wiki.root),
                      "builds": "search and wiki pages" if builds_wiki else "search only (no pages are written)"},
             "topic": scope["topic"], "brief": scope["brief"],
-            "holds": {"rules_characters": len(scope["rules"]), "rules_are_first_draft": first_draft, "probes": len(scope["probes"]),
-                      "searches_by_source": searches, "questions": len(facets["questions"]), "in_scope_question": screen,
+            "holds": {"rules_characters": len(scope["rules"]), "rules_are_first_draft": first_draft,
+                      "searches_by_source": searches, "start_summary": bool(self._start()), "questions": len(facets["questions"]), "in_scope_question": screen,
                       "questions_that_assign_tags": len(tag_questions), "tags": len(facets["tag_map"]),
                       "tag_groups": facets["groups"], "calibration_covered": len(checks["covered"]),
                       "calibration_not_covered": len(checks["not_covered"]), "gold_questions": len(checks["gold"])},
-            "pipeline": {"candidates": counts.get("candidates", 0), "waiting_for_the_prefilter": status.get("harvested", 0),
+            "pipeline": {"candidates": counts.get("candidates", 0), "not_yet_screened": status.get("harvested", 0),
                          "parked": status.get("parked", 0), "pending_for_the_check": status.get("pending", 0),
                          "in_scope": counts.get("included", 0), "excluded": decision.get("exclude", 0),
                          "searchable_papers": counts.get("papers", 0), "passages": counts.get("passages", 0),
                          **({"source_pages": pages} if builds_wiki else {})},
             "to_do": to_do or ["Nothing is missing from the setup. Changes from here are refinements."],
             "guide": GUIDE,
-            "note": "Pipeline steps are started by the person under Build, Pipeline. You read and fill in the setup.",
+            "note": "The build is started by the person. You read and fill in the setup.",
         }
 
     def read_scope(self) -> dict:
         """THE WIKI'S SETUP. The scope as it is saved: the topic sentence, the person's brief, the scope rules
-        screeners apply, the prefilter's probes, and for each literature source its searches by name, the most hits
-        a search takes, and the query syntax that source reads. Best for: drafting or revising rules, probes and
-        searches. A source with no searches is not used."""
+        screeners apply, and for each literature source its searches by name, the most hits a search takes, and
+        the query syntax that source reads. Best for: drafting or revising rules and searches. A source with no
+        searches is not used."""
         scope = builder.scope(self.wiki)
         recent = dict(sorted(scope["changelog"].items())[-2:])
-        return {"topic": scope["topic"], "brief": scope["brief"], "rules": scope["rules"], "probes": scope["probes"],
+        return {"topic": scope["topic"], "brief": scope["brief"], "rules": scope["rules"],
                 "sources": [{"id": s["id"], "label": s["label"], "syntax": s["syntax"], "note": s["note"], "searches": s["queries"],
                              **({"limit": scope["limits"][s["id"]]} if s["id"] in scope["limits"] else {})} for s in scope["sources"]],
                 "recent_changes": recent}
@@ -210,14 +224,138 @@ class BuildTools:
         hits, how many a run would take under the limit, the first five titles with year and journal, and (PubMed)
         how the source read the query. `source` is one of openalex, pubmed, europepmc, crossref, arxiv, biorxiv;
         `query` is in that source's own syntax, which read_scope gives. Nothing is taken or saved, and only the
-        query is sent. Best for: tuning a search until its first titles are on topic and its count is workable."""
+        query is sent. Best for: tuning a search until its first titles are on topic and its count is workable. What
+        a try found is remembered: the start page counts the records of the saved searches from it, and the
+        example titles of start_summary are checked against it."""
         try:
-            return builder.try_search(self.wiki, str(source).strip().lower(), query)
+            found = builder.try_search(self.wiki, str(source).strip().lower(), query)
         except builder.BuilderError as exc:
             return {"error": str(exc)}
+        tried = self._tried()
+        tried.pop(f"{found['source']}\n{found['query']}", None)  # tried again: it moves to the end
+        tried[f"{found['source']}\n{found['query']}"] = {"total": found["total"], "would_take": found["would_take"],
+                                                         "titles": [str(i.get("title", "")) for i in found["items"]],
+                                                         "at": time.strftime("%Y-%m-%d %H:%M")}
+        self.wiki.kb_dir.mkdir(parents=True, exist_ok=True)
+        builder._write_json(self._tried_file(), dict(list(tried.items())[-TRIED_KEPT:]), 1)
+        return found
+
+    # ------------------------------------------------------------------------------------------ the start page
+    def _tried_file(self) -> Path:
+        return self.wiki.kb_dir / "tried.json"
+
+    def _tried(self) -> dict:
+        """The searches tried so far, by source and query: what each found (count, what a run would take, first titles)."""
+        try:
+            return json.loads(self._tried_file().read_text(encoding="utf-8")) if self._tried_file().is_file() else {}
+        except ValueError:
+            return {}
+
+    def _start_file(self) -> Path:
+        return self.wiki.file("scope").parent / "start.json"
+
+    def _start(self) -> dict:
+        """The start summary on file, or {}."""
+        try:
+            return json.loads(self._start_file().read_text(encoding="utf-8")) if self._start_file().is_file() else {}
+        except ValueError:
+            return {}
+
+    def _summary(self, in_scope, out_of_scope, examples_in, examples_out, questions) -> dict:
+        """A start summary, checked: what start_summary would write. BuilderError says what is wrong with it."""
+        scope = builder.scope(self.wiki)
+        if not any(s["queries"] for s in scope["sources"]) or scope["rules"].strip() == builder.first_rules(scope["topic"], scope["brief"]).strip():
+            raise builder.BuilderError("save the scope rules and the searches first: the summary describes what is saved")
+        norm = lambda text: " ".join(str(text).lower().split()).rstrip(".")  # noqa: E731
+        sides = {}
+        for side, given in (("in_scope", in_scope), ("out_of_scope", out_of_scope)):
+            lines = [" ".join(str(x).split()) for x in given or [] if str(x).strip()]
+            if not 2 <= len(lines) <= 8 or any(len(x) > 240 for x in lines):
+                raise builder.BuilderError(f"{side}: two to eight short sentences in plain words (under 240 characters each)")
+            sides[side] = lines
+        seen = {norm(t): t for found in self._tried().values() for t in found.get("titles", []) if str(t).strip()}
+        if not seen:
+            raise builder.BuilderError("no search has been tried yet: try the searches first, the examples are titles they return")
+        for side, given, low in (("examples_in", examples_in, 3), ("examples_out", examples_out, 2)):
+            titles = [str(x) for x in given or [] if str(x).strip()]
+            unknown = [t for t in titles if norm(t) not in seen]
+            if unknown:
+                raise builder.BuilderError(f"{side}: '{_cut(unknown[0], 90)}' is not a title a tried search returned; copy titles exactly "
+                                           "from try_search results (try a broader search to see titles the rules leave out)")
+            if not low <= len(titles) <= 8:
+                raise builder.BuilderError(f"{side}: {low} to 8 titles, copied from try_search results")
+            sides[side] = [seen[norm(t)] for t in titles]
+        if {norm(t) for t in sides["examples_in"]} & {norm(t) for t in sides["examples_out"]}:
+            raise builder.BuilderError("a title cannot be an example on both sides")
+        asked = []
+        for q in questions or []:
+            q = dict(q)
+            text, options = " ".join(str(q.get("question", "")).split()), [" ".join(str(o).split()) for o in q.get("options") or [] if str(o).strip()]
+            default = " ".join(str(q.get("default", "")).split())
+            if len(text) < 10 or not 2 <= len(options) <= 4 or len(set(options)) != len(options) or default not in options or any(len(o) > 160 for o in options):
+                raise builder.BuilderError('a question is {"question": ..., "options": two to four short answers, "default": the one of them '
+                                           'the saved rules already follow}')
+            asked.append({"question": text, "options": options, "default": default,
+                          **({"why": _cut(" ".join(str(q["why"]).split()), 240)} if str(q.get("why", "")).strip() else {})})
+        if len(asked) > 3:
+            raise builder.BuilderError("at most three questions: keep the choices that would change the corpus most, and decide the rest")
+        return {**sides, "questions": asked}
+
+    def start_summary(self, in_scope: list[str], out_of_scope: list[str], examples_in: list[str], examples_out: list[str],
+                      questions: list[dict] | None = None) -> dict:
+        """THE WIKI'S SETUP: THE START PAGE. The last step of a first setup, after the rules, the searches and the tags
+        are saved: what the wiki will hold, for the person to read on one page before the build starts. `in_scope`
+        and `out_of_scope`: two to eight short sentences each, in plain words a newcomer understands, saying what
+        the rules say. `examples_in` and `examples_out`: titles copied exactly from try_search results (three to
+        eight the rules take in; two to eight they leave out, which a broader search will show you). `questions`:
+        at most three open choices that would change which papers come in and that the person's own words do not
+        settle, each {"question": ..., "options": two to four short answers, "default": the one the saved rules
+        already follow, "why": a line on what hangs on it}; leave it out when nothing is open. Nothing is asked of
+        the person before this, and nothing after: they accept the defaults or pick other answers, and press
+        Start. Calling it again replaces the summary."""
+        try:
+            summary = self._summary(in_scope, out_of_scope, examples_in, examples_out, questions)
+        except builder.BuilderError as exc:
+            return {"error": str(exc)}
+        kept = {k: v for k, v in self._start().items() if k == "started"}
+        builder._write_json(self._start_file(), {"made": time.strftime("%Y-%m-%d %H:%M"), **summary, **kept}, 1)
+        return {"saved": True, "questions": len(summary["questions"]),
+                "next": "The person reads the start page and presses Start. Ask nothing further; say in two sentences what you set up."}
+
+    def start_state(self) -> dict:
+        """What the start page shows: the summary, the searches with the records they would bring, the tags, what
+        the first screening would cost at the decision model, and whether the build has begun."""
+        wiki = self.wiki
+        scope, facets, counts, summary, tried = builder.scope(wiki), builder.facets(wiki), builder.counts(wiki), self._start(), self._tried()
+        saved = [(s["id"], s["label"], query) for s in scope["sources"] for query in s["queries"].values()]
+        counted = [tried[f"{sid}\n{query}"]["would_take"] for sid, _, query in saved
+                   if isinstance(tried.get(f"{sid}\n{query}", {}).get("would_take"), int)]
+        records = sum(counted)
+        screen = [facets["questions"][q] for q in facets["sets"].get("screen", []) if q in facets["questions"]]
+        asked = sum(len(json.dumps({k: q[k] for k in ("instructions", "criteria")})) // 4 for q in screen)
+        seat = wiki.seat("decision")
+        provider = seat.get("provider") or "typesafe"
+        tokens = records * (PAPER_TOKENS + asked)
+        first_draft = scope["rules"].strip() == builder.first_rules(scope["topic"], scope["brief"]).strip()
+        drafted = bool(saved) and not first_draft
+        return {"wiki": {"name": wiki.name, "title": wiki.title, "builds_wiki": wiki.builds_wiki()},
+                "topic": scope["topic"], "brief": scope["brief"],
+                "summary": {k: v for k, v in summary.items() if k != "started"} if summary.get("in_scope") else None,
+                "searches": {"count": len(saved), "sources": list(dict.fromkeys(label for _, label, _ in saved)), "counted": len(counted),
+                             "records": records},
+                "tags": len(facets["tag_map"]), "tag_groups": facets["groups"],
+                # the first screening: the decision model reads each record's title and abstract with the in-scope question
+                "cost": {"records": records, "tokens": tokens, "provider": provider, "model": seat.get("model", ""),
+                         "usd": round(tokens / 1e6 * JEV_USD_PER_MTOK, 2) if provider == "typesafe" else None},
+                "drafted": drafted, "ready": drafted and bool(summary.get("in_scope")),
+                "started": bool(counts.get("candidates")) or bool(summary.get("started")), "candidates": counts.get("candidates", 0)}
+
+    def mark_started(self) -> None:
+        """Note that the person pressed Start: the page then shows the build, not the draft."""
+        builder._write_json(self._start_file(), self._start() | {"started": time.strftime("%Y-%m-%d %H:%M")}, 1)
 
     # ------------------------------------------------------------------------------------------ changing
-    def _scope_change(self, topic, brief, rules, probes, queries, limits) -> tuple[dict, list[str]]:
+    def _scope_change(self, topic, brief, rules, queries, limits) -> tuple[dict, list[str]]:
         """What a save_scope call comes to: the data builder.save_scope takes, and the change in words."""
         scope = builder.scope(self.wiki)
         data: dict = {}
@@ -231,12 +369,6 @@ class BuildTools:
         if rules is not None and _unwrap(rules) != scope["rules"]:
             data["rules"] = _unwrap(rules)
             said.append(f"Scope rules, rewritten ({len(scope['rules']):,} to {len(data['rules']):,} characters):\n{_cut(data['rules'])}")
-        if probes is not None:
-            new = [" ".join(str(p).split()) for p in probes if str(p).strip()]
-            if new != scope["probes"]:
-                data["probes"] = new
-                added, dropped = [p for p in new if p not in scope["probes"]], [p for p in scope["probes"] if p not in new]
-                said.append(f"Probes: {len(scope['probes'])} to {len(new)}" + (("\n" + _lines([f"+ {p}" for p in added] + [f"- {p}" for p in dropped], 200)) if added or dropped else " (order only)"))
         current = {s["id"]: dict(s["queries"]) for s in scope["sources"]}
         if queries:
             merged: dict[str, dict] = {}
@@ -271,19 +403,18 @@ class BuildTools:
                 said.append("Most hits a search takes: " + ", ".join(f"{s} {n}" for s, n in now.items()))
         return data, said
 
-    def save_scope(self, topic: str | None = None, brief: str | None = None, rules: str | None = None, probes: list[str] | None = None,
+    def save_scope(self, topic: str | None = None, brief: str | None = None, rules: str | None = None,
                    queries: dict | None = None, limits: dict | None = None, note: str = "") -> dict:
         """THE WIKI'S SETUP: A CHANGE, put to the person to allow. Fill in or revise the scope. Give only what changes:
         `topic` (one sentence), `brief` (the person's own account of goal and coverage; change it only on their
-        word), `rules` (the whole rules text, 'IN SCOPE: ... OUT OF SCOPE: ...', each point on one line), `probes` (the whole list, so read the
-        present one first), `queries` ({source: {name: query}}: each named search is added or replaced, one given
+        word), `rules` (the whole rules text, 'IN SCOPE: ... OUT OF SCOPE: ...', each point on one line), `queries` ({source: {name: query}}: each named search is added or replaced, one given
         as null is removed, the others stay; a name is lowercase letters, digits and hyphens), `limits` ({source:
         most hits per search}), and `note` (a line on what changed and why, kept in the file's change log). Show
         the person what you propose before calling this, and try a search with try_search before saving it. The
         file it replaces is kept. The in-scope question follows the rules while nobody has reworded or answered
         it."""
         try:
-            data, said = self._scope_change(topic, brief, rules, probes, queries, limits)
+            data, said = self._scope_change(topic, brief, rules, queries, limits)
             if not data:
                 return {"saved": False, "note": "Nothing differs from what is saved."}
             before = builder.facets(self.wiki)["version"]
@@ -441,7 +572,7 @@ class BuildTools:
         indexed. `covered`: statements this corpus supports, each a sentence you have confirmed with search_papers.
         `not_covered`: statements from the same field that it does not cover. About ten of each set the cutoff
         below which the writer's Check says nothing in the corpus is close (the person then runs "Set the cutoff"
-        under Build, Pipeline). `gold`: questions that measure retrieval, each {"q": a question that says which
+        under Build, Updates). `gold`: questions that measure retrieval, each {"q": a question that says which
         study it means, "citekey": its paper, "must": a short distinctive string copied from the passage that
         answers it, optional "kind": results, methods or legend}; the answer must be in the body or a figure legend,
         not the abstract, and the string is checked against the paper's passages before it is saved. `remove`: the
@@ -463,7 +594,7 @@ class BuildTools:
             return {"error": str(exc)}
         return {"saved": True, "calibration_covered": len(new["covered"]), "calibration_not_covered": len(new["not_covered"]),
                 "gold_questions": len(new["gold"]),
-                "next": "The person runs 'Set the cutoff' and 'Measure retrieval accuracy' under Build, Pipeline."}
+                "next": "The person runs 'Set the cutoff' and 'Measure retrieval accuracy' under Build, Updates."}
 
     @staticmethod
     def _keep(path) -> None:
@@ -482,13 +613,15 @@ class BuildTools:
         a = dict(arguments or {})
         try:
             if name == "save_scope":
-                data, _ = self._scope_change(a.get("topic"), a.get("brief"), a.get("rules"), a.get("probes"), a.get("queries"), a.get("limits"))
+                data, _ = self._scope_change(a.get("topic"), a.get("brief"), a.get("rules"), a.get("queries"), a.get("limits"))
                 builder.save_scope(self.wiki, data, check_only=True)
             elif name == "save_questions":
                 data, _ = self._questions_change(a.get("questions"), a.get("sets"), a.get("tags"), a.get("cuts"))
                 builder.save_facets(self.wiki, data, check_only=True)
             elif name == "save_checks":
                 self._checks_change(a.get("covered"), a.get("not_covered"), a.get("gold"), a.get("remove"))
+            elif name == "start_summary":
+                self._summary(a.get("in_scope"), a.get("out_of_scope"), a.get("examples_in"), a.get("examples_out"), a.get("questions"))
         except builder.BuilderError as exc:
             return str(exc)
         except (TypeError, ValueError, AttributeError) as exc:
@@ -500,7 +633,7 @@ class BuildTools:
         a = dict(arguments or {})
         try:
             if name == "save_scope":
-                _, said = self._scope_change(a.get("topic"), a.get("brief"), a.get("rules"), a.get("probes"), a.get("queries"), a.get("limits"))
+                _, said = self._scope_change(a.get("topic"), a.get("brief"), a.get("rules"), a.get("queries"), a.get("limits"))
                 title = "Change this wiki's scope and searches"
             elif name == "save_questions":
                 _, said = self._questions_change(a.get("questions"), a.get("sets"), a.get("tags"), a.get("cuts"))

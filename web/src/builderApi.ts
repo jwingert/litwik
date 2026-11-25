@@ -140,6 +140,36 @@ export interface Scope {
   changelog: Record<string, string>;
 }
 
+/** A choice the draft leaves open, on the start page: the default is the option the saved rules already follow. */
+export interface StartQuestion {
+  question: string;
+  options: string[];
+  default: string;
+  why?: string;
+}
+
+/** What the start page shows of a wiki that has not been built yet (buildtools.py start_state). */
+export interface StartState {
+  wiki: { name: string; title: string; builds_wiki: boolean };
+  topic: string;
+  brief: string;
+  /** what the wiki will hold, in plain words, as the agent wrote it at the end of its draft; null until then */
+  summary: { made: string; in_scope: string[]; out_of_scope: string[]; examples_in: string[]; examples_out: string[]; questions: StartQuestion[] } | null;
+  /** the saved searches, and the records the ones that were tried would bring (a paper found twice counts twice) */
+  searches: { count: number; sources: string[]; counted: number; records: number };
+  tags: number;
+  tag_groups: string[];
+  /** the first screening at the decision model; usd is null when its price is the endpoint's own */
+  cost: { records: number; tokens: number; provider: string; model: string; usd: number | null };
+  /** rules and searches are saved */
+  drafted: boolean;
+  /** and the summary is written: Start can be pressed */
+  ready: boolean;
+  /** Start was pressed, or candidates are in */
+  started: boolean;
+  candidates: number;
+}
+
 export interface Question {
   type: 'noul' | 'choice';
   instructions: string;
@@ -270,6 +300,9 @@ export const builderApi = {
     wiki: string,
     facets: { questions: Record<string, Question>; sets: Record<string, string[]>; tag_map: Record<string, string[]>; thresholds: Record<string, number>; note: string; version: string },
   ) => send<Facets>(`${of(wiki)}/builder/facets`, 'PUT', facets),
+  startState: (wiki: string) => send<StartState>(`${of(wiki)}/builder/start`),
+  /** the person pressed Start: the searches of every source are run */
+  begin: (wiki: string) => send<{ job: Job; state: StartState }>(`${of(wiki)}/builder/start/begin`, 'POST', {}),
   trySearch: (wiki: string, source: string, query: string) => send<TrySearch>(`${of(wiki)}/builder/try-search`, 'POST', { source, query }),
   setup: (wiki: string) => send<Setup>(`${of(wiki)}/builder/setup`),
   saveKey: (wiki: string, slot: string, key: string, where: 'shared' | 'wiki') =>

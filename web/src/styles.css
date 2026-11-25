@@ -3995,3 +3995,96 @@ mark {
   color: var(--text-2);
   font-size: 14px;
 }
+
+/* the start page: a wiki not built yet, on one page */
+.start {
+  max-width: 900px;
+}
+
+.start__cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 12px 0;
+}
+
+.start__cols .card {
+  padding: 14px 16px;
+}
+
+.start__cols h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.start__cols ul {
+  margin: 0 0 10px;
+  padding-left: 18px;
+}
+
+.start__cols li {
+  margin: 3px 0;
+}
+
+.start__examples {
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.start__numbers {
+  margin: 10px 0;
+  color: var(--text-2);
+}
+
+.start__numbers b {
+  color: var(--text);
+}
+
+.start__progress {
+  padding: 14px 16px;
+  margin: 12px 0;
+}
+
+.start__progress ul {
+  margin: 8px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.start__progress li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  color: var(--text-2);
+}
+
+.start__progress li.done {
+  color: var(--text);
+}
+
+.start__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.start__actions .input {
+  flex: 1;
+  min-width: 220px;
+}
+
+.page > .notice {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+
+@media (max-width: 760px) {
+  .start__cols {
+    grid-template-columns: 1fr;
+  }
+}

@@ -13,7 +13,7 @@ import { SeatPicker } from '../components/builder/SeatPicker';
 import { SetupTab } from '../components/builder/SetupTab';
 import { Empty, ErrorNote, Spinner } from '../components/common';
 import { connectionsApi, type Use } from '../connectionsApi';
-import { SETUP_START, settingsChanges } from '../lib/build';
+import { settingsChanges } from '../lib/build';
 import { setupAddress } from './FirstWikiView';
 
 const TABS = [
@@ -48,17 +48,6 @@ export function BuildView(): JSX.Element {
     window.addEventListener('litwik:setup-changed', onChanged);
     return () => window.removeEventListener('litwik:setup-changed', onChanged);
   }, [queryClient, reload, wiki.name]);
-  // a wiki that has just been made opens here with the request to set it up waiting in the chat, to be read and sent
-  const asked = params.get('ask');
-  useEffect(() => {
-    if (asked !== 'setup') return;
-    const timer = window.setTimeout(() => {
-      window.dispatchEvent(new CustomEvent('litwik:ask', { detail: SETUP_START }));
-      setParams({ tab }, { replace: true });
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [asked, tab, setParams]);
-
   return (
     <div className="page build">
       <h1>Build</h1>
@@ -134,7 +123,7 @@ function WikisTab({ current }: { current: string }): JSX.Element {
   };
   const open = async (row: WikiRow): Promise<void> => {
     await done(row);
-    navigate(setupAddress(row.name)); // its scope, with the request to set it up waiting in the chat
+    navigate(setupAddress(row.name)); // its start page, where its setup is drafted
   };
   const register = (event: FormEvent): void => {
     event.preventDefault();

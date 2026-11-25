@@ -106,10 +106,13 @@ def canned(url: str) -> bytes:
     if "esearch" in parts.path:
         if "bad[" in q["term"]:
             return json.dumps({"esearchresult": {"ERROR": "Invalid field tag"}}).encode()
-        return json.dumps({"esearchresult": {"count": "412", "idlist": ["11", "12"], "querytranslation": '"medial geniculate"[Title/Abstract]'}}).encode()
+        ids = ["21", "22"] if "broad" in q["term"] else ["13", "14", "15"] if "cortex" in q["term"] else ["11", "12"]
+        return json.dumps({"esearchresult": {"count": "412", "idlist": ids, "querytranslation": '"medial geniculate"[Title/Abstract]'}}).encode()
     if "esummary" in parts.path:
-        return json.dumps({"result": {"uids": ["11", "12"], "11": {"title": "Thalamic gating of sound.", "pubdate": "2020 Jan 3", "source": "J Neurosci"},
-                                      "12": {"title": "MGB adaptation", "pubdate": "2018", "source": "Neuron"}}}).encode()
+        titles = {"11": "Thalamic gating of sound.", "12": "MGB adaptation", "13": "Corticothalamic feedback in hearing", "14": "Thalamic bursts and arousal",
+                  "15": "Tuning in the medial geniculate body", "21": "Tinnitus retraining therapy: a trial", "22": "Visual thalamus and attention"}
+        return json.dumps({"result": {"uids": q["id"].split(","), **{i: {"title": titles[i], "pubdate": "2020 Jan 3", "source": "J Neurosci"}
+                                                                    for i in q["id"].split(",")}}}).encode()
     raise AssertionError(f"a request left the stand-in: {url}")
 
 
@@ -229,11 +232,12 @@ tools = buildtools.BuildTools(wiki)
 status_now = tools.setup_status()
 todo = " ".join(status_now["to_do"])
 check(status_now["brief"] == BRIEF and status_now["wiki"]["builds"].startswith("search only") and status_now["holds"]["rules_are_first_draft"]
-      and status_now["holds"]["probes"] == 1 and status_now["holds"]["searches_by_source"] == {} and status_now["holds"]["tags"] == 0,
-      "the status says what a new wiki holds: the brief, first-draft rules, one probe, no searches, no tags")
-check("first draft" in todo and "Probes: 1" in todo and "No source has a search" in todo and "No tags" in todo and "OpenAlex key" in todo
+      and "probes" not in status_now["holds"] and status_now["holds"]["searches_by_source"] == {} and status_now["holds"]["tags"] == 0
+      and status_now["holds"]["start_summary"] is False,
+      "the status says what a new wiki holds: the brief, first-draft rules, no searches, no tags, no start summary")
+check("first draft" in todo and "robe" not in todo and "refilter" not in todo and "No source has a search" in todo and "No tags" in todo and "OpenAlex key" in todo
       and todo.index("first draft") < todo.index("No source has a search") < todo.index("No tags"), "and what is still to do, in order")
-check(set(status_now["guide"]) == {"rules", "probes", "searches", "questions", "tags", "checks"} and "source_pages" not in status_now["pipeline"],
+check(set(status_now["guide"]) == {"rules", "searches", "questions", "tags", "checks", "start"} and "source_pages" not in status_now["pipeline"],
       "it carries a line on what a good version of each part looks like; a search-only wiki has no pages to count")
 read = tools.read_scope()
 check(read["brief"] == BRIEF and [s["id"] for s in read["sources"]] == list(builder.SOURCES) and all(s["syntax"] and s["searches"] == {} for s in read["sources"]),
@@ -254,21 +258,19 @@ print("\n== 5. The setup filled in")
 RULES = ("IN SCOPE: studies that record or image the medial geniculate body or the auditory sector of the thalamic reticular nucleus, in any species, "
          "and measure responses to sound; reviews of such work. Borderline, in: thalamocortical slice studies of MGB neurons. "
          "OUT OF SCOPE: clinical audiology and tinnitus treatment trials; studies of auditory cortex with no thalamic recording; visual or somatosensory thalamus.")
-PROBES = ["Neurons of the medial geniculate body adapt to repeated sounds.", "Arousal changes burst and tonic firing in auditory thalamus.",
-          "Corticothalamic feedback shapes frequency tuning in the medial geniculate body."]
-change = {"rules": RULES, "probes": [TOPIC, *PROBES], "queries": {"pubmed": {"mgb-state": '"medial geniculate"[tiab] AND (arousal[tiab] OR sleep[tiab])'},
+change = {"rules": RULES, "queries": {"pubmed": {"mgb-state": '"medial geniculate"[tiab] AND (arousal[tiab] OR sleep[tiab])'},
                                                                    "openalex": {"mgb-core": '"medial geniculate" AND (sound OR auditory)'}},
           "limits": {"pubmed": 500}, "note": "Rules made specific; first searches."}
 title, described = tools.describe("save_scope", change)
-check(title == "Change this wiki's scope and searches" and "Scope rules, rewritten" in described and RULES[:80] in described and "Probes: 1 to 4" in described
+check(title == "Change this wiki's scope and searches" and "Scope rules, rewritten" in described and RULES[:80] in described
       and "+ pubmed / mgb-state:" in described and "+ openalex / mgb-core:" in described and "pubmed 500" in described and "Why: Rules made specific" in described,
-      "a change is put in words for the person asked to allow it: the new rules, the probes and searches added, and why")
+      "a change is put in words for the person asked to allow it: the new rules, the searches added, and why")
 check(json.loads(scope_file.read_text(encoding="utf-8")) == on_disk, "describing a change writes nothing")
 facets_file = ROOT / "config" / "facets.json"
 first_question = json.loads(facets_file.read_text(encoding="utf-8"))["questions"]["holistic_in_scope"]
 saved = tools.save_scope(**change)
 now = json.loads(scope_file.read_text(encoding="utf-8"))
-check(saved.get("saved") is True and now["rules"] == RULES and now["probes"] == [TOPIC, *PROBES] and now["source_queries"]["pubmed"] == change["queries"]["pubmed"]
+check(saved.get("saved") is True and now["rules"] == RULES and now["source_queries"]["pubmed"] == change["queries"]["pubmed"]
       and now["queries"] == change["queries"]["openalex"] and now["source_limits"] == {"pubmed": 500} and now["brief"] == BRIEF
       and "Rules made specific" in " ".join(now["changelog"].values()) and len(list((ROOT / "config" / "history").glob("scope-*.json"))) == 1,
       "save_scope writes what changed, leaves the brief, notes why, and keeps the file it replaced")
@@ -328,8 +330,9 @@ check(removed.get("saved") and "species" not in facets_now["questions"] and face
       "a question given as null is removed with the tags that rest on it")
 after = tools.setup_status()
 check(not after["holds"]["rules_are_first_draft"] and after["holds"]["searches_by_source"] == {"openalex": 1, "pubmed": 1, "europepmc": 1} and after["holds"]["tags"] == 1
-      and "first draft" not in " ".join(after["to_do"]) and "No candidates have been found yet" in " ".join(after["to_do"]),
-      "the status follows: the rules are no longer a first draft, and the next thing is to run the searches")
+      and "first draft" not in " ".join(after["to_do"]) and "No start summary yet" in " ".join(after["to_do"])
+      and "No candidates have been found yet" in " ".join(after["to_do"]),
+      "the status follows: the rules are no longer a first draft; what is left is the summary for the start page, and starting")
 
 print("\n== 6. The checks of the search")
 check("not a paper of this wiki's search index" in tools.save_checks(gold=[{"q": "How much did responses adapt in the thalamus?", "citekey": "antunes-2010", "must": "42%"}]).get("error", ""),
@@ -379,8 +382,8 @@ result = next(e for e in events if e["type"] == "tool_result")
 check(result["ok"] and '"to_do"' not in result["summary"][:20] and any(e["type"] == "text" for e in events) and "setup_status says" in SEEN[0]["messages"][0]["content"]
       and "cannot change the setup" in SEEN[0]["messages"][0]["content"], "it reads the status and answers; it is told what the setup tools are for, and that it cannot change it")
 before = scope_file.read_text(encoding="utf-8")
-PLAN[:] = [{"tool": "save_scope", "args": {"probes": ["A probe the chat may not save."]}}, {"say": "I cannot save that here."}]
-events = turn(session, "Save a probe.")
+PLAN[:] = [{"tool": "save_scope", "args": {"rules": "IN SCOPE: anything at all. OUT OF SCOPE: nothing."}}, {"say": "I cannot save that here."}]
+events = turn(session, "Save other rules.")
 check(next(e for e in events if e["type"] == "tool_result")["ok"] is False and not any(e["type"] == "permission" for e in events) and scope_file.read_text(encoding="utf-8") == before,
       "a change asked for in a read-only chat is refused outright: nobody is asked, nothing is written")
 
@@ -486,6 +489,111 @@ status, opened = call(f"{W}/agent/sessions", {"agent": "fake", "mode": "read"})
 check(call(f"/api/agent/sessions/{opened['id']}/permission", {"request_id": "nothing-waiting", "answers": {"q": "a"}})[0] == 404,
       "an answer to a question nobody is waiting on is refused")
 call(f"/api/agent/sessions/{opened['id']}", method="DELETE")
+
+print("\n== 10. The start page: a new wiki drafted in one run that asks nothing")
+from litwik import facets as facets_tool, jobs as jobs_tool  # noqa: E402
+
+W2, ROOT2 = "/api/wikis/second-wiki", T / "wikis" / "second"
+tools2 = buildtools.BuildTools(config.load(ROOT2 / "wiki.toml"))
+status, page = call(f"{W2}/builder/start")
+check(status == 200 and page["summary"] is None and not page["drafted"] and not page["ready"] and not page["started"] and page["searches"]["count"] == 0,
+      "a wiki just made has nothing on its start page yet")
+check(call(f"{W2}/builder/start/begin", {})[0] == 409, "and it cannot be started: no search is saved")
+check(agents.mode_of(True) == "edit" and agents.mode_of(False) == "read" and agents.mode_of("setup") == "setup" and agents.mode_of("anything") == "read",
+      "a chat reads, makes changes that are put to the person, or drafts a setup; anything else reads")
+RULES2 = ("IN SCOPE: recordings from the auditory thalamus in any species, and reviews of them. Borderline, in: thalamic slices. "
+          "OUT OF SCOPE: tinnitus treatment trials; visual thalamus.")
+IN = ["Studies that record from the auditory thalamus, in any species.", "Reviews of such studies."]
+OUT = ["Treatment trials for tinnitus.", "Studies of the visual thalamus."]
+QUESTION = {"question": "Should work on thalamic slices be in scope?", "options": ["Yes, slices count", "No, only recordings in the living animal"],
+            "default": "Yes, slices count", "why": "About a tenth of the records are slice studies."}
+GOOD = {"in_scope": IN, "out_of_scope": OUT, "examples_in": ["thalamic gating of sound", "MGB adaptation", "Thalamic bursts and arousal"],
+        "examples_out": ["Tinnitus retraining therapy: a trial", "Visual thalamus and attention"], "questions": [QUESTION]}
+status, opened = call(f"{W2}/agent/sessions", {"agent": "fake", "mode": "setup"})
+drafting = opened["id"]
+PLAN[:] = [{"tool": "save_scope", "args": {"rules": RULES2, "queries": {"pubmed": {"thalamus-state": "thalamus state", "thalamus-cortex": "auditory cortex thalamus"}}}},
+           {"tool": "try_search", "args": {"source": "pubmed", "query": "thalamus  state"}},
+           {"tool": "try_search", "args": {"source": "pubmed", "query": "auditory cortex thalamus"}},
+           {"tool": "try_search", "args": {"source": "pubmed", "query": "broad hearing"}},
+           {"tool": "save_questions", "args": {"questions": {"awake": QUESTIONS["awake"]}, "tags": {"prep/awake": ["awake"]}}},
+           {"tool": "start_summary", "args": GOOD | {"examples_in": ["A title no search returned", "MGB adaptation", "Thalamic bursts and arousal"]}},
+           {"tool": "start_summary", "args": GOOD},
+           {"say": "The wiki covers recordings from the auditory thalamus; two searches and one tag are saved."}]
+at = len(SEEN)
+events = turn(drafting, "This is a setup run. Draft this wiki's whole setup now.")
+offered = [t["function"]["name"] for t in SEEN[at]["tools"]]
+results = [e for e in events if e["type"] == "tool_result"]
+check(opened["mode"] == "setup" and {"save_scope", "save_questions", "start_summary", "try_search"} <= set(offered) and "edit_document" not in offered
+      and "This is a setup run for a wiki that has not been built yet" in SEEN[at]["messages"][0]["content"] and "Ask nothing" in SEEN[at]["messages"][0]["content"],
+      "a setup run is offered the setup's tools and none for documents, and is told to ask nothing")
+check(not any(e["type"] in ("permission", "question") for e in events) and [r["ok"] for r in results] == [True, True, True, True, True, False, True]
+      and events[-1]["type"] == "done", "it saves the rules, the searches and the tags without one request to the person, in one run")
+check("is not a title a tried search returned" in results[5]["summary"] and "Not saved" in results[5]["summary"],
+      "an example title that no tried search returned is refused: the examples are real titles")
+scope2 = json.loads((ROOT2 / "config" / "scope.json").read_text(encoding="utf-8"))
+summary2 = json.loads((ROOT2 / "config" / "start.json").read_text(encoding="utf-8"))
+check(scope2["rules"] == RULES2 and scope2["source_queries"]["pubmed"] == {"thalamus-state": "thalamus state", "thalamus-cortex": "auditory cortex thalamus"}
+      and summary2["in_scope"] == IN and summary2["examples_in"][0] == "Thalamic gating of sound." and summary2["questions"] == [QUESTION] and "started" not in summary2,
+      "what it saved is on disk, and the summary keeps each title as the source gave it")
+status, page = call(f"{W2}/builder/start")
+asked_tokens = len(json.dumps({k: builder.facets(tools2.wiki)["questions"]["holistic_in_scope"][k] for k in ("instructions", "criteria")})) // 4
+check(status == 200 and page["ready"] and page["drafted"] and not page["started"] and page["summary"]["out_of_scope"] == OUT
+      and page["searches"] == {"count": 2, "sources": ["PubMed"], "counted": 2, "records": 824} and page["tags"] == 1 and page["tag_groups"] == ["prep"],
+      "the start page has it all: in and out in plain words, examples, the searches with the records they bring, the tags")
+check(page["cost"]["tokens"] == 824 * (buildtools.PAPER_TOKENS + asked_tokens) and page["cost"]["usd"] == round(page["cost"]["tokens"] / 1e6 * 0.042, 2)
+      and buildtools.JEV_USD_PER_MTOK == facets_tool.PRICE_PER_MTOK and page["cost"]["provider"] == "typesafe",
+      "and what the first screening costs at the decision model's list price")
+bad = [GOOD | {"in_scope": ["One sentence only."]}, GOOD | {"examples_out": ["Visual thalamus and attention"]},
+       GOOD | {"examples_out": ["MGB adaptation", "Visual thalamus and attention"]}, GOOD | {"questions": [QUESTION | {"default": "Maybe"}]},
+       GOOD | {"questions": [QUESTION | {"question": f"Question number {i}, is it open?"} for i in range(4)]}]
+check(all("error" in tools2.start_summary(**b) for b in bad) and json.loads((ROOT2 / "config" / "start.json").read_text(encoding="utf-8")) == summary2
+      and "save the scope rules and the searches first" in tools.start_summary(**GOOD).get("error", "x") + buildtools.BuildTools(config.load(T / "wikis" / "sleep" / "wiki.toml")).start_summary(**GOOD).get("error", ""),
+      "a summary with one sentence, too few examples, a title on both sides, a default that is no option, four questions, or no saved setup behind it is refused")
+PLAN[:] = [{"tool": "edit_document", "args": {"document": "x", "operations": []}}, {"tool": "save_scope", "args": {"rules": RULES2 + " Borderline, out: cochlear implants."}},
+           {"tool": "start_summary", "args": GOOD | {"questions": []}}, {"say": "Changed."}]
+events = turn(drafting, "This is a setup run. On the start page I chose differently from your defaults.")
+results = [e for e in events if e["type"] == "tool_result"]
+check([r["ok"] for r in results] == [False, True, True] and "in a setup run" in results[0]["summary"] and not any(e["type"] == "permission" for e in events)
+      and call(f"{W2}/builder/start")[1]["summary"]["questions"] == [],
+      "the same run takes the person's other answers: the rules change, the summary is written again, and nothing but the setup can be touched")
+step = next(s for s in jobs_tool.STEPS if s["id"] == "query")
+real_argv, step["argv"] = step["argv"], ["discover", "report"]  # Start runs the searches; here a step that sends nothing stands in
+status, begun = call(f"{W2}/builder/start/begin", {})
+step["argv"] = real_argv
+until = time.time() + 90
+while status == 200 and time.time() < until and call(f"/api/jobs/{begun['job']['id']}")[1]["running"]:
+    time.sleep(0.4)
+check(status == 200 and begun["job"]["step"] == "query" and begun["state"]["started"] and call(f"{W2}/builder/start")[1]["started"]
+      and "started" in json.loads((ROOT2 / "config" / "start.json").read_text(encoding="utf-8")),
+      "Start begins the build with the searches, and the page says that it has begun")
+from litwik import common as common_tool  # noqa: E402  (bound to the first wiki; only its table definition is used)
+
+tools2.wiki.kb_dir.mkdir(parents=True, exist_ok=True)
+conn = sqlite3.connect(tools2.wiki.db_path)
+conn.executescript(common_tool.CANDIDATES_DDL)
+conn.execute("INSERT OR IGNORE INTO candidates (openalex, title, status) VALUES ('W1', 'Thalamic gating of sound.', 'harvested')")
+conn.commit()
+conn.close()
+builder.forget_counts(tools2.wiki.db_path)
+PLAN[:] = [{"tool": "save_scope", "args": {"rules": RULES2 + " Borderline, out: imaging in humans."}}, {"say": "It is being built."}]
+events = turn(drafting, "This is a setup run. Change the draft.")
+late = next(e for e in events if e["type"] == "tool_result")
+check(late["ok"] is False and "already being built" in late["summary"] and "imaging in humans" not in (ROOT2 / "config" / "scope.json").read_text(encoding="utf-8"),
+      "once candidates are in, a setup run changes nothing: a change is then put to the person, in the chat")
+call(f"/api/agent/sessions/{drafting}", method="DELETE")
+
+shown.clear()
+stand_in.mode = "setup"
+no_questions = asyncio.run(runtime._ask("AskUserQuestion", ASKED, None))
+free_save = asyncio.run(runtime._ask(f"mcp__{agents.BUILD_SERVER}__save_scope", {"queries": {"pubmed": {"mgb-bursts": '"medial geniculate"[tiab] AND burst[tiab]'}}}, None))
+bad_save = asyncio.run(runtime._ask(f"mcp__{agents.BUILD_SERVER}__save_questions", BAD_OPTION, None))
+other = asyncio.run(runtime._ask("Write", {"file_path": "notes.md", "content": "x"}, None))
+check(type(no_questions).__name__ == "PermissionResultDeny" and "nothing is asked while a wiki is drafted" in no_questions.message
+      and type(free_save).__name__ == "PermissionResultAllow" and type(bad_save).__name__ == "PermissionResultDeny" and "Not saved" in bad_save.message
+      and type(other).__name__ == "PermissionResultDeny" and "only fills in the wiki's setup" in other.message and not shown,
+      "Claude Code in a setup run: its questions are turned down, a save goes through without asking, a save that cannot be made goes back to it, "
+      "and no other tool is given; the person is shown nothing")
+stand_in.mode = "read"
 
 server.should_exit = True
 fake.shutdown()

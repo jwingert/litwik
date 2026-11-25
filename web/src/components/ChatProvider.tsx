@@ -39,8 +39,11 @@ export interface Chat {
   view: string;
   /** a document is open in the writer */
   writing: boolean;
-  /** send what is in the box, or `given` (a request made with one click elsewhere; it waits in the box when the agent cannot take it now) */
-  send: (given?: string) => Promise<void>;
+  /**
+   * send what is in the box, or `given` (a request made with one click elsewhere; it waits in the box when the agent cannot take it now).
+   * `setup` makes it a setup run: the agent drafts the wiki's setup, saves without asking and asks nothing; `fresh` starts a new chat for it.
+   */
+  send: (given?: string, run?: { setup: true; fresh?: boolean }) => Promise<void>;
   stop: () => void;
   /** end this conversation and start with an empty pane */
   reset: () => void;
@@ -164,26 +167,34 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     }
   };
 
-  const send = async (given?: string): Promise<void> => {
+  const send = async (given?: string, run?: { setup: true; fresh?: boolean }): Promise<void> => {
     const text = (given ?? draft).trim();
     if (!text) return;
-    if (given !== undefined && !agents.data && !agents.isError) {
+    if (given !== undefined && !run && !agents.data && !agents.isError) {
       waiting.current = text; // the agents are still being listed (the service asks each one): it goes out when they are known
       return;
     }
     if (busy || !agent?.available) {
-      if (given !== undefined) setDraft(text); // it waits in the box: the pane says why the agent cannot take it
+      if (given !== undefined && !run) setDraft(text); // it waits in the box: the pane says why the agent cannot take it
       return;
+    }
+    const fresh = run?.fresh === true; // a first draft is a chat of its own: what was said before plays no part in it
+    if (fresh) {
+      turn.current += 1;
+      if (session) void agentApi.close(session).catch(() => undefined);
+      setSession(null);
+      setTaken(-1);
     }
     const mine = turn.current;
     const current = (): boolean => turn.current === mine;
     if (given === undefined) setDraft('');
     setBusy(true);
     const knowledge = choice.knowledge;
-    const mode = agent.edits ? choice.mode : 'read';
-    setBlocks((b) => [...b, knowledge === 'auto' ? { kind: 'user', text } : { kind: 'user', text, asked: knowledge }]);
+    const mode = run ? 'setup' : agent.edits ? choice.mode : 'read';
+    const said: Block = knowledge === 'auto' || run ? { kind: 'user', text } : { kind: 'user', text, asked: knowledge };
+    setBlocks((b) => (fresh ? [said] : [...b, said]));
     try {
-      let id = session;
+      let id = fresh ? null : session;
       if (!id) {
         const opened = await agentApi.open(wiki, agent.id, choice.model || agent.model, mode);
         if (!current()) {
@@ -194,7 +205,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
         setSession(id);
       }
       await bridge.flush(); // what is typed in an open document is saved before the agent reads or changes it
-      const seen = withView ? [view, bridge.context()].filter(Boolean).join(' Also: ') : '';
+      const seen = withView && !run ? [view, bridge.context()].filter(Boolean).join(' Also: ') : '';
       const tools = new Map<string, string>();
       await agentApi.turn(
         id,
@@ -208,7 +219,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
           setBlocks((b) => applyEvent(b, event));
         },
         undefined,
-        knowledge,
+        run ? 'auto' : knowledge,
         mode,
       );
     } catch (error) {

@@ -70,7 +70,7 @@ export function NewWikiForm({ onMade }: { onMade: (row: WikiRow) => void | Promi
         />
       </label>
       <label className="field wide">
-        <span>Your goal, and what to cover and leave out (optional). The chat drafts the rules, searches and tags from this.</span>
+        <span>Your goal, and what to cover and leave out (optional). The rules, searches and tags are drafted from this.</span>
         <textarea
           className="input"
           rows={3}
@@ -129,7 +129,11 @@ export function NewWikiForm({ onMade }: { onMade: (row: WikiRow) => void | Promi
         </div>
       </details>
       <div className="form-card__foot">
-        <span className="muted small">{form.name && !WIKI_NAME.test(form.name) ? 'The short name is 2 to 31 lowercase letters, digits or hyphens, starting with a letter.' : ''}</span>
+        <span className="muted small">
+          {form.name && !WIKI_NAME.test(form.name)
+            ? 'The short name is 2 to 31 lowercase letters, digits or hyphens, starting with a letter.'
+            : 'The agent then drafts its scope, searches and tags, and shows you one page to accept.'}
+        </span>
         <button type="submit" className="btn primary" disabled={!ok || busy}>
           {busy ? 'Making it…' : 'Make the wiki'}
         </button>

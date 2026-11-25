@@ -869,8 +869,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         if knowledge not in agent_mod.KNOWLEDGE:
             return fail(400, f"knowledge is one of {', '.join(agent_mod.KNOWLEDGE)}")
         mode = data.get("mode")  # optional: whether the chat may change things, from this message on
-        if mode not in (None, "read", "edit"):
-            return fail(400, "mode is read or edit")
+        if mode not in (None, *agent_mod.MODES):
+            return fail(400, "mode is read, edit or setup")
 
         async def stream():
             try:
@@ -982,6 +982,23 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     def builder_try(request, data, name, wiki):
         return builder_mod.try_search(wiki, str(data.get("source", "")), str(data.get("query", "")))
 
+    def builder_start(request, data, name, wiki):
+        from .buildtools import BuildTools
+
+        return BuildTools(wiki).start_state()
+
+    def builder_begin(request, data, name, wiki):
+        """The person pressed Start: note it, and find the candidates (the searches of every source)."""
+        from .buildtools import BuildTools
+
+        tools = BuildTools(wiki)
+        state = tools.start_state()
+        if not state["searches"]["count"]:
+            raise builder_mod.BuilderError("no search is saved yet, so there is nothing to find: draft the setup first", 409)
+        job = jobs.start(name, wiki, "query", {})
+        tools.mark_started()
+        return {"job": job, "state": tools.start_state()}
+
     def builder_setup(request, data, name, wiki):
         return builder_mod.setup(wiki, dict(MODELS))
 
@@ -1051,6 +1068,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route(f"{base}/builder/scope", builder_route(builder_scope, body=True), methods=["PUT"]),
         Route(f"{base}/builder/facets", builder_route(builder_facets, body=True), methods=["PUT"]),
         Route(f"{base}/builder/try-search", builder_route(builder_try, body=True), methods=["POST"]),
+        Route(f"{base}/builder/start", builder_route(builder_start)),
+        Route(f"{base}/builder/start/begin", builder_route(builder_begin, body=True), methods=["POST"]),
         Route(f"{base}/builder/setup", builder_route(builder_setup)),
         Route(f"{base}/builder/keys/{{slot}}", builder_route(builder_key, body=True), methods=["PUT"]),
         Route(f"{base}/builder/keys/{{slot}}/check", builder_route(builder_key_check), methods=["POST"]),

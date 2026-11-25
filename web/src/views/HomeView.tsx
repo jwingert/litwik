@@ -47,6 +47,11 @@ export function HomeView(): JSX.Element {
         </div>
       </div>
 
+      {wiki.works.candidates === 0 ? (
+        <p className="notice">
+          Nothing has been found for this wiki yet. <Link to={`/${wiki.name}/start`}>Set it up and start</Link>.
+        </p>
+      ) : null}
       <h2 style={{ fontSize: 16 }}>Papers read in full text</h2>
       {papers.isLoading ? <Spinner /> : null}
       {papers.isError ? <ErrorNote error={papers.error} /> : null}

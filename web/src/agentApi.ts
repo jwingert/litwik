@@ -20,8 +20,11 @@ export interface ChatInfo {
   wiki: string;
   agent: string;
   model: string;
-  mode: 'read' | 'edit';
+  mode: ChatMode;
 }
+
+/** What a chat may do: only read; make changes, each put to the person first; or draft a new wiki's setup in one run that asks nothing. */
+export type ChatMode = 'read' | 'edit' | 'setup';
 
 /** Which knowledge system a message is put to: the wiki's pages, the papers' text, or the agent's own choice. */
 export type Knowledge = 'auto' | 'wiki' | 'papers';
@@ -98,8 +101,8 @@ export const agentApi = {
     onEvent: (event: AgentEvent) => void,
     signal?: AbortSignal,
     knowledge: Knowledge = 'auto',
-    /** whether the chat may change things, from this message on; left out, it stays as it was opened */
-    mode?: 'read' | 'edit',
+    /** what the chat may do, from this message on; left out, it stays as it was opened */
+    mode?: ChatMode,
   ): Promise<void> {
     const response = await fetch(`/api/agent/sessions/${chat}/turn`, {
       method: 'POST',

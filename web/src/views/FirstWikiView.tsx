@@ -7,9 +7,9 @@ import { NewWikiForm } from '../components/builder/NewWikiForm';
 import { ErrorNote } from '../components/common';
 import { Logo } from '../components/Logo';
 
-/** Where a wiki made in the app opens: its scope, with the request to set it up waiting in the chat. */
+/** Where a wiki made in the app opens: its start page, where the agent drafts its setup at once. */
 export function setupAddress(name: string): string {
-  return `/${name}/build?tab=scope&ask=setup`;
+  return `/${name}/start?draft=1`;
 }
 
 /** What the app shows on a machine with no wiki yet: the form that makes the first one. */

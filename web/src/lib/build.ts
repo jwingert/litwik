@@ -1,6 +1,7 @@
 /* Pure helpers for the Build screens: names, the questions draft, and what a tag can be assigned from. */
 
 import type { Facets, Question, Settings } from '../builderApi';
+import type { Block } from './chat';
 
 export const WIKI_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 export const QUESTION_NAME = /^[a-z][a-z0-9_]{0,60}$/;
@@ -140,10 +141,63 @@ export interface SetupRequest {
 
 const SHOW_FIRST = 'Show me what you propose and why before you save anything, and save it when I agree.';
 
-/** What waits in the chat when a wiki has just been made. */
-export const SETUP_START =
-  'Help me set this wiki up. Read where its setup stands (setup_status) and my account of its goal and coverage. Ask me what you need to know that I have not said (species, methods, years, kinds of paper, what to leave out). Then work through what is still to do, one part at a time: the scope rules, the probes, the searches of each source (try each one), and the tags with their questions. ' +
-  SHOW_FIRST;
+/**
+ * What the start page sends: one run that drafts a new wiki's whole setup, asks nothing, and ends with the summary
+ * the person reads before the build starts.
+ */
+export const SETUP_DRAFT =
+  'This is a setup run. Draft this wiki\'s whole setup now, from its topic and my account of its goal and coverage (setup_status, read_scope), without asking me anything and without waiting for an answer. Decide every open point by what serves the stated goal. ' +
+  '1. Write the scope rules: what is in, what is out, and the borderline cases with the side each falls on. Save them. ' +
+  '2. Draft searches for the literature sources that suit the field, each in its source\'s own syntax. Try every one; keep those whose first titles are on topic and whose counts are workable, tighten or drop the rest, and try one or two broader searches to see titles the rules leave out. Save the searches you keep. ' +
+  '3. Draft a small tag vocabulary and the question that assigns each tag. Save it. ' +
+  '4. Call start_summary: what is in and what is out in plain words, example titles on each side copied from the searches you tried, and at most three choices that stay open, each with the option you built in as its default. ' +
+  'Then say in two sentences what you set up.';
+
+/** What Start sends first when the person picked another answer than a default: the draft follows their answers, then the build begins. */
+export function answersRequest(changed: { question: string; answer: string }[]): string {
+  const list = changed.map((c) => `"${c.question}": ${c.answer}`).join('; ');
+  return `This is a setup run. On the start page I chose differently from your defaults. ${list}. Apply this to the scope rules, and to the searches and tags where it follows; try any search you add. Then call start_summary again with what now holds, leaving out the questions I have answered. Ask nothing.`;
+}
+
+/** What "Change something" on the start page sends. */
+export function changeRequest(text: string): string {
+  return `This is a setup run. Change the draft as follows, without asking: ${text.trim()} Then call start_summary again with what now holds.`;
+}
+
+/** How far a setup run has come, read from the chat's blocks of that run. */
+export interface DraftProgress {
+  read: boolean;
+  rules: boolean;
+  tried: number;
+  searches: boolean;
+  tags: boolean;
+  summary: boolean;
+  /** what went wrong, when the run ended on an error */
+  failed: string;
+}
+
+/** The blocks of the last message and its answer. */
+export function lastTurn(blocks: Block[]): Block[] {
+  for (let i = blocks.length - 1; i >= 0; i -= 1) if (blocks[i]?.kind === 'user') return blocks.slice(i);
+  return blocks;
+}
+
+export function draftProgress(blocks: Block[]): DraftProgress {
+  const out: DraftProgress = { read: false, rules: false, tried: 0, searches: false, tags: false, summary: false, failed: '' };
+  for (const block of blocks) {
+    if (block.kind === 'error') out.failed = block.message;
+    if (block.kind !== 'tool') continue;
+    const name = block.name.split('__').pop() ?? block.name;
+    if (name === 'try_search') out.tried += 1;
+    if (block.ok !== true) continue;
+    if (name === 'setup_status' || name === 'read_scope') out.read = true;
+    if (name === 'save_scope' && 'rules' in block.input) out.rules = true;
+    if (name === 'save_scope' && 'queries' in block.input) out.searches = true;
+    if (name === 'save_questions') out.tags = true;
+    if (name === 'start_summary') out.summary = true;
+  }
+  return out;
+}
 
 /** The requests each Build tab offers. */
 export const SETUP_REQUESTS: Record<'scope' | 'questions', SetupRequest[]> = {
@@ -156,18 +210,12 @@ export const SETUP_REQUESTS: Record<'scope' | 'questions', SetupRequest[]> = {
         SHOW_FIRST,
     },
     {
-      id: 'probes',
-      label: 'suggest probes',
-      prompt: 'Suggest ten to twenty probes for this wiki: statements a paper in scope would support, one finding each, spanning the topic (read_scope has the rules and the probes there are). ' + SHOW_FIRST,
-    },
-    {
       id: 'searches',
       label: 'suggest searches',
       prompt:
         'Suggest searches for this wiki, for each literature source that suits the field, in that source\'s own syntax (read_scope lists the sources). Try each one with try_search and tell me how many hits it brings and whether its first titles are on topic; tighten or widen one that is off. ' +
         SHOW_FIRST,
     },
-    { id: 'all', label: 'set it all up', prompt: SETUP_START },
   ],
   questions: [
     {
@@ -188,5 +236,5 @@ export const SETUP_REQUESTS: Record<'scope' | 'questions', SetupRequest[]> = {
 
 /** Tools whose result means the setup on disk is no longer the one a Build tab shows. */
 export function changesSetup(tool: string): boolean {
-  return /(^|__)(save_scope|save_questions|save_checks)$/.test(tool);
+  return /(^|__)(save_scope|save_questions|save_checks|start_summary)$/.test(tool);
 }

@@ -389,7 +389,7 @@ for answer in (False, True):
               and 'data-cite="schneider-2014-corollary-discharge#p7"' in now and now.startswith(before.rstrip("\n")),
               "allowed, the paragraph is added with its formatting and its citation")
 names = [t["function"]["name"] for t in SEEN[-1]["body"]["tools"]]
-check("edit_document" in names and SETUP_CHANGES <= set(names) and len(names) == 32 and "edit_document" in SEEN[-1]["body"]["messages"][0]["content"],
+check("edit_document" in names and SETUP_CHANGES <= set(names) and "start_summary" in names and len(names) == 33 and "edit_document" in SEEN[-1]["body"]["messages"][0]["content"],
       "only a chat that may edit is offered the tools that change documents and the wiki's setup, and told how to use them")
 versions = call(f"{DOC}/history")[1]
 refs = json.loads((Path(made["path"]) / "refs.json").read_text(encoding="utf-8"))
@@ -403,7 +403,7 @@ add_note = {"document": "agent-draft", "operations": [{"op": "footnote", "block"
 check('Add a footnote to the paragraph "Agent draft": "A note from the agent, *with* emphasis."' in tools.describe_edit(add_note),
       "a footnote the agent wants to add is put to the user in words")
 ok_read, refused = tools.call("edit_document", add_note)
-ok_edit, answer = tools.call("edit_document", add_note, may_edit=True)
+ok_edit, answer = tools.call("edit_document", add_note, mode="edit")
 blocks = json.loads(tools.call("document_outline", {"document": "agent-draft"})[1])["blocks"]
 check(not ok_read and "read-only" in refused and ok_edit and json.loads(answer)["applied"] == ["added the footnote"]
       and [b["kind"] for b in blocks] == ["paragraph", "footnote 1", "paragraph"] and blocks[0]["text"] == "Agent draft^[A note from the agent, *with* emphasis.]"
@@ -411,7 +411,7 @@ check(not ok_read and "read-only" in refused and ok_edit and json.loads(answer)[
       "the agent's tool adds a footnote; the outline then shows it in its block and as an entry of its own")
 note_id = blocks[1]["id"]
 ok_edit, answer = tools.call("edit_document", {"document": "agent-draft", "operations": [{"op": "replace", "block": note_id, "markdown": "Rewritten."},
-                                                                                         {"op": "delete", "block": note_id}]}, may_edit=True)
+                                                                                         {"op": "delete", "block": note_id}]}, mode="edit")
 check(ok_edit and json.loads(answer)["applied"] == ["rewrote the footnote", "deleted the footnote"] and draft_file.read_text(encoding="utf-8") == before,
       "it can rewrite the footnote by its id and take it out again, which leaves the draft as it was")
 described = {t["function"]["name"]: t["function"]["description"] for t in SEEN[-1]["body"]["tools"]}
@@ -445,8 +445,8 @@ try:
     turn(switched["id"], "hello", mode="everything")
 except urllib.error.HTTPError as exc:
     status, refused = exc.code, json.loads(exc.read() or b"{}")
-check(status == 400 and "read or edit" in refused.get("error", "") and call(f"/api/agent/sessions/{switched['id']}", method="DELETE")[0] == 200,
-      "a mode that is neither is refused")
+check(status == 400 and "read, edit or setup" in refused.get("error", "") and call(f"/api/agent/sessions/{switched['id']}", method="DELETE")[0] == 200,
+      "a mode that is none of the three is refused")
 
 print("\n== 3b. The folders linked to a document: the user's own files, for the chat to read")
 from PIL import Image  # noqa: E402

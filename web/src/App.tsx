@@ -13,11 +13,12 @@ import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
 import { PaperView } from './views/PaperView';
 import { SearchView } from './views/SearchView';
+import { StartView } from './views/StartView';
 import { WikiView } from './views/WikiView';
 import { WorkView } from './views/WorkView';
 import { WriteView } from './views/WriteView';
 
-/** Addresses: /<wiki> then library (with ?pdf=missing: the papers whose PDF is still to get), search, paper/<citekey>, work/<id>, wiki/<page>, write/<document>, agents, build. */
+/** Addresses: /<wiki> then start (a wiki not built yet: its draft, on one page), library (with ?pdf=missing: the papers whose PDF is still to get), search, paper/<citekey>, work/<id>, wiki/<page>, write/<document>, agents, build. */
 export function App(): JSX.Element {
   return (
     <Routes>
@@ -42,6 +43,7 @@ export function App(): JSX.Element {
         <Route path="pdfs" element={<Navigate to="../library?pdf=missing" replace />} />
         <Route path="agents" element={<AgentsView />} />
         <Route path="build" element={<BuildView />} />
+        <Route path="start" element={<StartView />} />
       </Route>
     </Routes>
   );

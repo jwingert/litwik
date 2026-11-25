@@ -87,8 +87,10 @@ the search) is what the app's Build screens edit. Read it with setup_status (wha
 read_scope and read_questions; try a search against its source with try_search; change it with save_scope, \
 save_questions and save_checks, never by editing the files under config/ yourself: the tools check a change, keep the \
 version it replaces, and the app shows the result at once. When someone is setting a wiki up, work from their own \
-account of its goal and coverage, ask about what they have not said, show what you propose before you save it, and \
-leave pipeline steps and keys to them."""
+account of its goal and coverage, and leave pipeline steps and keys to them. In a chat, ask about what they have not \
+said and show what you propose before you save it. In a setup run (the request says that it is one) ask nothing: \
+decide open points by the stated goal, save each part as you go, and end with start_summary, which shows the \
+person on one page what the wiki will hold."""
 
 OPENAI_SYSTEM = """You are a research assistant inside the litwik app, working on the literature wiki "{title}".
 
@@ -112,16 +114,38 @@ never cite them as papers.
 - The wiki's setup is what the app's Build screens edit: what is in scope, each literature source's searches, the \
 questions a decision model answers about each candidate, the tags, and the checks of the search. setup_status says \
 what is there and what is still to do; read_scope and read_questions give a part in full; try_search asks a source \
-what a search would find. When someone is setting a wiki up, work from their own account of its goal and coverage, \
-ask about what they have not said, and show what you propose. {setup}"""
+what a search would find. When someone is setting a wiki up, work from their own account of its goal and coverage. \
+{setup}"""
 READ_ONLY_NOTE = "You can read the wiki, the corpus and the drafts. You cannot change anything in this chat."
 EDIT_NOTE = ("In this chat you may change the user's drafts with edit_document: read document_outline first, name blocks by "
              "their ids, and keep each change as small as the request needs. The user is asked to allow every change. You "
              "cannot edit the wiki's own files.")
-SETUP_READ_NOTE = ("This chat cannot change the setup: give what you propose in your answer, and say that the user can let the "
-                   "chat make changes with the switch under the message box.")
-SETUP_EDIT_NOTE = ("In this chat you may fill the setup in with save_scope, save_questions and save_checks, after showing what you "
-                   "propose; the user is asked to allow every change. Pipeline steps and keys stay with the user.")
+SETUP_READ_NOTE = ("Ask about what they have not said. This chat cannot change the setup: give what you propose in your answer, "
+                   "and say that the user can let the chat make changes with the switch under the message box.")
+SETUP_EDIT_NOTE = ("Ask about what they have not said. In this chat you may fill the setup in with save_scope, save_questions and "
+                   "save_checks, after showing what you propose; the user is asked to allow every change. Pipeline steps and keys "
+                   "stay with the user.")
+# A setup run drafts a wiki that has not been built yet: nothing is asked, each part is saved as it is made (every
+# version is kept), and the run ends with the summary the person reads on the wiki's start page.
+SETUP_RUN_NOTE = "This is a setup run: the user's drafts and the wiki's own files cannot be changed in it."
+SETUP_RUN_SETUP_NOTE = ("This is a setup run for a wiki that has not been built yet. Ask nothing and do not wait for an answer: "
+                        "decide open points by the person's stated goal, fill the setup in yourself with save_scope and "
+                        "save_questions (every version is kept, and nothing is built until the person presses Start), and end by "
+                        "calling start_summary.")
+SETUP_NO_QUESTIONS = ("Not in this run: nothing is asked while a wiki is drafted. Decide by the person's stated goal and coverage, and "
+                      "put at most three choices that stay open into start_summary's questions, each with the option you built "
+                      "into the rules as its default.")
+SETUP_RUN_ONLY = ("This run only fills in the wiki's setup (save_scope, save_questions, start_summary, and the tools that read): that "
+                  "tool is not available in it.")
+SETUP_ROUNDS = 90  # tool rounds a setup run may take with an openai-compatible agent: it tries dozens of searches
+# What a chat may do: only read; make changes, each put to the person first; or draft a new wiki's setup in one run.
+MODES = ("read", "edit", "setup")
+
+
+def mode_of(value: Any) -> str:
+    """One of MODES. True and False are what callers passed before there was a third."""
+    return "edit" if value is True else value if value in MODES else "read"
+
 BUILD_SERVER = "litwik-setup"  # the in-process tools a Claude Code chat gets for the wiki's setup (buildtools.py)
 DOCS_SERVER = "litwik-docs"  # the in-process tools a Claude Code chat gets for the user's documents
 
@@ -156,6 +180,7 @@ CLAUDE_MODE_NOTE = {
              "with save_scope, save_questions and save_checks, and to the wiki's files. Each change is put to them to allow "
              "first.]\n\n"),
     "read": "[The user has made this chat read-only again: change nothing.]\n\n",
+    "setup": "[" + SETUP_RUN_SETUP_NOTE + " " + SETUP_RUN_NOTE + "]\n\n",
 }
 # the tools of each system; a tool not listed (the corpus's size, the user's documents) is offered whatever the choice
 TOOL_SYSTEM = {
@@ -502,13 +527,37 @@ class WikiTools:
 
         return Documents(self.wiki).describe_edit(str(arguments.get("document", "")), arguments.get("operations") or [])
 
-    def refusal(self, name: str, arguments: dict) -> str:
+    def writable(self, mode: Any) -> dict[str, Callable[..., Any]]:
+        """The tools that change something, by what the chat may do. A read-only chat has none. One that may make
+        changes has the documents' and the setup's (each change put to the person) and the start summary. A setup
+        run has the setup's and the start summary, and nothing else."""
+        mode = mode_of(mode)
+        if mode == "edit":
+            return self.writes | self.build.frees
+        return self.build.writes | self.build.frees if mode == "setup" else {}
+
+    def asks(self, name: str, mode: Any) -> bool:
+        """Whether this change is put to the person first: every change of a chat that may make them, except the
+        start summary, which changes nothing that is built. A setup run asks nothing."""
+        return mode_of(mode) == "edit" and name.rsplit("__", 1)[-1] in self.writes
+
+    def refusal(self, name: str, arguments: dict, mode: Any = "edit") -> str:
         """Why a change to the wiki's setup would be refused as it stands, for the agent to correct; "" when it would
         go through, and for any other tool. Asked before the person is, so that they are never asked to allow a
-        change that cannot be saved."""
-        short = name.rsplit("__", 1)[-1]
-        problem = self.build.problem(short, arguments) if short in self.build.writes else ""
-        return f"Not put to the user, because it would be refused as it stands: {problem} Correct it and call {short} again." if problem else ""
+        change that cannot be saved. A setup run changes only a wiki that has not been built yet."""
+        from . import builder
+
+        short, mode = name.rsplit("__", 1)[-1], mode_of(mode)
+        if short not in self.build.writes and short not in self.build.frees:
+            return ""
+        if mode == "setup" and short in self.build.writes and builder.counts(self.wiki).get("candidates"):
+            return ("Not in this run: this wiki is already being built, so a change to its setup is put to the person. Tell them "
+                    "they can ask for it in the chat, with the switch that lets it make changes turned on.")
+        problem = self.build.problem(short, arguments)
+        if not problem:
+            return ""
+        start = "Not put to the user, because it" if mode == "edit" and short in self.build.writes else "Not saved: it"
+        return f"{start} would be refused as it stands: {problem} Correct it and call {short} again."
 
     def describe_change(self, name: str, arguments: dict) -> tuple[str, str]:
         """What a tool that changes something would do, for the person asked to allow it: (title, description)."""
@@ -516,23 +565,25 @@ class WikiTools:
             return f"Change the document {arguments.get('document', '')}", self.describe_edit(arguments)
         return self.build.describe(name.rsplit("__", 1)[-1], arguments)
 
-    async def schemas(self, may_edit: bool = False, knowledge: str = "auto") -> list[dict]:
-        """The tools a turn is offered, as Chat Completions tool definitions."""
-        if (may_edit, knowledge) not in self._schemas:
+    async def schemas(self, mode: Any = "read", knowledge: str = "auto") -> list[dict]:
+        """The tools a turn is offered, as Chat Completions tool definitions. `mode` is what the chat may do (MODES)."""
+        mode = mode_of(mode)
+        if (mode, knowledge) not in self._schemas:
             from mcp.server.mcpserver import MCPServer
 
             server = MCPServer("litwik-agent-tools")
-            for fn in (*(self.calls[name] for name in self.offered(knowledge)), *(self.writes.values() if may_edit else ())):
+            for fn in (*(self.calls[name] for name in self.offered(knowledge)), *self.writable(mode).values()):
                 server.add_tool(fn, description=" ".join((fn.__doc__ or "").split()))
-            self._schemas[may_edit, knowledge] = [{"type": "function", "function": {"name": t.name, "description": t.description,
-                                                                                    "parameters": t.input_schema}} for t in await server.list_tools()]
-        return self._schemas[may_edit, knowledge]
+            self._schemas[mode, knowledge] = [{"type": "function", "function": {"name": t.name, "description": t.description,
+                                                                                "parameters": t.input_schema}} for t in await server.list_tools()]
+        return self._schemas[mode, knowledge]
 
-    def call(self, name: str, arguments: dict, may_edit: bool = False, knowledge: str = "auto") -> tuple[bool, str]:
+    def call(self, name: str, arguments: dict, mode: Any = "read", knowledge: str = "auto") -> tuple[bool, str]:
         """Run one tool. Returns (ok, text for the model), cut to a sane length."""
-        fn = self.calls.get(name) or (self.writes.get(name) if may_edit else None)
+        fn = self.calls.get(name) or self.writable(mode).get(name)
         if fn is None:
-            return False, f"no tool named {name}" + (" in a read-only chat" if name in self.writes else "")
+            known = name in self.writes or name in self.build.frees
+            return False, f"no tool named {name}" + ((" in a read-only chat" if mode_of(mode) == "read" else " in a setup run") if known else "")
         if name in self.calls and name not in self.offered(knowledge):
             return False, f"{name} is not offered in this turn: the user asked for an answer from {ONLY[knowledge]} only"
         try:
@@ -564,9 +615,15 @@ class OpenAIRuntime:
         """Read at every message: the user can let a chat edit, or stop it, without starting the chat again."""
         return self.session.mode == "edit"
 
+    @property
+    def mode(self) -> str:
+        """What this chat may do, read at every message (MODES)."""
+        return mode_of(self.session.mode)
+
     def _system(self, knowledge: str) -> str:
-        return OPENAI_SYSTEM.format(title=self.session.wiki.title, editing=EDIT_NOTE if self.may_edit else READ_ONLY_NOTE,
-                                    knowledge=KNOWLEDGE_NOTE[knowledge], setup=SETUP_EDIT_NOTE if self.may_edit else SETUP_READ_NOTE)
+        editing = {"read": READ_ONLY_NOTE, "edit": EDIT_NOTE, "setup": SETUP_RUN_NOTE}[self.mode]
+        setup = {"read": SETUP_READ_NOTE, "edit": SETUP_EDIT_NOTE, "setup": SETUP_RUN_SETUP_NOTE}[self.mode]
+        return OPENAI_SYSTEM.format(title=self.session.wiki.title, editing=editing, knowledge=KNOWLEDGE_NOTE[knowledge], setup=setup)
 
     async def _permit(self, name: str, arguments: dict, emit: Emit) -> bool:
         """Ask the user to allow one change (to a document, or to the wiki's setup); wait for the answer in the pane."""
@@ -631,10 +688,13 @@ class OpenAIRuntime:
         self.stop.clear()
         self.messages[0] = {"role": "system", "content": self._system(knowledge)}  # the choice holds for this message
         self.messages.append({"role": "user", "content": text})
-        schemas = await self.tools.schemas(self.may_edit, knowledge)
+        mode = self.mode
+        schemas = await self.tools.schemas(mode, knowledge)
+        writable = self.tools.writable(mode)
+        rounds = SETUP_ROUNDS if mode == "setup" else MAX_ROUNDS
         started, usage = time.perf_counter(), {}
         shown: dict | None = None  # the message with pictures sent in the round before, while it is not known to be taken
-        for _ in range(MAX_ROUNDS):
+        for _ in range(rounds):
             try:
                 content, calls, usage = await asyncio.to_thread(self._stream_once, schemas, emit)
             except urllib.error.HTTPError as exc:
@@ -669,13 +729,13 @@ class OpenAIRuntime:
                 emit({"type": "tool", "id": call["id"], "name": name, "input": arguments if arguments is not None else {}})
                 if arguments is None:
                     ok, result = False, "the arguments were not valid JSON"
-                elif name in self.tools.writes and self.may_edit and (refused := await asyncio.to_thread(self.tools.refusal, name, arguments)):
+                elif name in writable and (refused := await asyncio.to_thread(self.tools.refusal, name, arguments, mode)):
                     ok, result = False, refused
-                elif name in self.tools.writes and self.may_edit and not await self._permit(name, arguments, emit):
+                elif name in writable and self.tools.asks(name, mode) and not await self._permit(name, arguments, emit):
                     ok, result = False, "The user did not allow this change."
                 else:
                     self.tools.seen = None
-                    ok, result = await asyncio.to_thread(self.tools.call, name, arguments, self.may_edit, knowledge)
+                    ok, result = await asyncio.to_thread(self.tools.call, name, arguments, mode, knowledge)
                     if name == "view_linked_image" and ok and self.tools.seen:
                         pictures.append(self.tools.seen)
                 emit({"type": "tool_result", "id": call["id"], "ok": ok, "summary": result[:300]})
@@ -684,7 +744,7 @@ class OpenAIRuntime:
                 shown = self._shown(pictures)
                 self.messages.append(shown)
         else:
-            emit({"type": "text", "delta": f"\n\n(Stopped after {MAX_ROUNDS} rounds of tool use.)"})
+            emit({"type": "text", "delta": f"\n\n(Stopped after {rounds} rounds of tool use.)"})
         emit({"type": "done", "duration_ms": round((time.perf_counter() - started) * 1000), "usage": usage,
               "stopped": self.stop.is_set()})
 
@@ -809,9 +869,9 @@ class ClaudeRuntime:
         to call; a change goes through `_ask`, like any tool that is not allowed outright."""
         from claude_agent_sdk import create_sdk_mcp_server, tool
 
-        defined = {d["function"]["name"]: d["function"] for d in await self.tools.schemas(True, "auto")}
+        defined = {d["function"]["name"]: d["function"] for d in await self.tools.schemas("edit", "auto")}
         made = []
-        for name, fn in (self.tools.build.reads | self.tools.build.writes).items():
+        for name, fn in (self.tools.build.reads | self.tools.build.writes | self.tools.build.frees).items():
             async def run(args: dict, fn=fn, name=name) -> dict:
                 try:
                     result = await asyncio.to_thread(fn, **args)
@@ -859,16 +919,23 @@ class ClaudeRuntime:
         """Claude Code wants to use a tool that is not allowed outright: refuse it in a read-only chat, else ask the user."""
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
+        mode, short = mode_of(self.session.mode), tool_name.rsplit("__", 1)[-1]
         if tool_name == "AskUserQuestion":  # not a change: the person answers it in the pane, whatever the chat may do
+            if mode == "setup":  # except in a setup run, which asks nothing: what stays open goes on the start page
+                return PermissionResultDeny(message=SETUP_NO_QUESTIONS)
             return await self._questions(input_data)
-        if self.session.mode != "edit":
+        if tool_name.startswith(f"mcp__{BUILD_SERVER}__") and short in self.tools.writable(mode):
+            refused = await asyncio.to_thread(self.tools.refusal, tool_name, input_data, mode)
+            if refused:  # the agent corrects it first; the person is asked about a change that can be saved
+                return PermissionResultDeny(message=refused)
+            if not self.tools.asks(short, mode):  # a setup run's saves, and the start summary: nothing to ask
+                return PermissionResultAllow()
+        if mode == "setup":
+            return PermissionResultDeny(message=SETUP_RUN_ONLY)
+        if mode != "edit":
             return PermissionResultDeny(message="This chat is read-only at the moment, so that tool is not available. Tell the "
                                                 "user that they can let this chat make changes with the switch in the chat "
                                                 "pane, and that nothing was changed.")
-        if tool_name.startswith(f"mcp__{BUILD_SERVER}__"):
-            refused = await asyncio.to_thread(self.tools.refusal, tool_name, input_data)
-            if refused:  # the agent corrects it first; the person is asked about a change that can be saved
-                return PermissionResultDeny(message=refused)
         request_id = uuid.uuid4().hex[:12]
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.session.pending[request_id] = future
@@ -1012,7 +1079,7 @@ class Session:
             yield {"type": "error", "message": "This chat is still answering the last message."}
             return
         self.busy = True
-        if mode in ("read", "edit"):
+        if mode in MODES:
             self.mode = mode
         while not self._events.empty():
             self._events.get_nowait()
@@ -1068,7 +1135,7 @@ class Sessions:
             if not model:
                 raise ValueError(f"choose a model for {spec.get('label', agent)}")
         session = Session(wiki_name, self.wikis[wiki_name], agent, spec, model or spec.get("model", ""),
-                          "edit" if mode == "edit" else "read", self.service_url)
+                          mode_of(mode), self.service_url)
         self.sessions[session.id] = session
         return session
 
