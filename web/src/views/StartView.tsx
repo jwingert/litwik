@@ -59,7 +59,7 @@ export function StartView(): JSX.Element {
     try {
       await builderApi.begin(wiki.name);
       await queryClient.invalidateQueries();
-      navigate(`/${wiki.name}/build?tab=pipeline`);
+      navigate(`/${wiki.name}/build?tab=updates`); // the first update is running: its page shows how far it is
     } catch (e) {
       setError(e);
     } finally {
@@ -99,7 +99,7 @@ export function StartView(): JSX.Element {
 
       {data.started ? (
         <p className="notice">
-          The build has begun{data.candidates ? `: ${data.candidates.toLocaleString('en-US')} candidates found so far` : ''}. <Link to={`/${wiki.name}/build?tab=pipeline`}>See how far it is</Link>.
+          The build has begun{data.candidates ? `: ${data.candidates.toLocaleString('en-US')} candidates found so far` : ''}. <Link to={`/${wiki.name}/build?tab=updates`}>See how far it is</Link>.
         </p>
       ) : null}
 
@@ -230,15 +230,26 @@ function Summary({
       <p className="start__numbers">
         <b>{n(searches.count)}</b> searches on {searches.sources.join(', ')} bring about <b>{n(searches.records)}</b> records before duplicates are merged
         {searches.counted < searches.count ? ` (${searches.counted} of the searches counted)` : ''}. <b>{data.tags}</b> tags{data.tag_groups.length ? ` (${data.tag_groups.join(', ')})` : ''}.{' '}
-        {cost.usd !== null ? (
+        {cost.free ? (
+          'The first screening costs nothing: the decision model is not billed by use.'
+        ) : cost.usd !== null ? (
           <>
             The first screening costs about <b>${cost.usd.toFixed(2)}</b> at the decision model.
           </>
         ) : (
-          'The first screening is priced by the decision model\'s own endpoint.'
+          'The decision model\'s price is not known, so the first screening\'s cost cannot be said.'
         )}{' '}
+        {data.limit && !cost.free ? (
+          <>
+            This month's limit for what is billed by use is <b>${data.limit.monthly_usd.toFixed(2)}</b>, with ${data.limit.left_usd.toFixed(2)} left
+            {data.limit.fits ? '.' : ': the update screens what fits and says what is left.'}{' '}
+          </>
+        ) : null}
         {data.wiki.builds_wiki ? 'Papers are then made searchable and read into pages.' : 'Papers are then made searchable; no pages are written.'}
       </p>
+      {data.decision && !data.decision.ready && !locked ? (
+        <p className="flag small">Not ready yet: {data.decision.why}. Start still finds the papers; the screening waits for it.</p>
+      ) : null}
       {summary.questions.map((q) => (
         <div key={q.question} className="card start__progress">
           <b>{q.question}</b>

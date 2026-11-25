@@ -56,7 +56,10 @@ no tags. Filling it in is the real work of starting a wiki. The app does it in o
   decision model's list price.
 - At most three choices are left open, asked together, each with the option already built into the rules as its
   default. **Start** accepts them. If you picked another answer, the agent applies it to the rules, searches and
-  tags first; then the searches of every source are run (`discover query`) and the build goes on under Build.
+  tags first. Then the wiki's first update runs (Build, Updates): the searches, the decision model's verdict,
+  duplicates, tags, full text and the checks, each step when it is due. Beside the first screening's cost the
+  page gives the month's limit for what is billed by use and what is left of it; an update does what fits. If the
+  decision model has no key yet the page says so, and Start still finds the papers.
 - "Something to change?" takes a sentence and redrafts; "Every detail" opens the forms.
 - The run is a chat mode of its own, `setup` (`agents.py`): only the setup's tools can change anything in it, they
   save without asking while the wiki has no candidates, and Claude Code's own question tool is turned down. Once
@@ -85,8 +88,8 @@ pick, one or several, and a field for your own words; Skip has it ask in its rep
 would refuse (a badly named option, an unknown source) goes back to the agent with the reason and is not put to
 you. Your account of goal and coverage is kept in the scope file (`brief`) and shown on the Scope tab.
 
-After Start: a key for OpenAlex (Build, Setup) and a decision model (Agents, then Build, Advanced, Models), if they are not
-there yet.
+After Start, what only you can supply (a key for OpenAlex, a decision model) is listed on the Updates page under
+"Needs you" and never stops the rest.
 
 ## Running the tools
 

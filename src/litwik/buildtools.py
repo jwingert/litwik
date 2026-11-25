@@ -37,7 +37,6 @@ from .config import Wiki
 READS = ("setup_status", "read_scope", "read_questions", "try_search")
 WRITES = ("save_scope", "save_questions", "save_checks")
 FREES = ("start_summary",)  # written without asking: it describes the setup for the person and changes nothing that is built
-JEV_USD_PER_MTOK = 0.042  # the decision model's list price per million tokens read (facets.PRICE_PER_MTOK)
 PAPER_TOKENS = 450  # a title and abstract as the decision model reads them, on average
 TRIED_KEPT = 400  # tried searches remembered, the latest
 SHOWN = 2400  # characters of one long text (the rules) shown in a request to allow a change
@@ -324,7 +323,10 @@ class BuildTools:
 
     def start_state(self) -> dict:
         """What the start page shows: the summary, the searches with the records they would bring, the tags, what
-        the first screening would cost at the decision model, and whether the build has begun."""
+        the first screening would cost at the decision model beside what the month's limit has left, whether that
+        model can be asked yet, and whether the build has begun."""
+        from . import spend, updates
+
         wiki = self.wiki
         scope, facets, counts, summary, tried = builder.scope(wiki), builder.facets(wiki), builder.counts(wiki), self._start(), self._tried()
         saved = [(s["id"], s["label"], query) for s in scope["sources"] for query in s["queries"].values()]
@@ -336,6 +338,9 @@ class BuildTools:
         seat = wiki.seat("decision")
         provider = seat.get("provider") or "typesafe"
         tokens = records * (PAPER_TOKENS + asked)
+        rate, month = spend.decision_rate(wiki), spend.state(wiki.name)
+        usd = rate.usd(tokens)
+        can_ask, why_not = updates.decision_ready(wiki)
         first_draft = scope["rules"].strip() == builder.first_rules(scope["topic"], scope["brief"]).strip()
         drafted = bool(saved) and not first_draft
         return {"wiki": {"name": wiki.name, "title": wiki.title, "builds_wiki": wiki.builds_wiki()},
@@ -345,8 +350,13 @@ class BuildTools:
                              "records": records},
                 "tags": len(facets["tag_map"]), "tag_groups": facets["groups"],
                 # the first screening: the decision model reads each record's title and abstract with the in-scope question
+                # usd is None when the model's price is not known; free: nothing is billed (a model on this computer)
                 "cost": {"records": records, "tokens": tokens, "provider": provider, "model": seat.get("model", ""),
-                         "usd": round(tokens / 1e6 * JEV_USD_PER_MTOK, 2) if provider == "typesafe" else None},
+                         "usd": None if usd is None else round(usd, 2), "free": rate.free, "basis": rate.basis},
+                # the month's limit for everything billed by use (spend.py): an update does what fits and says what is left
+                "limit": {"monthly_usd": month["monthly_limit_usd"], "spent_usd": month["spent_usd"], "left_usd": month["left_usd"],
+                          "fits": usd is None or usd <= month["left_usd"]},
+                "decision": {"ready": can_ask, "why": why_not},
                 "drafted": drafted, "ready": drafted and bool(summary.get("in_scope")),
                 "started": bool(counts.get("candidates")) or bool(summary.get("started")), "candidates": counts.get("candidates", 0)}
 

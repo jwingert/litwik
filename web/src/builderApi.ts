@@ -159,7 +159,11 @@ export interface StartState {
   tags: number;
   tag_groups: string[];
   /** the first screening at the decision model; usd is null when its price is the endpoint's own */
-  cost: { records: number; tokens: number; provider: string; model: string; usd: number | null };
+  cost: { records: number; tokens: number; provider: string; model: string; usd: number | null; free?: boolean; basis?: string };
+  /** the month's limit for everything billed by use, and whether the first screening fits in what is left of it */
+  limit?: { monthly_usd: number; spent_usd: number; left_usd: number; fits: boolean };
+  /** whether the decision model can be asked yet, and why not */
+  decision?: { ready: boolean; why: string };
   /** rules and searches are saved */
   drafted: boolean;
   /** and the summary is written: Start can be pressed */
@@ -321,8 +325,8 @@ export const builderApi = {
     facets: { questions: Record<string, Question>; sets: Record<string, string[]>; tag_map: Record<string, string[]>; thresholds: Record<string, number>; note: string; version: string },
   ) => send<Facets>(`${of(wiki)}/builder/facets`, 'PUT', facets),
   startState: (wiki: string) => send<StartState>(`${of(wiki)}/builder/start`),
-  /** the person pressed Start: the searches of every source are run */
-  begin: (wiki: string) => send<{ job: Job; state: StartState }>(`${of(wiki)}/builder/start/begin`, 'POST', {}),
+  /** the person pressed Start: the wiki's first update runs, from the searches on */
+  begin: (wiki: string) => send<{ update: { id: string; state: string }; state: StartState }>(`${of(wiki)}/builder/start/begin`, 'POST', {}),
   /** the probability at which the decision model's word takes a paper in: the in-scope question's entry among the cuts */
   saveCuts: (wiki: string, thresholds: Record<string, number>, note: string) => send<Facets>(`${of(wiki)}/builder/facets`, 'PUT', { thresholds, note }),
   trySearch: (wiki: string, source: string, query: string) => send<TrySearch>(`${of(wiki)}/builder/try-search`, 'POST', { source, query }),

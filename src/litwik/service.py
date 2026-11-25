@@ -992,16 +992,18 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         return BuildTools(wiki).start_state()
 
     def builder_begin(request, data, name, wiki):
-        """The person pressed Start: note it, and find the candidates (the searches of every source)."""
+        """The person pressed Start: note it, and run the wiki's first update, which looks for the papers and goes on
+        from there (the decision model's verdict, duplicates, tags, full text, checks: updates.py). What is billed is
+        held to the month's limit, and what only the person can supply never stops the rest."""
         from .buildtools import BuildTools
 
         tools = BuildTools(wiki)
         state = tools.start_state()
         if not state["searches"]["count"]:
             raise builder_mod.BuilderError("no search is saved yet, so there is nothing to find: draft the setup first", 409)
-        job = jobs.start(name, wiki, "query", {})
+        update = updates.start(name, wiki, search=True)
         tools.mark_started()
-        return {"job": job, "state": tools.start_state()}
+        return {"update": {"id": update["id"], "state": update["state"]}, "state": tools.start_state()}
 
     def builder_setup(request, data, name, wiki):
         return builder_mod.setup(wiki, dict(MODELS))

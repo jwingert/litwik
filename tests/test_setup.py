@@ -491,7 +491,7 @@ check(call(f"/api/agent/sessions/{opened['id']}/permission", {"request_id": "not
 call(f"/api/agent/sessions/{opened['id']}", method="DELETE")
 
 print("\n== 10. The start page: a new wiki drafted in one run that asks nothing")
-from litwik import facets as facets_tool, jobs as jobs_tool  # noqa: E402
+from litwik import facets as facets_tool, jobs as jobs_tool, spend as spend_tool  # noqa: E402
 
 W2, ROOT2 = "/api/wikis/second-wiki", T / "wikis" / "second"
 tools2 = buildtools.BuildTools(config.load(ROOT2 / "wiki.toml"))
@@ -541,8 +541,11 @@ check(status == 200 and page["ready"] and page["drafted"] and not page["started"
       and page["searches"] == {"count": 2, "sources": ["PubMed"], "counted": 2, "records": 824} and page["tags"] == 1 and page["tag_groups"] == ["prep"],
       "the start page has it all: in and out in plain words, examples, the searches with the records they bring, the tags")
 check(page["cost"]["tokens"] == 824 * (buildtools.PAPER_TOKENS + asked_tokens) and page["cost"]["usd"] == round(page["cost"]["tokens"] / 1e6 * 0.042, 2)
-      and buildtools.JEV_USD_PER_MTOK == facets_tool.PRICE_PER_MTOK and page["cost"]["provider"] == "typesafe",
+      and spend_tool.TYPESAFE_PER_M == facets_tool.PRICE_PER_MTOK and page["cost"]["provider"] == "typesafe" and page["cost"]["free"] is False,
       "and what the first screening costs at the decision model's list price")
+check(page["limit"] == {"monthly_usd": spend_tool.DEFAULT_LIMIT, "spent_usd": 0.0, "left_usd": spend_tool.DEFAULT_LIMIT, "fits": True}
+      and page["decision"]["ready"] is False and "no key yet" in page["decision"]["why"] and not (T / "home" / "spend.sqlite").exists(),
+      "beside it the month's limit and what is left of it, and that the decision model has no key yet; looking writes nothing")
 bad = [GOOD | {"in_scope": ["One sentence only."]}, GOOD | {"examples_out": ["Visual thalamus and attention"]},
        GOOD | {"examples_out": ["MGB adaptation", "Visual thalamus and attention"]}, GOOD | {"questions": [QUESTION | {"default": "Maybe"}]},
        GOOD | {"questions": [QUESTION | {"question": f"Question number {i}, is it open?"} for i in range(4)]}]
@@ -556,16 +559,28 @@ results = [e for e in events if e["type"] == "tool_result"]
 check([r["ok"] for r in results] == [False, True, True] and "in a setup run" in results[0]["summary"] and not any(e["type"] == "permission" for e in events)
       and call(f"{W2}/builder/start")[1]["summary"]["questions"] == [],
       "the same run takes the person's other answers: the rules change, the summary is written again, and nothing but the setup can be touched")
-step = next(s for s in jobs_tool.STEPS if s["id"] == "query")
-real_argv, step["argv"] = step["argv"], ["discover", "report"]  # Start runs the searches; here a step that sends nothing stands in
+real_steps = [dict(s) for s in jobs_tool.STEPS]
+for s in jobs_tool.STEPS:  # Start runs the wiki's first update; here every step is one that sends nothing
+    s.pop("module", None)
+    s["argv"] = ["wiki"]
 status, begun = call(f"{W2}/builder/start/begin", {})
-step["argv"] = real_argv
-until = time.time() + 90
-while status == 200 and time.time() < until and call(f"/api/jobs/{begun['job']['id']}")[1]["running"]:
+until = time.time() + 120
+while status == 200 and time.time() < until and call(f"{W2}/updates")[1].get("running"):
     time.sleep(0.4)
-check(status == 200 and begun["job"]["step"] == "query" and begun["state"]["started"] and call(f"{W2}/builder/start")[1]["started"]
+for s, real in zip(jobs_tool.STEPS, real_steps):
+    s.clear()
+    s.update(real)
+update2 = json.loads((tools2.wiki.kb_dir / "updates" / "state.json").read_text(encoding="utf-8"))
+ran = [s["step"] for s in update2["steps"] if s["state"] == "done"]
+check(status == 200 and begun["update"]["state"] == "running" and begun["state"]["started"] and call(f"{W2}/builder/start")[1]["started"]
       and "started" in json.loads((ROOT2 / "config" / "start.json").read_text(encoding="utf-8")),
-      "Start begins the build with the searches, and the page says that it has begun")
+      "Start begins the wiki's first update, and the page says that the build has begun")
+check(update2["search"] is True and update2["state"] == "done" and "query" in ran and call(f"{W2}/builder/start/begin", {})[0] == 200
+      and call(f"{W2}/updates/stop", {})[0] in (200, 409),
+      f"the update looks for the papers whether or not a search is due, and runs to its end ({len(ran)} steps ran, the rest had nothing to do)")
+until = time.time() + 60
+while time.time() < until and call(f"{W2}/updates")[1].get("running"):
+    time.sleep(0.4)
 from litwik import common as common_tool  # noqa: E402  (bound to the first wiki; only its table definition is used)
 
 tools2.wiki.kb_dir.mkdir(parents=True, exist_ok=True)
