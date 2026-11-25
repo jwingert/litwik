@@ -288,7 +288,8 @@ dry = screen.accept(conn, MODEL, dry_run=True)
 check(dry["in"] == len(high) and value("SELECT count(*) FROM candidates WHERE decision = 'include'") == 0, "a dry run counts and changes nothing")
 check(dry["at"]["0.5"] == len(high) and dry["at"]["0.9"] == sum(p[oa] >= 0.9 for oa in p if oa != "Q1") and dry["at"]["0.1"] > dry["at"]["0.5"], f"and says what other cuts would take in ({dry['at']})")
 real_qset = facets.load_qset
-facets.load_qset = lambda *a: {**real_qset(), "thresholds": {screen.question()[0]: 0.8}}
+asked = screen.question()[0]
+facets.load_qset = lambda *a: {**real_qset(), "thresholds": {asked: 0.8}}
 check(screen.wiki_cut() == 0.8 and screen.accept(conn, MODEL, dry_run=True)["in"] == sum(p[oa] >= 0.8 for oa in p if oa != "Q1")
       and screen.accept(conn, MODEL, 0.6, dry_run=True)["cut"] == 0.6, "the wiki's own cut is used where its question file sets one; --cut wins over it")
 facets.load_qset = real_qset
