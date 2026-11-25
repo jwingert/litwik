@@ -189,8 +189,10 @@ check(by_name["ac"]["papers"] == count(AC, "papers") and by_name["mini"]["papers
       f"/api/wikis gives each wiki's own counts (ac {by_name['ac']['papers']} papers, mini {by_name['mini']['papers']})")
 status, s_ac, _ = call("/api/wikis/ac/stats")
 status, s_mini, _ = call("/api/wikis/mini/stats")
-check(s_ac["passages"] == count(AC, "passages") and s_mini["passages"] == count(MINI, "passages") and s_mini["embed_model"] == "none",
-      "stats come from each wiki's own database")
+check(all(s["passages"] == count(w, "passages", w.searched()) and s["passages"] + s.get("passages_not_searched", 0) == count(w, "passages")
+          for s, w in ((s_ac, AC), (s_mini, MINI))) and s_mini["embed_model"] == "none" and by_name["ac"]["passages"] == s_ac["passages"],
+      "stats come from each wiki's own database: the passages a search can find, and apart from them those only read by their IDs "
+      f"({s_ac['passages']} and {s_ac.get('passages_not_searched', 0)})")
 check(s_mini["claims"] == 1 and s_mini["claims_flagged"] == 2,
       f"stats count only claims that passed both checks, and the rest as flagged ({s_mini['claims']} and {s_mini['claims_flagged']})")
 PASSED = "verified_span = 1 AND verified_support = 1"
@@ -243,7 +245,7 @@ check(status == 200 and len(ac_both["hits"]) == 5 and all(h["layer"] in ("paper"
       "a knowledge base with or without wiki pages indexed answers a search of both layers")
 status, s_mini2, _ = call("/api/wikis/mini/stats")
 status, mini_papers, _ = call("/api/wikis/mini/papers")
-check(s_mini2["wiki_pages"] == 5 and s_mini2["wiki_sections"] == count(MINI, "wiki_sections") > 8 and s_mini2["passages"] == count(MINI, "passages")
+check(s_mini2["wiki_pages"] == 5 and s_mini2["wiki_sections"] == count(MINI, "wiki_sections") > 8 and s_mini2["passages"] == count(MINI, "passages", MINI.searched())
       and s_mini2["papers"] == 2 and len(mini_papers) == 2 and "wiki_pages" in s_ac,
       "stats count the wiki's pages and sections apart; the papers' counts and the list of papers do not include them")
 
