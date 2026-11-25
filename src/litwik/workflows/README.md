@@ -8,7 +8,7 @@ The screening workflows (`screen.js`, `dual-screen.js`, `adjudicate.js`, `screen
 - `adjudicate.js`: second pass on candidates the first pass didn't settle, using the default model. That covers borderlines and, since 2026-11-18, disagreements between two screeners. Every candidate ends as include or exclude. `args.tag` sets `screened_by`; it defaults to `screen-2`.
 - `screen-adjudicate.js`: the screening run used since 2026-11-20. It screens each batch with the round-1 prompt, then hands that batch's borderline cases to a second-pass adjudicator. Batches move through independently, so none waits for the others.
   - Output: `<batch>.jsonl` and `<batch>-adjudicated.jsonl`, both read by `discover.py import`.
-  - Arguments: either a list of batches, or `batchDir`, `prefix`, `count`, `size` and `lastN`.
+  - Arguments: a list of batches; or `batchDir`, `prefix`, `count`, `size` and `lastN`; or `loop` (**Screening from the likeliest down**, below).
   - First run: the 25,514 papers shortlisted by `facets.py shortlist --cut 0.25`, in 256 batches named `snow3-NNN`, using the default model at effort `high`. It took 505 agents, 64.7M tokens and 70 minutes, about 2,500 tokens per paper. The digest is `discovery/digest-2026-11-20-snow3.md`.
 - `tag-audit.js`: two blind readers per batch answer the facet questions behind the state, species, olfactory and brainwide tags, from title and abstract, with the wording Jev saw. It writes `<batch>-a.jsonl` and `<batch>-b.jsonl` to `args.outDir`.
   - Before it: `litwik tag_audit prepare` draws the sample and writes the batches and `questions.json`.
@@ -300,7 +300,17 @@ Anything without tooling yet is listed in the digest, not improvised.
 
 **Failures.** A step that fails twice stops the run: record `failed` with the step and its error, write what was done in the digest, and notify. Unverified claims never reach topic pages, whatever fails.
 
-**Calibration sequence** (snowball rounds):
+**Screening from the likeliest down** (`litwik.screen`, since 2026-11-24; no prefilter, no cut to choose, no calibration sample: the user's decision of that day):
+1. `litwik facets ask --set screen --sample pool` gives every undecided candidate its probability (billed).
+2. `screen-adjudicate.js` with `loop: { command: 'cd "<vault>" && "<python>" -X utf8 -m litwik.screen next --json --go-on', maxPapers? }` in place of batches, and the other arguments as below (decisions go to `<kb>/decisions`). A small agent runs the command, which imports what was decided and names the next batch files; screening agents read them; and so on until it says `done`. It can stop anywhere: the next run goes on from what the database holds. A paper an agent leaves out is handed out again, three times at most.
+3. `python -m litwik.screen status` gives the digest's numbers: the blocks read and their share in scope, what was found, what the check says was missed.
+
+- **The rule.** The new candidates are read from the highest probability down, in blocks of 1% of them (at least 200). After two blocks in a row with under 5% in scope, reading stops; a random 2% of the rest (at least 300) is read; if that says more than a tenth of the in-scope papers would be missed, reading goes on until it does not. Where it stopped is the wiki's floor, and later rounds read no further down, but for a 2% sample. A reworded in-scope question or another decision model starts over.
+- **On AC's decisions of 2026-11-20** (83,123 candidates, run through the module itself): 23,268 read and 1,198 checked, 91.6% of the in-scope papers found; the calibrated 0.25 cut read 24,263 and 1,251 and found 91.9%. On random pools of 6,785 of them: 91 to 94%, with 2,100 to 2,500 read. With a model that ranks at random, 103 of 122 found where the dry rule alone stopped at 6, at the price of reading most of the pool.
+- **AC, once, before its next discovery round:** `python -m litwik.screen adopt` takes its 0.25 cut as the floor and the sample below it as the check.
+- Tests: `tests/test_screen.py`.
+
+**Calibration sequence** (snowball rounds; for measuring the screening, not part of a build since 2026-11-24):
 1. `snowball.py rank`
 2. `snowball.py sample --prefix calib`, which writes the batches `calib-NNN`.
 3. `dual-screen.js`, with `outDir` set to `<kb dir>/calib`.

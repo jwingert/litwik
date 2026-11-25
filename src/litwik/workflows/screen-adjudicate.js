@@ -1,8 +1,9 @@
 export const meta = {
   name: 'screen-adjudicate',
   description: 'Title/abstract screening of literature candidate batches, with borderline cases adjudicated per batch',
-  whenToUse: 'After discover.py batches (or facets.py shortlist + batches); then discover.py import the output files',
+  whenToUse: 'With args.loop: screen what litwik.screen hands out until it runs dry. Or after discover.py batches; then discover.py import the output files',
   phases: [
+    { title: 'Next', detail: 'with args.loop: ask litwik.screen which batches come next (it imports the last ones)' },
     { title: 'Screen', detail: 'one agent per batch: include / exclude / borderline with a reason' },
     { title: 'Adjudicate', detail: 'a second agent settles that batch\'s borderline cases' },
   ],
@@ -10,6 +11,9 @@ export const meta = {
 
 // args: { scopeFile, decisionsDir, themes: [...], tag, adjTag, model?, effort?, batches: [{ name, file, n }] }
 //   or, instead of batches: { batchDir, prefix, count, size, lastN } for files <prefix>-001.jsonl ... in batchDir
+//   or, instead of batches: { loop: { command, maxPapers?, model? } }. `command` runs `python -m litwik.screen next --json
+//   --go-on` on the wiki; it imports what was decided, and names the next batch files until it says done (screen.py: from
+//   the likeliest paper down, stopping when it runs dry). maxPapers ends the run early; the next run goes on from there.
 // Outputs per batch: <decisionsDir>/<name>.jsonl (first pass) and <name>-adjudicated.jsonl (borderlines settled);
 // discover.py import reads both, the -adjudicated file last. The first-pass prompt is the round-1 prompt
 // (screen.js, also used by dual-screen.js for the calibration sample), so the measured screener accuracy applies.
@@ -70,27 +74,74 @@ function adjudicatePrompt(b, k) {
 Return the summary: batch name, path written, counts.`
 }
 
+const STEP = {
+  type: 'object',
+  properties: {
+    do: { type: 'string', enum: ['ask', 'read', 'check', 'done', 'error'] }, n: { type: 'integer' }, note: { type: 'string' },
+    batches: {
+      type: 'array',
+      items: {
+        type: 'object', required: ['name', 'file', 'n'],
+        properties: { name: { type: 'string' }, file: { type: 'string' }, n: { type: 'integer' } },
+      },
+    },
+  },
+  required: ['do', 'n', 'note', 'batches'],
+}
+
+function nextPrompt(i) {
+  return `Step ${i} of a screening run. Run this one command with the Bash tool (it can take a minute), and return what its JSON output holds under "do", "n", "note" and "batches", copied exactly. Run nothing else, and do not open the files it names. If the command fails, return do "error" with the last line it printed as "note", n 0 and no batches.
+
+${args.loop.command}`
+}
+
+async function screenBatches(batches) {
+  const results = await pipeline(batches,
+    (b) => agent(screenPrompt(b), opts(`screen:${b.name}`, 'Screen', SCREEN)),
+    (s, b) => {
+      if (!s) return { batch: b.name, screen: null }
+      if (!s.borderline) return { batch: b.name, screen: s, adjudication: null }
+      return agent(adjudicatePrompt(b, s.borderline), opts(`adjudicate:${b.name}`, 'Adjudicate', ADJ))
+        .then((a) => ({ batch: b.name, screen: s, adjudication: a }))
+    })
+  const incomplete = batches.filter((b, i) => {
+    const r = results[i]
+    return !r || !r.screen || (r.screen.borderline > 0 && !r.adjudication)
+  }).map((b) => b.name)
+  if (incomplete.length) log(`Incomplete: ${incomplete.join(', ')}${args.loop ? ' (handed out again at the next step)' : ' (rerun these)'}`)
+  const totals = results.filter(Boolean).reduce((t, r) => ({
+    include: t.include + (r.screen ? r.screen.include : 0) + (r.adjudication ? r.adjudication.include : 0),
+    exclude: t.exclude + (r.screen ? r.screen.exclude : 0) + (r.adjudication ? r.adjudication.exclude : 0),
+    borderline: t.borderline + (r.screen ? r.screen.borderline : 0),
+  }), { include: 0, exclude: 0, borderline: 0 })
+  return { totals, incomplete }
+}
+
+if (args.loop) {
+  const trail = []
+  let papers = 0, stopped = '', last = '', same = 0
+  for (let i = 1; i <= 400 && !stopped; i++) {
+    const run = (again) => agent(nextPrompt(i) + again, { label: `next:${i}`, phase: 'Next', schema: STEP, model: args.loop.model || 'haiku', effort: 'low' })
+    const s = (await run('')) || (await run(' # second try'))
+    if (!s) { stopped = 'the step agent gave no answer'; break }
+    log(s.note)
+    trail.push(`${s.do}: ${s.note}`)
+    if (s.do !== 'read' && s.do !== 'check') { stopped = s.do; break }
+    const key = s.batches.map((b) => b.name).join(' ')
+    same = key === last ? same + 1 : 0
+    last = key
+    if (same >= 2) { stopped = 'the same batches came back three times without an answer'; break }
+    if (args.loop.maxPapers && papers + s.n > args.loop.maxPapers) { stopped = 'maxPapers'; break }
+    papers += s.n
+    await screenBatches(s.batches)
+  }
+  return { stopped, papers, trail }
+}
+
 const batches = args.batches || Array.from({ length: args.count }, (_, i) => {
   const name = `${args.prefix}-${String(i + 1).padStart(3, '0')}`
   return { name, file: `${args.batchDir}\\${name}.jsonl`, n: i === args.count - 1 ? args.lastN : args.size }
 })
 log(`${batches.length} batches, ${batches.reduce((t, b) => t + b.n, 0)} candidates`)
-const results = await pipeline(batches,
-  (b) => agent(screenPrompt(b), opts(`screen:${b.name}`, 'Screen', SCREEN)),
-  (s, b) => {
-    if (!s) return { batch: b.name, screen: null }
-    if (!s.borderline) return { batch: b.name, screen: s, adjudication: null }
-    return agent(adjudicatePrompt(b, s.borderline), opts(`adjudicate:${b.name}`, 'Adjudicate', ADJ))
-      .then((a) => ({ batch: b.name, screen: s, adjudication: a }))
-  })
-const incomplete = batches.filter((b, i) => {
-  const r = results[i]
-  return !r || !r.screen || (r.screen.borderline > 0 && !r.adjudication)
-}).map((b) => b.name)
-if (incomplete.length) log(`Incomplete: ${incomplete.join(', ')} (rerun these)`)
-const tot = results.filter(Boolean).reduce((t, r) => ({
-  include: t.include + (r.screen ? r.screen.include : 0) + (r.adjudication ? r.adjudication.include : 0),
-  exclude: t.exclude + (r.screen ? r.screen.exclude : 0) + (r.adjudication ? r.adjudication.exclude : 0),
-  borderline: t.borderline + (r.screen ? r.screen.borderline : 0),
-}), { include: 0, exclude: 0, borderline: 0 })
-return { totals: tot, incomplete, batches: results.length }
+const { totals, incomplete } = await screenBatches(batches)
+return { totals, incomplete, batches: batches.length }
