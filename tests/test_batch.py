@@ -471,6 +471,27 @@ check({"A1", "B1"} <= before and picked == before - {"A1", "B1"}, f"select passe
 quiet(batch.cmd_select, "t15", 20, ["primary"])
 check(batch.load(T / "kb" / "ingest" / "t15" / "selected.json")[0]["openalex"] == "B1", "unless the human queued one")
 
+print("\n== 12. reviews are not read into the wiki")
+KINDS = {"K1": ("primary-2022-tones", "primary"), "K2": ("review-2022-tones", "review"), "K3": ("wanted-2022-review", "review"), "K4": ("comment-2022-tones", "commentary")}
+D = batch.bdir("t16")
+(D / "text").mkdir(exist_ok=True)
+(D / "keys.tsv").write_text("".join(f"{k}\t10.16/{w_}\tPMC16{w_[1]}\n" for w_, (k, _) in KINDS.items()), encoding="utf-8")
+batch.save(D / "meta.json", [{**META, "openalex_candidate": w_, "openalex": w_, "doi": f"10.16/{w_}", "doi_in": f"10.16/{w_}", "title": f"Title {w_}", "journal": "J",
+                              "pmid": "1", "cand_pmid": "1", "cand_pmcid": f"PMC16{w_[1]}"} for w_ in KINDS])
+for w_ in KINDS:
+    cand(w_, f"10.16/{w_}", f"16{w_[1]}")
+conn.commit()
+batch.save(D / "read.json", [{"citekey": k, "in_scope": True, "borderline": False, "scope_reason": "reason", "source_kind": kind, "tags": [], "species": ["mouse"]}
+                             for k, kind in KINDS.values()])
+(T / "kb" / "runs" / "queue.jsonl").write_text(json.dumps({"op": "add", "openalex": "K3", "when": "2026-11-25"}) + "\n", encoding="utf-8")
+imports.clear()
+quiet(batch.cmd_drafts, "t16", str(D / "read.json"), "2026-11-25")
+check(batch.keys_in(D) == ["primary-2022-tones", "wanted-2022-review"] and not (SOURCES / "review-2022-tones.md").exists(),
+      f"a review or commentary gets no page, unless the human queued it ({batch.keys_in(D)})")
+dec = [json.loads(x) for x in (T / "kb" / "decisions" / "fulltext-t16.jsonl").read_text(encoding="utf-8").splitlines()]
+check([(d["openalex"], d["decision"], d["paper_kind"], d["screened_by"]) for d in dec] == [("K2", "include", "review", "fulltext"), ("K4", "include", "commentary", "fulltext")]
+      and any(a[:2] == ("discover", "import") for a in imports), "it stays in scope with its kind, so it is listed and searchable, and not picked again")
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

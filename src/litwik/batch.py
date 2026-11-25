@@ -567,6 +567,9 @@ def borderline_verdict(r: dict, v: dict | None, queued: bool) -> str:
     return "hold" if v["verdict"] == "split" or (v.get("first") or {}).get("confidence") == "low" else ""
 
 
+NOT_READ = ("review", "commentary")  # kinds that are listed and searchable, and not read into the wiki (the human, 2026-11-25)
+
+
 def cmd_drafts(batch: str, results: str, date: str) -> int:
     """Frontmatter for each paper the readers judged in scope (never overwrites a page); keys-in.txt lists them. The
     papers judged out are recorded as exclusions (decisions file, then `litwik discover import`). A borderline paper is
@@ -575,12 +578,17 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
     res = {r["citekey"]: r for r in load(Path(results))}
     meta = load(b / "meta.json")
     conn = connect()
-    ins, excl, wait, hold = [], [], [], []
+    ins, excl, wait, hold, other = [], [], [], [], []
     again, queued_now = second_reading(b), set(queue())
     for (key, doi, pmcid), m in zip(keys_tsv(b), meta):
         r = res.get(key)
         if r is None:
             print(f"  {key}: no reader's result; left out")
+            continue
+        if r.get("in_scope") and r.get("source_kind") in NOT_READ and m["openalex_candidate"] not in queued_now:
+            other.append({"openalex": m["openalex_candidate"], "decision": "include", "paper_kind": r["source_kind"], "screened_by": "fulltext",
+                          "reason": f"Full text: in scope, and a {r['source_kind']}, so not read into the wiki"})
+            print(f"  {key}: a {r['source_kind']}; not read into the wiki")
             continue
         if r.get("in_scope"):
             v = again.get(key)
@@ -649,12 +657,12 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
             f.writelines(json.dumps(h, ensure_ascii=False) + "\n" for h in new)
     for h in hold:
         print(f"  {h['citekey']}: borderline, held for the human ({h['why'][:140]})")
-    if excl:
+    if excl or other:
         dec = KB_DIR / "decisions" / f"fulltext-{batch}.jsonl"
         dec.parent.mkdir(parents=True, exist_ok=True)
-        dec.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in excl), encoding="utf-8", newline="\n")
+        dec.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in excl + other), encoding="utf-8", newline="\n")
         r = litwik("discover", "import", str(dec))
-        print(f"  exclusions recorded from {dec}: exit {r.returncode} {(r.stdout or '').strip()[-200:]}")
+        print(f"  decisions recorded from {dec}: exit {r.returncode} {(r.stdout or '').strip()[-200:]}")
     qs = {}
     for (key, *_), m in zip(keys_tsv(b), meta):
         if key in ins:
