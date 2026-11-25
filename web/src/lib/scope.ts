@@ -39,6 +39,20 @@ export function cutOf(facets: FacetsDraft): number {
   return facets.thresholds[screenQuestion(facets)] ?? DEFAULT_CUT;
 }
 
+/** What moving the cut would do to the works in scope, in a few words: a lower number takes in undecided papers the
+ * model has answered, a higher one parks again what the model took in below it. '' when it is as saved, when
+ * nothing was counted, and when the move changes nothing. The tool counts at each tenth, the slider's stops. */
+export function cutSaid(
+  preview: { counted?: boolean; at?: Record<string, number>; taken_in?: { at?: Record<string, number> } } | undefined,
+  cut: number,
+  savedCut: number,
+): string {
+  if (!preview?.counted || Math.abs(cut - savedCut) < 0.0001) return '';
+  const stop = String(Number(cut.toFixed(1)));
+  const n = cut < savedCut ? preview.at?.[stop] : preview.taken_in?.at?.[stop];
+  return n ? `${cut < savedCut ? '+' : '−'}${n.toLocaleString('en-US')} in scope` : '';
+}
+
 export function withCut(facets: FacetsDraft, cut: number): FacetsDraft {
   const name = screenQuestion(facets);
   return name ? { ...facets, thresholds: { ...facets.thresholds, [name]: cut } } : facets;

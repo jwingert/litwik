@@ -95,6 +95,10 @@ export interface CutPreview {
   waiting?: number;
   /** how many of the undecided candidates the model has answered each cut would take in */
   at?: Record<string, number>;
+  /** the works in scope on the decision model's own word, judged again at the saved cut (`litwik.screen rejudge --dry-run`):
+   * how many would be parked again and stay, and how many have no answer under the present wording (they keep their
+   * verdict); `at` is how many each cut would park */
+  taken_in?: { works?: number; parked?: number; stay?: number; unanswered?: number; at?: Record<string, number> };
 }
 
 export interface Line {

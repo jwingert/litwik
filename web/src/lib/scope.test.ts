@@ -5,6 +5,7 @@ import {
   addQuestion,
   addTag,
   cutOf,
+  cutSaid,
   filtersSaid,
   queriesToSave,
   queryName,
@@ -75,6 +76,17 @@ describe('the scope as Build edits it', () => {
     expect(scopeChanges(saved, { ...saved, facets: withCut(saved.facets, 0.3) })).toMatchObject({ facets: true, filter: false });
     expect(scopeChanges(saved, { ...saved, ties: 8 }).filter).toBe(true);
     expect(scopeChanges(saved, { ...saved, coreTags: ['prep/awake'] }).filter).toBe(true);
+  });
+
+  it('says what moving the cut would do: more in below the saved number, some out above it', () => {
+    const counted = { counted: true, at: { '0.3': 120, '0.5': 40 }, taken_in: { at: { '0.5': 0, '0.7': 1250 } } };
+    expect(cutSaid(counted, 0.5, 0.5)).toBe('');
+    expect(cutSaid(counted, 0.3, 0.5)).toBe('+120 in scope');
+    expect(cutSaid(counted, 0.7, 0.5)).toBe('−1,250 in scope');
+    expect(cutSaid(counted, 0.6, 0.5)).toBe(''); // not counted at that stop
+    expect(cutSaid({ counted: true, at: { '0.3': 120 } }, 0.7, 0.5)).toBe(''); // a service that does not count what would leave
+    expect(cutSaid({ counted: false }, 0.3, 0.5)).toBe('');
+    expect(cutSaid(undefined, 0.3, 0.5)).toBe('');
   });
 
   it('names a new search from its own words, and keeps the names there are', () => {

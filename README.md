@@ -977,8 +977,10 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
       answer assigns; "+ Yes or no" and "+ Choice" add one. A question that papers have answers to says how many
       it would ask again once its wording has changed.
     - **Filters**: *Screening*, the probability at which the decision model's word takes a paper in (0.1 to 0.9,
-      0.5 to start with; moved, it says how many of the parked papers the new number would take in, counted by
-      `litwik.screen accept --dry-run`), and the *Citation filter* ("A wiki with a focus", below): the number of
+      0.5 to start with; moved down, it says how many of the parked papers the new number would take in, counted
+      by `litwik.screen accept --dry-run`; moved up, how many of the works the model took in itself it would park
+      again, once `GET /updates/cut` gives that count for each cut as `taken_in.at`; it says nothing while the
+      service does not), and the *Citation filter* ("A wiki with a focus", below): the number of
       core works any other work must be tied to by citation, 0 for off, the tags that make a work core, chosen
       from the wiki's own, and how many works in scope the number keeps (`python -m litwik.ties report --json`,
       for the saved core). A sign beside a name says on hover what the thing is.

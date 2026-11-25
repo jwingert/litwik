@@ -4,7 +4,7 @@ import { type JSX, type ReactNode, useState } from 'react';
 
 import { type BuilderState, builderApi, type Focus, type Question, type TrySearch } from '../builderApi';
 import { answersLost, QUESTION_NAME, removeQuestion, renameQuestion, reworded, slug, TAG_NAME } from '../lib/build';
-import { addQuestion, addTag, cutOf, filtersSaid, questionsSaid, type QueryRow, removeOption, removeTag, renameOption, type ScopeDraft, screenQuestion, sourcesSaid, tagGroups, tagsOf, withCut } from '../lib/scope';
+import { addQuestion, addTag, cutOf, cutSaid, filtersSaid, questionsSaid, type QueryRow, removeOption, removeTag, renameOption, type ScopeDraft, screenQuestion, sourcesSaid, tagGroups, tagsOf, withCut } from '../lib/scope';
 import { trySummary } from '../lib/setup';
 import { updatesApi } from '../updatesApi';
 import { Tag } from './common';
@@ -17,7 +17,8 @@ const HELP = {
   sources: 'Where papers are looked for, and the searches run in each source. A source with no search is not used.',
   questions: 'What the decision model is asked about each paper: whether it is in scope, and one question for each tag or group of tags.',
   filters: 'Two numbers that narrow what comes in after the searches.',
-  screening: 'The decision model gives every paper found a probability of being in scope. A paper comes in at this number or above: lower takes in more papers, higher fewer.',
+  screening:
+    'The decision model gives every paper found a probability of being in scope. A paper comes in at this number or above: lower takes in more papers, higher fewer. A higher number also takes out papers the model took in below it; papers the wiki has read, and those an agent or a person decided, stay.',
   citation:
     'Keeps the wiki close to its core. Papers with one of the core tags are the core. Any other paper stays only when at least this many core papers cite it or are cited by it. 0 turns the filter off.',
 };
@@ -349,7 +350,6 @@ function Filters({ wiki, saved, focus, draft, locked, onChange }: Part & { wiki:
   const savedCut = saved.facets.thresholds[screenQuestion(draft.facets)] ?? 0.5;
   // counted by the screening tool itself, only once the number is moved: it takes a moment
   const preview = useQuery({ queryKey: ['updates-cut', wiki, savedCut], queryFn: ({ signal }) => updatesApi.cut(wiki, signal), staleTime: 60_000, enabled: touched });
-  const more = preview.data?.counted ? preview.data.at?.[String(Number(cut.toFixed(1)))] : undefined; // the tool counts at each tenth, the slider's stops
   const tags = [...new Set([...Object.keys(draft.facets.tag_map), ...draft.coreTags])];
   const sameCore = focus !== undefined && draft.coreTags.length === focus.tags.length && draft.coreTags.every((t) => focus.tags.includes(t));
   // counted for the saved core, so only while the core is as saved and the filter is on
@@ -384,7 +384,7 @@ function Filters({ wiki, saved, focus, draft, locked, onChange }: Part & { wiki:
           <span className="muted">fewer</span>
         </span>
         <b className="settings__value">{cut.toFixed(2)}</b>
-        <span className="settings__said">{Math.abs(cut - savedCut) > 0.0001 && more ? `+${more.toLocaleString('en-US')} in scope` : ''}</span>
+        <span className="settings__said">{cutSaid(preview.data, cut, savedCut)}</span>
       </div>
       <div className="scope__filter">
         <label htmlFor="scope-ties" title={HELP.citation}>
