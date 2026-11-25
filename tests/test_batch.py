@@ -460,6 +460,17 @@ names = [x[0] for x in batch.keys_tsv(T / "kb" / "ingest" / "t12")]
 check(names[0] == "ahead-2020-tones" and names[1] != "ahead-2020-tones" and "ahead-2020-tones" in batch.taken_keys(),
       f"it keeps its reserved name at ingest, and no other paper is given it ({names})")
 
+print("\n== 11. works out of the wiki's focus")
+quiet(batch.cmd_select, "t13", 20, ["primary"])
+before = {p["openalex"] for p in batch.load(T / "kb" / "ingest" / "t13" / "selected.json")}
+batch.ties.out_of_focus = lambda c: {"A1", "B1"}
+quiet(batch.cmd_select, "t14", 20, ["primary"])
+picked = {p["openalex"] for p in batch.load(T / "kb" / "ingest" / "t14" / "selected.json")}
+check({"A1", "B1"} <= before and picked == before - {"A1", "B1"}, f"select passes over them ({sorted(before - picked)})")
+(T / "kb" / "runs" / "queue.jsonl").write_text(json.dumps({"op": "add", "openalex": "B1", "when": "2026-11-29"}) + "\n", encoding="utf-8")
+quiet(batch.cmd_select, "t15", 20, ["primary"])
+check(batch.load(T / "kb" / "ingest" / "t15" / "selected.json")[0]["openalex"] == "B1", "unless the human queued one")
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

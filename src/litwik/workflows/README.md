@@ -240,6 +240,7 @@ Paths: `<kb>` is `C:\Users\jerem\.ac_kb`; run litwik as `C:\Users\jerem\.ac_kb\v
 - **Page proposals** waiting in `<kb>/topics/proposals.jsonl`:
   - a proposal becomes a page when at least 8 verified findings from at least 3 papers have no adequate home; at most 5 a run;
   - make the page's skeleton (frontmatter with `topic_tags`, Summary, scope), then `litwik topics route <every citekey> --pages <new pages>`, `integrate-topics.js`, import and publish.
+- **Focus (AC, 2026-11-24):** the human narrowed the scope to the auditory system and what the auditory literature is tied to (CLAUDE.md section 6, Focus). Until the human has decided on the papers already in the wiki that are out of focus (`discovery/scope-narrowing-2026-11-24.md`): make no new page and no split for other senses (`primary-visual-cortex` among them), and re-read no paper out of focus. Record no exclusions for works out of focus: that comes with the same decision.
 - **Splits:** pages past about 10,000 words or 150 evidence rows. Use the split tooling if present (`litwik topics split`); otherwise list them in the digest.
 - **Approved removals, first:** `<kb>/removal/approved-*.json` lists papers the human has decided to take out, with the human's words and a reason for each. Only these, one paper at a time, before this run's batch is integrated:
   1. `litwik removal plan <citekey> --reason "<its reason>"`;
@@ -261,7 +262,7 @@ Paths: `<kb>` is `C:\Users\jerem\.ac_kb`; run litwik as `C:\Users\jerem\.ac_kb\v
 Anything without tooling yet is listed in the digest, not improvised.
 
 **3. The batch**, sized to the budget left (about 0.37 points a paper with linking and integration; `runs show` gives the measured figure). The batch name is the next number after the folders in `<kb>/ingest/`.
-1. `litwik batch select <n> --n <papers>`: the user's queue first, then priority order.
+1. When the wiki has a focus (`focus` in its scope file): `python -m litwik.ties collect` (the reference lists of the works in scope, from OpenAlex, 100 a request), then `python -m litwik.ties report` for the digest. Then `litwik batch select <n> --n <papers>`: the user's queue first, then priority order, passing over works out of focus.
 2. `litwik batch meta <n>`, then check the lines it flags; an eLife version DOI is expected.
 3. `litwik batch keys <n>`, then `litwik batch fetch <n>`. Exit code 2 means the vault's drive has no room for the batch: end the batch there, do the rest of the run, and tell the human.
 4. `litwik batch read-args <n>`, then `read-scope.js` with `<kb>/ingest/<n>/read-args.json`. Save its results list as `<kb>/ingest/<n>/read-results.json`.

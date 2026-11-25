@@ -60,6 +60,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from . import ties
 from .common import KB_DIR, SOURCES, VAULT, connect
 
 WORK = KB_DIR / "ingest"
@@ -229,9 +230,10 @@ def cmd_select(batch: str, n: int, kinds: list[str]) -> int:
             continue
         order.append(r)
         why[r["openalex"]] = ("queue", 0, 0.0)
+    outside = ties.out_of_focus(conn)  # what the wiki's focus leaves out (ties.py); a paper the user queued is taken all the same
     pool = [r for r in cand.values() if r["decision"] == "include" and not r["duplicate_of"] and r["pmcid"]
             and r["paper_kind"] in kinds and (r["type"] in (None, "", "article", "review")) and not taken(r)
-            and r["openalex"] not in why]
+            and r["openalex"] not in why and r["openalex"] not in outside]
     score = {}
     for r in pool:
         cites = (r["cited_by"] or 0) / max(1, year_now + 1 - (r["year"] or year_now))
