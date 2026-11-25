@@ -12,7 +12,7 @@ computer. Two kinds of stand-in:
                  stand-in for `litwik.screen`, and that prefilter, calibration, a full build, `rank` and an agents'
                  re-read are never run by an update.
   the model      In the second part the real tools run (`litwik facets ask`, `litwik.screen accept` and `next`,
-                 `litwik discover report`) against a decision model that is a small server on this computer. With a
+                 `litwik.ties apply`, `litwik discover report`) against a decision model that is a small server on this computer. With a
                  price put on it in agents.toml it is billed by use, so the limit can be seen to hold: from the
                  command line, in an update, and in the chat.
 
@@ -242,10 +242,11 @@ def line(page: dict, name: str) -> dict:
 
 print("== 1. The chain is fixed, and what left the app is not in it")
 chain = [step for _, step in updates.CHAIN]
-check(chain == ["seed", "query", "links", "fetch", "abstracts", "authors", "screening", "embed", "dedupe-links", "dedupe-score", "dedupe-plan", "dedupe-apply",
-                "tags-ask", "tags", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "cutoff", "status", "wikiindex", "report", "eval", "lint"]
+check(chain == ["seed", "query", "links", "fetch", "abstracts", "authors", "screening", "ties-collect", "ties-apply", "embed", "dedupe-links", "dedupe-score",
+                "dedupe-plan", "dedupe-apply", "tags-ask", "tags", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "cutoff", "status", "wikiindex", "report",
+                "eval", "lint"]
       and [x for x, _ in updates.CHAIN] == sorted([x for x, _ in updates.CHAIN], key=jobs.LINE_IDS.index),
-      "one chain in a fixed order: find, screen (the model's verdict, duplicates, tags), make searchable, the wiki's pages, the checks")
+      "one chain in a fixed order: find, screen (the model's verdict, the wiki's focus, duplicates, tags), make searchable, the wiki's pages, the checks")
 never = {"build", "rank", "prefilter", "calib-sample", "calib-merge", "calib-report", "screen-labeled", "model-test", "shortlist", "screen-cost", "dedupe-cost",
          "tags-cost", "ahead-plan", "dedupe-preview", "shortlist-preview", "screen-next", "screen-status", "import", "batches"}
 check(not never & set(chain) and all(step in jobs.STEP or step == "screening" for step in chain) and "prefilter" not in jobs.STEP
@@ -315,14 +316,16 @@ check(called() == ["query", "screen", "screen-accept", "embed", "dedupe-links", 
       "the status, the pages' index and the checks" + f" (ran: {called()})")
 ran = steps_of(page)
 check(ran == [("seed", "skipped"), ("query", "done"), ("links", "skipped"), ("fetch", "skipped"), ("abstracts", "skipped"), ("authors", "skipped"),
-              ("screen", "done"), ("screen-accept", "done"), ("embed", "done"), ("dedupe-links", "done"), ("dedupe-score", "done"), ("dedupe-plan", "done"),
+              ("screen", "done"), ("screen-accept", "done"), ("ties-collect", "skipped"), ("ties-apply", "skipped"), ("embed", "done"), ("dedupe-links", "done"),
+              ("dedupe-score", "done"), ("dedupe-plan", "done"),
               ("dedupe-apply", "done"), ("tags-ask", "skipped"), ("tags", "skipped"), ("ahead-fetch", "done"), ("ahead-pdf", "done"), ("ahead-index", "done"),
               ("ahead-tidy", "skipped"), ("cutoff", "skipped"), ("status", "done"), ("wikiindex", "done"), ("report", "done"), ("eval", "skipped"), ("lint", "done")],
       "every entry of the chain is in the record, done or skipped; no step waits for an agent" + f" ({[x for x in ran if x[1] not in ('done', 'skipped')]})")
 skipped = {s["step"]: s["why"] for x in page["lines"] for s in x["steps"] if s["state"] == "skipped"}
 check(all(skipped.values()) and "every source page" in skipped["seed"] and "no included paper" in skipped["links"] and "no work is in scope yet" in skipped["authors"]
-      and "no tag questions" in skipped["tags-ask"] and "no calibration statements" in skipped["cutoff"] and "no gold questions" in skipped["eval"],
-      "a skipped step says why it had nothing to do")
+      and "no tag questions" in skipped["tags-ask"] and "no calibration statements" in skipped["cutoff"] and "no gold questions" in skipped["eval"]
+      and "names no core topic" in skipped["ties-collect"] and "every work in scope is in focus" in skipped["ties-apply"],
+      "a skipped step says why it had nothing to do (a wiki without a focus never reads reference lists or parks anything for it)")
 check(page["update"]["state"] == "done" and page["update"]["failed"] is None and page["can_resume"] is False
       and line(page, "find")["state"] == "done" and line(page, "find")["summary"] == "2 new candidates (8 in all)"
       and line(page, "screen")["state"] == "done" and "+3 in scope (3 in all)" in line(page, "screen")["summary"] and "+5 left out" in line(page, "screen")["summary"]
@@ -486,7 +489,7 @@ check(status == 200 and [(h["openalex"], h["state"]) for h in took["held"]] == [
       "one click takes a paper in: it is queued, and the next run reads it as the person's own choice")
 
 print("\n== 8. The spending limit holds from the command line (the real tool, a decision model with a price)")
-REAL = ("screen", "screen-accept", "screen-next", "screen-status", "report")
+REAL = ("screen", "screen-accept", "screen-next", "screen-status", "report", "ties-apply")
 stand_in(*REAL)
 status, made = call("/api/builder/wikis", {"name": "real", "title": "Real tools", "folder": str(T / "wikis" / "real"), "topic": TOPIC, "kb_dir": str(T / "kb" / "real"),
                                            "wiki_layer": False})
@@ -610,6 +613,97 @@ counted = call(f"/api/jobs/{counting['id']}")[1] if status_dry == 200 else {}
 check(call(f"{R}/jobs", {"step": "screen-accept"})[0] == 428 and status_dry == 200 and counted.get("ok") is True and '"at"' in counted.get("log", "")
       and counted["command"] == "python -m litwik.screen accept --json --dry-run",
       "taking the model's word by hand wants a yes first; a run that only counts does not")
+
+print("\n== 9c. A wiki with a focus: what the model took in stays only on the core topic, or tied to it (the real `litwik.ties apply`)")
+SCOPE = T / "wikis" / "real" / "config" / "scope.json"
+LINKS = "CREATE TABLE IF NOT EXISTS work_links (citing TEXT, cited TEXT, PRIMARY KEY (citing, cited))"
+
+
+def focus(ties: int | None) -> None:
+    """Set the wiki's focus in its scope file (None: take it off), as a person's save would."""
+    data = json.loads(SCOPE.read_text(encoding="utf-8"))
+    data.pop("focus", None)
+    if ties:
+        data["focus"] = {"core": "the first sleep studies", "words": "study (1|3|21|31)$", "ties": ties}
+    SCOPE.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+
+
+def screen_steps(page: dict) -> dict:
+    return {s["step"]: s for s in line(page, "screen")["steps"]}
+
+
+def reasons(db: Path) -> dict:
+    return dict(rows(db, "SELECT openalex, reason FROM candidates WHERE decision IS NULL AND status = 'parked' AND reason LIKE 'out of focus:%'"))
+
+
+candidates(RDB, 21, 25)
+focus(2)
+# the stand-in for `litwik.ties collect` (OpenAlex): W22 is cited by two core works, W23 and W24 by one each, W25 by none
+plan(RDB, ties_collect={"print": ["ties: OpenAlex has 8 of 8 works in scope; 4 citations among them"], "sql": [
+    LINKS, "INSERT OR IGNORE INTO work_links VALUES ('W1', 'W22'), ('W3', 'W22'), ('W21', 'W23'), ('W3', 'W24')"]})
+status, page = update(wiki_path=R)
+did, now, out = screen_steps(page), decided(RDB), reasons(RDB)
+order = [s["step"] for s in line(page, "screen")["steps"]]
+check(page["update"]["state"] == "done" and order[:5] == ["screen", "screen-accept", "ties-collect", "ties-apply", "embed"]
+      and all(did[s]["state"] == "done" for s in order[:4]) and [c["argv"] for c in calls() if c["step"] == "ties-collect"] == [["collect"]],
+      "with a focus the update goes: the model's word, the reference lists of the works in scope, what is out of focus parked, and only then the rest"
+      + f" ({[(s, did[s]['state']) for s in order[:5]]})")
+check(did["ties-apply"].get("result") == {"focus": True, "parked": 3, "kept": 2}
+      and did["ties-apply"]["said"] == "3 of the works the decision model took in are out of focus and parked; 2 stay"
+      and "the first sleep studies, or has 2 ties to it or more" in did["ties-apply"]["why"]
+      and now["W21"] == ("include", "screened", "model:fake-model") and now["W22"][0] == "include" and sorted(out) == ["W23", "W24", "W25"]
+      and out["W23"] == "out of focus: 1 ties to the first sleep studies, of 2" and out["W25"].startswith("out of focus: 0 ties")
+      and now["W5"] == ("include", "screened", "screen-1"),
+      "a work the model took in stays when it is core or tied to the core by enough citations; the others are parked with their ties as the reason, "
+      "and what an agent decided is left alone" + f" ({did['ties-apply'].get('result')}; {out})")
+status, rec = call(f"{R}/updates/record/screen")
+numbers = {n["label"]: n["value"] for n in line(page, "screen")["numbers"]}
+marks = json.loads((T / "kb" / "real" / "updates" / "marks.json").read_text(encoding="utf-8"))
+check("+2 in scope (5 in all)" in line(page, "screen")["summary"] and "3 of those left out are out of focus" in line(page, "screen")["summary"]
+      and numbers.get("of them out of focus") == 3 and rec["focus"]["on"] is True and rec["focus"]["core"] == "the first sleep studies" and rec["focus"]["ties"] == 2
+      and rec["focus"]["parked"] == 3 and sorted(w["openalex"] for w in rec["focus"]["works"]) == ["W23", "W24", "W25"]
+      and not {w["openalex"] for w in rec["near"]} & {"W23", "W24", "W25"} and marks.get("ties") and marks.get("ties_collect"),
+      "the line and its record say how many were left out as out of focus and which, apart from the papers the model itself parked"
+      + f" ({line(page, 'screen')['summary']})")
+plan(RDB)
+status, page = update(wiki_path=R)
+did = screen_steps(page)
+check(did["screen-accept"]["state"] == "skipped" and did["ties-collect"]["state"] == "skipped" and did["ties-apply"]["state"] == "skipped"
+      and "have not changed since their reference lists were read" in did["ties-collect"]["why"]
+      and "neither the focus nor the works in scope have changed" in did["ties-apply"]["why"] and sorted(reasons(RDB)) == ["W23", "W24", "W25"],
+      "with nothing new in scope and the focus as it was, the parked works are not taken in and looked at again")
+candidates(RDB, 31, 31)
+plan(RDB, ties_collect={"sql": ["INSERT OR IGNORE INTO work_links VALUES ('W31', 'W23')"]})
+status, page = update(wiki_path=R)
+did, now, out = screen_steps(page), decided(RDB), reasons(RDB)
+check(did["screen-accept"]["result"]["in"] == 4 and did["ties-collect"]["state"] == "done" and did["ties-apply"]["result"] == {"focus": True, "parked": 2, "kept": 4}
+      and now["W31"][0] == "include" and now["W23"] == ("include", "screened", "model:fake-model") and sorted(out) == ["W24", "W25"],
+      "when a new core work comes in, the model's word takes the parked ones in again, the reference lists are read again, and a work now tied "
+      "to the core by enough citations stays" + f" ({did['ties-apply'].get('result')}; {sorted(out)})")
+focus(1)
+plan(RDB)
+sent_focus = len(SEEN)
+status, page = update(wiki_path=R)
+did, out = screen_steps(page), reasons(RDB)
+check("the focus, or what is in scope, has changed: 2 works parked as out of focus are looked at again" in did["screen-accept"]["why"]
+      and did["screen-accept"]["result"]["in"] == 2 and did["ties-collect"]["state"] == "skipped" and did["ties-apply"]["result"] == {"focus": True, "parked": 1, "kept": 5}
+      and out == {"W25": "out of focus: 0 ties to the first sleep studies, of 1"} and len(SEEN) == sent_focus,
+      "a changed focus is applied at the next update: one tie is now enough for W24, and nothing is asked or collected again"
+      + f" ({did['screen-accept']['why']}; {out})")
+status_by_hand = call(f"{R}/jobs", {"step": "ties-apply"})[0]
+job = step("ties-apply", {"dry": True})
+check(status_by_hand == 428 and job.get("ok") is True and job["command"] == "python -m litwik.ties apply --json --dry-run"
+      and (updates.json_in(job["log"]) or {}).get("parked") == 0 and sorted(reasons(RDB)) == ["W25"],
+      "parking by hand wants a yes first; a run that only counts does not, and changes nothing")
+focus(None)
+status, page = update(wiki_path=R)
+did, marks = screen_steps(page), json.loads((T / "kb" / "real" / "updates" / "marks.json").read_text(encoding="utf-8"))
+check("the wiki has no focus any more: 1 works parked as out of focus are judged again" in did["screen-accept"]["why"] and reasons(RDB) == {}
+      and decided(RDB)["W25"] == ("include", "screened", "model:fake-model") and did["ties-collect"]["state"] == "skipped"
+      and "names no core topic" in did["ties-apply"]["why"] and "ties" not in marks,
+      "with the focus taken off, what it had parked comes back at the next update, and its steps have nothing to do")
+status, page = update(wiki_path=R)
+check(screen_steps(page)["screen-accept"]["state"] == "skipped", "and after that nothing waits to be screened")
 
 print("\n== 10. The chat's metered models are held to the same limit")
 status, chat = call(f"{R}/agent/sessions", {"agent": "priced", "model": "fake-model"})

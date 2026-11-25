@@ -84,6 +84,22 @@ STEPS: list[dict] = [
      "argv": ["discover", "embed"], "calls": [],
      "about": "Stores an embedding of title and abstract for each included work that lacks one. The library's similar-works lists, its "
               "ranking by a description and the search for duplicate records read these."},
+    {"id": "ties-collect", "line": "screen", "group": "The wiki's focus", "label": "Read the reference lists of the works in scope",
+     "module": "litwik.ties", "argv": ["collect"], "calls": [OPENALEX],
+     "about": "For a wiki whose scope names a core topic (\"focus\" in its scope file) and lets other work in only where the core "
+              "literature is tied to it: the reference list of every work in scope, from OpenAlex, a hundred works a request. The "
+              "citations among the works in scope are kept, in place of what was collected before."},
+    {"id": "ties-report", "line": "screen", "group": "The wiki's focus", "label": "Say what the focus keeps",
+     "module": "litwik.ties", "argv": ["report"], "calls": [],
+     "about": "How many works in scope are on the core topic, and how many works each number of ties to it would keep. Changes nothing."},
+    {"id": "ties-apply", "line": "screen", "group": "The wiki's focus", "label": "Park what is out of focus",
+     "module": "litwik.ties", "argv": ["apply", "--json"], "calls": [], "dry": "dry",
+     "asks": "It parks again every work the decision model took in that is neither on the wiki's core topic nor tied to it by as many "
+             "citations as the focus asks for. (Works an agent or a person decided, and the wiki's own papers, are left alone.)",
+     "about": "A work the decision model took in stays when it is on the core topic, or when enough core works in scope cite it or are "
+              "cited by it; the others are parked, undecided, with their ties as the reason. The next update takes them in again and "
+              "looks again, so a work comes back once enough core works are tied to it. Without a focus it does nothing.",
+     "options": {"dry": {"kind": "flag", "label": "Count only: change nothing", "flag": "--dry-run"}}},
     {"id": "screen-next", "line": "screen", "group": "An optional re-read by agents, from the likeliest down", "label": "Hand out the next papers to read",
      "module": "litwik.screen", "argv": ["next", "--json"], "calls": [],
      "about": "For a wiki that wants agents to read titles and abstracts as well: their decisions replace the model's. It takes in what "
@@ -439,10 +455,12 @@ def numbers(wiki: Wiki) -> dict[str, list[tuple[str, int]]]:
     status, decision = c.get("by_status", {}), c.get("by_decision", {})
     facets = builder.facets(wiki)
     screen = [q for q in facets["sets"].get("screen", []) if q in facets["questions"]]
+    unfocused = builder.one_count(wiki, "SELECT count(*) FROM candidates WHERE decision IS NULL AND status = 'parked' AND reason LIKE 'out of focus:%'")
     return {
         "find": [("candidates", c.get("candidates", 0)), ("without an abstract", c.get("no_abstract", 0)), ("citation links", c.get("citation_edges", 0))],
         "screen": [("with a probability", min((facets["questions"][q]["answered"] for q in screen), default=0)),
-                   ("in scope", c.get("included", 0)), ("parked", status.get("parked", 0)), ("excluded by a reader", decision.get("exclude", 0)),
+                   ("in scope", c.get("included", 0)), ("parked", status.get("parked", 0)),
+                   *([("of them out of focus", unfocused)] if unfocused else []), ("excluded by a reader", decision.get("exclude", 0)),
                    ("records merged into another", c.get("duplicates", 0)), ("tags", len(facets["tag_map"]))],
         "search": [("in scope", c.get("included", 0)), ("searchable papers", c.get("papers", 0)), ("of them ahead of the wiki", ahead),
                    ("passages", c.get("passages", 0))],

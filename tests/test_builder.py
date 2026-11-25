@@ -286,17 +286,21 @@ check(steps["screen"]["paid"] and not steps["screen-cost"]["paid"] and steps["qu
       "each step says what it runs, what it calls and whether it is billed; what an agent does carries the request to put to it")
 lines_now = by_line(pipe)
 check(lines_now["find"] == ["seed", "query", "links", "fetch", "abstracts", "authors"]
-      and lines_now["screen"] == ["screen-cost", "screen", "screen-accept", "embed", "screen-next", "screen-status", "import", "rank", "shortlist-preview", "shortlist", "batches",
+      and lines_now["screen"] == ["screen-cost", "screen", "screen-accept", "embed", "ties-collect", "ties-report", "ties-apply", "screen-next", "screen-status", "import",
+                                  "rank", "shortlist-preview", "shortlist", "batches",
                                   "dedupe-links", "dedupe-cost", "dedupe-score", "dedupe-plan", "dedupe-preview", "dedupe-apply", "tags-cost", "tags-ask", "tags"]
-      and steps["dedupe-score"]["paid"] and not steps["dedupe-cost"]["paid"] and steps["dedupe-preview"]["command"] == "litwik dedupe apply --dry-run",
-      "finding, screening (the question and the model's word on it, an optional re-read, duplicates, tags) and their billed steps")
+      and steps["dedupe-score"]["paid"] and not steps["dedupe-cost"]["paid"] and steps["dedupe-preview"]["command"] == "litwik dedupe apply --dry-run"
+      and steps["ties-apply"]["command"] == "python -m litwik.ties apply --json" and steps["ties-collect"]["calls"] == ["OpenAlex"] and not steps["ties-collect"]["paid"],
+      "finding, screening (the question and the model's word on it, the wiki's focus, an optional re-read, duplicates, tags) and their billed steps")
 gone = {"prefilter", "calib-sample", "calib-merge", "calib-report", "screen-labeled", "model-test"}
 check(not gone & set(steps) and all("prefilter" not in s["label"].lower() and "calibration sample" not in s["label"].lower() for s in steps.values())
       and all(call(f"{W}/jobs", {"step": step, "confirmed": True})[0] == 404 for step in sorted(gone)),
       "the prefilter and the calibration sample are not steps of the app any more: nothing lists them and nothing starts them")
-check({k for k, s in steps.items() if s["asks"]} == {"build", "rank", "shortlist", "dedupe-apply", "screen-accept"}
-      and all(len(steps[k]["asks"]) > 40 for k in ("build", "rank", "shortlist", "dedupe-apply", "screen-accept")) and steps["screen-accept"]["dry"] == "dry",
-      "the steps that rewrite a lot say what they rewrite: build, rank, the shortlist, the merge of duplicate records, and taking the model's word")
+check({k for k, s in steps.items() if s["asks"]} == {"build", "rank", "shortlist", "dedupe-apply", "screen-accept", "ties-apply"}
+      and all(len(steps[k]["asks"]) > 40 for k in ("build", "rank", "shortlist", "dedupe-apply", "screen-accept", "ties-apply")) and steps["screen-accept"]["dry"] == "dry"
+      and steps["ties-apply"]["dry"] == "dry",
+      "the steps that rewrite a lot say what they rewrite: build, rank, the shortlist, the merge of duplicate records, taking the model's word, and "
+      "parking what is out of focus")
 asked_first = {step: call(f"{W}/jobs", {"step": step}) for step in ("build", "rank", "shortlist", "dedupe-apply", "screen-accept", "screen", "dedupe-score", "tags-ask")}
 check(all(status == 428 and "yes first" in body["error"] for status, body in asked_first.values()) and call(f"{W}/pipeline")[1]["recent"] == []
       and "rebuilds" in asked_first["build"][1]["error"] and "bills" in asked_first["screen"][1]["error"],

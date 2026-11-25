@@ -3,8 +3,9 @@
 The app's Build > Updates page shows five lines and one button. "Update now" runs this chain on the wiki:
 
   Find new papers          seed, query (when a search is due, or asked for), links, fetch, abstracts, authors
-  Screen them              the in-scope question, then the decision model's word on it (`litwik.screen accept`),
-                           embed; duplicates: links, score, plan, apply; tags: ask, assign
+  Screen them              the in-scope question, then the decision model's word on it (`litwik.screen accept`);
+                           for a wiki with a focus, ties collect and ties apply (below); embed; duplicates: links,
+                           score, plan, apply; tags: ask, assign
   Make them searchable     ahead fetch, ahead fetch --pdf, ahead index, ahead tidy, calibrate, status sync
   Read them into the wiki  wikiindex (the reading itself is an agent's work: below)
   Check the result         discover report, eval, lint
@@ -24,6 +25,12 @@ the rules and the model are sure (the unsure ones stay apart). A search-only wik
 agent does is not started from here (Part 1): reading papers into the wiki, and, where someone began one under
 Advanced, a re-read of titles and abstracts. It waits for the wiki's scheduled run, or goes into the chat as one
 request (`agent_work`).
+
+A wiki can name a core topic and let other work in only where the core literature is tied to it ("focus" in its scope
+file, ties.py). Its update then goes: the model's word, the reference lists of the works in scope (`ties collect`, when
+they have changed), and `ties apply`, which parks again what the model took in that is out of focus; only what is left
+is compared, freed of duplicates, tagged and fetched. `screen accept` takes the parked ones in again whenever it runs,
+so they are looked at again each time; and it runs for them alone when the focus, or what is in scope, has changed.
 
 Files, in <kb dir>/updates/:
   state.json      the update that is running, or the last one: its steps, each with its state and what it said
@@ -46,6 +53,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from pathlib import Path
 
 from . import builder, jobs as jobs_mod, pdfs, runs, spend
@@ -57,11 +65,13 @@ OPEN = "(c.decision IS NULL OR c.decision = 'borderline' OR c.screened_by LIKE '
 OUT = ("EXISTS (SELECT 1 FROM screen_items i JOIN screen_rounds r USING (round) WHERE i.openalex = c.openalex AND r.state != 'done' "
        "AND i.kind IN ('read', 'check'))")  # a paper out with agents for a re-read
 PARKED = "decision IS NULL AND status = 'parked'"  # judged and left out by the decision model (or left unread by a re-read)
+UNFOCUSED = "decision IS NULL AND status = 'parked' AND reason LIKE 'out of focus:%'"  # taken in by the model, parked by `ties apply` (ties.py)
 DEFAULT_CUT = 0.5  # screen.CUT: the probability at which the model's word takes a paper in, unless the wiki sets its own
 NO_XML = ("no-xml", "mismatch", "failed")  # ahead.py: PMC's XML is not to be had
 # The chain, in order. "screening" is two steps (ask the in-scope question, take the model's word); the others are steps of jobs.STEPS.
 CHAIN = [("find", "seed"), ("find", "query"), ("find", "links"), ("find", "fetch"), ("find", "abstracts"), ("find", "authors"),
-         ("screen", "screening"), ("screen", "embed"), ("screen", "dedupe-links"), ("screen", "dedupe-score"), ("screen", "dedupe-plan"),
+         ("screen", "screening"), ("screen", "ties-collect"), ("screen", "ties-apply"),
+         ("screen", "embed"), ("screen", "dedupe-links"), ("screen", "dedupe-score"), ("screen", "dedupe-plan"),
          ("screen", "dedupe-apply"), ("screen", "tags-ask"), ("screen", "tags"),
          ("search", "ahead-fetch"), ("search", "ahead-pdf"), ("search", "ahead-index"), ("search", "ahead-tidy"), ("search", "cutoff"),
          ("search", "status"),
@@ -144,6 +154,7 @@ def snapshot(wiki: Wiki) -> dict:
     decision = c.get("by_decision", {})
     parked = builder.one_count(wiki, f"SELECT count(*) FROM candidates WHERE {PARKED}")
     return {"candidates": c.get("candidates", 0), "in_scope": c.get("included", 0), "left_out": decision.get("exclude", 0) + parked,
+            "out_of_focus": builder.one_count(wiki, f"SELECT count(*) FROM candidates WHERE {UNFOCUSED}"),
             "undecided": max(decision.get("undecided", 0) - parked, 0), "merged": c.get("duplicates", 0),
             "searchable": c.get("papers", 0), "passages": c.get("passages", 0), "pages": len(pdfs.papers(wiki)) if wiki.builds_wiki() else 0}
 
@@ -217,6 +228,57 @@ def _judgeable(conn, wiki: Wiki, where: str) -> int:
     out = f" AND NOT {OUT}" if "screen_items" in tables else ""
     return _one(conn, f"SELECT count(*) FROM candidates c WHERE {where}{out} AND EXISTS (SELECT 1 FROM facet_qa q WHERE q.openalex = c.openalex "
                       "AND q.question = ? AND q.qhash = ? AND q.model = ?)", (name, h, decision_model(wiki)))
+
+
+def focus_of(wiki: Wiki) -> dict | None:
+    """The wiki's focus: a core topic, and how many ties to it let other work in. None when its scope file sets none
+    (every work in scope is then in focus). As ties.settings reads it."""
+    if "scope" not in wiki.files:
+        return None
+    try:
+        data, _ = builder._read_json(wiki.file("scope"))
+    except builder.BuilderError:
+        return None
+    focus = data.get("focus")
+    return focus if isinstance(focus, dict) and focus.get("ties") else None
+
+
+def _focus_works(conn) -> str:
+    """Which works the focus looks at: those in scope, and those it parked. `ties apply` moves works from the first to
+    the second and `screen accept` moves them back, so this is the same before and after either."""
+    if conn is None:
+        return "0:0"
+    try:
+        ids = [r[0] for r in conn.execute(f"SELECT openalex FROM candidates WHERE ({KEPT}) OR ({UNFOCUSED}) ORDER BY openalex")]
+    except sqlite3.OperationalError:
+        return "0:0"
+    return f"{len(ids)}:{zlib.crc32(chr(10).join(ids).encode('utf-8')):08x}"
+
+
+def _focus_sig(conn, wiki: Wiki) -> str:
+    """What `ties apply` goes by: the focus as it is set, and the works it looks at. "" for a wiki without a focus."""
+    focus = focus_of(wiki)
+    if not focus:
+        return ""
+    return f"{zlib.crc32(json.dumps(focus, sort_keys=True, ensure_ascii=False).encode('utf-8')):08x}|{_focus_works(conn)}"
+
+
+def _waiting(conn, wiki: Wiki, marks: dict) -> tuple[int, int, int]:
+    """Candidates the decision model has answered whose turn it is to be judged by its word: new ones; parked ones, when
+    the cut has changed; and works parked as out of focus, when the focus or what is in scope has changed since an
+    update last looked at them (a focus that was taken off counts as changed)."""
+    fresh = _judgeable(conn, wiki, "decision IS NULL AND status IN ('harvested', 'pending')")
+    recut = _judgeable(conn, wiki, PARKED) if marks.get("accept_cut") not in (None, wiki_cut(wiki)) else 0
+    again = _judgeable(conn, wiki, UNFOCUSED) if _focus_sig(conn, wiki) != (marks.get("ties") or "") else 0
+    return fresh, recut, again
+
+
+def _again_words(wiki: Wiki, again: int) -> str:
+    """Why works parked as out of focus are judged again, for the record."""
+    if not again:
+        return ""
+    return (f"the focus, or what is in scope, has changed: {again} works parked as out of focus are looked at again" if focus_of(wiki) else
+            f"the wiki has no focus any more: {again} works parked as out of focus are judged again")
 
 
 def _pages_sig(wiki: Wiki) -> str:
@@ -324,14 +386,28 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
             if not _questions(wiki, "screen"):
                 return False, "the wiki has no in-scope question (Advanced, Tags and questions)", {}
             lacking = _unanswered(conn, wiki, POOL, _questions(wiki, "screen")) if has else 0
-            fresh = _judgeable(conn, wiki, "decision IS NULL AND status IN ('harvested', 'pending')")
+            fresh, recut, again = _waiting(conn, wiki, run.marks)
             cut = wiki_cut(wiki)
-            recut = _judgeable(conn, wiki, PARKED) if run.marks.get("accept_cut") not in (None, cut) else 0
-            if not (lacking or fresh or recut):
+            if not (lacking or fresh or recut or again):
                 return False, "no candidate is waiting to be screened", {}
             said = [f"{lacking} candidates have no probability yet" if lacking else "", f"{fresh} have one and are not judged yet" if fresh else "",
-                    f"the cut is now {cut:g}, and {recut} parked candidates are judged by it again" if recut else ""]
+                    f"the cut is now {cut:g}, and {recut} parked candidates are judged by it again" if recut else "",
+                    _again_words(wiki, again)]
             return True, "; ".join(x for x in said if x), {}
+        if step in ("ties-collect", "ties-apply"):
+            focus = focus_of(wiki)
+            if not focus:
+                return False, "the wiki's scope names no core topic, so every work in scope is in focus", {}
+            if not included:
+                return False, "no work is in scope yet", {}
+            if step == "ties-collect":
+                if "work_links" in tables and run.marks.get("ties_collect") == _focus_works(conn):
+                    return False, "the works in scope have not changed since their reference lists were read", {}
+                return True, f"the reference lists of {included:,} works in scope", {}
+            if run.ran("screen-accept", "ties-collect") or run.marks.get("ties") != _focus_sig(conn, wiki):
+                return True, (f"what the decision model took in stays when it is on {focus.get('core') or 'the core topic'}, or has "
+                              f"{focus['ties']} ties to it or more"), {}
+            return False, "neither the focus nor the works in scope have changed since they were last looked at", {}
         if step == "embed":
             if not included:
                 return False, "no work is in scope yet", {}
@@ -446,6 +522,12 @@ def mark(step: str, run: Run) -> None:
                                                 "('pending', 'parked', 'harvested') AND (coalesce(pmid, '') != '' OR coalesce(doi, '') != '')")
         elif step == "screen-accept":
             run.marks["accept_cut"] = wiki_cut(wiki)
+            if not focus_of(wiki):  # the model's word has taken in again what a focus, since taken off, had parked
+                run.marks.pop("ties", None)
+        elif step == "ties-collect":
+            run.marks["ties_collect"] = _focus_works(conn)
+        elif step == "ties-apply":
+            run.marks["ties"] = _focus_sig(conn, wiki)
         elif step == "dedupe-apply":
             run.marks["dedupe"] = _dedupe_sig(conn, wiki)
         elif step == "tags":
@@ -500,6 +582,15 @@ def json_in(log: str) -> dict | None:
             if isinstance(found, dict):
                 return found
     return None
+
+
+def _told(rec: dict) -> None:
+    """Put what a step printed as JSON into its record, and say it in words (`litwik.ties apply --json`)."""
+    out = json_in(rec.get("output") or "") or {}
+    if rec["step"] == "ties-apply" and rec["state"] == "done" and "parked" in out:
+        rec["result"] = {k: out.get(k) for k in ("focus", "parked", "kept")}
+        rec["said"] = (f"{out['parked']:,} of the works the decision model took in are out of focus and parked; {out.get('kept', 0):,} stay"
+                       if out.get("focus") else "the wiki has no focus: nothing to do")
 
 
 def rounds_in(log: str) -> list[dict]:
@@ -668,13 +759,13 @@ class Updates:
             self._skip(wiki, run, "screen", "screen", f"{not_ready}: {lacking} candidates have no probability and are not screened", "", "decision", "screening")
         cut = wiki_cut(wiki)
         with _db(wiki) as conn:
-            waiting = (_judgeable(conn, wiki, "decision IS NULL AND status IN ('harvested', 'pending')")
-                       + (_judgeable(conn, wiki, PARKED) if run.marks.get("accept_cut") not in (None, cut) else 0))
+            fresh, recut, again = _waiting(conn, wiki, run.marks)
+        waiting = fresh + max(recut, again)  # the parked ones a new cut judges again include those parked as out of focus
         if not waiting:
             self._skip(wiki, run, "screen", "screen-accept", "no candidate has a probability that is not judged yet", "", "", "screening")
             return ""
-        rec = self._step(name, wiki, run, "screen", "screen-accept", {}, f"{waiting} candidates with a probability; a paper is in at {cut:g} or more", stop,
-                         "", "screening")
+        rec = self._step(name, wiki, run, "screen", "screen-accept", {}, "; ".join(x for x in (
+            f"{waiting} candidates with a probability; a paper is in at {cut:g} or more", _again_words(wiki, again)) if x), stop, "", "screening")
         if rec["state"] in ("failed", "stopped"):
             return rec["state"]
         out = json_in(rec.pop("output", "")) or {}
@@ -718,6 +809,7 @@ class Updates:
                     rec = state["steps"][-1]
                 else:
                     rec = self._step(name, wiki, run, line, step, options, why, stop)
+                    _told(rec)
                     rec.pop("output", None)
                     how = rec["state"] if rec["state"] in ("failed", "stopped") else ""
                     if not how:
@@ -788,6 +880,8 @@ def line_summary(line: str, state: dict, steps: list[dict]) -> str:
             parts.append(f"{d['in_scope']:+,} in scope ({after.get('in_scope', 0):,} in all)")
         if d.get("left_out"):
             parts.append(f"{d['left_out']:+,} left out")
+        if any(s.get("step") == "ties-apply" and s.get("state") == "done" for s in steps):
+            parts.append(f"{after.get('out_of_focus', 0):,} of those left out are out of focus")
         if d.get("merged"):
             parts.append(f"{_n(d['merged'], 'record')} merged into another")
         without = next(((s.get("result") or {}).get("without") for s in reversed(steps) if s.get("step") == "screen-accept"), 0)
@@ -863,7 +957,8 @@ def coming(wiki: Wiki) -> dict:
             for side, where, order in (("in", KEPT, "cited_by DESC"), ("out", f"(decision = 'exclude' OR ({PARKED}))", "score DESC")):
                 for name, n in conn.execute(f"SELECT {kind}, count(*) FROM candidates WHERE {where} GROUP BY 1 ORDER BY 2 DESC LIMIT 8").fetchall():
                     examples = [{"openalex": r["openalex"], "title": r["title"] or "", "year": r["year"], "venue": r["venue"] or "",
-                                 "reason": "" if side == "in" else (r["reason"] or "") if r["decision"] == "exclude" else
+                                 "reason": "" if side == "in" else
+                                 (r["reason"] or "") if r["decision"] == "exclude" or (r["reason"] or "").startswith("out of focus:") else
                                  f"the decision model gave it {r['score']:.2f}" if r["score"] is not None else "parked"}
                                 for r in conn.execute(f"SELECT openalex, title, year, venue, reason, decision, score FROM candidates WHERE {where} "
                                                       f"AND {kind} = ? ORDER BY {order} LIMIT 3", (name,))]
@@ -1041,7 +1136,11 @@ def record(updates: Updates, name: str, wiki: Wiki, line: str) -> dict:
             rounds = _slow("rounds", wiki, 30, lambda: reread_rounds(wiki)) if _one(conn, "SELECT count(*) FROM screen_rounds") else []
             parked = _one(conn, f"SELECT count(*) FROM candidates WHERE {PARKED}") if "candidates" in tables else 0
             pairs, conflicts = _dedupe_waiting(wiki)
+            focus = focus_of(wiki)
+            unfocused = _one(conn, f"SELECT count(*) FROM candidates WHERE {UNFOCUSED}") if "candidates" in tables else 0
             out |= {"in_scope": c.get("included", 0), "parked": parked, "excluded_n": decision.get("exclude", 0),
+                    # the wiki's focus, and the works the model took in that it parked: they are among `parked`, and not in `near`
+                    "focus": {"on": bool(focus), "core": (focus or {}).get("core", ""), "ties": (focus or {}).get("ties", 0), "parked": unfocused, "works": []},
                     "undecided": max(decision.get("undecided", 0) - parked, 0), "merged": c.get("duplicates", 0), "rounds": rounds, "cut": wiki_cut(wiki),
                     "model": decision_model(wiki), "pairs_apart": pairs, "conflicts_apart": conflicts,
                     "out_now": _one(conn, f"SELECT count(*) FROM candidates c WHERE {OUT}") if "screen_items" in tables else 0,
@@ -1050,7 +1149,9 @@ def record(updates: Updates, name: str, wiki: Wiki, line: str) -> dict:
                 cols = "openalex, title, year, reason, score, screened_by, updated"
                 out["excluded"] = [dict(r) for r in conn.execute(f"SELECT {cols} FROM candidates WHERE decision = 'exclude' ORDER BY updated DESC LIMIT 40")]
                 out["included"] = [dict(r) for r in conn.execute(f"SELECT {cols} FROM candidates WHERE {KEPT} ORDER BY updated DESC, score DESC LIMIT 40")]
-                out["near"] = [dict(r) for r in conn.execute(f"SELECT {cols} FROM candidates WHERE {PARKED} ORDER BY score DESC LIMIT 40")]
+                out["near"] = [dict(r) for r in conn.execute(f"SELECT {cols} FROM candidates WHERE {PARKED} AND coalesce(reason, '') NOT LIKE 'out of focus:%' "
+                                                             "ORDER BY score DESC LIMIT 40")]
+                out["focus"]["works"] = [dict(r) for r in conn.execute(f"SELECT {cols} FROM candidates WHERE {UNFOCUSED} ORDER BY score DESC LIMIT 40")]
         elif line == "search":
             states = dict(conn.execute("SELECT state, count(*) FROM ahead GROUP BY state").fetchall()) if "ahead" in tables else {}
             why = {"no-xml": "PMC's open dataset has no XML for them", "no-pdf": "no open PDF could be had, or it was another paper's",
