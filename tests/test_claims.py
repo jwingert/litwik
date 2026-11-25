@@ -551,6 +551,29 @@ md = T / "report-lean.md"
 code, out = run(["litwik claims", "report", CK, "--md", str(md)])
 check("## General findings" in md.read_text(encoding="utf-8") and "No flagged general findings" in out,
       "report counts general findings")
+jsonl(ofile, [{"citekey": CK, "cid": "c001", "claim_start": starts["c001"], "verdict": "unsupported", "problems": ["not-in-span"],
+               "note": "rests on a letter", "by": "human"}])
+jsonl(ffile, [dict(g1, statement=g1["statement"] + " Cut.")])
+with conn:  # a claim that the span check of today would not pass
+    conn.execute("UPDATE claims SET span = 'words that stand nowhere' WHERE citekey = ? AND cid = 'c002'", (CK,))
+code, out = run(["litwik claims", "override", CK])
+got = {r["cid"]: dict(r) for r in conn.execute("SELECT * FROM claims WHERE citekey = ?", (CK,))}
+gf = conn.execute("SELECT * FROM general_findings WHERE citekey = ?", (CK,)).fetchone()
+check(code == 0 and "1 verdicts overridden (c001); 1 statements" in out and got["c001"]["verified_support"] == 0
+      and got["c001"]["support_note"] == "override (human): rests on a letter" and got["c002"]["verified_span"] == 1 and got["c002"]["verified_support"] == 1,
+      "override applies a decision to one stored claim, and checks no other")
+check(gf["statement"].endswith(" Cut.") and gf["verified_evidence"] == 1 and gf["verified_support"] == 1,
+      "a changed statement is taken, and its finding stands on the evidence that is left")
+code, out = run(["litwik claims", "import", CK])
+check("skipped: unchanged" in out, "the paper then counts as imported with these overrides and findings")
+jsonl(ofile, [{"citekey": CK, "cid": "c001", "claim_start": "Locomotion increased L4 firing in all mice", "verdict": "supported", "by": "human"}])
+code, out = run(["litwik claims", "override", CK])
+check(code == 1 and "no longer match their claim and were ignored (c001)" in out
+      and conn.execute("SELECT verified_support FROM claims WHERE citekey = ? AND cid = 'c001'", (CK,)).fetchone()[0] == 0, "one that names another claim is ignored, and said so")
+ofile.unlink()
+check(run(["litwik claims", "override", CK])[0] == 1, "with no override there is nothing to do, and that is said")
+jsonl(ffile, [g1])
+run(["litwik claims", "import", CK])
 with conn:
     conn.execute("UPDATE claims SET verified_support = 0 WHERE citekey = ? AND cid IN ('c001', 'c002')", (CK,))
 claims.recheck(conn, CK, CFG)

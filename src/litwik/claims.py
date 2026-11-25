@@ -564,6 +564,15 @@ def load_overrides(key: str) -> tuple[dict[str, dict], str]:
     return {_text(d.get("cid")): d for d in rows}, digest
 
 
+def override_for(o: dict, claim: str) -> tuple[str, list[str], str] | None:
+    """What an override says of a claim: (verdict, its problems, note); None when it names another claim now."""
+    a, b = _lead(_text(o.get("claim_start"))), _lead(claim)
+    verdict, problems = _text(o.get("verdict")).lower(), _problem_list(o.get("problems"))
+    if not (a and len(a) >= min(3, len(b)) and a == b[:len(a)] and verdict in VERDICTS):
+        return None
+    return "partly" if verdict == "supported" and problems else verdict, problems, f"override ({_text(o.get('by')) or 'unnamed'}): {_text(o.get('note'))}"
+
+
 def verdict_for(claim: dict, v: dict | None, legacy_ok: bool) -> tuple[str, list[str], str]:
     """The support verdict that counts for a claim: (verdict or '', its problems, note).
 
@@ -834,12 +843,9 @@ def import_paper(conn, key: str, claims_path: Path, verdicts_path: Path, model: 
             verdict, vproblems, note = verdict_for(c, verdicts.get(cid), legacy_ok)
             o = overrides.get(cid)
             if o is not None:
-                a, b = _lead(_text(o.get("claim_start"))), _lead(_text(c.get("claim")))
-                ov, oproblems = _text(o.get("verdict")).lower(), _problem_list(o.get("problems"))
-                if a and len(a) >= min(3, len(b)) and a == b[:len(a)] and ov in VERDICTS:
-                    verdict = "partly" if ov == "supported" and oproblems else ov
-                    vproblems = oproblems
-                    note = f"override ({_text(o.get('by')) or 'unnamed'}): {_text(o.get('note'))}"
+                said = override_for(o, _text(c.get("claim")))
+                if said is not None:
+                    verdict, vproblems, note = said
                     stats["overridden"] += 1
                 else:
                     stats["stale_overrides"] += 1
@@ -981,6 +987,50 @@ def recheck(conn, key: str, cfg: dict | None = None) -> tuple[int, int]:
             ok = not g["check_note"] and any(e in ok_ids for e in _values(g["evidence"]))
             conn.execute("UPDATE general_findings SET verified_evidence = ? WHERE id = ?", (int(ok), g["id"]))
     return len(rows), failing
+
+
+def cmd_override(conn, citekeys: list[str], out_dir: Path) -> int:
+    """Apply overrides.jsonl to the claims a paper has stored, and the statements its findings file has changed since its
+    import. Nothing else is checked or changed, as an import would: a claim accepted under an earlier rule of the span
+    check keeps what it has. The paper then counts as imported with these overrides and findings."""
+    code = 0
+    for key in citekeys:
+        overrides, digest = load_overrides(key)
+        stored = {r["cid"]: r for r in conn.execute("SELECT id, cid, claim, verified_support FROM claims WHERE citekey = ?", (key,))}
+        if not overrides or not stored:
+            print(f"  {key}: {'no overrides' if stored else 'no claims'}")
+            code = 1
+            continue
+        applied, stale, changed = [], [], 0
+        with conn:
+            for cid, o in overrides.items():
+                said = override_for(o, stored[cid]["claim"]) if cid in stored else None
+                if said is None:
+                    stale.append(cid)
+                    continue
+                verdict, problems, note = said
+                conn.execute("UPDATE claims SET support_verdict = ?, support_problems = ?, support_note = ?, verified_support = ? WHERE id = ?",
+                             (verdict, json.dumps(problems), note, int(verdict == "supported"), stored[cid]["id"]))
+                applied.append(cid)
+            fpath = out_dir / f"{key}.findings.jsonl"
+            for f in load_jsonl(fpath)[0] if fpath.exists() else []:
+                now = conn.execute("SELECT id, statement FROM general_findings WHERE citekey = ? AND gid = ?", (key, _text(f.get("gid")))).fetchone()
+                if now is not None and _text(f.get("statement")) and now["statement"] != _text(f.get("statement")):
+                    conn.execute("UPDATE general_findings SET statement = ? WHERE id = ?", (_text(f.get("statement")), now["id"]))
+                    changed += 1
+            # a general finding stands on its evidence (as in recheck)
+            ok_ids = {r[0] for r in conn.execute("SELECT cid FROM claims WHERE citekey = ? AND verified_span = 1 AND verified_support = 1", (key,))}
+            for g in conn.execute("SELECT id, evidence, check_note FROM general_findings WHERE citekey = ?", (key,)).fetchall():
+                conn.execute("UPDATE general_findings SET verified_evidence = ? WHERE id = ?",
+                             (int(not g["check_note"] and any(e in ok_ids for e in _values(g["evidence"]))), g["id"]))
+        imported = out_dir / f"{key}.imported.json"
+        if imported.exists():
+            last = json.loads(imported.read_text(encoding="utf-8"))
+            imported.write_text(json.dumps(last | {"overrides": digest, "findings": _sha(fpath)}), encoding="utf-8")
+        print(f"  {key}: {len(applied)} verdicts overridden ({', '.join(applied) or 'none'}); {changed} statements of general findings changed"
+              + (f"; {len(stale)} overrides no longer match their claim and were ignored ({', '.join(stale)})" if stale else ""))
+        code = 1 if stale else code
+    return code
 
 
 def cmd_recheck(conn, citekeys: list[str], cfg: dict) -> int:
@@ -1292,6 +1342,9 @@ def main() -> int:
     p.add_argument("--verifier", default="claude", help="the support readers' model")
     p.add_argument("--dir", default=str(WORK / "out"))
     p.add_argument("--force", action="store_true", help="import even unusable, unprepared, mismatched or unchanged files")
+    p = sub.add_parser("override", help="apply overrides.jsonl, and statements changed in <citekey>.findings.jsonl, to stored claims; import nothing")
+    p.add_argument("citekeys", nargs="+")
+    p.add_argument("--dir", default=str(WORK / "out"))
     p = sub.add_parser("recheck", help="re-run the span check on stored claims")
     p.add_argument("citekeys", nargs="*")
     p = sub.add_parser("show", help="a paper's claims (verified only, unless --all)")
@@ -1321,6 +1374,8 @@ def main() -> int:
         return cmd_check(conn, args.files, cfg)
     if args.cmd == "import":
         return cmd_import(conn, args.citekeys, args.model, args.verifier, cfg, Path(args.dir), args.force)
+    if args.cmd == "override":
+        return cmd_override(conn, args.citekeys, Path(args.dir))
     if args.cmd == "recheck":
         return cmd_recheck(conn, args.citekeys, cfg)
     if args.cmd == "show":
