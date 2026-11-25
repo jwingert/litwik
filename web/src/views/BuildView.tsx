@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert } from 'lucide-react';
-import { type JSX, useEffect, useRef, useState } from 'react';
+import { type JSX, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
 
 import type { WikiInfo } from '../api';
@@ -10,20 +10,23 @@ import { SeatPicker } from '../components/builder/SeatPicker';
 import { useChat } from '../components/ChatProvider';
 import { ErrorNote, Spinner } from '../components/common';
 import { Needs } from '../components/Needs';
+import { ScopeEditor } from '../components/ScopeEditor';
 import { useUpdate } from '../components/useUpdate';
 import { connectionsApi } from '../connectionsApi';
 import { draftProgress, lastTurn, SETUP_DRAFT } from '../lib/build';
 import { buildIntent, useBuildFailure, useBuildPhase } from '../lib/intent';
-import { type BarState, barState, builtNumbers, draftPart, fraction, needsFor, promptOf, promptParts, promptProblem, sentence, stretchLabel, stretches } from '../lib/layout';
+import { type BarState, barState, builtNumbers, draftPart, fraction, needsFor, promptParts, sentence, stretchLabel, stretches } from '../lib/layout';
+import { queriesToSave, scopeChanges, type ScopeDraft, scopeDraft, scopeProblem } from '../lib/scope';
 import { dollars } from '../lib/updates';
 import { updatesKey } from '../updatesApi';
 
 type SeatName = 'decision' | 'reading';
 
 /**
- * Build: what the wiki is about, a key when one is missing, Database or Database + wiki, the models, one button, and
- * how far the build has come. Build drafts the setup (an agent's run that asks nothing), then finds, screens and
- * indexes the papers; everything it does is one bar. What changes a built database or wiki is on their own pages.
+ * Build: the wiki's scope (its purpose and tags in view; what is in and out, the sources, the questions and the
+ * filters in parts that open), a key when one is missing, Database or Database + wiki, the models, one button, and how
+ * far the build has come. The pipeline is not shown: Build drafts what is missing (an agent's run that asks nothing),
+ * saves what was edited, and builds from where the change is; everything it does is one bar.
  */
 export function BuildView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
@@ -33,32 +36,39 @@ export function BuildView(): JSX.Element {
   const [params, setParams] = useSearchParams();
   const start = useQuery({ queryKey: ['start', name], queryFn: () => builderApi.startState(name), staleTime: 0 });
   const builder = useQuery({ queryKey: ['builder', name], queryFn: () => builderApi.state(name), staleTime: 0 });
+  const focus = useQuery({ queryKey: ['focus', name], queryFn: () => builderApi.focus(name), staleTime: 0, retry: false });
   const connections = useQuery({ queryKey: ['connections', name], queryFn: () => connectionsApi.list(name), staleTime: 20_000 });
   const u = useUpdate(name);
   const phase = useBuildPhase(name);
   const failure = useBuildFailure(name);
-  const [typed, setTyped] = useState<string | null>(null); // the prompt as typed; null: as saved
+  const [edited, setEdited] = useState<ScopeDraft | null>(null); // the scope as edited here; null: as saved
+  const [byHand, setByHand] = useState(false); // the scope was saved from this page before any build: Build then begins with it as it is
   const [seats, setSeats] = useState<Record<SeatName, Seat> | null>(null); // as chosen here; null: as saved
   const [error, setError] = useState<unknown>(null);
+  const [saving, setSaving] = useState(false);
   const went = useRef(false); // arriving from the form that made the wiki, the build starts by itself, once
   const saves = useRef<Promise<unknown>>(Promise.resolve()); // settings are written one after the other
 
   // what the agent saves shows as it is saved
   useEffect(() => {
-    const onChanged = (): void => void queryClient.invalidateQueries({ queryKey: ['start', name] });
+    const onChanged = (): void => {
+      for (const key of [['start', name], ['builder', name], ['focus', name]]) void queryClient.invalidateQueries({ queryKey: key });
+    };
     window.addEventListener('litwik:setup-changed', onChanged);
     return () => window.removeEventListener('litwik:setup-changed', onChanged);
   }, [queryClient, name]);
 
   const data = start.data;
   const page = u.data;
-  const saved = data ? promptOf(data.topic, data.brief) : '';
-  const prompt = typed ?? saved;
+  const savedScope = useMemo(() => (builder.data ? scopeDraft(builder.data, focus.data) : null), [builder.data, focus.data]);
+  const draft = edited ?? savedScope;
+  const changes = savedScope && draft ? scopeChanges(savedScope, draft) : null;
   const started = data?.started ?? false;
   const drafting = phase === 'draft';
   const active = phase !== '' || u.running;
-  const problem = started ? '' : promptProblem(prompt);
-  const needsDraft = !started && (!data?.ready || prompt !== saved);
+  const problem = draft && (changes?.any || !started) ? scopeProblem(draft) : '';
+  // an agent drafts the setup when there is none yet, or when the purpose of a wiki not yet built was rewritten
+  const needsDraft = !started && !byHand && (!data?.ready || Boolean(changes?.prompt));
   const builds = data?.wiki.builds_wiki ?? wiki.has_wiki !== false;
   const shownSeats = seats ?? (builder.data ? { decision: builder.data.settings.seats.decision, reading: builder.data.settings.seats.reading } : null);
   // the agent that reads papers also drafts the setup: it is the one this page shows, not the chat pane's
@@ -66,45 +76,69 @@ export function BuildView(): JSX.Element {
   const noAgent = needsDraft && !chat.loading && Boolean(shownSeats) && drafter?.available !== true;
   const failed = !active && page?.update?.state === 'failed' ? page.update.failed : null;
 
-  const build = async (): Promise<void> => {
+  /** Write what was edited to the wiki's files. The questions go first: a changed rule may then word the in-scope question again. */
+  const saveScope = async (): Promise<void> => {
+    if (!draft || !savedScope || !changes?.any) return;
+    if (changes.facets) await builderApi.saveFacets(name, { ...draft.facets, note: '', version: '' });
+    if (changes.filter) await builderApi.saveFocus(name, { core: focus.data?.core ?? '', tags: draft.coreTags, ties: draft.ties });
+    if (changes.prompt || changes.rules || changes.searches) {
+      const parts = promptParts(draft.prompt);
+      await builderApi.saveScopeParts(name, {
+        ...(changes.prompt ? { topic: parts.topic, brief: parts.brief } : {}),
+        ...(changes.rules ? { rules: draft.rules } : {}),
+        ...(changes.searches ? { queries: queriesToSave(draft.queries) } : {}),
+      });
+    }
+    if (!started && (changes.rules || changes.searches || changes.facets)) setByHand(true);
+    await Promise.all([['builder', name], ['focus', name], ['start', name], updatesKey(name)].map((key) => queryClient.invalidateQueries({ queryKey: key })));
+    setEdited(null);
+  };
+  const act = async (work: () => Promise<void>): Promise<void> => {
     setError(null);
+    setSaving(true);
     try {
-      if (started) return void (await u.start(page?.can_resume ? { resume: true } : { search: true }));
-      if (prompt !== saved) {
-        const parts = promptParts(prompt);
-        await builderApi.savePrompt(name, parts.topic, parts.brief);
-        await queryClient.invalidateQueries({ queryKey: ['start', name] });
-        setTyped(null);
-      }
-      if (!needsDraft) return buildIntent.want(name, 'begin');
+      await work();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const build = (): Promise<void> =>
+    act(async () => {
+      const rewritten = Boolean(changes?.prompt);
+      const handMade = byHand || (!started && Boolean(changes && (changes.rules || changes.searches || changes.facets)));
+      // a built wiki is rebuilt from where the change is: the searches run again when they or the purpose changed, or
+      // when nothing was edited (Build then brings the wiki up to date); otherwise the update starts at what the change made due
+      const searchNow = !changes?.any || changes.searches || changes.prompt;
+      await saveScope();
+      if (started) return void (await u.start(page?.can_resume ? { resume: true } : { search: searchNow }));
+      if (handMade || (data?.ready && !rewritten)) return buildIntent.want(name, 'begin');
       buildIntent.want(name, 'draft');
       // one run that asks nothing; BuildRunner begins the build when it ends
       void chat.send(SETUP_DRAFT, { setup: true, fresh: true, agent: drafter?.id ?? '', model: shownSeats?.reading.model ?? '' });
-    } catch (e) {
-      setError(e);
-    }
-  };
+    });
   const stop = (): void => {
     if (phase !== '') {
       buildIntent.clear(name);
       chat.stop();
     } else void u.stop();
   };
-  const canBuild = Boolean(data) && !active && !u.busy && !problem && !noAgent && !(needsDraft && (chat.busy || !drafter));
+  const canBuild = Boolean(data) && Boolean(draft) && !active && !u.busy && !saving && !problem && !noAgent && !(needsDraft && (chat.busy || !drafter));
 
   const wanted = params.get('go') === '1';
   useEffect(() => {
-    if (!wanted || went.current || !data || chat.loading || !shownSeats) return;
+    if (!wanted || went.current || !data || !draft || chat.loading || !shownSeats) return;
     went.current = true;
     setParams({}, { replace: true });
     if (canBuild && !data.started) void build();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wanted, data, chat.loading, shownSeats]);
+  }, [wanted, data, draft, chat.loading, shownSeats]);
 
-  const save = (changes: Record<string, unknown>): void => {
+  const save = (changed: Record<string, unknown>): void => {
     setError(null);
     saves.current = saves.current
-      .then(() => builderApi.saveSettings(name, changes))
+      .then(() => builderApi.saveSettings(name, changed))
       .then(() => Promise.all([['wikis'], ['start', name], ['builder', name], updatesKey(name)].map((key) => queryClient.invalidateQueries({ queryKey: key }))))
       .catch(setError);
   };
@@ -114,14 +148,15 @@ export function BuildView(): JSX.Element {
     save({ seats: { [seat]: { provider: next.provider ?? '', agent: next.agent ?? '', model: next.model ?? '' } } });
   };
 
-  if (start.isLoading) return <div className="page lean"><Spinner /></div>;
+  if (start.isLoading || builder.isLoading) return <div className="page lean"><Spinner /></div>;
   if (start.isError || !data) return <div className="page lean"><ErrorNote error={start.error} /></div>;
+  if (builder.isError || !builder.data || !draft) return <div className="page lean"><ErrorNote error={builder.error} /></div>;
 
-  const draft = draftProgress(lastTurn(chat.blocks));
+  const run = draftProgress(lastTurn(chat.blocks));
   const whole = started && !active && !page?.update; // built before its updates were recorded: all of it is there
-  const list = stretches(page?.progress, started ? 1 : drafting ? draftPart(draft, false) : data.ready ? 1 : 0, active, whole);
+  const list = stretches(page?.progress, started ? 1 : drafting ? draftPart(run, false) : data.ready ? 1 : 0, active, whole);
   const state: BarState = phase !== '' ? 'running' : failure ? 'failed' : barState(u.running, page?.update ?? null, whole);
-  const doing = drafting ? (draft.tried && !draft.searches ? `${draft.tried} searches tried` : 'Drafting') : phase === 'begin' ? 'Starting' : u.running ? (page?.progress?.label ?? '') : '';
+  const doing = drafting ? (run.tried && !run.searches ? `${run.tried} searches tried` : 'Drafting') : phase === 'begin' ? 'Starting' : u.running ? (page?.progress?.label ?? '') : '';
   const numbers = started && page ? builtNumbers(page.lines, builds) : [];
   const spend = page?.spend;
   const shownError = error ?? u.error;
@@ -129,15 +164,7 @@ export function BuildView(): JSX.Element {
   return (
     <div className="page lean">
       <h1>{wiki.title}</h1>
-      <textarea
-        className="input lean__prompt"
-        rows={5}
-        aria-label="What the wiki is about"
-        placeholder="What is it about? Say what to cover and what to leave out."
-        value={prompt}
-        readOnly={started || active}
-        onChange={(e) => setTyped(e.target.value)}
-      />
+      <ScopeEditor wiki={name} saved={builder.data} focus={focus.data} draft={draft} locked={active || saving} onChange={setEdited} />
       <Needs wiki={name} needs={needsFor('build', page?.needs ?? [])} />
       {noAgent ? (
         <div className="needs">
@@ -187,7 +214,17 @@ export function BuildView(): JSX.Element {
             Stop
           </button>
         ) : null}
-        {typed !== null && problem ? <span className="flag">{problem}</span> : null}
+        {changes?.any && !active ? (
+          <>
+            <button type="button" className="btn" disabled={saving || problem !== ''} title="Keep the changes without building now. The next build or refresh applies them." onClick={() => void act(saveScope)}>
+              Save
+            </button>
+            <button type="button" className="btn" disabled={saving} onClick={() => setEdited(null)}>
+              Undo
+            </button>
+          </>
+        ) : null}
+        {changes?.any && problem ? <span className="flag">{problem}</span> : null}
       </div>
 
       <div className="lean__progress">

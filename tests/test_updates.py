@@ -501,6 +501,10 @@ check(page["progress"]["done"] == page["progress"]["total"] == len(updates.CHAIN
       == [(name, n, n) for name in jobs.LINE_IDS for n in [sum(of == name for of, _ in updates.CHAIN)]],
       "after an update that ended well every entry of the chain is done, counted in all and for each line")
 check(page["cut"] == {"value": 0.5, "question": "holistic_in_scope", "default": 0.5}, "the wiki's cut on the in-scope probability, and the question it is kept with")
+shorter = json.loads((T / "kb" / "upd" / "updates" / "state.json").read_text(encoding="utf-8"))
+check(updates.progress(wiki, shorter | {"done": shorter["done"][:5]})["done"] == len(updates.CHAIN)
+      and updates.progress(wiki, shorter | {"state": "failed", "done": shorter["done"][:5]})["done"] == 5,
+      "an update that ended well is whole, also when the chain has gained entries since it ran; one that failed counts what it finished")
 check([h["id"] for h in page["history"]] == [u["id"] for u in reversed(ended)][:12] and page["history"][0]["state"] == "done"
       and set(page["history"][0]["moved"]) == {"candidates", "in_scope", "searchable", "pages"} and page["history"][-1]["moved"]["in_scope"] == 3
       and [x["id"] for x in page["history"][-1]["lines"]] == ["find", "screen", "search", "wiki", "check"]

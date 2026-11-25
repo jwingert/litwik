@@ -224,6 +224,36 @@ check(status == 200 and "arxiv" not in json.loads(scope_file.read_text(encoding=
 check(call(f"{W}/builder/scope", {"rules": "  "}, "PUT")[0] == 400 and call(f"{W}/builder/scope", {"queries": {"pubmed": {"Bad Name": "x"}}}, "PUT")[0] == 400
       and call(f"{W}/builder/scope", {"queries": {"scholar": {"a": "x"}}}, "PUT")[0] == 400 and call(f"{W}/builder/scope", {"limits": {"pubmed": 0}}, "PUT")[0] == 400, "empty rules, a bad search name, an unknown source or a limit of zero is refused")
 
+print("\n== 5a. A changed rule words a made in-scope question again; one with answers only when the person rebuilds")
+status, made5 = call("/api/builder/wikis", new | {"name": "reword", "title": "Reword", "folder": str(T / "wikis" / "reword"), "kb_dir": str(T / "kb" / "reword")})
+W5 = "/api/wikis/reword"
+scope5, facets5 = T / "wikis" / "reword" / "config" / "scope.json", T / "wikis" / "reword" / "config" / "facets.json"
+first5 = json.loads(scope5.read_text(encoding="utf-8"))
+made_question = builder.screen_question(first5["topic"], first5["rules"])
+db5 = Path(call(f"{W5}/builder")[1]["settings"]["db"])
+db5.parent.mkdir(parents=True, exist_ok=True)
+conn5 = sqlite3.connect(db5)
+conn5.execute("CREATE TABLE IF NOT EXISTS facet_qa (openalex TEXT, question TEXT, qhash TEXT, model TEXT, answer TEXT, at TEXT, PRIMARY KEY (openalex, question, qhash, model))")
+conn5.execute("INSERT OR REPLACE INTO facet_qa VALUES ('W1', 'holistic_in_scope', ?, 'm', '{}', '')", (builder.qhash(made_question),))
+conn5.commit()
+conn5.close()
+builder.forget_counts(str(db5))
+status, left = call(f"{W5}/builder/scope", {"rules": "IN SCOPE: sleep and memory. OUT OF SCOPE: sleep disorders."}, "PUT")
+question5 = json.loads(facets5.read_text(encoding="utf-8"))["questions"]["holistic_in_scope"]
+check(status == 200 and made5.get("name") == "reword" and question5 == made_question, "a made question that papers have answers to is left when the rules change")
+status, again5 = call(f"{W5}/builder/scope", {"rules": "IN SCOPE: sleep and memory; reviews too. OUT OF SCOPE: sleep disorders.", "reword": True}, "PUT")
+question5 = json.loads(facets5.read_text(encoding="utf-8"))["questions"]["holistic_in_scope"]
+check(status == 200 and question5 == builder.screen_question(first5["topic"], again5["rules"]) and question5["criteria"]["true"] == "IN SCOPE: sleep and memory; reviews too."
+      and question5 != made_question,
+      "Build's save words it again from the rules as they now are, also when an earlier change had left it as it was")
+own5 = json.loads(facets5.read_text(encoding="utf-8"))
+own5["questions"]["holistic_in_scope"] = {"type": "noul", "instructions": "Is this a study of sleep and memory?", "criteria": {"true": "yes", "false": "no"}}
+facets5.write_text(json.dumps(own5, indent=1), encoding="utf-8")
+call(f"{W5}/builder/scope", {"rules": again5["rules"] + " Theses are out.", "reword": True}, "PUT")
+check(json.loads(facets5.read_text(encoding="utf-8"))["questions"]["holistic_in_scope"]["instructions"] == "Is this a study of sleep and memory?",
+      "a question someone worded themselves is never reworded")
+call("/api/builder/wikis/reword", method="DELETE")
+
 print("\n== 5b. The wiki's focus: a core topic and a number of ties, set from the Database page")
 status, none = call(f"{W}/builder/focus")
 check(status == 200 and none == {"on": False, "core": "", "tags": [], "ties": 0, "questions": 0, "words": False, "keep": 0},

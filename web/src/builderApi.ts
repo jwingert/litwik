@@ -348,8 +348,9 @@ export const builderApi = {
   saveSettings: (wiki: string, changes: Record<string, unknown>) => send<Settings>(`${of(wiki)}/builder/settings`, 'PUT', changes),
   saveScope: (wiki: string, scope: { topic: string; brief?: string; rules: string; queries: Record<string, Record<string, string>>; limits: Record<string, number>; note: string }) =>
     send<Scope>(`${of(wiki)}/builder/scope`, 'PUT', scope),
-  /** the person's own words about the wiki: one sentence (the topic) and their whole account (the brief) */
-  savePrompt: (wiki: string, topic: string, brief: string) => send<Scope>(`${of(wiki)}/builder/scope`, 'PUT', { topic, brief, note: '' }),
+  /** the parts of the scope that were edited on Build; a changed topic or rule words an auto-made in-scope question again */
+  saveScopeParts: (wiki: string, parts: { topic?: string; brief?: string; rules?: string; queries?: Record<string, Record<string, string>> }) =>
+    send<Scope>(`${of(wiki)}/builder/scope`, 'PUT', { ...parts, reword: true, note: '' }),
   saveFacets: (
     wiki: string,
     facets: { questions: Record<string, Question>; sets: Record<string, string[]>; tag_map: Record<string, string[]>; thresholds: Record<string, number>; note: string; version: string },

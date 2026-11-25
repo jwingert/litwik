@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { WikiInfo } from '../api';
 import type { Ended, Need, Progress } from '../updatesApi';
 import type { DraftProgress } from './build';
-import { barState, builtNumbers, dayOf, draftPart, focusProblem, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
+import { barState, builtNumbers, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
 
 const wiki = (over: Partial<Pick<WikiInfo, 'started' | 'has_wiki'>> & { candidates?: number }): Pick<WikiInfo, 'started' | 'works' | 'has_wiki'> => ({
   works: { included: 0, ingested: 0, with_embedding: 0, candidates: over.candidates ?? 0 },
@@ -165,15 +165,7 @@ describe('what was built, and what an update moved', () => {
   });
 });
 
-describe('the focus, and a failure in words', () => {
-  it('can be saved off, or on with something that says which works are core', () => {
-    expect(focusProblem(0, false)).toBe('');
-    expect(focusProblem(8, true)).toBe('');
-    expect(focusProblem(8, false)).toBe('Choose the tags that make a work core.');
-    expect(focusProblem(-1, true)).not.toBe('');
-    expect(focusProblem(2.5, true)).not.toBe('');
-  });
-
+describe('a failure in words', () => {
   it('names a failure by its stretch of the bar and says the reason as a sentence', () => {
     expect(stretchLabel('screen')).toBe('Screen');
     expect(stretchLabel('search')).toBe('Index');

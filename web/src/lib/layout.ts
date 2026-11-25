@@ -124,12 +124,6 @@ export function barState(running: boolean, update: Pick<UpdateInfo, 'state'> | n
   return 'stopped'; // stopped by the person, or cut off with the service
 }
 
-/** Why a focus cannot be saved as it stands, in a few words; '' when it can. `hasCore`: something says which works are core. */
-export function focusProblem(ties: number, hasCore: boolean): string {
-  if (!Number.isInteger(ties) || ties < 0 || ties > 1000) return 'A whole number of ties; 0 for no focus.';
-  return ties > 0 && !hasCore ? 'Choose the tags that make a work core.' : '';
-}
-
 /** A count with its sign: "+312", "-4". */
 export function signed(n: number): string {
   return `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toLocaleString('en-US')}`;

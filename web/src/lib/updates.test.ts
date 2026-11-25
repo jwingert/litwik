@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { cutProblem, dollars, limitProblem, stateBadge } from './updates';
+import { dollars, limitProblem, stateBadge } from './updates';
 
 describe('what a state is called', () => {
   it('names each state in plain words', () => {
@@ -27,16 +27,5 @@ describe('the limit for a month', () => {
     expect(limitProblem('-5')).not.toBe('');
     expect(limitProblem('1.234')).not.toBe('');
     expect(limitProblem('200000')).toBe('At most $100,000.');
-  });
-});
-
-describe('the cut on the in-scope probability', () => {
-  it('checks the number as it is typed', () => {
-    expect(cutProblem('0.5')).toBe('');
-    expect(cutProblem('0.25')).toBe('');
-    expect(cutProblem('')).not.toBe('');
-    expect(cutProblem('1')).not.toBe('');
-    expect(cutProblem('0')).not.toBe('');
-    expect(cutProblem('half')).not.toBe('');
   });
 });

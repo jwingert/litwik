@@ -46,8 +46,9 @@ A new wiki's setup is a first draft: scope rules made from the sentence, no sear
 no tags. Filling it in is the real work of starting a wiki. The app does it in one run and asks nothing on the way.
 
 **Build** (`/<wiki>/build`; a wiki made in the app opens on it, and so does any wiki nothing is built for yet).
-The page holds the box with what the wiki is about, Database or Database + wiki, the two models, one button and a
-bar. One press of **Build** does the rest:
+The page holds the scope (the box with what the wiki is about, and under it what the draft will fill in: the
+rules, the searches, the questions and tags, the filters), Database or Database + wiki, the two models, one button
+and a bar. One press of **Build** does the rest:
 - The agent chosen on the page (the wiki builder, `[seats.reading]`) drafts the whole setup from the title and
   your words: it writes the scope rules, tries searches against each source and keeps the ones whose first titles
   are on topic, proposes tags with the questions that assign them, and saves each part as it goes. It asks
@@ -60,19 +61,21 @@ bar. One press of **Build** does the rest:
 - Nothing is put to you in between. The draft ends with a summary (what is in and out in plain words, example
   titles on each side taken from the tried searches, at most three open choices, each with the option the rules
   already follow as its default); it is kept in `config/start.json` and marks the draft as ready, and the page does
-  not show it. The defaults stand. A change is made through the chat, which has the setup as tools.
+  not show it. The defaults stand. What the draft wrote is on the page, in the parts under the purpose, and can be
+  changed there at any time ("Build, Database and Wiki", below) or through the chat, which has the setup as tools.
 - The first screening is billed by use when the decision model is. Build does not stop for it: the month's limit
   holds it (Database), and the page shows the month's spending beside the counts once there is any.
 - A draft that fails, or a step of the update that fails, is one line under the bar, and the button reads
   **Try again**. Stop ends either.
 - The run is a chat mode of its own, `setup` (`agents.py`): only the setup's tools can change anything in it, they
   save without asking while the wiki has no candidates, and Claude Code's own question tool is turned down. Once
-  candidates are in, a setup run changes nothing, and the box on Build is read only.
+  candidates are in, a setup run changes nothing; the scope is then changed on Build by hand, or in the chat.
 - Tried on 2026-11-24 with Claude Code (Sonnet) on a new wiki about grid cells: seven minutes, 29 searches tried
   and 18 kept, 8 tags, three open choices, no question and no approval asked; about 0.9M tokens.
 
-**By hand.** The setup is plain files in the wiki's folder (`config/scope.json`, `config/facets.json`), read by the
-tools; the app has no forms for them any more.
+**By hand.** Every part of the setup can be written on Build instead of drafted: change the rules, a search or a
+question before the first press and Build takes the scope as you wrote it. The setup is also plain files in the
+wiki's folder (`config/scope.json`, `config/facets.json`), read by the tools.
 
 **In the chat, for a wiki that is already being built.** The agent has the setup as tools (`buildtools.py`):
 - `setup_status`: what the wiki holds and what is still to do, in order, with a line on what a good version of
@@ -89,7 +92,7 @@ A read-only chat proposes in its answer and saves nothing. The agent starts no u
 those stay with you. When Claude Code asks you something in a chat, its questions appear as a card: options to
 pick, one or several, and a field for your own words; Skip has it ask in its reply instead. A change the checks
 would refuse (a badly named option, an unknown source) goes back to the agent with the reason and is not put to
-you. Your account of goal and coverage is kept in the scope file (`brief`) and shown on Build.
+you. Your account of goal and coverage is kept in the scope file (`brief`) and is the purpose shown on Build.
 
 What only you can supply (a key for OpenAlex, a decision model's key) shows as one line on Build and on Database
 while it is missing, with the field to paste it into, and never stops the rest.
@@ -941,17 +944,16 @@ On the AC wiki's 95 filed PDFs, the legend search placed 574 of 581 main figures
 
 Three pages (since 2026-11-25; before that Build had tabs: Updates, Scope and sources, Wikis, Setup, Advanced).
 The app shows state and leaves the explaining out: numbers, a bar, and words only for what needs you right then
-(a missing key, a limit reached, a failure with Try again). Seven things are yours to decide, and each is one
-control:
+(a missing key, a limit reached, a failure with Try again). What stays hidden is the pipeline, not the scope:
+what goes into the wiki is all on Build, where it can be read and changed (since 2026-11-25, after the first
+three pages proved too lean there). What is yours to decide:
 
 | What | Where |
 |---|---|
-| what the wiki is about | Build |
+| the scope: the purpose, what is in and out, the searches of each source, the questions and the tags their answers assign, how sure the screening must be, and the citation filter | Build |
 | Database, or Database + wiki | Build |
 | which model screens and tags, and which agent (the wiki builder) drafts and reads | Build |
 | what may be spent a month on services billed by use | Database |
-| how sure the screening must be, as one number | Database |
-| the wiki's focus: a core topic and a number of citation ties | Database |
 | how often new papers are looked for, and the wiki's share of the plan | Wiki |
 
 Two actions: **Refresh** (Database and Wiki) and **Rebuild from scratch** (Database; it asks first). Everything
@@ -959,28 +961,49 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
 `updates.py`, `spend.py`, `runs.py` and `sources.py`, served under `/api/builder/...`,
 `/api/wikis/<wiki>/builder`, `/updates`, `/runs`, `/pipeline`, `/jobs` and `/api/spend`.
 
-- **Build.** The box with what the wiki is about (read only once the build has begun), a line for each thing
-  that is missing, Database or Database + wiki, the decision model ("Screens and tags") and the wiki builder
-  (for a database only it drafts the setup and is shown, as "Drafts the setup", until the build begins), **Build**,
-  the bar, and the counts: found, in scope, searchable, pages. A change of the choice or of a model is saved as it
-  is made. On a wiki that is built, Build brings it up to date, as Refresh does. ("Starting a new wiki", above,
-  says what the first press does.)
-- **Database** (once a build has started). Four numbers: works in scope, searchable papers, passages, records
-  found. **Refresh** looks for new papers now, screens them and indexes them: an update (below) with its search
-  forced; while it runs the page shows the bar, with Stop, and after a failure the reason and Try again.
+- **Build.** The scope, then Database or Database + wiki, the decision model ("Screens and tags") and the wiki
+  builder (for a database only it drafts the setup and is shown, as "Drafts the setup", until the build begins),
+  a line for each thing that is missing, **Build**, and the bar. A change of the choice or of a model is saved as
+  it is made. ("Starting a new wiki", above, says what the first press does.)
+  - *The scope* (`ScopeEditor.tsx`, `lib/scope.ts`). Two things are always in view: the **purpose**, in one box
+    (its first sentence is the topic, the whole of it the brief the agents read), and the **tags** the wiki will
+    put on its papers, drawn as the Library draws its filters, a row for each group. Under them four parts that
+    open, each closed to a few words that say what it holds:
+    - **In and out**: the rules the screening applies, as text.
+    - **Sources**: each source with its searches, one a row. **Try** runs a search and says how many records it
+      finds; a row can be removed and one added, for any source of the wiki.
+    - **Tags and questions**: the questions the decision model answers for each abstract, "In scope?" first. A
+      question opens to its name, its wording, what counts as yes and as no (or its options) and the tags an
+      answer assigns; "+ Yes or no" and "+ Choice" add one. A question that papers have answers to says how many
+      it would ask again once its wording has changed.
+    - **Filters**: *Screening*, the probability at which the decision model's word takes a paper in (0.1 to 0.9,
+      0.5 to start with; moved, it says how many of the parked papers the new number would take in, counted by
+      `litwik.screen accept --dry-run`), and the *Citation filter* ("A wiki with a focus", below): the number of
+      core works any other work must be tied to by citation, 0 for off, the tags that make a work core, chosen
+      from the wiki's own, and how many works in scope the number keeps (`python -m litwik.ties report --json`,
+      for the saved core). A sign beside a name says on hover what the thing is.
+  - *Changing it.* Nothing is saved as it is typed: **Save** and **Undo** appear once something differs, and
+    **Build** saves first. The questions are saved as a new version (`PUT /builder/facets`), the citation filter
+    under `focus` in the scope file (`PUT /builder/focus`, which leaves the questions and the title pattern that
+    also make a work core, and the papers kept by hand, as they are), the rest with `PUT /builder/scope`
+    (`reword: true`, so that the in-scope question the rules are made into is worded again from the changed
+    rules, also when papers have answers to it; a question someone worded themselves is never reworded).
+  - *Rebuilding from the current version.* On a wiki that is built, Build starts an update, and the update starts
+    where the change is. The searches run again when a search or the purpose changed, and when nothing was
+    edited (Build then brings the wiki up to date, as Refresh does). A changed rule, question, tag, cut or
+    citation filter does not search again: the chain's own checks (`due`) find what the change made due, the
+    papers a reworded question must be asked again, the tags, the cut, the ties. Papers the decision model has
+    already taken in are not judged again after a rule is reworded; that is not built yet.
+  - Before the build has begun, a scope someone wrote by hand (rules, a search or a question changed) is built
+    as it is; a changed purpose alone goes to the wiki builder to draft the rest from.
+- **Database** (once a build has started). Four numbers, in the order a paper passes them, each with a few
+  words on what it counts: **Found** (records the searches returned), **In scope** (kept by the screening),
+  **Searchable** (full text indexed; the one drawn in the accent colour, because it is what a question is
+  answered from) and **Passages** (paragraphs and legends, embedded). **Refresh** looks for new papers now,
+  screens them and indexes them: an update (below) with its search forced; while it runs the page shows the bar,
+  with Stop, and after a failure the reason and Try again.
   - *Monthly limit*: dollars a month for everything billed by use on this computer (the spending limit, below),
     with what is spent of it.
-  - *Screening*: the probability at which the decision model's word takes a paper in, 0.1 to 0.9, 0.5 to start
-    with. Moved, it says how many of the parked papers the new number would take in (counted by
-    `litwik.screen accept --dry-run`). It is kept with the questions, as the in-scope question's cut, and the next
-    update judges by it.
-  - *Focus* ("A wiki with a focus", below): the core topic's name, the tags that make a work core (a button
-    opens the wiki's tags to choose from), and the number of core works any other work must be tied to by
-    citation; 0 is no focus. With a focus on, it says how many works in scope the number keeps
-    (`python -m litwik.ties report --json`, for the saved core). The page writes `core`, `tags` and `ties` under
-    `focus` in the scope file and leaves the rest of it (the screening questions and the pattern on titles that
-    also make a work core, and the papers kept by hand) as it is; nothing is run, and the next update collects
-    the ties and applies the change (`GET` and `PUT /builder/focus`, `GET /builder/focus/report?at=8`).
   - *The record*: each update that has ended is one line (its day, and what it moved: "+26 in scope · +17
     searchable"), marked when it failed or was stopped; opened, it says what each line of the update did.
   - **Rebuild from scratch** asks, then starts an update that first parses and indexes every paper again
@@ -1016,19 +1039,21 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     sign-ins for models and agents are also under Agents, with a Check that bills nothing. Only OpenAlex and the
     decision model need a key for an update; the other literature sources need none. The app does not download a
     search model on its own: start it once with `litwik service --online` for that.
-  - *Scope rules and searches.* `config/scope.json`, changed through the chat (`save_scope`, which shows the
-    change first) or by hand. The sources: OpenAlex, PubMed, Europe PMC, Crossref, arXiv, and bioRxiv and medRxiv
+  - *Scope rules and searches* (their own tab left; they are parts of the scope on Build). `config/scope.json`,
+    changed on Build, through the chat (`save_scope`, which shows the change first) or in the file. The sources: OpenAlex, PubMed, Europe PMC, Crossref, arXiv, and bioRxiv and medRxiv
     (searched through Europe PMC's preprint index, because bioRxiv's own API has no keyword search). A source
     other than OpenAlex only says which works match (DOIs and PMIDs); `litwik discover query [--source NAME]`
     then asks OpenAlex for each record, so a candidate looks the same whatever found it and is found once.
     Requests to the sources name the tool and carry no key and no contact details. A save keeps the file it
     replaces in `config/history/`. The in-scope question a new wiki starts with is worded from its topic and
     rules: while nobody has reworded it and no paper has an answer to it, a change of topic or rules words it
-    again. OpenAlex gives a search's first page only (up to 200 records, most relevant first) to a request
+    again. Build's save words it again also when papers have answers to it (`reword`), because there the change
+    is the person's own and the page has said how many papers it asks again. OpenAlex gives a search's first page only (up to 200 records, most relevant first) to a request
     without a key; the step then says how many records it left behind. With a key, a search is read in full.
   - *Tags and questions.* `config/facets.json`: the questions a decision model answers about each candidate
     (yes/no with a probability, or one of several named options), the sets a run asks, and the tags the answers
-    assign; changed through the chat (`save_questions`) or by hand. Answers are stored per name and wording, so a
+    assign; changed on Build (the part "Tags and questions"), through the chat (`save_questions`) or in the
+    file. Answers are stored per name and wording, so a
     reworded question is asked again. A save keeps the earlier version beside the file, as
     `facets-<version>.json`.
   - *Seats.* A seat is a job a model does for the wiki, set in `wiki.toml` (`[models]` and `[seats.*]`):
@@ -1368,7 +1393,7 @@ that are refused; and, when Word is installed, a file Word itself saved.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
-`tests/test_builder.py` covers the builder (136 checks, the focus as the Database page sets it among them) in a temp folder with its own `LITWIK_HOME`, so it needs no
+`tests/test_builder.py` covers the builder (139 checks, the focus and a rule reworded from Build among them) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
 the routes, a wiki with no knowledge base, scope and question saves with their validation and kept versions,
 the steps under the five lines of an update (no prefilter and no calibration among them; the billed ones and the
@@ -1405,7 +1430,7 @@ in a temp folder, so it reads and writes no real wiki and needs no GPU:
 litwik's Python:  python tests/test_pdfs.py
 ```
 
-`tests/test_updates.py` covers an update, what the pages read of it and the spending limit (78 checks) on two wikis in a temp folder
+`tests/test_updates.py` covers an update, what the pages read of it and the spending limit (79 checks) on two wikis in a temp folder
 with its own `LITWIK_HOME`, so it touches no real wiki, no real limit and no ledger, and sends nothing anywhere.
 In its first part every step is a stand-in that notes its call: the chain's order, what is skipped and why, the
 follow-ups of the next update and an update with nothing to do, a failure named by line and reason and Try again

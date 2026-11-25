@@ -293,11 +293,14 @@ def _model_cache() -> str:
     return ""
 
 
+MADE_QUESTION = "Does this paper belong in a knowledge base on the following topic, under the rules given in the criteria? Topic: "
+
+
 def screen_question(topic: str, rules: str) -> dict:
     """The single in-scope verdict a decision model gives each candidate, worded from the wiki's own scope."""
     inside, _, outside = rules.partition("OUT OF SCOPE")
     return {"type": "noul",
-            "instructions": f"Does this paper belong in a knowledge base on the following topic, under the rules given in the criteria? Topic: {topic.strip()}",
+            "instructions": f"{MADE_QUESTION}{topic.strip()}",
             "criteria": {"true": inside.strip() or f"IN SCOPE: the paper is about {topic.strip()}",
                          "false": ("OUT OF SCOPE" + outside).strip() if outside else "OUT OF SCOPE: the paper is not about this topic, or touches it only in passing."}}
 
@@ -814,7 +817,9 @@ def save_scope(wiki: Wiki, data: dict, note: str = "", check_only: bool = False)
     are left in the file as they are.
 
     The in-scope question a new wiki starts with is worded from its topic and rules. While that question is still
-    the one made that way and no paper has an answer to it, a change of topic or rules words it again."""
+    the one made that way and no paper has an answer to it, a change of topic or rules words it again. With
+    'reword' true (the app's Build page, where the person edits the scope and rebuilds) it is worded again even when
+    papers have answers to it: those answers stay stored under the old wording, and the papers are asked again."""
     path = wiki.file("scope")
     current, indent = _read_json(path)
     new = dict(current)
@@ -871,7 +876,7 @@ def save_scope(wiki: Wiki, data: dict, note: str = "", check_only: bool = False)
             log[today] = (log[today] + " " if log.get(today) else "") + note.strip()
             new["changelog"] = log
         _write_json(path, new, indent)
-        _follow_rules(wiki, current, new)
+        _follow_rules(wiki, current, new, even_if_answered=data.get("reword") is True)
     return scope(wiki)
 
 
@@ -958,17 +963,23 @@ def focus_report(wiki: Wiki, at: list[int]) -> dict:
     raise BuilderError(f"the focus could not be counted: {last[-1] if last else 'the tool said nothing'}", 502)
 
 
-def _follow_rules(wiki: Wiki, before: dict, after: dict) -> bool:
+def _follow_rules(wiki: Wiki, before: dict, after: dict, even_if_answered: bool = False) -> bool:
     """Word the in-scope question again from a changed topic or rules, when it is still the question made from the
-    earlier ones and nothing has been answered under it. A question someone worded, or one with answers, is left."""
+    earlier ones and nothing has been answered under it. A question someone worded is left; one with answers is left
+    too, unless the person asked for the rebuild (`even_if_answered`). In a rebuild a question still counts as made
+    from the rules when it has the made question's opening words, whichever version of the rules it was made from: an
+    earlier change of the rules may have left it as it was."""
     was = (str(before.get("topic", "")), str(before.get("rules", "")))
     now = (str(after.get("topic", "")), str(after.get("rules", "")))
     if was == now or not all(was) or not all(now) or "facets" not in wiki.files or not wiki.file("facets").is_file():
         return False
     data, _ = _read_json(wiki.file("facets"))
     made = screen_question(*was)
-    names = [n for n in data.get("sets", {}).get("screen", []) if data.get("questions", {}).get(n) == made]
-    if not names or any(_asked(wiki).get((n, qhash(made)), 0) for n in names):
+    def made_from_rules(q) -> bool:
+        return q == made or (even_if_answered and isinstance(q, dict) and str(q.get("instructions", "")).startswith(MADE_QUESTION))
+
+    names = [n for n in data.get("sets", {}).get("screen", []) if made_from_rules(data.get("questions", {}).get(n))]
+    if not names or (not even_if_answered and any(_asked(wiki).get((n, qhash(made)), 0) for n in names)):
         return False
     save_facets(wiki, {"questions": data["questions"] | {n: screen_question(*now) for n in names}},
                 "the in-scope question worded again from the changed scope rules")

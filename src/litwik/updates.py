@@ -1175,9 +1175,10 @@ def overview(updates: Updates, name: str, wiki: Wiki, loaded: dict | None = None
 
 def progress(wiki: Wiki, state: dict | None) -> dict:
     """How far the update that is running, or the last one, has come: entries of its chain finished, of how many, in
-    all and for each line, and the step in hand. An entry is finished when it did its work or had none to do."""
+    all and for each line, and the step in hand. An entry is finished when it did its work or had none to do. An
+    update that ended well is whole, also when the chain has gained entries since it ran."""
     chain = chain_of(wiki, state)
-    done = set((state or {}).get("done", []))
+    done = {step for _, step in chain} if (state or {}).get("state") == "done" else set((state or {}).get("done", []))
     at = next((s for s in reversed((state or {}).get("steps", [])) if s["state"] == "running"), None)
     rebuild = bool((state or {}).get("rebuild"))
     first = [step for _, step in REBUILD] if rebuild else []  # a rebuild's two steps come first, and are shown as a stretch of their own
