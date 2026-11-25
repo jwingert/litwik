@@ -301,8 +301,10 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
                 n = drop_claims(conn, key)
                 print(f"  {key}: version changed ({old_version} -> {paper.version}); {n} claims dropped")
             put_paper(conn, key, paper_row(key, paper), paper)
-        # Same version, re-indexed: its claims' spans must still be in their passages (a parser change can move text).
-        n_claims, failing = claim_checks.recheck(conn, key, claim_cfg, before)
+            # Same version, re-indexed: its claims' spans must still be in their passages (a parser change can move text).
+            # In one transaction with the passages: after a stop in between, the next build would take what this one
+            # broke for something that failed before.
+            n_claims, failing = claim_checks.recheck(conn, key, claim_cfg, before)
         if failing:
             print(f"  {key}: {failing} of {n_claims} claims no longer pass the span check (litwik claims report {key})")
         kept = set(before) & set(claim_checks.failures(conn, key, claim_cfg)) if before else set()

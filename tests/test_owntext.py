@@ -258,6 +258,19 @@ with conn:
                                   ("c5", "p1", f"An effect ({TEX}ηp2) was b0 b1", "An effect.")):
         conn.execute("INSERT INTO claims (citekey, cid, kind, claim, span, pid, context_pids, figure, verified_span, verified_support, support_verdict, version) "
                      "VALUES (?, ?, 'finding', ?, ?, ?, '', '', 1, 1, 'supported', 'published')", (KEY2, cid, claim, span, f"{KEY2}#{pid}"))
+real_recheck = claims.recheck
+
+
+def stopped(*args, **kwargs):
+    raise KeyboardInterrupt
+
+
+claims.recheck = stopped
+with contextlib.suppress(KeyboardInterrupt):
+    quiet(build.build, [KEY2], False)
+claims.recheck = real_recheck
+conn.rollback()
+check({r[0] for r in conn.execute("SELECT pid FROM passages WHERE citekey = ?", (KEY2,))} == set(OLD), "a build that stops before its claims are checked leaves the paper as it was")
 _, said = quiet(build.build, [KEY2], False)
 check(f"{KEY2}: left out, not the paper's own text: {KEY2}-supp-2.pdf (peer review, 3 passages); {KEY2}-supp-3.pdf (reporting form, 1 passage); {KEY2}-supp-5.pdf (reply" in said,
       "the build's output names the files left out")
