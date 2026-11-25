@@ -230,6 +230,7 @@ Paths: `<kb>` is `C:\Users\jerem\.ac_kb`; run litwik as `C:\Users\jerem\.ac_kb\v
    - **Budget in points** = the smaller of (cap − the wiki's use this week) and (ceiling − the total).
    - Below 5 points, record the run as stopped and stop.
 4. Record the run as running (`litwik runs record <file>`; fields in `runs.py`).
+   - **Billed calls** (the decision model) have their own limit, a month's dollars for every wiki on this computer: `python -m litwik.spend --json`. `litwik facets ask` and `litwik dedupe score` keep to it by themselves: at the limit they do what fits, exit 0 and print a last line `spend: {"done", "left", "left_usd", "limit_reached", ...}`. Read that line after each, and put what was left, and what it would cost, in the digest. Never raise the limit: it is the human's.
 5. Read `get_usage` again after every workflow. Never start a step whose estimate would cross the budget. Stop and say so in the digest; the human is asked before the wiki goes past its cap.
 
 **1. Discovery, when due.** Not yet automated: until it is, record "discovery due" in the digest and skip it.
