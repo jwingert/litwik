@@ -1,5 +1,6 @@
 /* Typed access to the litwik service (service.py). Every route is read-only. */
 
+import type { MapPoint } from './lib/map';
 import type { FilterChoices, SearchFilters } from './lib/searchFilters';
 import type { WorkPdf } from './pdfsApi';
 
@@ -169,6 +170,15 @@ export interface WorkDetail extends Work {
   n_cited_by: number;
 }
 
+/** The Library's map (workmap.py). `making`: a layout is being made for the works that have no place yet. */
+export interface WorkMapData {
+  points: MapPoint[];
+  unplaced: number;
+  with_embedding: number;
+  state: 'ready' | 'making' | 'failed';
+  error: string;
+}
+
 export interface WorkList {
   total: number;
   ranked_by: string;
@@ -298,6 +308,13 @@ export const api = {
   works: (wiki: string, f: WorkFilters, signal?: AbortSignal) =>
     get<WorkList>(
       `${wikiBase(wiki)}/works${query({ q: f.q, contains: f.contains, author: f.author, tag: f.tags, kind: f.kind, ingested: f.ingested === undefined ? undefined : f.ingested ? 1 : 0, year_from: f.year_from, year_to: f.year_to, sort: f.sort, pdf: f.pdf, stage: f.stage, limit: f.limit ?? 50, offset: f.offset ?? 0 })}`,
+      signal,
+    ),
+  workMap: (wiki: string, signal?: AbortSignal) => get<WorkMapData>(`${wikiBase(wiki)}/works/map`, signal),
+  /** which works the Library's filters keep (with `q`: the hundred closest), for the map to light up */
+  workMapMatch: (wiki: string, f: WorkFilters, signal?: AbortSignal) =>
+    get<{ total: number; ranked_by: string; ids: string[] }>(
+      `${wikiBase(wiki)}/works/map/match${query({ q: f.q, contains: f.contains, author: f.author, tag: f.tags, kind: f.kind, year_from: f.year_from, year_to: f.year_to, pdf: f.pdf, stage: f.stage })}`,
       signal,
     ),
   workTags: (wiki: string, signal?: AbortSignal) => get<{ counts: WorkCounts; tags: TagCount[] }>(`${wikiBase(wiki)}/works/tags`, signal),

@@ -1,11 +1,13 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { List, Map as MapIcon } from 'lucide-react';
 import { type JSX, useEffect, useState } from 'react';
 import { useOutletContext, useSearchParams } from 'react-router-dom';
 
-import { api, type Stage, type WikiInfo } from '../api';
+import { api, type Stage, type WikiInfo, type WorkFilters } from '../api';
 import { Empty, ErrorNote, Spinner, Tag, WorkRow } from '../components/common';
 import { IdentifierHits } from '../components/IdentifierHits';
 import { MissingPdfs, PdfLinkButtons } from '../components/MissingPdfs';
+import { WorkMap } from '../components/WorkMap';
 import { plural, splitTag } from '../lib/text';
 import { pdfsApi } from '../pdfsApi';
 
@@ -32,6 +34,7 @@ export function LibraryView(): JSX.Element {
   const stage = params.get('stage') ?? '';
   const author = params.get('author') ?? '';
   const pdf = params.get('pdf') === 'missing';
+  const asMap = params.get('view') === 'map';
   const yearFrom = Number(params.get('from') ?? '') || undefined;
   const yearTo = Number(params.get('to') ?? '') || undefined;
   const [shown, setShown] = useState(PAGE);
@@ -64,26 +67,22 @@ export function LibraryView(): JSX.Element {
     refetchInterval: pdf ? 8_000 : false,
   });
   const missing = pdfs.data?.counts.missing ?? 0;
+  // what the list and the map are both limited to
+  const filters: WorkFilters = {
+    q,
+    tags,
+    kind,
+    ...(pdf ? { pdf: 'missing' } : {}),
+    ...(stage ? { stage } : {}),
+    ...(author.trim() ? { author: author.trim() } : {}),
+    ...(yearFrom ? { year_from: yearFrom } : {}),
+    ...(yearTo ? { year_to: yearTo } : {}),
+  };
   const list = useQuery({
     queryKey: ['works', wiki.name, q, tags.join(','), kind, sort, stage, author, yearFrom, yearTo, shown, pdf ? missing : -1],
-    queryFn: ({ signal }) =>
-      api.works(
-        wiki.name,
-        {
-          q,
-          tags,
-          kind,
-          sort,
-          ...(pdf ? { pdf: 'missing' } : {}),
-          ...(stage ? { stage } : {}),
-          ...(author.trim() ? { author: author.trim() } : {}),
-          ...(yearFrom ? { year_from: yearFrom } : {}),
-          ...(yearTo ? { year_to: yearTo } : {}),
-          limit: shown,
-        },
-        signal,
-      ),
+    queryFn: ({ signal }) => api.works(wiki.name, { ...filters, sort, limit: shown }, signal),
     placeholderData: keepPreviousData,
+    enabled: !asMap,
   });
 
   const groups = new Map<string, { tag: string; count: number }[]>();
@@ -169,7 +168,7 @@ export function LibraryView(): JSX.Element {
           onChange={(e) => set({ to: e.target.value || undefined })}
           aria-label="To year"
         />
-        {!q ? (
+        {!q && !asMap ? (
           <select className="input" value={sort} onChange={(e) => set({ sort: e.target.value || undefined })} aria-label="Sort">
             {pdf ? <option value="">Most cited in the wiki first</option> : null}
             <option value={pdf ? 'cited' : ''}>Most cited first</option>
@@ -189,6 +188,14 @@ export function LibraryView(): JSX.Element {
         >
           Missing PDFs{missing ? ` (${missing.toLocaleString('en-US')})` : ''}
         </button>
+        <span className="seg" role="group" aria-label="View" style={{ marginLeft: 'auto' }}>
+          <button className="btn toggle" type="button" aria-pressed={!asMap} onClick={() => set({ view: undefined })}>
+            <List size={14} /> List
+          </button>
+          <button className="btn toggle" type="button" aria-pressed={asMap} onClick={() => set({ view: 'map' })} title="The works placed by closeness of title and abstract">
+            <MapIcon size={14} /> Map
+          </button>
+        </span>
       </div>
       {pdf && pdfs.data ? (
         pdfs.data.filing ? (
@@ -219,8 +226,10 @@ export function LibraryView(): JSX.Element {
         </div>
       ) : null}
 
+      {asMap ? <WorkMap wiki={wiki.name} filters={filters} hasWiki={hasWiki} /> : null}
       {list.isError ? <ErrorNote error={list.error} /> : null}
-      <IdentifierHits wiki={wiki.name} text={q} />
+      {asMap ? null : <IdentifierHits wiki={wiki.name} text={q} />}
+      {asMap ? null : (
       <p className="muted" style={{ margin: '12px 0 0' }}>
         {list.data ? (
           <>
@@ -231,6 +240,7 @@ export function LibraryView(): JSX.Element {
           <Spinner />
         )}
       </p>
+      )}
       {list.data && list.data.items.length === 0 ? (
         <Empty>{pdf && !missing ? 'Every paper the wiki has read has its PDF.' : 'No work matches these filters.'}</Empty>
       ) : null}

@@ -684,6 +684,41 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     def work_tags(request, w):
         return JSONResponse({"counts": w.counts(), "tags": w.tag_counts()})
 
+    mapping: dict[str, dict] = {}  # wiki -> the layout being made, or how the last try ended
+
+    @with_works
+    def work_map(request, w):
+        """The Library's map. A layout older than the works in scope is made again in the background, once for each
+        count of works: the map as it was is given meanwhile, with `state` "making"."""
+        from . import workmap
+
+        name, out = request.path_params["wiki"], w.map()
+        job = mapping.get(name)
+        running = bool(job and job["thread"].is_alive())
+        if out["unplaced"] and not running and not (job and job["for"] == out["with_embedding"]):
+            job = mapping[name] = {"for": out["with_embedding"], "error": ""}
+
+            def run(job=job, wiki=w.wiki):
+                try:
+                    workmap.make(wiki)
+                except Exception as e:  # noqa: BLE001  (the map is an extra: say why it is missing, and serve the rest)
+                    job["error"] = f"{type(e).__name__}: {e}"
+
+            job["thread"] = threading.Thread(target=run, daemon=True)
+            job["thread"].start()
+            running = True
+        out["state"] = "making" if running else "failed" if out["unplaced"] and job and job["error"] else "ready"
+        out["error"] = job["error"] if job and out["state"] == "failed" else ""
+        return JSONResponse(out)
+
+    @with_works
+    def work_map_match(request, w):
+        q = request.query_params
+        return JSONResponse(w.map_match(
+            q=q.get("q", ""), contains=q.get("contains", ""), author=q.get("author", ""), tags=q.getlist("tag"), kind=q.get("kind", ""),
+            year_from=number(request, "year_from", 0, 0, 9999), year_to=number(request, "year_to", 9999, 0, 9999),
+            pdf=q.get("pdf", ""), stage=q.get("stage", "")))
+
     def work_route(method):
         @with_works
         def endpoint(request, w):
@@ -1162,6 +1197,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route(f"{base}/papers/{{citekey}}/references", paper_references),
         Route(f"{base}/works", work_list),
         Route(f"{base}/works/tags", work_tags),
+        Route(f"{base}/works/map", work_map),
+        Route(f"{base}/works/map/match", work_map_match),
         Route(f"{base}/works/{{work}}", work_one),
         Route(f"{base}/works/{{work}}/similar", work_similar),
         Route(f"{base}/works/{{work}}/citations", work_citations),

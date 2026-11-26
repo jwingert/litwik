@@ -4700,3 +4700,165 @@ a.stat:hover {
     flex-basis: 100%;
   }
 }
+
+/* the Library as a map: a canvas of points, its legend, and the work picked on it */
+.seg {
+  display: inline-flex;
+}
+
+.seg .btn {
+  border-radius: 0;
+}
+
+.seg .btn:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.seg .btn:last-child {
+  margin-left: -1px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.workmap {
+  display: flex;
+  height: calc(100vh - 230px);
+  min-height: 420px;
+  margin-top: 10px;
+  overflow: hidden;
+}
+
+.workmap .frame {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.workmap canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.workmap .legend {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: grid;
+  gap: 1px;
+  max-height: calc(100% - 20px);
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  font-size: 12px;
+}
+
+.workmap .legend select {
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.workmap .legend button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 4px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.workmap .legend button.off {
+  opacity: 0.35;
+}
+
+.workmap .legend button span {
+  margin-left: auto;
+  padding-left: 10px;
+  color: var(--text-3);
+}
+
+.workmap .legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.workmap .tip {
+  position: absolute;
+  max-width: 340px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--text);
+  color: var(--surface);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.workmap .note {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.workmap .picked {
+  width: 320px;
+  padding: 14px;
+  overflow: auto;
+  border-left: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.workmap .picked .title {
+  font-weight: 600;
+}
+
+.workmap .picked .meta {
+  margin: 4px 0 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.workmap .picked h4 {
+  margin: 16px 0 4px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.workmap .picked ol {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.workmap .picked li {
+  margin: 6px 0;
+}
+
+.workmap .picked li button {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.workmap .picked li button:hover {
+  color: var(--accent-text);
+}
+
+.workmap .picked li .meta {
+  display: block;
+  margin: 0;
+}

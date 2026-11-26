@@ -25,7 +25,7 @@ import numpy as np
 
 from .common import connect
 from .config import Wiki
-from . import pdfs, status
+from . import pdfs, status, workmap
 from .search import embed_query
 
 KEPT = "decision = 'include' AND duplicate_of IS NULL"  # one record per included work (dedupe.py)
@@ -72,6 +72,7 @@ class Works:
         self.ids: list[str] = []              # rows of the embedding matrix
         self.row: dict[str, int] = {}
         self.matrix = np.zeros((0, 0), dtype="float32")
+        self.xy: dict[str, tuple[float, float]] = {}  # each placed work's spot on the map (workmap.py)
 
     # ------------------------------------------------------------------ loading
     def _tags_file(self):
@@ -125,6 +126,7 @@ class Works:
         self._indexed, self._ahead = set(), {}
         self.cites, self.cited_by, self.ids, self.row = {}, {}, [], {}
         self.matrix = np.zeros((0, 0), dtype="float32")
+        self.xy = {}
         self.with_authors = 0
         if not self.wiki.db_path.exists():
             return
@@ -185,6 +187,7 @@ class Works:
                 m = np.vstack(vecs)
                 self.matrix = m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-9)
                 self.row = {key: i for i, key in enumerate(self.ids)}
+        self.xy = workmap.read(conn)
 
     # ------------------------------------------------------------------ shaping
     @staticmethod
@@ -255,6 +258,22 @@ class Works:
         hits = sorted((w for w in s.kept.values() if keep(w)), key=order)
         return {"total": len(hits), "ranked_by": "use" if by_use else sort if sort in SORTS else "cited",
                 "items": [brief(w) for w in hits[offset:offset + limit]]}
+
+    def map(self) -> dict:
+        """The map of the works in scope (workmap.py): each placed work as a point with what the map shows of it.
+
+        `unplaced` counts the works that have an embedding and no place yet: the layout is older than they are."""
+        s = self._current()
+        points = [{"id": key, "x": xy[0], "y": xy[1], "title": w["title"] or "", "author": w["first_author"] or "", "year": w["year"],
+                   "type": w["type"] or "", "stage": w.get("stage") or "scope", "citekey": w.get("citekey"), "tags": w["tags"]}
+                  for key, xy in s.xy.items() if (w := s.kept.get(key))]
+        return {"points": points, "unplaced": sum(key not in s.xy for key in s.ids), "with_embedding": len(s.ids)}
+
+    def map_match(self, q: str = "", top: int = 100, **filters) -> dict:
+        """Which works the Library's filters keep, for the map to light up: their keys. With `q`, the `top` closest
+        of them, closest first."""
+        found = self.listing(q=q, limit=top if q.strip() else len(self._current().kept) + 1, **filters)
+        return {"total": found["total"], "ranked_by": found["ranked_by"], "ids": [w["id"] for w in found["items"]]}
 
     def get(self, key: str) -> dict | None:
         """One work in full: abstract, how it was screened, tags and links. Any candidate can be read this way."""
