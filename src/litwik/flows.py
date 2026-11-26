@@ -394,10 +394,14 @@ class Run:
             return {"refused": f"'{name}' takes only {', '.join(flags)} here"}
         env = {k: v for k, v in os.environ.items()} | {"LITWIK_WIKI": str(self.wiki.config_path), "PYTHONIOENCODING": "utf-8",
                                                      "NoDefaultCurrentDirectoryInExePath": "1"}
-        with tempfile.TemporaryDirectory(prefix="litwik-run-") as empty:
-            done = subprocess.run([sys.executable, "-P", "-X", "utf8", "-m", module, words[1], *rest], cwd=empty, env=env, capture_output=True,
-                                  text=True, encoding="utf-8", errors="replace", timeout=3600, stdin=subprocess.DEVNULL,
-                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            with tempfile.TemporaryDirectory(prefix="litwik-run-") as empty:
+                done = subprocess.run([sys.executable, "-P", "-X", "utf8", "-m", module, words[1], *rest], cwd=empty, env=env, capture_output=True,
+                                      text=True, encoding="utf-8", errors="replace", timeout=3600, stdin=subprocess.DEVNULL,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            self.say(f"litwik {' '.join(words)}: stopped after an hour")
+            return {"result": {"exit_code": 124, "output": "stopped after an hour"}}
         self.say(f"litwik {' '.join(words)}: exit {done.returncode}")
         return {"result": {"exit_code": done.returncode, "output": (done.stdout or "") + (done.stderr or "")}}
 
@@ -428,10 +432,14 @@ class Run:
                         await proc.stdin.drain()
 
             async def handle(message: dict) -> None:
-                if message.get("type") == "agent":
-                    body = await self.agent(str(message.get("prompt") or ""), message.get("opts") or {})
-                else:
-                    body = await asyncio.to_thread(self.script_command, message.get("words"))
+                try:
+                    if message.get("type") == "agent":
+                        body = await self.agent(str(message.get("prompt") or ""), message.get("opts") or {})
+                    else:
+                        body = await asyncio.to_thread(self.script_command, message.get("words"))
+                except Exception as exc:  # noqa: BLE001 - the script gets null and goes on; the log says why
+                    self.say(f"litwik failed on a request of the script: {type(exc).__name__}: {str(exc)[:300]}")
+                    body = {"result": None}
                 await answer(message["id"], body)
 
             async def read_errors() -> None:
