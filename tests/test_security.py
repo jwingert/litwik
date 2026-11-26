@@ -408,8 +408,9 @@ variants = ["OpenAlex_Key.txt", "openalex_key.TXT", "API_Key.txt", "api-Key.txt"
 check(not [n for n in variants if not any(fnmatchcase(n, g) for g in keyfiles.GLOBS)] and all(keyfiles.secret(n) for n in variants),
       "every spelling of a key's name is left out of Grep and Glob (their exclusions match letter case as written)")
 check(keyfiles.secret("C:/x/repo/.git/config") and not keyfiles.secret(".env.example") and not keyfiles.secret("api_keys.py")
-      and not keyfiles.secret("api_key_rotation.md") and keyfiles.secret("openai_api_key.txt") and not keyfiles.secret("tokenizer.json"),
-      "a repository's settings are a key (remote addresses carry tokens); an .env template and code about API keys are not")
+      and keyfiles.secret("api_key_notes.md") and keyfiles.secret("openai_api_key.txt") and not keyfiles.secret("tokenizer.json"),
+      "a repository's settings are a key (remote addresses carry tokens); an .env template and code that handles API keys are not, "
+      "a note named for one is")
 B = chr(92)
 home = Path.home()
 aliases = [B * 2 + "?" + B + str(home), B * 2 + "localhost" + B + "C$" + B + str(home)[3:], "//127.0.0.1/c$/" + home.as_posix()[3:]]

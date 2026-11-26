@@ -15,10 +15,11 @@ KEY_NAME = re.compile(
     r"_key(\.txt)*$|\.key$|\.pem$|\.p12$|\.pfx$|^\.env(\..*)?$|^\.?credentials(\.json)?$"
     r"|^id_(rsa|dsa|ecdsa|ed25519)|^\.git-credentials$|^[._]netrc$|^\.npmrc$|^\.pypirc$|^\.pgpass$|^\.claude\.json$"
     r"|(^|[_.-])token\.json$|^secrets?\.(json|ya?ml|toml)$", re.I)
-# A name that says it holds an API key, unless it is code or a text about one (api_keys.py, api_key_rotation.md)
+# A name that says it holds an API key, unless it is code (api_keys.py: code that handles keys). A note or a text
+# file so named may hold one, so it counts.
 API_KEY = re.compile(r"api[_-]?key", re.I)
-CODE_OR_TEXT = {".py", ".js", ".mjs", ".ts", ".tsx", ".md", ".rst", ".ipynb", ".r", ".rmd", ".m", ".jl", ".java", ".go",
-                ".rs", ".c", ".cpp", ".h", ".cs", ".html", ".css", ".tex", ".bib"}
+CODE = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".r", ".m", ".jl", ".java", ".go", ".rs", ".c", ".cpp", ".h",
+        ".cs", ".rb", ".php", ".swift", ".kt"}
 # Environment files that are templates, with no keys in them
 TEMPLATE = re.compile(r"^\.env\.(example|sample|template|dist|defaults)$", re.I)
 # Folders that hold keys: any file in them; and files that hold them by where they are (a repository's settings,
@@ -52,4 +53,4 @@ def secret(path: Path | str) -> bool:
         return True
     if TEMPLATE.match(name):
         return False
-    return bool(KEY_NAME.search(name)) or (bool(API_KEY.search(name)) and path.suffix.lower() not in CODE_OR_TEXT)
+    return bool(KEY_NAME.search(name)) or (bool(API_KEY.search(name)) and path.suffix.lower() not in CODE)

@@ -390,7 +390,7 @@ first_word = sentence.split()[0]
 real_parse = build.parse
 
 
-def altered(key):
+def altered(key, strict=False):
     paper = real_parse(key)
     for p in paper.passages:
         if p.pid == body_pid or p.pid.startswith(body_pid + "."):
