@@ -61,8 +61,30 @@ CITED = re.compile(r"ZOTERO_ITEM|CSL_CITATION|EN\.CITE|Mendeley Citation|^\s*CIT
 LISTED = re.compile(r"ZOTERO_BIBL|Mendeley Bibliography|EN\.REFLIST|^\s*BIBLIOGRAPHY\b", re.I)
 
 
+MAX_PART = 64 * 2**20        # bytes: one part of a Word file (its text, its notes), unpacked
+MAX_PICTURE = 50 * 2**20     # bytes: one picture in it, unpacked
+MAX_UNPACKED = 400 * 2**20   # bytes: all its parts together, unpacked (a file can be made to unpack to far more)
+
+
 class NotWord(ValueError):
     """The file is not a Word document this can read; the message says what it is instead."""
+
+
+def part(z: zipfile.ZipFile, name: str, cap: int | None = None) -> bytes:
+    """One part of a Word file, refused when it unpacks to more than `cap` (MAX_PART). (zipfile stops at the size a
+    part declares, so the declared size is what is checked.)"""
+    cap = MAX_PART if cap is None else cap
+    size = z.getinfo(name).file_size
+    if size > cap:
+        raise NotWord(f"This Word document's {name} unpacks to {size / 2**20:,.0f} MB, more than is read ({cap // 2**20} MB).")
+    return z.read(name)
+
+
+def check_size(z: zipfile.ZipFile) -> None:
+    """Refuse a Word file whose parts together unpack to more than MAX_UNPACKED."""
+    total = sum(info.file_size for info in z.infolist())
+    if total > MAX_UNPACKED:
+        raise NotWord(f"This Word document unpacks to {total / 2**20:,.0f} MB, more than is read ({MAX_UNPACKED // 2**20} MB).")
 
 
 def _val(el, name: str = "val") -> str:
@@ -109,7 +131,7 @@ class _Reader:
 
     # -- the parts of the file
     def xml(self, name: str):
-        return ET.fromstring(self.z.read(name)) if name in self.names else None
+        return ET.fromstring(part(self.z, name)) if name in self.names else None
 
     def _rels(self, part: str) -> dict[str, tuple[str, bool]]:
         root = self.xml(f"word/_rels/{part}.xml.rels")
@@ -355,7 +377,7 @@ class _Reader:
     def _file(self, member: str) -> str:
         """Keep a picture for the document's figures/ folder; one a browser cannot show is made a PNG. '' when it
         cannot be read."""
-        if member not in self.names:
+        if member not in self.names or self.z.getinfo(member).file_size > MAX_PICTURE:
             self.counts["pictures lost"] += 1
             return ""
         data, name = self.z.read(member), PurePosixPath(member).name
@@ -383,7 +405,8 @@ class _Reader:
         code = field["code"].strip()
         m = re.match(r'HYPERLINK\s+"([^"]+)"', code)
         if m and r"\l" not in code:
-            field["href"] = m.group(1)
+            if re.match(r"(https?://|mailto:)", m.group(1)):  # as for a link of the document's relationships: no other schemes
+                field["href"] = m.group(1)
         elif re.match(r"TOC\b", code):
             field["skip"] = True
             self.counts["contents"] += 1
@@ -823,6 +846,7 @@ def read(data: bytes, name: str = "") -> dict:
     with z:
         if "word/document.xml" not in z.namelist():
             raise NotWord("This is not a Word document (.docx): it has no word/document.xml.")
+        check_size(z)
         r = _Reader(z)
         body = r.xml("word/document.xml").find(f"{W}body")
         if body is None:

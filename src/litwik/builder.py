@@ -410,7 +410,8 @@ calibration = "config/calibration.json"
     _write_json(root / "config" / "calibration.json", {"covered": [], "not_covered": []}, 1)
     shutil.copyfile(TEMPLATES / "pairs.json", root / "config" / "pairs.json")
     _write_json(root / ".mcp.json", {"mcpServers": {f"{name}-kb": {"command": Path(sys.executable).as_posix(),
-                                                                    "args": ["-m", "litwik", "--wiki", str(root), "server"]}}}, 2)
+                                                                    # -P: the wiki's folder (Claude Code starts the server there) stays off the import path
+                                                                    "args": ["-P", "-m", "litwik", "--wiki", str(root), "server"]}}}, 2)
     _register(name, root)
     wiki = config.load(root / "wiki.toml")
     wiki.kb_dir.mkdir(parents=True, exist_ok=True)  # the tools open the database there

@@ -3,6 +3,7 @@
    name goes along only so that a key the wiki keeps for itself is found, and estimates use the wiki's own numbers. */
 
 import type { KeyCheck, KeySlot } from './builderApi';
+import { headersFor } from './lib/request';
 
 /** What a seat of a wiki asks of a model: the chat pane's agent, the agent that reads papers, or the decision model. */
 export type Use = 'chat' | 'reading' | 'decision';
@@ -97,7 +98,7 @@ export interface EndpointFields {
 async function send<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    headers: headersFor(body),
     body: body === undefined ? null : JSON.stringify(body),
   });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };

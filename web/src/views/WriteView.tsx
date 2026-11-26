@@ -3,6 +3,7 @@ import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, FileCode2, FileT
 import { type FormEvent, type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 
+import { headersFor } from '../lib/request';
 import { api, type WikiInfo } from '../api';
 import { AgentPane } from '../components/AgentPane';
 import { Empty, ErrorNote, Spinner, StatusBadge } from '../components/common';
@@ -247,7 +248,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
       const request = documentsApi.saveRequest(wiki.name, doc, live.current.text, live.current.stamp);
       if (request.body.length < 60_000) {
         // a request the browser finishes after the page is gone (it takes bodies up to about 64 kB)
-        void fetch(request.url, { method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: request.body });
+        void fetch(request.url, { method: 'PUT', keepalive: true, headers: headersFor(request.body), body: request.body });
       } else {
         void save();
         event.preventDefault(); // a long document: ask the browser to wait for the save

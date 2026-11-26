@@ -94,7 +94,7 @@ class Service:
             return False, None
         body = json.dumps(arguments, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(f"{self.address}/api/wikis/{self.wiki.name}/tools/{name}", data=body,
-                                         headers={"Content-Type": "application/json"}, method="POST")
+                                         headers={"Content-Type": "application/json", "X-Litwik": "1"}, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=CALL_TIMEOUT) as r:
                 result = json.load(r)["result"]

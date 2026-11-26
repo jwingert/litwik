@@ -418,7 +418,9 @@ def cmd_score(conn, dry_run: bool, workers: int, limit: int | None) -> None:
           f"~{est / 1e6:.1f}M input tokens, ~{said(est)}", flush=True)
     fit = meter.fits(sizes)
     left, left_tokens = len(todo) - fit, sum(sizes[fit:])
-    if left:
+    if left and meter.unpriced:
+        print(f"score: none of these {len(todo)} pairs is asked: {spend.unpriced_text(meter.rate)}", flush=True)
+    elif left:
         print(f"score: the month's limit for services billed by use (${meter.limit:,.2f}, ${meter.before:,.2f} spent) has room for "
               f"{fit} of these {len(todo)} pairs", flush=True)
     if dry_run:

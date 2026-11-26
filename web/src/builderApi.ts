@@ -1,6 +1,8 @@
 /* The builder's routes (builder.py, jobs.py): the wikis on this machine, one wiki's settings, scope and questions,
    and the steps that can be started by hand (Build > Advanced). */
 
+import { headersFor } from './lib/request';
+
 export interface Counts {
   papers?: number;
   passages?: number;
@@ -327,7 +329,7 @@ export interface Pipeline {
 async function send<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    headers: headersFor(body),
     body: body === undefined ? null : JSON.stringify(body),
   });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };

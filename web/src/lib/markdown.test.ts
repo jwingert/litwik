@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { expandWikiSyntax, renderPage, stripComments, stripFrontmatter } from './markdown';
+import { expandWikiSyntax, ownPicture, renderPage, stripComments, stripFrontmatter } from './markdown';
 
 const target = {
   link: (slug: string) => (['overview', 'schneider-2014-corollary-discharge'].includes(slug) ? `/ac/wiki/${slug}` : null),
@@ -113,5 +113,24 @@ describe('comments, which Obsidian hides', () => {
 
   it('still escapes other raw HTML', () => {
     expect(renderPage('<b>bold?</b> <!-- gone -->', target)).toContain('&lt;b&gt;bold?&lt;/b&gt;');
+  });
+});
+
+describe('pictures from other sites', () => {
+  it("loads the service's own pictures and pictures in the text", () => {
+    expect(renderPage('![[schneider-2014-corollary-discharge-fig2.jpg]]', target)).toContain('<img src="/api/wikis/ac/asset?name=');
+    expect(ownPicture('/api/wikis/ac/asset?name=a.jpg')).toBe(true);
+    expect(ownPicture('figures/a.png')).toBe(true);
+    expect(ownPicture('data:image/png;base64,AAAA')).toBe(true);
+  });
+
+  it('does not load a picture from another site, and says so in its place', () => {
+    const html = renderPage('Answer. ![leak](https://evil.example/p?d=secret)', target);
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('evil.example/p');
+    expect(html).toContain('picture from evil.example not shown: leak');
+    for (const src of ['//evil.example/x.png', 'http://evil.example/x.png', 'javascript:alert(1)', 'blob:http://x/1', 'file:///c:/x.png']) {
+      expect(ownPicture(src)).toBe(false);
+    }
   });
 });

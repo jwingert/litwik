@@ -201,10 +201,12 @@ def _notebook(raw: bytes) -> str:
 
 def _word(path: Path) -> str:
     """The paragraphs of a .docx, as plain text."""
+    from .docxread import NotWord, part
+
     try:
         with zipfile.ZipFile(path) as z:
-            xml = z.read("word/document.xml").decode("utf-8", "replace")
-    except (OSError, KeyError, zipfile.BadZipFile) as exc:
+            xml = part(z, "word/document.xml").decode("utf-8", "replace")
+    except (OSError, KeyError, zipfile.BadZipFile, NotWord) as exc:
         raise LinkError(f"{path.name} could not be read as a Word document: {exc}")
     paragraphs = []
     for p in re.findall(r"<w:p[ >].*?</w:p>", xml, flags=re.S):

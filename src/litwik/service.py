@@ -41,6 +41,20 @@ DEFAULT_PORT = 8765
 MODELS: dict[str, str] = {}  # model name -> "downloading ...", "loading", "loaded" or the error that stopped it
 STAY_ONLINE = [False]  # `--online`: the model libraries may keep asking Hugging Face after the models are downloaded
 
+# A request that changes something (any method but GET, HEAD and OPTIONS) must carry this header. The app and litwik's
+# own clients send it; a page on another site cannot, because a browser sends a header of its own choosing across sites
+# only after asking the service first, and the service never says yes (it sends no CORS headers). The MCP endpoint is
+# also open to clients that post JSON (application/json), which a browser cannot do across sites without asking either.
+REQUEST_HEADER = "X-Litwik"
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+MAX_BODY = 200 * 1024 * 1024  # bytes: a larger request body is refused (the PDF hand-over holds to its own 150 MB)
+# What a browser would run as a page or a script. Served from /api/ (a document's files, a linked folder's, figures),
+# such a file is kept from running (a sandbox) and is saved rather than shown when opened on its own.
+ACTIVE_TYPES = (b"text/html", b"image/svg+xml", b"application/xhtml+xml", b"text/xml", b"application/xml",
+                b"text/javascript", b"application/javascript", b"application/x-javascript", b"text/x-javascript")
+FILE_POLICY = b"sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'"
+_APP_POLICY: dict = {}
+
 
 def served_wikis(only: list[str] | None = None, none_is_fine: bool = False) -> dict[str, config.Wiki]:
     """Registered wikis by name, plus the active one when it is not registered. With `none_is_fine`, a machine
@@ -73,12 +87,32 @@ def app_page(rel: str):
     app_dir = install.app_dir()
     if app_dir is not None:
         target = (app_dir / rel).resolve()
-        if rel and target.is_file() and app_dir.resolve() in target.parents:
+        if rel and target.is_file() and app_dir.resolve() in target.parents and target.name != "index.html":
             return FileResponse(target)
-        return FileResponse(app_dir / "index.html", headers={"Cache-Control": "no-cache"})
+        return FileResponse(app_dir / "index.html", headers={"Cache-Control": "no-cache",
+                                                             "Content-Security-Policy": app_policy(app_dir / "index.html")})
     return PlainTextResponse("The litwik service is running, but the app has not been built.\n"
                              "Build it with `npm ci` and `npm run build` in the repo's web/ folder (it is written to src/litwik/web).\n"
                              "The JSON routes are under /api/ (try /api/wikis).\n")
+
+
+def app_policy(index: Path) -> str:
+    """The Content-Security-Policy of the app's page. Its own scripts and the inline one that sets the theme before the
+    first paint (allowed by its hash, read from the built page) run; pictures, fonts and requests stay on this service, so
+    a picture in a chat answer or a wiki page cannot send anything to another site; no other site may frame it."""
+    import base64
+    import hashlib
+
+    stamp = index.stat().st_mtime_ns
+    if _APP_POLICY.get("stamp") != stamp:
+        html = index.read_text(encoding="utf-8")
+        inline = re.findall(r"<script\b(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>", html, flags=re.S | re.I)
+        hashes = "".join(f" 'sha256-{base64.b64encode(hashlib.sha256(s.encode('utf-8')).digest()).decode()}'" for s in inline)
+        _APP_POLICY.update(stamp=stamp, value="; ".join([
+            "default-src 'self'", f"script-src 'self'{hashes}", "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:", "font-src 'self' data:", "connect-src 'self'", "media-src 'self' blob:",
+            "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'self'"]))
+    return _APP_POLICY["value"]
 
 
 class FirstRun:
@@ -221,10 +255,66 @@ def _host_name(value: str) -> str:
     return value.rsplit(":", 1)[0] if ":" in value else value
 
 
+def refusal(scope: dict, headers: dict[str, str]) -> tuple[int, str]:
+    """Why LocalOnly refuses a request, as (status, message); (0, "") when it may pass.
+    - It must be addressed to this computer by a local name (which also stops a site that rebinds its own name here).
+    - A browser's Origin, when there is one, must be local: not another site and not "null" (what a sandboxed frame, a
+      page opened from a file or a redirect across sites sends). The one exception is litwik's own browser extension,
+      matched exactly, on the two routes it uses to hand over a PDF (pdfs.extension_may).
+    - A request that changes something must carry REQUEST_HEADER (or, on the MCP endpoint, post JSON), so a page on
+      another site cannot make the service act without being able to read the answer either.
+    - Its body may not be larger than MAX_BODY."""
+    origin, path = headers.get("origin"), scope.get("path", "")
+    extension = bool(origin) and scope["type"] == "http" and pdfs.extension_may(path, origin)
+    if _host_name(headers.get("host", "")) not in LOCAL_NAMES:
+        return 403, "this service answers local requests only"
+    if origin and not extension and (origin.strip().lower() == "null" or _host_name(origin) not in LOCAL_NAMES):
+        return 403, "this service answers local requests only"
+    if scope["type"] != "http" or scope.get("method", "GET").upper() in SAFE_METHODS or extension:
+        return 0, ""
+    mcp_json = path.startswith("/mcp/") and headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
+    if REQUEST_HEADER.lower() not in headers and not mcp_json:
+        return 403, (f"a request that changes something must come from the litwik app or its tools: send the "
+                     f"{REQUEST_HEADER} header (any value)")
+    length = headers.get("content-length", "")
+    if length.isdigit() and int(length) > MAX_BODY:
+        return 413, f"the request is larger than this service takes ({MAX_BODY // (1024 * 1024)} MB)"
+    return 0, ""
+
+
+def secured(send, path: str):
+    """Add the headers every answer carries: no guessing of content types, no framing by other sites, no referrer sent
+    on. A file served under /api/ that a browser would run (a document's HTML or SVG, a linked folder's file) is kept
+    from running and is saved rather than shown when opened on its own; what already set its own policy keeps it."""
+    api = path.startswith(("/api/", "/mcp/"))
+
+    async def wrapped(message):
+        if message["type"] == "http.response.start":
+            headers = list(message.get("headers", []))
+            names = {k.lower() for k, _ in headers}
+
+            def add(name: bytes, value: bytes) -> None:
+                if name not in names:
+                    headers.append((name, value))
+                    names.add(name)
+
+            add(b"x-content-type-options", b"nosniff")
+            add(b"x-frame-options", b"SAMEORIGIN")
+            add(b"referrer-policy", b"no-referrer")
+            kind = next((v for k, v in headers if k.lower() == b"content-type"), b"").split(b";")[0].strip().lower()
+            if api and (kind in ACTIVE_TYPES or not kind) and message.get("status", 200) < 300:
+                add(b"content-security-policy", FILE_POLICY)
+                add(b"content-disposition", b"attachment")
+            elif api:
+                add(b"content-security-policy", b"frame-ancestors 'self'")
+            message = {**message, "headers": headers}
+        await send(message)
+    return wrapped
+
+
 class LocalOnly:
-    """Refuse requests not addressed to this computer by a local name, and browser requests from another site. The
-    one exception is litwik's own browser extension (pdfs.EXTENSION_URL), whose exact origin may use the two routes it
-    needs to hand a PDF to a wiki (pdfs.extension_may)."""
+    """Refuse requests not addressed to this computer, browser requests from another site, and requests that change
+    something without the app's header (`refusal`); add the security headers to every answer (`secured`)."""
 
     def __init__(self, app):
         self.app = app
@@ -232,20 +322,23 @@ class LocalOnly:
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket"):
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
-            origin = headers.get("origin")
-            if _host_name(headers.get("host", "")) not in LOCAL_NAMES or (
-                    origin and origin != "null" and _host_name(origin) not in LOCAL_NAMES
-                    and not (scope["type"] == "http" and pdfs.extension_may(scope.get("path", ""), origin))):
+            status, why = refusal(scope, headers)
+            if status:
                 # take in what was sent before answering: closing with the body unread resets the connection on Windows
-                while scope["type"] == "http":
+                # (a body over the size limit is not read: the connection is closed instead)
+                while scope["type"] == "http" and status != 413:
                     message = await receive()
                     if message["type"] != "http.request" or not message.get("more_body"):
                         break
-                body = json.dumps({"error": "this service answers local requests only"}).encode()
-                await send({"type": "http.response.start", "status": 403,
-                            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+                body = json.dumps({"error": why}).encode()
+                extra = [(b"connection", b"close")] if status == 413 else []
+                await send({"type": "http.response.start", "status": status,
+                            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+                                        (b"x-content-type-options", b"nosniff"), *extra]})
                 await send({"type": "http.response.body", "body": body})
                 return
+            if scope["type"] == "http":
+                send = secured(send, scope.get("path", ""))
         await self.app(scope, receive, send)
 
 

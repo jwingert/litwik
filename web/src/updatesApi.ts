@@ -3,6 +3,7 @@
    (spend.py). */
 
 import { ApiError } from './api';
+import { headersFor } from './lib/request';
 
 export type LineId = 'find' | 'screen' | 'search' | 'wiki' | 'check';
 
@@ -282,7 +283,7 @@ async function send<T>(path: string, method = 'GET', body?: unknown, signal?: Ab
   const response = await fetch(path, {
     method,
     signal: signal ?? null,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    headers: headersFor(body),
     body: body === undefined ? null : JSON.stringify(body),
   });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };

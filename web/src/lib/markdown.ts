@@ -15,6 +15,31 @@ export interface PageTarget {
 
 const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
 
+/** Whether a picture's address is the service's own (a path here, or a picture in the text itself). A picture from
+    another site is not loaded: its address could carry what a chat answer was led to put there, and loading it would
+    send that away without a click. The page's Content-Security-Policy holds to the same rule (service.py). */
+export function ownPicture(src: string): boolean {
+  if (/^data:image\//i.test(src)) return true;
+  if (src.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(src)) return false; // another host, or any scheme
+  return true;
+}
+
+const shownImage = md.renderer.rules.image!;
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]!;
+  const src = String(token.attrGet('src') ?? '');
+  if (ownPicture(src)) return shownImage(tokens, idx, options, env, self);
+  let host = '';
+  try {
+    host = new URL(src, 'http://localhost').host;
+  } catch {
+    host = '';
+  }
+  const alt = self.renderInlineAsText(token.children ?? [], options, env);
+  const said = `picture${host ? ` from ${host}` : ''} not shown${alt ? `: ${alt}` : ''}`;
+  return `<span class="picture-blocked" title="Pictures from other sites are not loaded here">[${md.utils.escapeHtml(said)}]</span>`;
+};
+
 /** The page body without its YAML frontmatter. */
 export function stripFrontmatter(text: string): string {
   if (!text.startsWith('---')) return text;

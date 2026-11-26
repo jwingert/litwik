@@ -88,7 +88,8 @@ def get(path: str, params: dict) -> dict:
         except (urllib.error.URLError, TimeoutError):
             pass
         time.sleep(3 * (attempt + 1))
-    raise SystemExit(f"OpenAlex unavailable for {url}")
+    # the address carries the key, so the message names the route only (a log is what people paste when asking for help)
+    raise SystemExit(f"OpenAlex unavailable for {API}{path} (tried 6 times)")
 
 
 def paged(filter_: str, limit: int = 20000) -> list[dict]:

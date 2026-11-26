@@ -178,7 +178,7 @@ from litwik import common, screen  # noqa: E402  (bound to the wiki the service 
 
 def call(path: str, body: dict | None = None, method: str | None = None):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, json.loads(r.read() or b"{}")
@@ -939,7 +939,7 @@ status, chat = call(f"{R}/agent/sessions", {"agent": "priced", "model": "fake-mo
 
 
 def turn(session_id: str, text: str) -> list[dict]:
-    req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn", data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn", data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json", "X-Litwik": "1"})
     events = []
     with urllib.request.urlopen(req, timeout=120) as r:
         for raw in r:

@@ -3,6 +3,7 @@
    shows what it did, and never starts it. */
 
 import { ApiError } from './api';
+import { headersFor } from './lib/request';
 
 /** done, stopped (at a limit or by the user), failed, paused, or running; "unknown" when a record says nothing. */
 export type RunState = string;
@@ -184,7 +185,7 @@ async function send<T>(path: string, method = 'GET', body?: unknown, signal?: Ab
   const response = await fetch(path, {
     method,
     signal: signal ?? null,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    headers: headersFor(body),
     body: body === undefined ? null : JSON.stringify(body),
   });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };

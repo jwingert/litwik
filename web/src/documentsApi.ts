@@ -2,6 +2,7 @@
 
 import type { Hit, Work } from './api';
 import type { PageSetup } from './lib/page';
+import { headersFor } from './lib/request';
 
 export interface DocumentRow {
   id: string;
@@ -228,7 +229,7 @@ export type Decision = 'accept' | 'reject' | 'resolve' | 'reopen';
 async function send<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    headers: headersFor(body),
     body: body === undefined ? null : JSON.stringify(body),
   });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };

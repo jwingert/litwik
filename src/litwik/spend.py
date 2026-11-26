@@ -272,6 +272,12 @@ def left() -> float:
     return max(limit() - spent()["usd"], 0.0)
 
 
+def unpriced_text(rate: "Rate") -> str:
+    """Why a model billed at a price nobody knows is not used, for a tool or the chat to say."""
+    return (f"the price of this model is not known ({rate.basis}), so the monthly limit for services billed by use could not "
+            "hold it. Set price_in_per_m and price_out_per_m for it in agents.toml (0 and 0 for one that costs nothing)")
+
+
 def reached_text() -> str:
     """Why nothing more is sent, for a tool or the chat to say."""
     s = state()
@@ -400,7 +406,9 @@ class Meter:
         self.wiki, self.tool, self.model, self.rate, self.provider = wiki, tool, model, rate, provider
         self.limit = limit()
         self.before = 0.0 if rate.free else spent()["usd"]  # the month's spending when the run began
-        self.room = None if rate.free or not rate.known else max(self.limit - self.before, 0.0)  # None: nothing to hold to
+        # billed at a price nobody knows: the limit could not hold it, so nothing is sent (unpriced_text says why)
+        self.unpriced = not rate.free and not rate.known
+        self.room = None if rate.free else 0.0 if self.unpriced else max(self.limit - self.before, 0.0)  # None: nothing to hold to
         self.usd, self.calls, self.input_tokens, self.output_tokens = 0.0, 0, 0, 0
         self._rows: list[tuple] = []
         self._written = time.time()
@@ -410,6 +418,8 @@ class Meter:
         estimates = list(estimates)
         if self.room is None:
             return len(estimates)
+        if self.unpriced:
+            return 0
         total, n = 0.0, 0
         for tokens in estimates:
             total += self.rate.usd(tokens) or 0.0

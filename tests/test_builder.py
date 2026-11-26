@@ -122,7 +122,7 @@ threading.Thread(target=server.run, daemon=True).start()
 
 def call(path: str, body: dict | None = None, method: str | None = None, headers: dict | None = None):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"} | (headers or {}))
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"} | (headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, json.loads(r.read() or b"{}")

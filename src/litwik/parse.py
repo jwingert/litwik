@@ -220,6 +220,7 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
 
 
 XPDF = Path("C:/Program Files/Git/mingw64/bin/pdftotext.exe")  # Xpdf 4, which Git for Windows brings
+SUPPLEMENT_S = 180  # seconds pdftotext or antiword may take over one supplement
 
 
 def pdftotext() -> str | None:
@@ -235,15 +236,25 @@ def supplement_text(path: Path) -> str:
     of Word's fields (a reference manager's data, the page numbers of a contents list) stand between owntext.FIELD's
     marks: without_fields leaves them out, with_fields gives the text as it was read until 2026-11-24."""
     suffix = path.suffix.lower()
-    if suffix == ".pdf" and pdftotext():
-        return subprocess.run([pdftotext(), "-layout", str(path), "-"], capture_output=True,
-                              text=True, encoding="utf-8", errors="replace").stdout
-    if suffix == ".doc" and tool("antiword"):
-        return subprocess.run([tool("antiword"), "-w", "0", str(path)], capture_output=True,
-                              text=True, encoding="utf-8", errors="replace").stdout
+    command = ([pdftotext(), "-layout", str(path), "-"] if suffix == ".pdf" and pdftotext() else
+               [tool("antiword"), "-w", "0", str(path)] if suffix == ".doc" and tool("antiword") else None)
+    if command:
+        try:  # a malformed file can keep these tools busy for ever: a build would wait on it
+            return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=SUPPLEMENT_S).stdout
+        except subprocess.TimeoutExpired:
+            print(f"  {path.name}: not read (its reader took over {SUPPLEMENT_S} s)", file=sys.stderr, flush=True)
+            return ""
     if suffix == ".docx":
         import zipfile
-        xml = zipfile.ZipFile(path).read("word/document.xml").decode("utf-8", "replace")
+
+        from .docxread import NotWord, part
+        try:
+            with zipfile.ZipFile(path) as z:
+                xml = part(z, "word/document.xml").decode("utf-8", "replace")
+        except NotWord as exc:
+            print(f"  {path.name}: not read ({exc})", file=sys.stderr, flush=True)
+            return ""
         mark = lambda m: m[1] + re.sub(r"[^\r\n]+", lambda line: f"{owntext.FIELD[0]}{line[0]}{owntext.FIELD[1]}", m[3]) + m[4]  # noqa: E731 (its lines stay lines)
         xml = re.sub(r"(<w:(instrText|fldData)\b[^>]*>)([^<]*)(</w:\2>)", mark, xml)
         return re.sub(r"<[^>]+>", "", re.sub(r"</w:p>", "\n", xml))

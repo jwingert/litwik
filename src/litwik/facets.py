@@ -361,7 +361,9 @@ def cmd_dry(conn, qset: dict, set_name: str | None, sample: str, ids: set[str] |
     from . import spend
 
     meter = spend.Meter(WIKI.name, f"facets ask --set {set_name or 'all'}", MODEL, spend.decision_rate(WIKI), PROVIDER)
-    if meter.room is not None:
+    if meter.unpriced:
+        print(f"  none of these would be asked: {spend.unpriced_text(meter.rate)}")
+    elif meter.room is not None:
         fit = meter.fits(est_tokens(r, {n: qs[n] for n in m}) for r, m in todo)
         print(f"  the month's limit for services billed by use is ${meter.limit:,.2f}, of which ${meter.before:,.2f} is spent: "
               f"{'all' if fit == len(todo) else fit} of these {len(todo)} papers fit")
@@ -397,8 +399,9 @@ def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | No
     print(f"ask: {len(todo)} papers ({sample}, set '{set_name or 'all'}', model {model}), "
           f"{sum(len(m) for _, m in todo)} answers to fetch", flush=True)
     if left:
-        print(f"ask: {left} more papers are left unasked: the month's limit for services billed by use (${meter.limit:,.2f}, "
-              f"${meter.before:,.2f} spent) has no room for them", flush=True)
+        why = (spend.unpriced_text(meter.rate) if meter.unpriced else f"the month's limit for services billed by use "
+               f"(${meter.limit:,.2f}, ${meter.before:,.2f} spent) has no room for them")
+        print(f"ask: {left} more papers are left unasked: {why}", flush=True)
     if not todo:
         if left:
             spend.print_report(meter, meter.report(0, left, left_tokens, "papers"))

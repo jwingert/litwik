@@ -146,7 +146,7 @@ from litwik import agents  # noqa: E402  (after create_app settled the process's
 
 def call(path: str, body: dict | None = None, method: str | None = None, headers: dict | None = None):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"} | (headers or {}))
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"} | (headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, json.loads(r.read())
@@ -158,7 +158,7 @@ def turn(session_id: str, text: str, on_event=None, knowledge: str | None = None
     """Send a message and read the event stream to its end."""
     req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn",
                                  data=json.dumps({"text": text} | ({"knowledge": knowledge} if knowledge else {}) | ({"mode": mode} if mode else {})).encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "X-Litwik": "1"})
     events = []
     with urllib.request.urlopen(req, timeout=300) as r:
         assert r.headers["content-type"].startswith("text/event-stream")
@@ -287,7 +287,7 @@ at = len(SEEN)
 events = turn(chat_k["id"], "and now you choose")
 sent = SEEN[at]["body"]
 bad = urllib.request.Request(f"{BASE}/api/agent/sessions/{chat_k['id']}/turn", data=json.dumps({"text": "x", "knowledge": "everything"}).encode(),
-                             headers={"Content-Type": "application/json"})
+                             headers={"Content-Type": "application/json", "X-Litwik": "1"})
 try:
     urllib.request.urlopen(bad, timeout=30)
     bad_status = 200
@@ -542,9 +542,11 @@ claude_agent_sdk.ClaudeSDKClient = StandIn
 status, chat = call("/api/wikis/ac/agent/sessions", {"agent": "claude", "model": "sonnet"})
 events = turn(chat["id"], "what suppresses tone responses? then write a note")
 o = OPTIONS[-1]
-check(Path(o.cwd) == AC.root and o.model == "sonnet" and o.setting_sources == ["project"] and o.include_partial_messages,
-      "Claude Code runs in the wiki's folder, with the wiki's own CLAUDE.md and the chosen model")
-check(o.mcp_servers["ac-kb"] == {"type": "http", "url": f"{BASE}/mcp/ac/"} and set(o.mcp_servers) == {"ac-kb", "litwik-docs", "litwik-setup"} and o.strict_mcp_config
+RULES = (AC.root / "CLAUDE.md").read_text(encoding="utf-8").splitlines()[0]
+check(Path(o.cwd) == AC.root and o.model == "sonnet" and o.setting_sources == [] and RULES in o.system_prompt["append"]
+      and o.include_partial_messages and o.max_turns == agents.CLAUDE_TURNS,
+      "Claude Code runs in the wiki's folder with the chosen model, the wiki's CLAUDE.md in its instructions, none of the folder's own settings, and a cap on turns")
+check(o.mcp_servers["ac-kb"] == {"type": "http", "url": f"{BASE}/mcp/ac/", "headers": {"X-Litwik": "1"}} and set(o.mcp_servers) == {"ac-kb", "litwik-docs", "litwik-setup"} and o.strict_mcp_config
       and o.allowed_tools == ["Read", "Grep", "Glob", "ToolSearch", "mcp__ac-kb", "mcp__litwik-docs__document_outline", "mcp__litwik-docs__list_linked_files",
                               "mcp__litwik-docs__read_linked_file", "mcp__litwik-docs__search_linked_files", "mcp__litwik-docs__view_linked_image",
                               "mcp__litwik-setup__setup_status", "mcp__litwik-setup__read_scope", "mcp__litwik-setup__read_questions",

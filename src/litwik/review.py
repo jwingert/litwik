@@ -31,6 +31,8 @@ import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from .docxread import part  # a part of a Word file, refused when it would unpack to too much
+
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 BOOKMARK = "_lw_"  # a block's bookmark is _lw_<its id> (docxwrite.py writes them)
 NOTE_MARK = "\u203b"  # stands for a footnote's number in a paragraph's text (the reference mark, a sign prose does not use)
@@ -56,7 +58,7 @@ def _comments(z: zipfile.ZipFile) -> dict[str, dict]:
     if "word/comments.xml" not in z.namelist():
         return {}
     out = {}
-    for c in ET.fromstring(z.read("word/comments.xml")).iter(f"{W}comment"):
+    for c in ET.fromstring(part(z, "word/comments.xml")).iter(f"{W}comment"):
         text = "\n".join("".join(t.text or "" for t in p.iter(f"{W}t")) for p in c.iter(f"{W}p")).strip()
         out[_attr(c, "id")] = {"id": _attr(c, "id"), "author": _attr(c, "author"), "date": _attr(c, "date")[:10], "text": text}
     return out
@@ -77,8 +79,8 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
     """
     with zipfile.ZipFile(path) as z:
         comments = _comments(z)
-        body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
-        notes = ET.fromstring(z.read("word/footnotes.xml")) if "word/footnotes.xml" in z.namelist() else None
+        body = ET.fromstring(part(z, "word/document.xml")).find(f"{W}body")
+        notes = ET.fromstring(part(z, "word/footnotes.xml")) if "word/footnotes.xml" in z.namelist() else None
     out: list[dict] = []
     if body is None:
         return out

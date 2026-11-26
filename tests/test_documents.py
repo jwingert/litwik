@@ -136,7 +136,7 @@ documents.csl_by_doi = stand_in
 
 def call(path: str, body: dict | None = None, method: str | None = None, raw: bool = False):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"})
     try:
         with urllib.request.urlopen(req, timeout=300) as r:
             payload, status, headers = r.read(), r.status, r.headers

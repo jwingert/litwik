@@ -1,5 +1,7 @@
 /* The chat agents' routes (agents.py): list them, open a chat, send a message and read its event stream. */
 
+import { headersFor } from './lib/request';
+
 export interface AgentInfo {
   id: string;
   kind: 'claude-code' | 'openai-compatible';
@@ -53,7 +55,7 @@ export type AgentEvent =
 async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    headers: headersFor(body),
     body: body === undefined ? null : JSON.stringify(body),
   });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };
@@ -106,7 +108,7 @@ export const agentApi = {
   ): Promise<void> {
     const response = await fetch(`/api/agent/sessions/${chat}/turn`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      headers: headersFor({}, { Accept: 'text/event-stream' }),
       body: JSON.stringify(mode ? { text, knowledge, mode } : { text, knowledge }),
       signal: signal ?? null,
     });

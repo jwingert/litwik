@@ -148,7 +148,7 @@ threading.Thread(target=server.run, daemon=True).start()
 
 def call(path: str, body: dict | None = None, headers: dict | None = None, raw: bool = False):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/json"} | (headers or {}))
+    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/json", "X-Litwik": "1"} | (headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=300) as r:
             payload, status, got = r.read(), r.status, r.headers
@@ -397,7 +397,7 @@ NOT_PDF = b"<html><body>a sign-in page</body></html>"  # the inbox refuses it as
 
 
 def post_bytes(path: str, data: bytes, headers: dict) -> int:
-    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/pdf"} | headers, method="POST")
+    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/pdf", "X-Litwik": "1"} | headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status
