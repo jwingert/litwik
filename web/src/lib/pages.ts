@@ -55,6 +55,13 @@ export interface Note {
  * text: paragraphs, headings, lists, quotes, code: its lines go from page to page.  table: cut between rows.
  * figure: a picture standing in the text, kept whole.  float: a picture text wraps around.  break: a forced page break.
  */
+/** Whether a picture with this wrapping stands beside the text on the page: at the left or at the right, where it
+    floats. A picture with text on both sides does not: Word lays that out, and on the page it stands as with text
+    above and below. */
+export function floatsOnPage(wrap: unknown): boolean {
+  return wrap === 'left' || wrap === 'right';
+}
+
 export type BlockKind = 'text' | 'table' | 'figure' | 'float' | 'break' | 'other';
 
 export interface Block {

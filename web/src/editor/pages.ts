@@ -34,7 +34,7 @@ import { Plugin, PluginKey, Selection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 
 import type { Band } from '../lib/page';
-import { type Block, type BlockKind, carriedOver, EMPTY_PLAN, type Geometry, type Line, linesOf, mapPlan, type Measure, type Note, pageCount, type Plan, revise, type Span, textEnd } from '../lib/pages';
+import { type Block, type BlockKind, carriedOver, EMPTY_PLAN, floatsOnPage, type Geometry, type Line, linesOf, mapPlan, type Measure, type Note, pageCount, type Plan, revise, type Span, textEnd } from '../lib/pages';
 
 export interface PagesStorage {
   /** a page's text height and the gap between two pages' text, in CSS pixels; null until the page is set up */
@@ -394,7 +394,7 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
         const dom = view.nodeDOM(pos);
         if (!(dom instanceof HTMLElement)) return null;
         const name = node.type.name;
-        const wrapped = name === 'figure' && node.attrs.wrap && node.attrs.wrap !== 'none';
+        const wrapped = name === 'figure' && floatsOnPage(node.attrs.wrap);
         const kind: BlockKind = name === 'table' ? 'table' : name === 'figure' ? (wrapped ? 'float' : 'figure') : name === 'pageBreak' ? 'break' : TEXT.has(name) ? 'text' : 'other';
         const el = kind === 'table' ? (dom.querySelector<HTMLElement>('table') ?? dom) : dom;
         const one: Block = { pos, end: pos + node.nodeSize, kind, heading: name === 'heading', id: String(node.attrs.id ?? ''), ...span(el) };
@@ -415,7 +415,7 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
           // wrapped pictures inside a list or a quote
           node.descendants((inner, offset) => {
             if (inner.type.name === 'table') return false;
-            if (inner.type.name !== 'figure' || !inner.attrs.wrap || inner.attrs.wrap === 'none') return true;
+            if (inner.type.name !== 'figure' || !floatsOnPage(inner.attrs.wrap)) return true;
             const nested = block(inner, pos + 1 + offset);
             if (nested) floats.push(nested);
             return false;

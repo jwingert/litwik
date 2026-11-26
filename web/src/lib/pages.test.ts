@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { type Block, carriedOver, type Closing, cutRow, divide, EMPTY_PLAN, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, room, type Span, spaceStop, type Split, textEnd } from './pages';
+import { type Block, carriedOver, type Closing, cutRow, divide, EMPTY_PLAN, floatsOnPage, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, room, type Span, spaceStop, type Split, textEnd } from './pages';
 
 /* Pages 100 high with 20 between them: page 1's text is 0-100, the gap 100-120, page 2's text 120-220. The rule above a page's notes takes 6. */
 const GEO: Geometry = { text: 100, gap: 20, rule: 6 };
@@ -42,6 +42,14 @@ function layout(plan: Plan, blocks: Block[], more: Partial<Measure> & { splits?:
 
 const lines = (top: number, count: number, each = 10): Line[] => Array.from({ length: count }, (_, i) => ({ top: top + i * each + 1, bottom: top + (i + 1) * each - 1 }));
 const ends = (count: number, more: Partial<Plan['ends'][number]> = {}): Plan => ({ ...EMPTY_PLAN, ends: Array.from({ length: count }, () => ({ ...NEW_END, ...more })) });
+
+describe('floatsOnPage', () => {
+  it('is so for a picture at the left or at the right, and for no other', () => {
+    expect(floatsOnPage('left')).toBe(true);
+    expect(floatsOnPage('right')).toBe(true);
+    for (const wrap of ['none', 'both', '', null, undefined]) expect(floatsOnPage(wrap), String(wrap)).toBe(false);
+  });
+});
 
 describe('how many pages', () => {
   it('adds the pages the content runs over, and takes away those it does not reach', () => {

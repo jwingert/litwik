@@ -637,12 +637,13 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
         </BubbleMenu>
       ) : null}
       {menu && editor && figureNow ? (
-        <div className="popover menu contextmenu" role="menu" aria-label="Picture" style={{ left: Math.min(menu.x, window.innerWidth - 250), top: Math.min(menu.y, window.innerHeight - 290) }}>
+        <div className="popover menu contextmenu" role="menu" aria-label="Picture" style={{ left: Math.min(menu.x, window.innerWidth - 300), top: Math.min(menu.y, window.innerHeight - 320) }}>
           {(
             [
               ['none', 'Top and bottom'],
               ['left', 'Square: picture on the left'],
               ['right', 'Square: picture on the right'],
+              ['both', 'Square: text on both sides (in Word only)'],
             ] as const
           ).map(([wrap, label]) => (
             <button key={wrap} type="button" role="menuitemradio" aria-checked={(figureNow.wrap ?? 'none') === wrap} onMouseDown={(e) => e.preventDefault()} onClick={menuDo(() => editor.chain().focus().setFigure({ wrap }).run())}>

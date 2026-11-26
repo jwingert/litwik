@@ -354,6 +354,7 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, 
               <option value="none">Top and bottom</option>
               <option value="left">Square: picture on the left</option>
               <option value="right">Square: picture on the right</option>
+              <option value="both">Square: text on both sides (in Word only)</option>
             </select>
           </label>
           <label>

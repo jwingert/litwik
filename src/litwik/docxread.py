@@ -339,7 +339,9 @@ class _Reader:
         wrap = ""
         if anchor is not None and (anchor.find(f"{WP}wrapSquare") is not None or anchor.find(f"{WP}wrapTight") is not None):
             side = anchor.findtext(f"{WP}positionH/{WP}align") or ""
-            wrap = side if side in ("left", "right") else ""
+            # at a side the text flows past the other side; in the middle, on both (where the picture is placed by a
+            # distance and not by a side, it is not known which, and the text is left above and below)
+            wrap = side if side in ("left", "right") else "both" if side == "center" else ""
         rect = drawing.find(f".//{A}srcRect")
         crop = ""
         if rect is not None:  # in thousandths of a percent; a negative amount adds a margin, which is none here
@@ -565,7 +567,12 @@ class _Reader:
         css = self.para_css([*(s["ppr"] for s in styles), ppr])
         align = re.search(r"text-align: (\w+)", css)
         if pictures and not words and not any(item[0] == "note" for item in items):
-            out += [("figure", pic | {"align": align.group(1) if align else "left"}) for pic in pictures]
+            # a picture in a frame the text flows around (as the writer's own export sets a wrapped picture)
+            frame = ppr.find(f"{W}framePr") if ppr is not None else None
+            framed = ""
+            if frame is not None and _val(frame, "wrap") == "around":
+                framed = {"left": "left", "right": "right", "center": "both"}.get(_val(frame, "xAlign"), "")
+            out += [("figure", pic | {"align": align.group(1) if align else "left", "wrap": pic.get("wrap") or framed}) for pic in pictures]
         elif not words and not items:
             border = ppr.find(f"{W}pBdr/{W}bottom") if ppr is not None else None
             if border is not None and _val(border) not in ("", "nil", "none"):

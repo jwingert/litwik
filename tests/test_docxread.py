@@ -142,6 +142,18 @@ check(fig_c.attrs.get("data-crop") == "25 10 25 0" and fig_c.attrs.get("data-wid
 check("data-crop" not in back["html"] and "srcRect" not in zipfile.ZipFile(out).read("word/document.xml").decode("utf-8"),
       "a picture that is not cropped carries no crop, in the document or in the Word file")
 
+print("\n== 1c. A picture the text flows around")
+WRAPPED = "".join(f'<figure data-id="w{i}" data-width="40" data-wrap="{wrap}"><img src="figures/plot.png"><figcaption>Wrapped {wrap}.</figcaption></figure>\n'
+                  f'<p data-id="wp{i}">Text that flows.</p>\n' for i, wrap in enumerate(("left", "right", "both")))
+wrapped = T / "wrapped.docx"
+docxwrite.write(wrapped, richdoc.parse(WRAPPED), PAGE, "Wrapped", files=lambda src: PIC if src == "figures/plot.png" else None)
+wxml = zipfile.ZipFile(wrapped).read("word/document.xml").decode("utf-8")
+frames = re.findall(r'<w:framePr [^>]*w:wrap="around"[^>]*w:xAlign="(\w+)"', wxml)
+check(frames == ["left", "left", "right", "right", "center", "center"],
+      f"the export frames a wrapped picture and its caption at the left, at the right, or in the middle for text on both sides ({frames})")
+back_w = [n.attrs.get("data-wrap") for n in richdoc.parse(docxread.read(wrapped.read_bytes(), "wrapped.docx")["html"]).walk() if n.tag == "figure"]
+check(back_w == ["left", "right", "both"], f"read back, each picture has its wrapping again ({back_w})")
+
 print("\n== 2. What Word writes that the writer does not")
 NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
       'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '

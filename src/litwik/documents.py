@@ -922,7 +922,7 @@ class Documents:
           {"op": "cite",    "block": id, "after": "words of the block", "citation": "[@key#p7; @other]"}
           {"op": "footnote", "block": id, "after": "words of the block", "markdown": "the note's text"}
           {"op": "figure",  "after": id | "start" | "end", "figure": "citekey#fig2" or "file": "figures/x.png" or
-                            "linked": "Folder/path/x.png", "caption": "...", "width": 60, "wrap": "none" | "left" | "right"}
+                            "linked": "Folder/path/x.png", "caption": "...", "width": 60, "wrap": "none" | "left" | "right" | "both"}
 
         Markdown is plain: **bold**, *italic*, # headings, - lists, pipe tables, citations as [@key#p7], and a
         footnote where its number stands as ^[the note's text]. A footnote has an id of its own in the outline:
@@ -1046,7 +1046,7 @@ class Documents:
                 added = {"file": src, "caption": ""}
             caption = self._content(str(op.get("caption") or added["caption"] or "Figure."))[0].children
             attrs = {"data-id": richdoc.new_id(), "data-width": str(int(min(100, max(10, float(op.get("width") or 100)))))}
-            if op.get("wrap") in ("left", "right"):
+            if op.get("wrap") in ("left", "right", "both"):  # both: text on both sides, which Word lays out
                 attrs["data-wrap"] = str(op["wrap"])
             place(op.get("after"), [richdoc.Node("figure", attrs, [richdoc.Node("img", {"src": added["file"]}), richdoc.Node("figcaption", {}, caption)])])
             return f"inserted {added['file']}"

@@ -716,8 +716,10 @@ What it has so far:
   right), Crop, moving it up or down, deleting it. Crop shows the whole picture with a frame to drag; what is kept
   stays the size it was on the page. The file is never cut: the document keeps the crop (`data-crop`), the Word
   export writes it as Word's own crop, and a Word file's crop is read back, so it can be changed or taken back in
-  either. Text on both sides of a picture at once (Word's square wrap around a picture in the middle) is not
-  offered: a browser cannot flow text that way, and the page shows only what the Word file will show.
+  either. One wrapping is Word's alone: "Square: text on both sides (in Word only)". A browser cannot flow text on
+  both sides of a picture, so on the page such a picture stands in the middle with text above and below; the Word
+  file frames it in the middle, and Word carries each line on beyond the picture (seen in Word's own PDF at 30, 50
+  and 70 percent of the text width). With this wrapping the page's lines and page ends are not Word's.
 - **Agents**: the models and agents this computer can reach, connected once for every wiki. Claude Code with its
   sign-in state, a Sign in button and the command behind it; OpenRouter and TypeSafe with a field to paste a key
   into and a Check; Ollama and llama-server with whether they answer, how to start them, and their address; and

@@ -10,7 +10,9 @@ The editor is what-you-see-is-what-you-get, so the file holds formatting as well
   <span data-footnote="true" data-id="...">the note's text, with <em>marks</em> and citations</span>   a footnote, kept
       where its number stands in the text; notes are numbered in the order they come
   <figure data-id="..." data-width="80"><img src="figures/fig1.png"><figcaption>...</figcaption></figure>
-      data-wrap="left" lets the text flow past it; data-crop="10 0 12.5 5" shows a part of the picture: what is cut
+      data-wrap="left" or "right" lets the text flow past it on its other side, "both" on both sides (which Word
+      lays out; the editor's page shows such a picture with text above and below); data-crop="10 0 12.5 5" shows a
+      part of the picture: what is cut
       from its left, top, right and bottom, in percent of its width and height (the file itself stays whole)
   <ul> <ol> <li>, <table> <tr> <th> <td>, <blockquote>, <pre>, <hr>, <div data-page-break="true"></div>
 

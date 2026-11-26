@@ -327,7 +327,10 @@ export const Citation = Node.create({
   },
 });
 
-export type FigureWrap = 'none' | 'left' | 'right';
+/** none: text above and below. left, right: the picture on that side, the text flowing past it on the other. both:
+    the picture in the middle and the text on both sides of it, which Word lays out and a browser cannot: on the page
+    such a picture stands as with text above and below, and the Word file has the text beside it. */
+export type FigureWrap = 'none' | 'left' | 'right' | 'both';
 export type FigureAlign = 'left' | 'center' | 'right';
 
 /** A picture with its caption. It takes a share of the text width, sits left, centred or right, and text can wrap
@@ -354,7 +357,7 @@ export const Figure = Node.create({
       /** text flows past the picture on its other side */
       wrap: {
         default: 'none',
-        parseHTML: (element: HTMLElement) => (['left', 'right'].includes(element.getAttribute('data-wrap') ?? '') ? element.getAttribute('data-wrap') : 'none'),
+        parseHTML: (element: HTMLElement) => (['left', 'right', 'both'].includes(element.getAttribute('data-wrap') ?? '') ? element.getAttribute('data-wrap') : 'none'),
         renderHTML: (attrs: Record<string, unknown>) => (attrs.wrap && attrs.wrap !== 'none' ? { 'data-wrap': String(attrs.wrap) } : {}),
       },
       align: {
@@ -420,8 +423,11 @@ export const Figure = Node.create({
         const src = editor.storage.figure.resolve(String(n.attrs.src));
         if (img.getAttribute('src') !== src) img.src = src;
         dom.style.width = `${Number(n.attrs.width) || 100}%`;
-        dom.dataset.wrap = String(n.attrs.wrap ?? 'none');
-        dom.dataset.align = String(n.attrs.align ?? 'center');
+        // text on both sides is Word's to lay out: on the page the picture stands in the middle, text above and below
+        const both = n.attrs.wrap === 'both';
+        dom.dataset.wrap = both ? 'none' : String(n.attrs.wrap ?? 'none');
+        dom.dataset.align = both ? 'center' : String(n.attrs.align ?? 'center');
+        frame.title = both ? 'In the Word file the text flows on both sides of this picture' : '';
         dom.dataset.id = String(n.attrs.id ?? '');
         caption.dataset.empty = n.content.size === 0 ? 'true' : 'false';
         cut();
@@ -434,8 +440,9 @@ export const Figure = Node.create({
         const text = dom.closest('.sheet__text');
         const box = dom.getBoundingClientRect();
         const full = text ? text.getBoundingClientRect().width : box.width; // both measured on screen, so zoom cancels out
+        const middle = current.attrs.wrap === 'both' || (current.attrs.wrap === 'none' && current.attrs.align === 'center');
         const grows = current.attrs.wrap === 'right' || (current.attrs.wrap === 'none' && current.attrs.align === 'right') ? -1 : 1;
-        const twice = current.attrs.wrap === 'none' && current.attrs.align === 'center' ? 2 : 1; // a centred picture grows on both sides
+        const twice = middle ? 2 : 1; // a centred picture grows on both sides
         let width = Number(current.attrs.width) || 100;
         const move = (e: MouseEvent): void => {
           const wide = box.width + (e.clientX - event.clientX) * grows * twice;

@@ -346,7 +346,9 @@ class _Writer:
 
     def figure(self, node: Node) -> str:
         """A picture and its caption. It takes its share of the text width and sits left, centred or right; with
-        wrapping, both paragraphs go in one frame, which Word lets the text flow around."""
+        wrapping, both paragraphs go in one frame, which Word lets the text flow around: past its other side for a
+        frame at the left or the right, on both sides for a frame in the middle (each line goes on beyond the
+        picture; seen in Word's own PDF at 30, 50 and 70 percent of the text width, 2026-11-26)."""
         img = next(iter(node.find("img")), None)
         caption = next(iter(node.find("figcaption")), None)
         try:
@@ -356,9 +358,9 @@ class _Writer:
         wrap, align = node.attrs.get("data-wrap", "none"), node.attrs.get("data-align", "center")
         wide = self.text_width * share / 100
         frame, ind, jc = "", "", "center"
-        if wrap in ("left", "right"):
+        if wrap in ("left", "right", "both"):  # both: in the middle, and Word flows the text past it on either side
             frame = (f'<w:framePr w:w="{twips(wide)}" w:hSpace="180" w:vSpace="60" w:wrap="around" w:vAnchor="text" w:hAnchor="margin" '
-                     f'w:xAlign="{wrap}" w:y="1"/>')
+                     f'w:xAlign="{"center" if wrap == "both" else wrap}" w:y="1"/>')
         elif share < 100:  # the caption sits under the picture, not across the page
             spare = self.text_width - wide
             left = 0.0 if align == "left" else spare if align == "right" else spare / 2
