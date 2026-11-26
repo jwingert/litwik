@@ -75,6 +75,9 @@ TOOL = "builder"                 # what the wiki builder's calls are filed under
 ROUTES = {"claude": "Claude, on your own sign-in or your own API key", "keyed": "a model reached with a key, billed by use",
           "local": "a model on this computer"}
 CLAUDE_DEFAULT = "sonnet"        # the model the ingest was measured with (2026-11-22); a seat or a piece may name another
+# Claude Code's short names, as the current models (the one place they are kept): a Claude Code installed on its own can
+# be older than the one the desktop app runs, and once took "sonnet" for an older Sonnet (2026-11-26, Claude Code 2.1.207)
+CLAUDE_MODELS = {"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
 SERVER = "litwik-work"           # the in-process MCP server that gives Claude Code litwik's own tools
 # worktools' tools as Claude Code's built-in ones; the rest are served by SERVER
 # (list_files and search_files are litwik's own on this route too: Claude Code's Glob and Grep would read a key file in a folder)
@@ -183,6 +186,7 @@ class Outcome:
     calls: list[dict] = field(default_factory=list)
     refused: list[dict] = field(default_factory=list)
     limit: dict | None = None
+    usage: dict = field(default_factory=dict)  # tokens by kind, when the route says: input, output, cache_read, cache_write_5m, cache_write_1h
 
     @property
     def estimate(self) -> bool:
@@ -691,7 +695,8 @@ class ClaudeHarness(Harness):
             path.write_text(system, encoding="utf-8")
             system = {"type": "file", "path": str(path)}
         return ClaudeAgentOptions(
-            cwd=str(self.wiki.root), cli_path=agents.claude_program(self.seat.spec), model=model or None,
+            cwd=str(self.wiki.root), cli_path=agents.claude_program(self.seat.spec),
+            model=CLAUDE_MODELS.get(str(model or "").lower(), model) or None,
             system_prompt=system,
             # only the piece's own tools exist in the session, and only they are allowed outright
             tools=built_in, allowed_tools=named, disallowed_tools=list(CLAUDE_NEVER),
@@ -700,8 +705,9 @@ class ClaudeHarness(Harness):
             # and none of the user's skills listed to the model
             setting_sources=[], skills=[], add_dirs=[str(kb)] if kb.is_dir() else [],
             # nor what Claude Code remembers about this folder from the user's own sessions in it (its auto memory)
-            # (and, for a connection that runs on the user's API key, the key)
-            env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", **agents.claude_env(self.seat.spec)},
+            # (and, for a connection that runs on the user's API key, the key); a piece is a short session: its cache
+            # kept 5 minutes, written at 1.25 times the input price (1 hour: 2 times)
+            env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "FORCE_PROMPT_CACHING_5M": "1", **agents.claude_env(self.seat.spec)},
             # nobody is there to ask: what is not allowed outright is refused
             permission_mode="dontAsk",
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[guard])]},
@@ -760,6 +766,13 @@ class ClaudeHarness(Harness):
             usage = result.usage or {}
             outcome.input_tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
             outcome.output_tokens = int(usage.get("output_tokens") or 0)
+        usage = result.usage if isinstance(result.usage, dict) else {}
+        made = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
+        five, hour = int(made.get("ephemeral_5m_input_tokens") or 0), int(made.get("ephemeral_1h_input_tokens") or 0)
+        written = int(usage.get("cache_creation_input_tokens") or 0)
+        outcome.usage = {"input": int(usage.get("input_tokens") or 0), "output": int(usage.get("output_tokens") or 0),
+                         "cache_read": int(usage.get("cache_read_input_tokens") or 0), "cache_write_5m": five,
+                         "cache_write_1h": hour + max(written - five - hour, 0)} if usage else {}
         cost = result.total_cost_usd if result.total_cost_usd is not None else sum(float(u.get("costUSD") or 0.0) for u in per_model.values()) if per_model else None
         outcome.usd = None if cost is None else round(float(cost), 6)
         outcome.rounds = int(result.num_turns or 0)

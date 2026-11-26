@@ -743,9 +743,11 @@ o = OPTIONS[-1]
 check(done.ok and done.result == {"page": PAGE, "lines": 3} and (ROOT / PAGE).read_text(encoding="utf-8") == SUMMARY and done.route == "claude" and done.rounds == 3
       and [c["tool"] for c in done.calls] == ["Read", "Write"] and all(c["ok"] for c in done.calls),
       "the same piece of work is done by Claude Code")
-check(o.permission_mode == "dontAsk" and o.can_use_tool is None and o.setting_sources == [] and o.strict_mcp_config and Path(o.cwd) == ROOT and o.model == "sonnet"
+check(o.permission_mode == "dontAsk" and o.can_use_tool is None and o.setting_sources == [] and o.strict_mcp_config and Path(o.cwd) == ROOT
+      and o.model == harness.CLAUDE_MODELS["sonnet"] == "claude-sonnet-5-5" and o.env.get("FORCE_PROMPT_CACHING_5M") == "1"
       and o.cli_path == "claude-stand-in" and o.add_dirs == [str(KBDIR)] and o.skills == [] and o.env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY") == "1",
-      "its session asks nobody (dontAsk), loads no settings, skills or memory of the folder or the user, and runs in the wiki's folder with the seat's model")
+      "its session asks nobody (dontAsk), loads no settings, skills or memory of the folder or the user, and runs in the wiki's folder with the seat's model, "
+      "named in full (the current Sonnet), its cache kept 5 minutes")
 check(str(ROOT) in o.system_prompt and str(KBDIR) in o.system_prompt and "full paths" in o.system_prompt,
       "it is told the wiki's folder and the knowledge-base folder in full, because its file tools take full paths")
 check(o.tools == ["Read", "Write", "Edit"] and o.allowed_tools == ["Read", "Write", "Edit", *(f"mcp__{harness.SERVER}__{t}" for t in ("list_files", "search_files", "litwik"))]
@@ -758,7 +760,8 @@ check(VERDICTS["summary read"] == "" and VERDICTS["summary write"] == "" and (HA
       and any(p.read_text(encoding="utf-8") == "the page as it stood\n" for p in (KBDIR / "builder" / "replaced").rglob("made-up-2026.md")),
       "a page Claude Code replaces is kept first, as on the other routes")
 estimate = spend.unbilled()
-check(done.usd == 0.0421 and done.estimate and done.dollars == "estimate" and (done.input_tokens, done.output_tokens) == (7000, 300) and done.model == "claude-sonnet-stand-in"
+check(done.usd == 0.0421 and done.usage == {"input": 1200, "output": 300, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0}
+      and done.estimate and done.dollars == "estimate" and (done.input_tokens, done.output_tokens) == (7000, 300) and done.model == "claude-sonnet-stand-in"
       and "estimate at list prices" in done.basis, "it reports the SDK's tokens and dollars, marked as an estimate")
 after = spend.spent()
 check(after["usd"] == billed_before["usd"] and after["calls"] == billed_before["calls"] and estimate["estimated_usd"] == 0.0421 and estimate["estimated_pieces"] == 1

@@ -160,6 +160,12 @@ from litwik import batch  # noqa: E402  (it reads the wiki when it is imported)
 
 check(batch.run_cost(str(folder)) == {"write": 0.06, "review": 0.04, "fail": 0.02},
       "`litwik batch cost` reads a flows run's folder: the list-price dollars by label, as it does the Workflow tool's transcripts")
+priced = SCRIPTS / "priced-run"
+priced.mkdir()
+(priced / "pieces.jsonl").write_text(json.dumps({"piece": "write:x", "model": "claude-sonnet-5-5", "usd": 9.99, "usage": {
+    "input": 0, "output": 100_000, "cache_read": 1_000_000, "cache_write_5m": 100_000, "cache_write_1h": 0}}), encoding="utf-8")
+check(batch.run_cost(str(priced)) == {"write": 1.35},
+      "an agent's tokens by kind are priced as the Workflow tool's transcripts are (Sonnet: out $10, cache read $0.10, 5-minute writes 1.25 x $2 a million)")
 
 print("\nWhat an agent() call may ask for")
 flow = flows.Run(WIKI, SCRIPTS / "probe.js", {}, harness_=StandIn(), echo=False)
