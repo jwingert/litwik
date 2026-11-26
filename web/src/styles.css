@@ -2935,6 +2935,21 @@ mark {
   object-fit: fill;
 }
 
+/* A picture kept on another site is not the document's (lib/pictures.ts): a box says where it is. */
+.figure__frame[data-away] img {
+  display: none;
+}
+
+.figure__frame[data-away]::before {
+  content: 'Picture on ' attr(data-away) ': not in the document';
+  display: block;
+  padding: 18pt 12pt;
+  border: 1px dashed #999;
+  color: #555;
+  font: 10pt/1.4 var(--font-ui);
+  text-align: center;
+}
+
 .figure__grip {
   position: absolute;
   right: -5px;

@@ -21,6 +21,7 @@ import { type Crop, cropValue, parseCrop, widthAfterCrop } from '../lib/crop';
 import { type Cite, chatToHtml, parseCites, type StyledCitations } from '../lib/draft';
 import { citeAt, followHint, linkTarget } from '../lib/follow';
 import { type Band, bandEdge, bandLine, bands, fontLineRules, naturalLine, pageBox, type PageSetup, PX, textHeight } from '../lib/page';
+import { withoutRemotePictures } from '../lib/pictures';
 import { CropDialog } from './CropDialog';
 import { EditorToolbar } from './EditorToolbar';
 
@@ -154,6 +155,8 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       attributes: { class: 'sheet__text', spellcheck: 'true' },
       // an image pasted or dropped from outside becomes a picture of the document
       handlePaste: (_view, event) => takeImages(event.clipboardData?.files),
+      // a picture in pasted text that is kept on another site is not brought in: a note stands where it was
+      transformPastedHTML: (pasted) => withoutRemotePictures(pasted, window.location.origin),
       // (a picture file dropped on the page goes to the break the drop line showed, not to where the cursor was)
       handleDrop: (view, event, _slice, moved) => !moved && takeImages((event as DragEvent).dataTransfer?.files, dropTarget(view, event as DragEvent)),
       handleKeyDown: (_view, event) => keys.current(event),

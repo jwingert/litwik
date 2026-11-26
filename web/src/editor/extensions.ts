@@ -21,6 +21,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { cropLayout, cropValue, parseCrop } from '../lib/crop';
 import { type StyledCitations, styledCitation } from '../lib/draft';
 import { parsePoints } from '../lib/page';
+import { remoteHost } from '../lib/pictures';
 
 export interface ParagraphAttrs {
   indentLeft?: number | null;
@@ -421,13 +422,25 @@ export const Figure = Node.create({
       const draw = (n: ProseNode): void => {
         current = n;
         const src = editor.storage.figure.resolve(String(n.attrs.src));
-        if (img.getAttribute('src') !== src) img.src = src;
+        // a picture kept on another site is not the document's: it is not loaded, and a box says where it is
+        const away = remoteHost(String(n.attrs.src), window.location.origin);
+        if (away) {
+          img.removeAttribute('src');
+          frame.dataset.away = away;
+        } else {
+          delete frame.dataset.away;
+          if (img.getAttribute('src') !== src) img.src = src;
+        }
         dom.style.width = `${Number(n.attrs.width) || 100}%`;
         // text on both sides is Word's to lay out: on the page the picture stands in the middle, text above and below
         const both = n.attrs.wrap === 'both';
         dom.dataset.wrap = both ? 'none' : String(n.attrs.wrap ?? 'none');
         dom.dataset.align = both ? 'center' : String(n.attrs.align ?? 'center');
-        frame.title = both ? 'In the Word file the text flows on both sides of this picture' : '';
+        frame.title = away
+          ? 'This picture is kept on another site, not in the document, so the Word file will not have it. Save the picture and drop the file on the page to bring it in.'
+          : both
+            ? 'In the Word file the text flows on both sides of this picture'
+            : '';
         dom.dataset.id = String(n.attrs.id ?? '');
         caption.dataset.empty = n.content.size === 0 ? 'true' : 'false';
         cut();

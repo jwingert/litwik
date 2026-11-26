@@ -720,6 +720,10 @@ What it has so far:
   both sides of a picture, so on the page such a picture stands in the middle with text above and below; the Word
   file frames it in the middle, and Word carries each line on beyond the picture (seen in Word's own PDF at 30, 50
   and 70 percent of the text width). With this wrapping the page's lines and page ends are not Word's.
+  A picture kept on another site is not the document's: the Word file would leave it out, and the app loads no
+  pictures from other sites. Pasted in with text, it becomes a note where it stood ("[picture on example.org not
+  brought in]"); one already in a draft is drawn as a box that names the site. To have it, save the picture and drop
+  the file on the page.
 - **Agents**: the models and agents this computer can reach, connected once for every wiki. Claude Code with its
   sign-in state, a Sign in button and the command behind it; OpenRouter and TypeSafe with a field to paste a key
   into and a Check; Ollama and llama-server with whether they answer, how to start them, and their address; and
