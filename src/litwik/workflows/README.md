@@ -244,7 +244,7 @@ A Claude desktop scheduled task, `ac-wiki-weekly-run`, runs this every Sunday at
 - Decisions agents make;
 - the spending limit.
 
-Paths: `<kb>` is the wiki's knowledge-base folder (`litwik wiki` shows it as "kb dir"); run litwik as `litwik <tool>` from inside the wiki's folder, where `litwik` is the wiki's own command: the downloaded launcher, or `<python> -X utf8 -m litwik` with the Python litwik is installed in (the AC wiki's CLAUDE.md names its own). Workflow scripts are passed inline as `script` (read the file from this folder), never by a path from another session.
+Paths: `<kb>` is the wiki's kb dir (its knowledge-base folder; `litwik wiki` shows it); run litwik as `python -X utf8 -m litwik <tool>` with litwik's own Python, from inside the vault (with the downloaded launcher, `litwik <tool>`). The vault's CLAUDE.md (section 1, "Running the tools") gives both for this machine. Workflow scripts are passed inline as `script` (read the file from this folder), never by a path from another session.
 
 **0. Limits and status.**
 1. `litwik runs show --json` gives:
