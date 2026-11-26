@@ -387,13 +387,13 @@ def mark(citekeys: list[str] | None = None) -> dict[str, int]:
         print(f"  not in the knowledge base: {', '.join(unknown)}")
     counts = {"papers": 0, "changed": 0, "marked": 0, "unmarked": 0, "back again": 0}
     differing: dict[str, int] = {}
-    unread = []
+    unread, kept = [], []
     for key in sorted(known) if not citekeys else [k for k in citekeys if k in known]:
         try:
             paper = parse(key, strict=True) if known[key]["source_page"] else ahead.parsed(conn, key)
         except SupplementUnread as exc:
             print(f"  {key}: left as it is ({exc})")
-            unread.append(key)
+            kept.append(key)
             continue
         if paper is None or paper.version != (known[key]["version"] or "published"):  # (the other version's text is another text)
             unread.append(key)
@@ -434,6 +434,8 @@ def mark(citekeys: list[str] | None = None) -> dict[str, int]:
           f"in {counts['changed']} papers; taken out of the search {out}, put back {back} (kinds left out: {', '.join(WIKI.left_out) or 'none'})")
     if unread:
         print(f"  left as they are ({len(unread)}): no file of the version that is indexed: {', '.join(unread)}")
+    if kept:
+        print(f"  left as they are ({len(kept)}): a supplement's reader took too long: {', '.join(kept)}")
     if differing:
         print(f"  the parser reads {sum(differing.values())} passages of {len(differing)} papers otherwise than they are stored, which is left as it is (litwik build, or "
               f"litwik ahead index, of these papers): {', '.join(f'{k} {n}' for k, n in sorted(differing.items()))}")

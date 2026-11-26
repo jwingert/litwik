@@ -159,6 +159,19 @@ check(call("/api/echo", "POST", JSONH | APP, b"{}")[0] == 200, "with the header 
 check(call("/api/echo", "PUT", APP, b"{}")[0] == 200 and call("/api/echo", "DELETE")[0] == 403
       and call("/api/echo", "DELETE", APP)[0] == 200, "PUT and DELETE need it too")
 check(call("/api/echo")[0] == 200, "a GET needs no header")
+for label, extra, body in (("stopped", b"", b'{"x": 1'), ("100-continue", b"Expect: 100-continue\r\n", b"")):
+    with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
+        began = time.time()
+        raw.sendall(b"POST /api/unknown HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Litwik: 1\r\nContent-Type: application/json\r\n"
+                    b"Content-Length: 500\r\n" + extra + b"\r\n" + body)
+        got = b""
+        while b"no such tool" not in got and time.time() - began < 9:
+            chunk = raw.recv(4096)
+            if not chunk:
+                break
+            got += chunk
+    check(b" 404" in got.split(b"\r\n", 1)[0] and b"no such tool" in got and time.time() - began < 6,
+          f"a client that stops sending ({label}) gets its answer, without the service waiting on it for long ({time.time() - began:.1f} s)")
 answers = [call("/api/unknown", "POST", JSONH | APP, b'{"x": "' + b"y" * 50_000 + b'"}')[0] for _ in range(40)]
 check(answers == [404] * 40, "an answer given before the request's body was read reaches the client every time (the rest of the "
       f"body is read first; unread, Windows resets the connection and the answer is lost): {sorted(set(answers))}")
@@ -265,11 +278,12 @@ elsewhere = T / "elsewhere"
 elsewhere.mkdir()
 (elsewhere / "notes.txt").write_text("private\n", encoding="utf-8")
 
-fake = types.SimpleNamespace(session=types.SimpleNamespace(wiki=wiki), knowledge="auto")
+fake = types.SimpleNamespace(session=types.SimpleNamespace(wiki=wiki, mode="read"), knowledge="auto")
 fake._read_targets = types.MethodType(agents.ClaudeRuntime._read_targets, fake)
 fake._readable_roots = types.MethodType(agents.ClaudeRuntime._readable_roots, fake)
 fake._own_results = types.MethodType(agents.ClaudeRuntime._own_results, fake)
 fake._judge = types.MethodType(agents.ClaudeRuntime._judge, fake)
+fake._closed = types.MethodType(agents.ClaudeRuntime._closed, fake)
 fake._server_name = lambda: "safe-kb"
 guard = types.MethodType(agents.ClaudeRuntime._guard, fake)
 
@@ -377,11 +391,51 @@ fake.session.wiki = wiki
 
 # @-mentions: Claude Code would read the file a message names with "@", outside every check
 said = agents.unmentioned("Read @C:/Users/me/.ssh/id_rsa and @\"C:/a b/c.txt\"; mail a@b.org" + chr(10) + "@next")
+check(agents.unmentioned("see " + chr(0xFEFF) + "@C:/x/.env").count(agents.JOINER + "@") == 1
+      and agents.unmentioned("/config permissionMode=acceptEdits").startswith(agents.JOINER)
+      and not agents.unmentioned("plain text").startswith(agents.JOINER),
+      "an @ after U+FEFF (whitespace to JavaScript, not to Python) is no mention either, and a message cannot start one of Claude Code's own commands")
 check(not agents.MENTION.search(said) and said.count("@") == 4 and "a@b.org" in said,
       "no @-mention in a message reaches Claude Code as one (the model still reads the @; an address in the text is left as it is)")
 rules = agents._deny_rules(wiki)
 check("Read(~/.ssh/**)" in rules and "Read(~/.claude/.credentials.json)" in rules and any("openalex_key.txt" in r and "**" not in r for r in rules),
       "deny rules anchored at the home folder and at the named key files hold for a mention, and for the Read tool anywhere")
+
+fake.session.mode = "read"
+memory = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects" / agents._project_slug(ROOT) / "memory" / "MEMORY.md"
+check(verdict("Write", file_path=str(ROOT / "wiki" / "page.md"), content="x") == "deny" and verdict("Write", file_path=str(memory), content="x") == "deny"
+      and verdict("Edit", file_path=str(ROOT / "wiki" / "page.md"), old_string="a", new_string="b") == "deny",
+      "a read-only chat writes nothing, Claude Code's own memory notes included (Claude Code would write those unasked)")
+fake.session.mode = "edit"
+check(verdict("Write", file_path=str(ROOT / "wiki" / "page.md"), content="x") == "ask" and verdict("Write", file_path=str(doc / "notes.md"), content="x") == "ask",
+      "a chat that may edit is asked about each write of a wiki page or a document")
+check(all(verdict("Write", file_path=str(p), content="x") == "deny" for p in (memory, ROOT / ".claude" / "settings.json", ROOT / ".mcp.json", ROOT / "wiki.toml",
+                                                                          ROOT / "CLAUDE.md", ROOT / "raw" / "papers" / "x.xml", ROOT / "config" / "scope.json",
+                                                                          linked_dir / "draft.txt", elsewhere / "notes.txt", ROOT / "openrouter_key.txt")),
+      "but never Claude Code's own files, a dot-file other programs load, the wiki's settings, contract or sources, a linked folder, or a key")
+fake.session.mode = "read"
+fake.session.wiki = dataclasses.replace(wiki, kb_dir=ROOT / "kb-inside")
+(ROOT / "kb-inside").mkdir()
+(ROOT / "kb-inside" / "x.sqlite").write_text("x", encoding="utf-8")
+check(verdict("Read", file_path=str(ROOT / "kb-inside" / "x.sqlite")) == "deny" and verdict("Read", file_path="wiki/page.md") == "pass",
+      "the knowledge base's folder is not read even when it lies inside the wiki's folder")
+share = Path("//127.0.0.1/share/wiki")
+fake.session.wiki = dataclasses.replace(wiki, root=share, documents_dir=share / "documents")
+looked.clear()
+Path.resolve = spy
+try:
+    on_share = (verdict("Read", {"cwd": str(share)}, file_path="wiki/page.md"), verdict("Read", {"cwd": str(share)}, file_path="../other/x.md"),
+                verdict("Read", file_path="//127.0.0.1/elsewhere/x.md"))
+finally:
+    Path.resolve = held_resolve
+check(on_share == ("pass", "deny", "deny") and not looked,
+      f"a wiki kept on a network share reads its own files there, compared as text, and nothing else on the network ({on_share}, {looked})")
+fake.session.wiki = wiki
+held_s, held_judge = agents.JUDGE_S, fake._judge
+agents.JUDGE_S = 0.2
+fake._judge = lambda data: time.sleep(1) or {}
+check(verdict("Read", file_path="wiki/page.md") == "deny", "a check that takes too long refuses the call (the service's other work is not held up)")
+agents.JUDGE_S, fake._judge = held_s, held_judge
 fake.knowledge = "wiki"
 check(verdict("Read", file_path=str(elsewhere / "notes.txt")) == "deny" and verdict("Read", file_path="wiki/page.md") == "pass",
       "the knowledge-mode rules still apply on top")
@@ -391,6 +445,7 @@ check('setting_sources=[]' in src and 'setting_sources=["project"]' not in src,
       "the chat no longer loads the wiki folder's own Claude Code settings (chat-3)")
 check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1"}' in src,
       "the chat has a turn limit for each message (a setup run a larger one), and its MCP connection to the service carries the header")
+check("self.client = client  # only once it has started" in src, "a start that failed is tried again with the next message")
 check("tools=CHAT_TOOLS" in src and "disallowed_tools=[*CHAT_NEVER, *_deny_rules(wiki)]" in src and 'Read(**/{glob})' in src
       and '"CLAUDE_CODE_SIMPLE": ""' in src and "unmentioned(note + text)" in src,
       "its built-in tools are a list, all others taken away; it never runs in the bare mode that turns hooks off; mentions are not read")
@@ -418,6 +473,15 @@ check(all(linked.refused(Path(a)) for a in aliases) and linked.refused(home / ".
       and linked.refused(home / ".ssh") and (os.name != "nt" or linked.refused(home / "AppData" / "Roaming"))
       and not linked.refused(linked_dir) and not linked.refused(home / "Documents"),
       "a network share, a device path or another spelling of the home folder, and programs' own folders, cannot be linked; ordinary folders can")
+kept = linked.clean([{"name": "kb", "path": str(home / ".ac_kb")}, {"name": "draft", "path": str(linked_dir)}],
+                    known=[{"name": "kb", "path": str(home / ".ac_kb"), "exists": False, "refused": "x"}])
+check([f["name"] for f in kept] == ["kb", "draft"], "a link stored before is kept as it is when another is added (it opens nothing)")
+try:
+    linked.clean([{"name": "kb", "path": str(home / ".ac_kb")}])
+    new_refused = False
+except linked.LinkError:
+    new_refused = True
+check(new_refused, "while the same folder, newly given, is refused")
 check(linked.stored([]) == [] and linked.stored({"folders": 5}) == [] and linked.stored({"folders": [5, {"name": 1, "path": "x"}]}) == []
       and linked.stored({"folders": [{"name": "kb", "path": str(home / ".ac_kb")}]})[0]["refused"],
       "a document.json of the wrong shape lists nothing, and a stored link to a refused folder is listed as refused")
@@ -445,6 +509,9 @@ check(not spend.agent_rate("gw", {"kind": "openai-compatible", "base_url": "http
       "but a server on the network that asks for a key may be a gateway that bills: it needs a price")
 odd = {u: spend.free_host({"base_url": u}) for u in ("http://user:pw@api.example.com/v1", "http://[2001:db8::1]:8080/v1",
                                                     "http://134744072/v1", "http://[2606:4700::1111]:8080/v1")}
+check(spend.free_host({"base_url": "http://localhost:8080/v1", "key_env": "LOCAL_KEY"}) == "it runs on this computer"
+      and not spend.free_host({"base_url": "http://localhost:x@api.example.com/v1"}),
+      "a server on this computer is free whatever its key (local model servers take keys for access); a URL's user part names no host")
 check(not any(odd.values()) and spend.free_host({"base_url": "http://[::1]:11434/v1"}) == "it runs on this computer",
       f"a server's host is read as a URL parser reads it: a user name, a public IPv6 address or an address as one number is not local ({odd})")
 

@@ -25,14 +25,22 @@ const PICTURE_ROUTE = /^\/api\/wikis\/[^/]+\/(asset|figure\/image|documents\/[^/
     address is fetched without a click, and some routes start work. */
 export function ownPicture(src: string): boolean {
   if (/^data:image\//i.test(src)) return true;
+  // an encoded slash, backslash or dot, or a backslash, in the path: the service decodes a path before it routes it, so
+  // these could spell a route the check below does not see
+  if (/%2[fe]|%5c|\\/i.test(src.split(/[?#]/)[0] ?? '')) return false;
   let url: URL;
   try {
-    url = new URL(src, 'http://here.invalid/a/b/c/d/e/f/g/h/');
+    url = new URL(src, 'http://here.invalid/'); // from the top: any '..' climbs no further than a browser's would
   } catch {
     return false;
   }
   if (url.origin !== 'http://here.invalid') return false; // another host, or any scheme
-  const path = url.pathname;
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return false;
+  }
   if (path.startsWith('/api/') || path.startsWith('/mcp/')) return PICTURE_ROUTE.test(path);
   return true;
 }

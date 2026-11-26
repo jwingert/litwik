@@ -1,6 +1,7 @@
 """Which files are keys or credentials, by their names and the folders they sit in. The app's chat (agents.py), the
 folders linked to a document (linked.py) and the agent harness's tools (worktools.py) never read them, wherever they
-are; each adds the key files its own settings name.
+are. The chat and the harness add the key files their settings name, by any name; the linked folders cannot be the
+folders where litwik and other programs keep those (linked.refused).
 
 Tested in tests/test_security.py."""
 

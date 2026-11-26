@@ -142,5 +142,10 @@ describe('pictures from other sites', () => {
       expect(ownPicture(src)).toBe(false);
     }
     expect(renderPage('![x](/api/wikis/ac/updates/cut?go=1)', target)).not.toContain('<img');
+    for (const src of ['../../api/wikis/ac/updates/cut', '../../../../api/wikis/ac/builder/focus/report', '/api%2Fwikis%2Fac%2Fupdates%2Fcut',
+      '/api/wikis/ac/asset%2F..%2F..%2Fupdates%2Fcut', 'figures%2F..%2F..%2Fapi']) {
+      expect(ownPicture(src)).toBe(false);
+    }
+    expect(ownPicture('figures/a.png')).toBe(true);
   });
 });

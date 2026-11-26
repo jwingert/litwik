@@ -28,7 +28,8 @@ what another program spends with it: keep one there too.
 
 A price: TypeSafe's from its list (read 2026-11-19); OpenRouter's from its public list of models, kept for a day;
 `price_in_per_m` and `price_out_per_m` (dollars per million tokens) on an agent in ~/.litwik/agents.toml for any
-other endpoint; a model on this computer, or on the user's own network (`own_network`), is free. A response that states its own cost (OpenRouter's does) is
+other endpoint; a model on this computer, or one on the user's own network (`own_network`) that takes no key, is
+free (a proxy on this computer to a paid service needs its price set). A response that states its own cost (OpenRouter's does) is
 believed over the list price.
 
 Standard library only, and it never imports the wiki-bound tools: it is read by the service too.
@@ -391,13 +392,12 @@ def _openrouter_price(model: str, decisions: bool) -> tuple[float, float] | None
 
 
 def free_host(spec: dict) -> str:
-    """Why a connection's server bills nothing ('' when it may): it runs on this computer, or on the user's own network
-    and takes no key (a server on the network that asks for a key may be a gateway that bills, so it needs a price)."""
-    from . import agents
-
-    url = str(spec.get("base_url", ""))
-    host = hostname(url)
-    if agents._host(url) in agents.LOCAL_HOSTS or host in ("localhost", "127.0.0.1", "::1"):
+    """Why a connection's server bills nothing ('' when it may): it runs on this computer (a local model server, which
+    may take a key for access; a proxy on this computer to a paid service needs its price set), or on the user's own
+    network and takes no key (one there that asks for a key may be a gateway that bills, so it needs a price). The host
+    is read as a URL parser reads it: http://localhost@api.example.com is api.example.com."""
+    host = hostname(str(spec.get("base_url", "")))
+    if host in ("localhost", "127.0.0.1", "::1"):
         return "it runs on this computer"
     if own_network(host) and not (spec.get("needs_key") or spec.get("key_file") or spec.get("key_env")):
         return "it runs on your own network"

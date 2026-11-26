@@ -331,9 +331,13 @@ check(held("papers", KB + "search_literature", {"query": "q", "layer": "both", "
       and held("papers", KB + "find_citations", {"statement": "s"}) == ("pass", None) and held("papers", KB + "get_passage", {"pid": "wiki:overview#top"})[0] == "deny"
       and held("papers", "Read", {"file_path": page})[0] == "deny" and held("papers", "Read", {"file_path": paper_file}) == ("pass", None)
       and held("papers", "Glob", {"pattern": "*.md"}) == ("allow", {"pattern": "*.md", "path": str(AC.root.resolve() / "raw")})
-      and held("papers", "Write", {"file_path": page, "content": "x"}) == ("pass", None) and held("auto", "Bash", {"command": "ls"})[0] == "deny"
+      and held("papers", "Write", {"file_path": page, "content": "x"})[0] == "deny" and held("auto", "Bash", {"command": "ls"})[0] == "deny"
       and "can be asked instead" in why("papers", "Read", {"file_path": page}),
       "asked for the papers only: its search is kept to the papers, the wiki's pages are refused; the choice never grants what the chat's permissions would not")
+guard.session.mode = "edit"
+check(held("auto", "Write", {"file_path": page, "content": "x"})[0] == "ask" and held("auto", "Write", {"file_path": str(AC.root / "CLAUDE.md"), "content": "x"})[0] == "deny",
+      "a chat that may edit is asked about every write (Claude Code would let some through unasked), and never writes the wiki's contract")
+guard.session.mode = "read"
 again = turn(chat["id"], "thanks")
 check("".join(e["delta"] for e in again if e["type"] == "text") == "You are welcome."
       and [m["role"] for m in SEEN[-1]["body"]["messages"]] == ["system", "user", "assistant", "tool", "assistant", "user"],

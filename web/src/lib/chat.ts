@@ -102,9 +102,11 @@ const SETUP_TOOLS =
 
 /** What the user is looking at, as one sentence for the agent, from the app's address. */
 /** A name from the address (a citekey, a page, a work, a document, a passage ID) as the chat is told it: only when it
- * looks like one. The address can come from a link on any page, and what is said here goes into the chat's message. */
+ * looks like a name, of any letters and with spaces, and with no quotes, no line breaks and no "@" (Claude Code reads
+ * "@path" as a file). The address can come from a link on any page, and what is said here goes into the chat's message. */
 function named(text: string | null | undefined): string | null {
-  return text && /^[\w.:#+-]{1,160}$/.test(text) ? text : null;
+  const name = (text ?? '').trim();
+  return name && /^[^\r\n\t"'`<>{}@\\]{1,160}$/u.test(name) ? name : null;
 }
 
 export function viewContext(pathname: string, search: string, documentsDir = ''): string {

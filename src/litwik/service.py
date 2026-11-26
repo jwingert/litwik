@@ -50,6 +50,7 @@ REQUEST_HEADER = "X-Litwik"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 MAX_BODY = 200 * 1024 * 1024  # bytes: a larger request body is refused (the PDF hand-over holds to its own 150 MB)
 DRAIN = 2 * 1024 * 1024       # bytes of a request's body left unread by its route that are read before the answer ends
+DRAIN_S = 2.0                 # seconds waited for each part of it (a client that stopped sending is not waited for)
 # The referrer policy of every answer: the full address within the service, nothing to another site. ("no-referrer"
 # would make Firefox send Origin: null on the app's own requests, which the request check refuses.)
 REFERRER_POLICY = b"same-origin"
@@ -374,15 +375,17 @@ class LocalOnly:
                 await send({"type": "http.response.body", "body": body})
                 return
             if scope["type"] == "http":
-                receive, send = drained(receive, secured(send, scope.get("path", "")))
+                receive, send = drained(receive, secured(send, scope.get("path", "")), expecting="expect" in headers)
         await self.app(scope, receive, send)
 
 
-def drained(receive, send):
+def drained(receive, send, expecting: bool = False):
     """`receive` and `send` for a route that may answer before it has read the request's body (a 404 for a tool that
-    does not exist, say): what is left of the body, up to DRAIN, is read before the answer's last part is sent.
-    Closed with the body unread, the connection is reset on Windows and the answer is lost on the way."""
-    done = [False]
+    does not exist, say): what is left of the body, up to DRAIN, is read before the answer's last part is sent, waiting
+    DRAIN_S at most for each part. Closed with the body unread, the connection is reset on Windows and the answer is
+    lost on the way. A client that waits for "100 Continue" (`expecting`) sends nothing more once it has an answer, so
+    nothing is waited for."""
+    done = [expecting]
 
     async def counted():
         message = await receive()
@@ -393,8 +396,11 @@ def drained(receive, send):
     async def finishing(message):
         if message["type"] == "http.response.body" and not message.get("more_body") and not done[0]:
             taken = 0
-            while not done[0] and taken <= DRAIN:
-                taken += len((await counted()).get("body", b""))
+            try:
+                while not done[0] and taken <= DRAIN:
+                    taken += len((await asyncio.wait_for(counted(), DRAIN_S)).get("body", b""))
+            except asyncio.TimeoutError:
+                pass  # a client that stopped sending: the answer goes out as it is
         await send(message)
 
     return counted, finishing

@@ -353,7 +353,7 @@ class Documents:
             if page is not None:
                 meta["page"] = self._page(page)
             if folders is not None:
-                meta["folders"] = self._linked(linked.clean, folders)
+                meta["folders"] = self._linked(linked.clean, folders, linked.stored(meta))
             self._write(folder / "document.json", json.dumps(meta, indent=2) + "\n")
         return {"id": doc, "stamp": self._stamp(draft), "conflict": False, **meta, "folders": linked.stored(meta)}
 

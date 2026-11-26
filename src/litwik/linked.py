@@ -47,8 +47,10 @@ class LinkError(ValueError):
     """Something asked of a linked folder that cannot be done; the message is for the person or the model that asked."""
 
 
-def clean(folders) -> list[dict]:
-    """The folders a document may name: each an existing directory, under a short name of its own."""
+def clean(folders, known: list[dict] | None = None) -> list[dict]:
+    """The folders a document may name: each an existing directory, under a short name of its own. A folder linked
+    already (`known`, as stored) is kept as it is, even one that may no longer be linked or is gone (it opens nothing,
+    and is listed as such), so that a change to another link does not fail on it."""
     if folders is None:
         return []
     if not isinstance(folders, list):
@@ -56,7 +58,12 @@ def clean(folders) -> list[dict]:
     if len(folders) > MAX_FOLDERS:
         raise LinkError(f"at most {MAX_FOLDERS} folders can be linked to one document")
     out, taken = [], set()
+    stored = {(str(f.get("name")), str(f.get("path"))) for f in known or [] if isinstance(f, dict)}
     for given in folders:
+        if isinstance(given, dict) and (str(given.get("name")), str(given.get("path"))) in stored:
+            out.append({"name": str(given["name"]), "path": str(given["path"])})
+            taken.add(str(given["name"]).lower())
+            continue
         raw = str((given or {}).get("path", "") if isinstance(given, dict) else given).strip().strip('"')
         if not raw:
             continue

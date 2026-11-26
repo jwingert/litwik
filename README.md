@@ -88,7 +88,8 @@ wiki's folder (`config/scope.json`, `config/facets.json`), read by the tools.
   the same checks as a save by hand would and keeps the version it replaces;
 - `start_summary`: the account of the wiki that a draft ends with.
 
-A read-only chat proposes in its answer and saves nothing. The agent starts no update and no step, and handles no key:
+A read-only chat proposes in its answer and saves nothing (it writes no file: Claude Code's own notes and plans
+included). The agent starts no update and no step, and handles no key:
 those stay with you. When Claude Code asks you something in a chat, its questions appear as a card: options to
 pick, one or several, and a field for your own words; Skip has it ask in its reply instead. A change the checks
 would refuse (a badly named option, an unknown source) goes back to the agent with the reason and is not put to
@@ -218,7 +219,9 @@ one interface:
 - **Claude Code**: the `claude` program installed on this machine, driven through the Claude Agent SDK. It runs
   in the wiki's folder with the wiki's CLAUDE.md and this service's knowledge-base tools. It uses its own
   sign-in (`claude auth login`); litwik never handles a login. A chat is read-only unless you tick "Let it
-  change ...", and then every edit or command asks first.
+  change ...", and then every edit asks first. It runs no commands, starts no agents of its own and schedules
+  nothing; it reads only the wiki's folder, the documents folder and the folders linked to a document, never a key
+  file, and writes only the wiki's pages and the documents.
 - **OpenAI-compatible endpoints**: OpenRouter, Ollama, a llama-server such as the one Unsloth starts, or any
   other. litwik runs the tool loop and offers 24 read-only tools (the knowledge base's lookups, the wiki's
   pages, the Library, the documents you are writing and the files linked to them). These agents never edit the
@@ -1227,8 +1230,8 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     free parts of an update go on, the page says what the rest would cost, and one click raises the limit.
   - Prices: TypeSafe's from its list; OpenRouter's from its public list of models (kept for a day), or the cost
     its response states; `price_in_per_m` and `price_out_per_m` on an agent in `~/.litwik/agents.toml` for any
-    other endpoint; a model on this computer or on your own network (a private address, or a local name) is
-    free. A model billed by use whose price is not known could not be held to the limit, so neither the decision
+    other endpoint; a model on this computer, or one on your own network (a private address, or a local name)
+    that takes no key, is free (a proxy on this computer to a paid service needs its price set). A model billed by use whose price is not known could not be held to the limit, so neither the decision
     tools nor the chat use it until its price is set in `~/.litwik/agents.toml` (0 and 0 for one that costs
     nothing).
   - litwik counts tokens times a list price and cannot see the bill. Keep a limit at the provider too: only
