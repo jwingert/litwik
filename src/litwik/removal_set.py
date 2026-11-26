@@ -13,7 +13,8 @@ and visibly incomplete.
 The candidates table and raw/ are never touched.
 
 Usage, from inside the wiki (or with --wiki <name or path> before the command):
-  python -m litwik.removal_set plan <name> (--out-of-focus | --keys FILE) --reason TEXT
+  python -m litwik.removal_set plan <name> (--out-of-focus [--within FILE] | --keys FILE) --reason TEXT
+        (--within: only those papers out of focus that the file lists, as the human approved them; the others wait)
         the set (with --out-of-focus: the wiki's papers that ties.judge puts out of focus), the pages that cite any
         of them, and per page the places and the evidence rows that go; the pages that lose nearly all their rows
   python -m litwik.removal_set check <name> [--pages P ...]     the edited pages: without the papers, nothing else lost
@@ -231,7 +232,7 @@ def command() -> str:
     return f'{quoted} -X utf8 -m litwik.removal_set --wiki "{WIKI.config_path.as_posix()}"'
 
 
-def cmd_plan(name: str, reason: str = "", focus: bool = False, keys_file: str = "", nearly: float = NEARLY) -> int:
+def cmd_plan(name: str, reason: str = "", focus: bool = False, keys_file: str = "", nearly: float = NEARLY, within: str = "") -> int:
     if not DB_PATH.is_file():
         print(f"{name}: no database at {DB_PATH}")
         return 1
@@ -241,12 +242,23 @@ def cmd_plan(name: str, reason: str = "", focus: bool = False, keys_file: str = 
         return 1
     old = read_plan(name) or {}
     conn = R.read_only()
+    if within and not focus:
+        print(f"{name}: --within goes with --out-of-focus (a --keys file is a list of its own)")
+        conn.close()
+        return 1
     try:
         wanted = out_of_focus(conn) if focus else keys_from(Path(keys_file))
+        allowed = keys_from(Path(within)) if within else None
     except (R.Stopped, OSError) as exc:
         print(f"{name}: {exc}")
         conn.close()
         return 1
+    # --within: the human approved a list; a paper out of focus that it does not hold waits for them, and one it holds
+    # that is no longer out of focus (or no longer in the wiki) stays out of the set
+    waiting = sorted(k for k in wanted if allowed is not None and k not in allowed)
+    not_out = sorted(k for k in allowed if k not in wanted) if allowed is not None else []
+    if allowed is not None:
+        wanted = {k: v for k, v in wanted.items() if k in allowed}
     have = R.source_names()
     keys, absent = sorted(k for k in wanted if k in have), sorted(k for k in wanted if k not in have)
     busy = [k for k in keys if R.unfinished(k)]
@@ -275,7 +287,7 @@ def cmd_plan(name: str, reason: str = "", focus: bool = False, keys_file: str = 
                      key=lambda n: -s["evidence"][n]["going"] / s["evidence"][n]["total"])
     plan = {"name": name, "made": now(), "reason": reason, "chosen": "out-of-focus" if focus else f"keys in {keys_file}", "keys": keys, "absent": absent,
             "papers": papers, "pages": s["pages"], "sources_only": s["sources_only"], "tables": tables, "generated": s["generated"], "named": s["named"],
-            "evidence": s["evidence"], "nearly_emptied": emptied, "nearly": nearly}
+            "evidence": s["evidence"], "nearly_emptied": emptied, "nearly": nearly, "within": within or None, "waiting": waiting, "not_out_of_focus": not_out}
     for sub in ("in", "out", "review", "diff"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     (R.WORK / "scratch").mkdir(parents=True, exist_ok=True)  # agents' helper scripts, one name prefix per set and page
@@ -322,6 +334,10 @@ def cmd_plan(name: str, reason: str = "", focus: bool = False, keys_file: str = 
     print_plan(plan)
     if absent:
         print(f"  not in the wiki (no source page), so not in the set: {some(absent, 20)}")
+    if waiting:
+        print(f"  out of focus but not in {within}, so not in the set (they wait for the human): {some(waiting, 20)}")
+    if not_out:
+        print(f"  in {within} but not out of focus now, or not in the wiki, so not in the set: {some(not_out, 20)}")
     if moved:
         print(f"  set aside, because the page or its leaving papers changed since it was edited: {', '.join(moved)} (in {aside})")
     for what, which in (("edited and approved already", set(entries) - {x["page"] for x in args["pages"]}),
@@ -1065,6 +1081,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--keys", metavar="FILE", help="a file of citekeys: one to a line, or JSON")
     p.add_argument("--reason", default="", help="why they leave: the editors see it, and it is recorded with the exclusions")
     p.add_argument("--nearly", type=float, default=NEARLY, help=f"name the pages that lose this share of their evidence rows (default {NEARLY})")
+    p.add_argument("--within", metavar="FILE", help="with --out-of-focus: only those of them that this file lists (the human's approval); "
+                                                    "the others out of focus are named, and wait")
     p = sub.add_parser("check", help="the edited pages: the papers are gone from them, and nothing else is")
     p.add_argument("name")
     p.add_argument("--pages", nargs="+", help="these pages only")
@@ -1090,7 +1108,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"'{name}' is not a name for a set (lowercase letters, digits and hyphens)")
             return 2
     if args.cmd == "plan":
-        return cmd_plan(args.name, args.reason.strip(), args.out_of_focus, args.keys or "", args.nearly)
+        return cmd_plan(args.name, args.reason.strip(), args.out_of_focus, args.keys or "", args.nearly, args.within or "")
     if args.cmd == "check":
         return cmd_check(args.name, args.pages)
     if args.cmd == "apply":

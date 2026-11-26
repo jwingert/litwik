@@ -410,6 +410,16 @@ code, out = run("plan", "by-keys", "--keys", str(keyfile), "--reason", "two by n
 check(code == 0 and json.loads((KB / "removal" / "sets" / "by-keys" / "plan.json").read_text(encoding="utf-8"))["keys"] == [OLF, VIS]
       and "not-in-the-wiki-2020" in out, "a set can be named in a file; a key with no source page is left out and named")
 shutil.rmtree(KB / "removal" / "sets" / "by-keys")
+approved = T / "approved.json"
+approved.write_text(json.dumps({"keys": [VIS, OLF, TIED]}), encoding="utf-8")
+code, out = run("plan", "within-test", "--out-of-focus", "--within", str(approved), "--reason", REASON)
+w = json.loads((KB / "removal" / "sets" / "within-test" / "plan.json").read_text(encoding="utf-8"))
+check(code == 0 and w["keys"] == sorted([VIS, OLF]) and w["chosen"] == "out-of-focus" and w["waiting"] == [MODEL] and w["not_out_of_focus"] == [TIED]
+      and "wait for the human" in out, "--within: only the approved papers out of focus; one out of focus but not approved waits, one approved but in focus stays")
+check(run("plan", "within-keys", "--keys", str(keyfile), "--within", str(approved))[0] == 1 and not (KB / "removal" / "sets" / "within-keys").exists(),
+      "--within goes with --out-of-focus only")
+shutil.rmtree(KB / "removal" / "sets" / "within-test")
+check(files() == START and common.DB_PATH.read_bytes() == DB, "and planning changed nothing in the wiki or the database")
 
 print("\n== 2. Check")
 code, out = run("check", NAME)
