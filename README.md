@@ -701,7 +701,9 @@ What it has so far:
   chat beside a page, the writer's side panel, the reader's, and the list of wiki pages. A pane grows only as far
   as the one beside it keeps a width that can be read; the arrow keys move a line that has the focus, and a double
   click gives the pane its own width back. The rail's state, the lamp and each width are kept in the browser. The
-  same flame burns at the head of a running progress bar and wherever the app waits.
+  same flame burns at the head of a running progress bar and wherever the app waits. With the lights out the
+  writer's page is dark too: its colours are turned over and their hue kept (a red word stays red), a highlight
+  stays bright, and pictures keep their colours exactly. This is on screen only; an export is as it was.
 - **Agents**: the models and agents this computer can reach, connected once for every wiki. Claude Code with its
   sign-in state, a Sign in button and the command behind it; OpenRouter and TypeSafe with a field to paste a key
   into and a Check; Ollama and llama-server with whether they answer, how to start them, and their address; and

@@ -2128,7 +2128,7 @@ mark {
   margin-top: 10px;
 }
 
-/* the desk the sheet lies on: the same grey in both themes, because paper is white in both */
+/* the desk the sheet lies on: grey around white paper, near black around the dark page */
 .desk {
   flex: 1;
   min-height: 0;
@@ -2149,10 +2149,63 @@ mark {
   display: flow-root;
   box-sizing: border-box;
   margin: 0 auto;
-  background: #fff;
+  background: var(--paper);
   box-shadow: 0 1px 3px rgb(0 0 0 / 25%), 0 8px 28px rgb(0 0 0 / 18%);
   color: #000;
   --L: var(--line, 1.5);
+  --paper: #fff;
+}
+
+/* With the lights out the page is dark too. Everything on the sheet is drawn for white paper, in fixed colours (the
+   rules below), and one layer over the sheet turns those colours over: white paper to dark, black letters to white.
+   It turns the hue back as well, so that a red word stays red and a link blue. Pictures stand above the layer and
+   keep their colours exactly. So nothing on the page needs dark colours of its own, and a rule added below is
+   written for white paper only. The export never reads these colours. */
+:root[data-theme='dark'] .sheet {
+  z-index: 0; /* (the sheet orders its own layers: the text, the turning layer, the pictures) */
+  --paper: #e4e4e4; /* turned over: #1b1b1b, the dark ground's surface */
+}
+
+:root[data-theme='dark'] .sheet::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 5; /* over the text, the gaps between pages (3) and the notes (4) */
+  -webkit-backdrop-filter: invert(1) hue-rotate(180deg);
+  backdrop-filter: invert(1) hue-rotate(180deg);
+  pointer-events: none;
+}
+
+:root[data-theme='dark'] .sheet img {
+  position: relative;
+  z-index: 6;
+}
+
+:root[data-theme='dark'] .sheet .figure__grip {
+  z-index: 7;
+}
+
+/* the tools of a selection are the app's, not the page's: the editor puts them on the sheet, and they stand above
+   everything on it, the turning layer too */
+.sheet :has(> .bubble) {
+  z-index: 8;
+}
+
+/* A highlighter's stroke would turn dim with the page. It is turned once more, so it shows as it was drawn: bright,
+   with dark letters on it, as Word shows a highlight on its dark page. (Turned twice, a strong colour comes back a
+   little paler.) */
+:root[data-theme='dark'] .sheet span[style*='background-color'] {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* what is selected, as it shows after the turn: a warm tint on the dark page */
+:root[data-theme='dark'] .sheet ::selection,
+:root[data-theme='dark'] .sheet .kept-selection {
+  background: #cbad68;
+}
+
+:root[data-theme='dark'] .sheet .selectedCell {
+  background: #e1cda0;
 }
 
 /* Line spacing as Word counts it: a multiple (--L) of the font's own line height, not of its size. --ratio is that
@@ -2335,7 +2388,8 @@ mark {
   outline: 2px solid #c2410c;
 }
 
-/* the page is white paper in both modes, so its chips take fixed colours, not the theme's (amber on white is unreadable) */
+/* the page is drawn for white paper in both modes (with the lights out a layer turns it dark, see .sheet), so its
+   chips take fixed colours, not the theme's */
 .sheet .cite {
   border-radius: 2px;
   background: #fff1e6;
@@ -2430,7 +2484,7 @@ mark {
   top: -0.75em;
   left: 50%;
   padding: 0 8px;
-  background: #fff;
+  background: var(--paper, #fff);
   color: #777;
   font-family: var(--font-ui);
   font-size: 10px;
@@ -2577,7 +2631,7 @@ mark {
 .pagegap__head {
   position: relative;
   flex: none;
-  background: #fff;
+  background: var(--paper, #fff);
 }
 
 .pagegap__foot {
@@ -2593,6 +2647,14 @@ mark {
   margin: 0 -24px;
   background: var(--desk-bg, #e7e4dd);
   box-shadow: inset 0 3px 4px -2px rgb(0 0 0 / 28%), inset 0 -2px 3px -2px rgb(0 0 0 / 16%);
+}
+
+/* With the lights out the desk between two pages lies under the layer that turns the page dark: it takes the colour
+   that turns into the desk's, and ends with the paper, since the layer does not reach beside it. */
+:root[data-theme='dark'] .pagegap__band {
+  margin: 0;
+  background: #f3f3f3;
+  box-shadow: none;
 }
 
 .pagegap__foot .sheet__band {
