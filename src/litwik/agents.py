@@ -141,6 +141,14 @@ def as_claude_reads(text: str) -> str:
     return text
 
 
+def _odd_edge(char: str) -> bool:
+    """Whether a character at either end of a path is one some JavaScript engines' trim() drops (or might): any space,
+    line or paragraph separator, control or format character (U+180E, U+200B and U+FEFF among them)."""
+    import unicodedata
+
+    return char.isspace() or unicodedata.category(char) in ("Zs", "Zl", "Zp", "Cc", "Cf")
+
+
 def _network(text: str) -> bool:
     """A network share or a device path (\\\\server\\share, //server/share, \\\\?\\C:\\..., \\\\.\\...): looking one
     up opens a connection to that computer, with the user's sign-in."""
@@ -1043,20 +1051,21 @@ class ClaudeRuntime:
             if tool == "get_passage":
                 return {} if str(args.get("pid", "")).startswith("wiki:") == (mode == "wiki") else deny(refused)
             return {} if tool in ("corpus_stats", "library_overview") or mode == "papers" else deny(refused)
-        if name in READ_TOOLS:
-            root = Path(self.session.wiki.root).resolve()
-            given = str(args.get("file_path") or args.get("path") or "")
-            path = (root / given).resolve() if given else root
-            whole = path == root
-            if not whole and root not in path.parents:
-                return {}  # the user's documents folder: neither system
-            top = "" if whole else path.relative_to(root).parts[0]
-            if whole and name != "Read":  # a search of the whole folder: keep it to the chosen system's files
+        if name in READ_TOOLS:  # judged on what Claude Code will open, as the folder check above
+            root = _resolved(Path(self.session.wiki.root))
+            targets = self._read_targets(name, args, str(input_data.get("cwd") or ""))
+            by_pattern = name == "Glob" and len(targets) > 1
+            if by_pattern:  # a pattern with a folder of its own: Glob searches there, and `path` cannot narrow it
+                targets = targets[1:]
+            tops = ["" if t == root else t.relative_to(root).parts[0].rstrip(" .").casefold() if root in t.parents else None
+                    for t in targets]
+            if name != "Read" and tops == [""] and not by_pattern:  # a search of the whole folder: kept to the chosen system's files
                 return with_input(args | {"path": str(root / ("wiki" if mode == "wiki" else "raw"))})
-            if mode == "wiki":
-                return {} if top in ("wiki", "index.md", "CLAUDE.md", "log.md") else deny(refused)
-            if top in ("wiki", "index.md"):
-                return deny(refused)
+            for top in tops:  # (None: outside the wiki's folder, the documents: neither system)
+                if top == "" or (mode == "wiki" and top is not None and top not in ("wiki", "index.md", "claude.md", "log.md")):
+                    return deny(refused)  # ("": the whole folder by a pattern of its own, which no path can narrow)
+                if mode == "papers" and top in ("wiki", "index.md"):
+                    return deny(refused)
         return {}
 
     def _read_targets(self, name: str, args: dict, cwd: str = "") -> list[Path]:
@@ -1066,8 +1075,10 @@ class ClaudeRuntime:
         keeps for itself, so it could be read elsewhere than checked here: it stands for no folder, and is refused."""
         root = Path(cwd or self.session.wiki.root)
         given = as_claude_reads(str(args.get("file_path") if name == "Read" else args.get("path") or ""))
-        pattern = as_claude_reads(str(args.get("pattern") or "")) if name == "Glob" else ""
-        if any(_network(text) for text in (given, pattern, cwd, str(root))):
+        pattern = str(args.get("pattern") or "") if name == "Glob" else ""  # (Claude Code takes a pattern as written)
+        if given and (_odd_edge(given[0]) or _odd_edge(given[-1])):
+            return [NOWHERE]  # a space or an invisible character Claude Code's trim might drop: not judged, refused
+        if any(_network(text) for text in (given, pattern, as_claude_reads(pattern), cwd, str(root))):
             return [NOWHERE]  # refused before anything is looked up (see _judge)
         for text in (given, pattern):
             drive, rest = os.path.splitdrive(text)

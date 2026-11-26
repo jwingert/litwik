@@ -494,6 +494,20 @@ agents.JUDGE_S, fake._judge = held_s, held_judge
 fake.knowledge = "wiki"
 check(verdict("Read", file_path=str(elsewhere / "notes.txt")) == "deny" and verdict("Read", file_path="wiki/page.md") == "pass",
       "the knowledge-mode rules still apply on top")
+wiki_glob = str(ROOT / "wiki").replace(os.sep, "/") + "/**/*.md"
+check(verdict("Glob", pattern=wiki_glob) == "pass" and verdict("Read", file_path=str(ROOT / "CLAUDE.md")) == "pass"
+      and verdict("Glob", pattern=str(ROOT).replace(os.sep, "/") + "/**/*.xml") == "deny",
+      "asked for the wiki only: a Glob of the wiki's pages by an absolute pattern passes; one of the whole folder does not")
+fake.knowledge = "papers"
+check(verdict("Grep", pattern="x", path=" wiki") == "deny" and verdict("Grep", pattern="x", path=" " + str(ROOT / "wiki")) == "deny"
+      and verdict("Glob", pattern=wiki_glob) == "deny" and verdict("Grep", pattern="x", path=" " + str(ROOT)) == "allow"
+      and (os.name != "nt" or verdict("Grep", pattern="x", path="/" + str(ROOT)[0].lower() + str(ROOT / "wiki")[2:].replace(os.sep, "/")) == "deny"),
+      "asked for the papers only: the wiki's pages are refused however their path is spelled (a space before it, /c/..., an absolute "
+      "Glob pattern), and a search of the whole folder is kept to the papers")
+fake.knowledge = "auto"
+check(verdict("Grep", pattern="x", path=chr(0x180E) + str(KB)) == "deny" and verdict("Grep", pattern="x", path=chr(0x200B) + "wiki") == "deny"
+      and verdict("Grep", pattern="x", path="wiki" + chr(0x200B)) == "deny",
+      "a path edged by an invisible or space-like character a JavaScript trim might drop is refused rather than judged")
 
 src = (SRC / "litwik" / "agents.py").read_text(encoding="utf-8")
 check('setting_sources=[]' in src and 'setting_sources=["project"]' not in src,
