@@ -441,7 +441,8 @@ tampered("Tone responses fall with running", f"Gain rises ([[{VIS}|Vis 2018]]). 
 tampered("- Deep neurons did not change", "- Vis 2018 says otherwise.\n- Deep neurons did not change", "still names it", "and so does its name without a link")
 tampered(f"Tone responses fall with running ([[{A1}|Aud 2019]], Fig. 1a).", "Tone responses fall with running.", f"names no leaving paper, and its citation of {A1} is lost",
          "a citation of a staying paper lost from a sentence that named no leaving paper fails")
-tampered(f"- Deep neurons did not change ([[{A2}|Pup 2020]]).\n", "", f"its citation of {A2} is lost", "and so does one lost with a sentence that was dropped")
+tampered(f"- Deep neurons did not change ([[{A2}|Pup 2020]]).\n", "", f"went though it names no leaving paper, with its citation of {A2}",
+         "one lost with a sentence that went whole is noted for the checker, who judges whether it rested on a leaving paper", 0)
 tampered("- Deep neurons did not change", "- Deep neurons stayed the same", "though it does not name the paper", "a sentence reworded though it names no leaving paper is noted for the checker", 0)
 tampered(f"; [[{TIED}|Tied 2016]]).\n\n> [!question]", ").\n\n> [!question]", f"{TIED} (1 fewer)", "a citation lost where a leaving paper was named is noted too", 0)
 tampered(f"> [!question] Open question\n> Does pupil explain it ([[{A2}|Pup 2020]])?\n\n", "", "open question lost or changed", "an open question that names none of them lost fails")

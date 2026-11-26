@@ -388,11 +388,13 @@ def print_plan(plan: dict) -> None:
 
 
 # ---------------------------------------------------------------------------------------------------------------- check
-def lost_citations(before: R.Page, out: R.Page, find: Several, staying: set[str]) -> tuple[list[str], list[str]]:
+def lost_citations(before: R.Page, out: R.Page, find: Several, staying: set[str]) -> tuple[list[str], list[str], list[str]]:
     """Citations of staying papers that an edit lost, change by change (as removal.changes lists them). One lost from a
-    sentence that names no leaving paper is a problem, whether the sentence was dropped or reworded; one lost where a
-    leaving paper was named (the sentence went with it, or was reworded) is for the checker to judge. Returns the
-    problems, and the papers cited less often."""
+    sentence that names no leaving paper and still stands is a problem: a claim that stays keeps its citations. When such
+    a sentence went whole, it is for the checker to judge, as is one lost where a leaving paper was named (the sentence
+    went with it, or was reworded): a sentence can rest on a leaving paper without naming it (a comparison with one, a
+    "*Wiki note:*" on one, a "This ..." that goes on with its result), and the editor is told to take those out. Returns
+    the problems, the sentences that went though they name no leaving paper, and the papers cited less often."""
     a, b = R.units(before), R.units(out)
 
     def cites(pieces: list[dict]) -> collections.Counter:
@@ -401,7 +403,7 @@ def lost_citations(before: R.Page, out: R.Page, find: Several, staying: set[str]
     def alike(u: dict, x: dict) -> float:
         return difflib.SequenceMatcher(None, u["key"].split(), x["key"].split(), autojunk=False).ratio()
 
-    problems, fewer = [], collections.Counter()
+    problems, went, fewer = [], [], collections.Counter()
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, [u["key"] for u in a], [u["key"] for u in b], autojunk=False).get_opcodes():
         if tag == "equal":
             continue
@@ -411,12 +413,18 @@ def lost_citations(before: R.Page, out: R.Page, find: Several, staying: set[str]
             if not had or find.hits(u["text"]):
                 continue
             now_ = max(b[j1:j2], key=lambda x: alike(u, x), default=None)  # the sentence as it reads now, if it is still there
-            gone = had - (cites([now_]) if now_ and alike(u, now_) >= 0.5 else collections.Counter())
-            if gone:
+            stands = now_ is not None and alike(u, now_) >= 0.5
+            gone = had - (cites([now_]) if stands else collections.Counter())
+            if not gone:
+                continue
+            if stands:
                 problems.append(f"L{u['line']} names no leaving paper, and its citation of {', '.join(sorted(gone))} is lost: {short(u['text'])}")
-                lost -= gone
+            else:
+                went.append(f"L{u['line']} went though it names no leaving paper, with its citation of {', '.join(sorted(gone))} "
+                            f"(rightly only if it rested on a leaving paper): {short(u['text'])}")
+            lost -= gone
         fewer += lost
-    return problems, [f"{k} ({n} fewer)" for k, n in sorted(fewer.items())]
+    return problems, went, [f"{k} ({n} fewer)" for k, n in sorted(fewer.items())]
 
 
 def check_page(plan: dict, entry: dict) -> dict:
@@ -445,9 +453,12 @@ def check_page(plan: dict, entry: dict) -> dict:
     R.compare(r, before, out, find, leaving, entry["type"] in R.CLAIM_TYPES)
     if left and r["problems"]:
         note(f"leaving papers still on the edited page: {some(left, 12)}")
-    # no other citation lost, except in the sentences that named a leaving paper (they went, or were reworded)
-    lost, fewer = lost_citations(before, out, find, R.source_names() - leaving)
+    # no other citation lost, except in the sentences that named a leaving paper (they went, or were reworded) and in those
+    # that went whole, which the checker judges
+    lost, went, fewer = lost_citations(before, out, find, R.source_names() - leaving)
     r["problems"] += lost
+    for x in went:
+        note(x)
     if fewer:
         note(f"cited less often, where a leaving paper was named (went with it, or stands without it?): {some(fewer, 30)}")
     return r
