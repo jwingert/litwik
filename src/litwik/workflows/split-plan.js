@@ -14,12 +14,15 @@ export const meta = {
 //   page: the topic page's name; wikiPage: its file; out: where the plan goes (default <topicsRoot>\split\<page>.plan.json)
 //   date: the split's date, YYYY-MM-DD (a workflow can't read the clock)
 //   topicsRoot: <kb dir>\topics, whose scratch folder takes helper scripts; vault: the wiki folder; python: litwik's
-//   python.exe. The defaults are this machine's AC wiki.
+//   python (its sys.executable). All three are required: `litwik wiki` shows the kb dir and the folder.
 // The agents only read the wiki and write the plan; the split itself is `litwik topics split <plan>`, run afterwards for
 // each approved plan (it checks the plan against the page again and refuses one that no longer fits).
-const ROOT = args.topicsRoot || 'C:\\Users\\jerem\\.ac_kb\\topics'
-const VAULT = args.vault || 'G:\\My Drive\\AC_wiki'
-const PYTHON = args.python || 'C:\\Users\\jerem\\.ac_kb\\venv\\Scripts\\python.exe'
+for (const key of ['topicsRoot', 'vault', 'python']) {
+  if (!args[key]) throw new Error(`split-plan needs args.${key}: topicsRoot (<kb dir>/topics), vault (the wiki folder) and python (litwik's Python)`)
+}
+const ROOT = args.topicsRoot
+const VAULT = args.vault
+const PYTHON = args.python
 const fwd = (s) => s.replace(/\\/g, '/')
 // Forward slashes and --wiki: the same command works in Bash and PowerShell, from any folder.
 const LITWIK = `${fwd(PYTHON)} -X utf8 -m litwik --wiki "${fwd(VAULT)}"`
