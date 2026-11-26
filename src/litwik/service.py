@@ -7,7 +7,7 @@ It serves, on this computer only (127.0.0.1):
   /api/...          JSON for the app: wikis, search, papers, passages, figures, wiki pages, citation checks,
                     and the included works beyond the ingested corpus (list, similar works, citation links)
   /api/agents, /api/agent/...   chat agents for the app: your own Claude Code, or an OpenAI-compatible endpoint
-  /                 the app itself, when it has been built (web/dist)
+  /                 the app itself, when it has been built (install.app_dir: src/litwik/web, in the wheel)
   /mcp/<wiki>/      the wiki's MCP server over HTTP, the same tools `litwik server` gives over stdio
 
 The wikis are the ones registered in ~/.litwik/wikis.toml, plus the one the command was started in. Models are
@@ -16,8 +16,9 @@ Batch tools (build, discover, dedupe, facets) stay separate commands: they chang
 
 Requests are refused unless they are addressed to this computer by a local name (127.0.0.1, localhost) and, when a
 browser sends an Origin, that origin is local too. The service sends no cross-origin permission, so a web page
-from elsewhere cannot read the corpus through the browser. `--online` lets it download a model that is not in
-the cache; without it the model libraries make no outside requests.
+from elsewhere cannot read the corpus through the browser. A search model that is not in the cache yet is downloaded
+when the service starts, with its progress in the app; once every model is there the model libraries make no outside
+requests. `--online` keeps them asking (a model that is not pinned to a commit then gets its newest files).
 """
 
 from __future__ import annotations
@@ -33,11 +34,12 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, config, lookup, owntext, pdfs, runs
+from . import __version__, config, install, lookup, owntext, pdfs, runs
 
 LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
 DEFAULT_PORT = 8765
-MODELS: dict[str, str] = {}  # model name -> "loading", "loaded" or the error that stopped it
+MODELS: dict[str, str] = {}  # model name -> "downloading ...", "loading", "loaded" or the error that stopped it
+STAY_ONLINE = [False]  # `--online`: the model libraries may keep asking Hugging Face after the models are downloaded
 
 
 def served_wikis(only: list[str] | None = None, none_is_fine: bool = False) -> dict[str, config.Wiki]:
@@ -68,14 +70,14 @@ def app_page(rel: str):
     """A file of the built app. Any path that is not a file in it gets index.html, so the app's own addresses reload."""
     from starlette.responses import FileResponse, PlainTextResponse
 
-    app_dir = Path(__file__).resolve().parents[2] / "web" / "dist"  # the built app, beside src/ in the repo
-    if (app_dir / "index.html").is_file():
+    app_dir = install.app_dir()
+    if app_dir is not None:
         target = (app_dir / rel).resolve()
         if rel and target.is_file() and app_dir.resolve() in target.parents:
             return FileResponse(target)
         return FileResponse(app_dir / "index.html", headers={"Cache-Control": "no-cache"})
     return PlainTextResponse("The litwik service is running, but the app has not been built.\n"
-                             "Build it with `npm install` and `npm run build` in the repo's web/ folder.\n"
+                             "Build it with `npm ci` and `npm run build` in the repo's web/ folder (it is written to src/litwik/web).\n"
                              "The JSON routes are under /api/ (try /api/wikis).\n")
 
 
@@ -353,16 +355,40 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             return False
         return {"papers", "passages"} <= tables
 
+    def fetch(name: str) -> bool:
+        """Download a model that is not in the cache yet, its progress shown as its state. False when it could not be."""
+        hf = os.environ.get("HF_HOME")
+        if install.cached(name, hf):
+            return True
+        if os.environ.get("HF_HUB_OFFLINE") == "1":
+            MODELS[name] = "failed: not downloaded yet, and HF_HUB_OFFLINE keeps this service from fetching it"
+            return False
+
+        def report(done: int, total: int) -> None:
+            MODELS[name] = f"downloading {install.gigabytes(done)} of {install.gigabytes(total)}" if total else f"downloading {install.gigabytes(done)}"
+
+        MODELS[name] = "downloading"
+        try:
+            install.download(name, hf, report)
+            return True
+        except Exception as exc:  # noqa: BLE001 - report it; the service still answers what it can
+            MODELS[name] = f"failed: the download stopped ({type(exc).__name__}: {exc})"[:300]
+            return False
+
     def warm() -> None:
         for kind, load, names in (("embed", embedder, {w.embed_model for w in wikis.values()}),
                                   ("rerank", reranker, {w.rerank_model for w in wikis.values()})):
             for name in sorted(names):
+                if not fetch(name):
+                    continue
                 MODELS[name] = "loading"
                 try:
                     load(name)
                     MODELS[name] = "loaded"
                 except Exception as exc:  # noqa: BLE001 - report it; the service still answers what it can
                     MODELS[name] = f"failed: {type(exc).__name__}: {exc}"[:300]
+        if not STAY_ONLINE[0] and all(install.cached(m, os.environ.get("HF_HOME")) for m in MODELS):
+            install.go_offline()  # every model is here: nothing more is asked of Hugging Face, here or in the steps started
         for w in works.values():  # read the included works into memory, so the first related-works request is quick
             with contextlib.suppress(Exception):
                 w.counts()
@@ -1229,15 +1255,23 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--only", action="append", metavar="NAME", help="serve only this wiki (repeatable)")
     parser.add_argument("--open", action="store_true", help="open the app in the default browser once the service is up")
-    parser.add_argument("--online", action="store_true", help="allow downloading a model that is not in the cache")
+    parser.add_argument("--online", action="store_true",
+                        help="keep asking Hugging Face once the models are downloaded (a model that is not pinned then gets its newest files)")
     parser.add_argument("--idle", type=float, metavar="MINUTES",
                         help="let the models go after this many minutes without a search (default 10; 0 keeps them loaded)")
     parser.add_argument("--no-filing", action="store_true",
                         help="leave PDFs that land in a wiki's raw/inbox/ where they are (default: file them as they arrive)")
     args = parser.parse_args()
-    if not args.online:
-        os.environ.setdefault("HF_HUB_OFFLINE", "1")
     wikis = served_wikis(args.only, none_is_fine=not args.only)
+    STAY_ONLINE[0] = args.online
+    # Offline from the start when every model is in the cache (the usual case); otherwise the start-up downloads the
+    # missing ones, with their progress in the app, and goes offline after (create_app's warm-up).
+    first = next(iter(wikis.values()), None)
+    with contextlib.suppress(SystemExit):
+        first = config.load(config.find(os.environ["LITWIK_WIKI"])) if os.environ.get("LITWIK_WIKI") else first
+    hf = os.environ.get("HF_HOME") or (first.hf_home if first else None)
+    if not args.online and wikis and all(install.cached(m, hf) for w in wikis.values() for m in (w.embed_model, w.rerank_model)):
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
     import uvicorn
 
     # with no wiki yet, the app opens on making the first one, and the rest of the service starts when it exists

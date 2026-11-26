@@ -5,12 +5,12 @@ a `wiki.toml`, normally at the top of that folder:
 
     name = "ac"                       # short name: the MCP server is "<name>-kb"
     title = "AC wiki"
-    # root = "G:/My Drive/AC_wiki"    # only when this file is kept outside the wiki folder
+    # root = "~/Wikis/ac"             # only when this file is kept outside the wiki folder
 
     [kb]                              # derived data, kept outside any synced folder
-    dir = "~/.ac_kb"
+    dir = "~/.litwik/kb/ac"
     db = "ac.sqlite"                  # relative to dir
-    # hf_home = "~/.ac_kb/hf"         # model cache (default: <dir>/hf)
+    # hf_home = "~/.litwik/kb/ac/hf"  # model cache (default: <dir>/hf)
 
     [models]
     embed = "Qwen/Qwen3-Embedding-0.6B"
@@ -68,6 +68,13 @@ from pathlib import Path
 CONFIG_NAME = "wiki.toml"
 DEFAULT_EMBED = "Qwen/Qwen3-Embedding-0.6B"
 DEFAULT_RERANK = "BAAI/bge-reranker-v2-m3"
+# The Hugging Face commit each model is loaded at: the snapshot the AC wiki was built and measured with (2026-11-21).
+# A model's files at a commit never change, so every install embeds and reranks alike, and a cached model is used
+# without asking Hugging Face. A model not listed here is loaded at its newest commit.
+MODEL_REVISIONS = {
+    "Qwen/Qwen3-Embedding-0.6B": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+    "BAAI/bge-reranker-v2-m3": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+}
 DEFAULT_SEATS = {"decision": {"provider": "typesafe", "model": "jev-1.14.0"}, "reading": {"agent": "claude"},
                  "chat": {"agent": "claude"}}
 DEFAULT_FILES = {"scope": "config/scope.json", "facets": "config/facets.json", "gold": "config/gold.jsonl",

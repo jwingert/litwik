@@ -677,7 +677,9 @@ HTTP = [http]  # a list so a test can stand in for the network
 
 # ------------------------------------------------------------------------------------------ setup checklist
 def _models_cached(wiki: Wiki, model: str) -> bool:
-    return any((base / ("models--" + model.replace("/", "--"))).is_dir() for base in (wiki.hf_home / "hub", wiki.hf_home))
+    from . import install
+
+    return install.cached(model, wiki.hf_home)
 
 
 def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
@@ -702,7 +704,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
         gpu = torch.cuda.is_available()
         add("Search", "gpu", "Graphics card for the search models", "ok" if gpu else "optional",
             torch.cuda.get_device_name(0) if gpu else "PyTorch does not see a CUDA graphics card; the models run on the processor, slowly.",
-            "embedding and reranking passages", "Install a CUDA build of PyTorch (pytorch.org, Get Started) in litwik's Python.")
+            "embedding and reranking passages", "With an NVIDIA card, use litwik's CUDA download (or `uv sync --extra cu128` in a checkout).")
     except Exception as exc:  # noqa: BLE001  (a broken install must show as a line, not take the page down)
         add("Search", "gpu", "PyTorch", "missing", f"PyTorch could not be loaded ({type(exc).__name__}).", "the search models",
             "Install PyTorch in litwik's Python (pytorch.org, Get Started).")
@@ -710,10 +712,10 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
         here = _models_cached(wiki, model)
         state = (loaded or {}).get(model, "")
         add("Search", f"model-{kind}", f"{'Embedding' if kind == 'embed' else 'Reranking'} model", "ok" if here or state == "loaded" else "missing",
-            f"{model}: {'loaded' if state == 'loaded' else 'downloaded' if here else 'not downloaded yet'} ({wiki.hf_home})",
+            f"{model}: {'loaded' if state == 'loaded' else state if state.startswith('downloading') else 'downloaded' if here else 'not downloaded yet'} ({wiki.hf_home})",
             "search, similar works and the citation check",
-            "The app does not download models on its own. Close it and start it once with `litwik service --online --open`: it then fetches the "
-            "model from Hugging Face (1 to 2 GB) and keeps it. A wiki can also use another wiki's model folder (hf_home in its wiki.toml).")
+            "The app downloads a missing model from Hugging Face (1 to 2 GB) when it starts, and keeps it: restart it if this one is "
+            "still missing. A wiki can also use another wiki's model folder (hf_home in its wiki.toml).")
     add("Search", "kb", "This wiki's knowledge base", "ok" if wiki.db_path.is_file() else "optional",
         str(wiki.db_path) if wiki.db_path.is_file() else "Not built yet.", "search and the reader",
         "It is made when the wiki is built (Build).")
@@ -770,17 +772,18 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     add("Writing", "word", "Microsoft Word", "ok" if word else "optional", "Found." if word else "Not found on this computer.",
         "PDF export, and sending a revision as tracked changes", "Word files are written and read without it; only PDF export and tracked-change revisions need Word itself.")
     # reading papers
+    from . import install, programs
+
+    poppler_fix = ("Install Poppler: `winget install oschwartz10612.Poppler` on Windows, `sudo apt install poppler-utils` on Debian "
+                   "or Ubuntu. Papers with a PubMed Central copy do not need it.")
     for tool, what in (("pdfimages", "taking figure images out of a PDF that has no PubMed Central copy"), ("pdftotext", "reading supplements that are PDFs")):
-        found = shutil.which(tool)
-        add("Reading papers", tool, f"Poppler ({tool})", "ok" if found else "optional", found or "Not found.", what,
-            "Install Poppler and put its bin folder on PATH. Papers with a PubMed Central copy do not need it.")
+        found = programs.tool(tool)
+        add("Reading papers", tool, f"Poppler ({tool})", "ok" if found else "optional", found or "Not found.", what, poppler_fix)
     # the app
-    dist = Path(__file__).resolve().parents[2] / "web" / "dist" / "index.html"
-    packaged = Path(__file__).resolve().parent / "web" / "index.html"
-    built = next((d for d in (dist, packaged) if d.is_file()), None)
+    built = install.app_dir()
     add("The app", "web", "The app's pages", "ok" if built else "missing",
-        f"Built {time.strftime('%Y-%m-%d %H:%M', time.localtime(built.stat().st_mtime))}." if built else "Not built.", "everything you see here",
-        "In litwik's web folder run `npm ci` and `npm run build` (needs Node.js).")
+        f"Built {time.strftime('%Y-%m-%d %H:%M', time.localtime((built / 'index.html').stat().st_mtime))}." if built else "Not built.",
+        "everything you see here", "In litwik's web folder run `npm ci` and `npm run build` (needs Node.js); a downloaded litwik has it built.")
     add("The app", "mcp", "MCP library", "ok" if importlib.util.find_spec("mcp") else "optional",
         "Installed." if importlib.util.find_spec("mcp") else "Not installed.", "agents reading the knowledge base", "pip install mcp in litwik's Python.")
     counts_ = {state: sum(1 for i in items if i["state"] == state) for state in ("ok", "missing", "optional", "unknown")}

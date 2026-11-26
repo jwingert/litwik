@@ -1,0 +1,15 @@
+# Sundays at 07:00 local time, as the Claude desktop task runs. A run missed while the computer was off starts at the
+# next boot (Persistent). Install with litwik-weekly.service:
+#   cp litwik-weekly.service litwik-weekly.timer ~/.config/systemd/user/  &&  systemctl --user enable --now litwik-weekly.timer
+#   systemctl --user list-timers        # when it runs next
+#   loginctl enable-linger "$USER"      # so it runs without a login session
+[Unit]
+Description=litwik weekly run, Sundays at 07:00
+
+[Timer]
+OnCalendar=Sun *-*-* 07:00:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

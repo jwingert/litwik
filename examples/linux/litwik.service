@@ -1,0 +1,14 @@
+# The litwik service as a systemd user unit: it starts when you log in and keeps the app and the models ready.
+# Install:  cp litwik.service ~/.config/systemd/user/  &&  systemctl --user enable --now litwik.service
+# Edit ExecStart to where litwik is: the downloaded launcher (here ~/.local/bin/litwik), or `uv run --project <checkout> litwik`.
+[Unit]
+Description=litwik service (the app and the search models, on 127.0.0.1:8765)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/litwik service
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

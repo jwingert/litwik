@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 dist/
+src/litwik/web/
 build/
 *.egg-info/
 .ruff_cache/

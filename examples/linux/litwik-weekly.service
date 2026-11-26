@@ -1,0 +1,16 @@
+# One weekly run of a wiki, by Claude Code without a window (`claude -p`), as the Claude desktop task does on Windows.
+# Used by litwik-weekly.timer. Edit WorkingDirectory to the wiki's folder. The run follows the wiki's CLAUDE.md
+# ("Weekly run"); the prompt is the file weekly-run.md in the wiki's folder (see the README, "The weekly run on Linux").
+#
+# Claude Code needs to be signed in (`claude auth login`) or to have ANTHROPIC_API_KEY in its environment. When the key
+# is set, `claude -p` always bills it rather than the plan. No one is there to answer a permission question, so the
+# run uses only what the wiki's .claude/settings.json allows (dontAsk mode refuses anything else).
+[Unit]
+Description=litwik weekly run of one wiki (Claude Code, headless)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Wikis/mywiki
+ExecStart=/bin/sh -c 'exec "$HOME/.local/bin/claude" -p "$(cat weekly-run.md)" --permission-mode dontAsk --output-format text >> "$HOME/.litwik/weekly-run.log" 2>&1'
+TimeoutStartSec=6h

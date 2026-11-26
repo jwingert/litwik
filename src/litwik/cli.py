@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import runpy
 import sys
+from pathlib import Path
 
 from . import config
 
@@ -44,6 +45,7 @@ TOOLS = {
              "build, repair, merge, checklist, cost",
     "runs": "the scheduled weekly run: its limits, the ingest queue, and what each run recorded (show, record, queue)",
     "request_openalex_key": "request your own OpenAlex key (interactive)",
+    "doctor": "check that this install works: Python, SQLite, PyTorch, the app, the models, outside programs; a small test build",
 }
 
 
@@ -66,6 +68,7 @@ def show() -> int:
     print(f"  kb dir    {wiki.kb_dir}{state(wiki.kb_dir)}")
     print(f"  database  {wiki.db_path}{state(wiki.db_path)}")
     print(f"  models    embed {wiki.embed_model}; rerank {wiki.rerank_model}; cache {wiki.hf_home}")
+    print(f"  workflows {Path(__file__).resolve().parent / 'workflows'}  (the agents' workflows and their README)")
     for kind, path in sorted(wiki.files.items()):
         print(f"  {kind.ljust(11)} {path}{state(path)}")
     for service in sorted({"openalex", "typesafe", *wiki.keys}):  # presence only: a key is never printed
@@ -141,6 +144,8 @@ def main() -> int:
             return 2
         os.environ["LITWIK_WIKI"] = argv[1]
         argv = argv[2:]
+    if not argv and os.environ.get("PYAPP") == "1":  # litwik's own download, started with nothing to do: open the app
+        argv = ["service", "--open"]
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(usage())
         return 0

@@ -63,7 +63,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -98,7 +97,6 @@ PREPRINT_DOI = re.compile(r"^10\.(1101|48550|21203|2139|20944|31234|31219|31222|
 # what a publisher's address adds after the DOI: /full, /pdf, .pdf, .full.pdf ...
 URL_TAIL = re.compile(r"(?:/(?:full|abstract|pdf|epdf|pdfdirect|meta|summary|figures|references|html)"
                       r"|\.(?:pdf|full|abstract|short|long|html?))+$")
-POPPLER_GLOB = "Microsoft/WinGet/Packages/oschwartz10612.Poppler_*/poppler-*/Library/bin"  # as in common.py
 
 
 def extension_may(path: str, origin: str) -> bool:
@@ -560,16 +558,10 @@ def match(wikis: dict[str, config.Wiki], value: str, only: str = "", books: Cata
 
 # ---------------------------------------------------------------- receiving a PDF
 def poppler(name: str) -> str | None:
-    """A Poppler tool (pdfinfo, pdftotext) on PATH or in its WinGet folder (as common.tool)."""
-    found = shutil.which(name)
-    if found:
-        return found
-    local = Path(os.environ.get("LOCALAPPDATA", ""))
-    for folder in sorted(local.glob(POPPLER_GLOB)) + [Path(r"C:\Program Files\Git\mingw64\bin")]:
-        exe = folder / f"{name}.exe"
-        if exe.exists():
-            return str(exe)
-    return None
+    """A Poppler tool (pdfinfo, pdftotext) on PATH or in its install folder (programs.py)."""
+    from .programs import tool
+
+    return tool(name)
 
 
 def pdf_problem(data: bytes) -> str:

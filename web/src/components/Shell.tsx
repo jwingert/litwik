@@ -73,6 +73,8 @@ export function Shell(): JSX.Element {
   // let go after a while without a search, to give the graphics card back: the next search loads them again
   const idle = !ready && states.length > 0 && states.every((s) => s === 'loaded' || s === 'idle');
   const failed = health.isError || states.some((s) => s.startsWith('failed'));
+  // on the first start the models are downloaded (a few GB): the state says how far, as "downloading 1.2 GB of 2.3 GB"
+  const downloading = states.find((s) => s.startsWith('downloading'));
 
   const beside = agentOpen && !onDocument; // the chat's own column; with a document open the writer holds the chat
   return (
@@ -104,7 +106,15 @@ export function Shell(): JSX.Element {
         <div className="foot">
           <span className={`dot ${failed ? 'bad' : ready || idle ? 'ok' : ''}`} />
           <span className="label">
-            {failed ? 'Service problem' : ready ? 'Models loaded' : idle ? 'Models idle (load on the next search)' : 'Loading models'}
+            {failed
+              ? 'Service problem'
+              : ready
+                ? 'Models loaded'
+                : idle
+                  ? 'Models idle (load on the next search)'
+                  : downloading
+                    ? `Downloading the search models${downloading.length > 11 ? ` (${downloading.slice(12)})` : ''}`
+                    : 'Loading models'}
             {current ? (
               <div style={{ marginTop: 4 }}>
                 <FileText size={11} /> {current.papers ?? 0} papers with full text

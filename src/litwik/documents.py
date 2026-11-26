@@ -90,14 +90,9 @@ class DocumentError(Exception):
 
 # ------------------------------------------------------------------------------------------ where things are
 def pandoc() -> str | None:
-    found = shutil.which("pandoc")
-    if found:
-        return found
-    for exe in (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "pandoc" / "pandoc.exe",
-                Path(os.environ.get("LOCALAPPDATA", "")) / "Pandoc" / "pandoc.exe", Path(r"C:\Program Files\Pandoc\pandoc.exe")):
-        if exe.is_file():
-            return str(exe)
-    return None
+    from .programs import pandoc as found
+
+    return found()
 
 
 def _trimmed(parts: list) -> list:

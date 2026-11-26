@@ -1,25 +1,31 @@
 [project]
 name = "litwik"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Tools that build and serve an LLM-maintained literature wiki and its knowledge base"
 readme = "README.md"
 requires-python = ">=3.12"
-# Unpinned on purpose for now: the code is tested only with the versions in the AC wiki's environment
-# (mcp 2.3, sentence-transformers 6.3, torch 2.11 + CUDA 12.8, sqlite-vec 0.1.9, numpy 2.5, scikit-learn 1.9).
+# Lower bounds are the versions the AC wiki's environment was tested with; uv.lock holds that environment exactly
+# (Python 3.12; torch 2.11 with CUDA 12.8 or for the processor). Release builds pin every package to the lock
+# (packaging/locked_wheel.py).
 dependencies = [
-    "claude-agent-sdk",
-    "mcp>=2",
-    "numpy",
-    "pillow",
-    "pyyaml",
-    "scikit-learn",
-    "sentence-transformers",
-    "sqlite-vec",
-    "starlette",
-    "torch",
-    "umap-learn",
-    "uvicorn",
+    "claude-agent-sdk>=0.2.187",
+    "mcp>=2.3",
+    "numpy>=2.5",
+    "pillow>=13",
+    "pyyaml>=6",
+    "scikit-learn>=1.9",
+    "sentence-transformers>=6.3",
+    "sqlite-vec>=0.1.9",
+    "starlette>=1.10",
+    "torch>=2.11",
+    "umap-learn>=0.6",
+    "uvicorn>=0.54",
 ]
+
+[project.optional-dependencies]
+# Which PyTorch: `uv sync --extra cu128` for an NVIDIA graphics card, `uv sync --extra cpu` for the processor only.
+cpu = ["torch>=2.11"]
+cu128 = ["torch>=2.11"]
 
 [project.scripts]
 litwik = "litwik.cli:main"
@@ -28,5 +34,34 @@ litwik = "litwik.cli:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/litwik/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/litwik"]
+# the built app (web/: `npm run build`), which git leaves out
+artifacts = ["src/litwik/web/**"]
+
+[tool.uv]
+# The lock is made for the two systems litwik is built and tested on, with Python 3.12.
+environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64' and python_version == '3.12'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64' and python_version == '3.12'",
+]
+conflicts = [[{ extra = "cpu" }, { extra = "cu128" }]]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu128", extra = "cu128" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

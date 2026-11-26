@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 import shutil
 import subprocess
@@ -46,7 +45,6 @@ from pathlib import Path
 
 READER = 1
 XHTML = "{http://www.w3.org/1999/xhtml}"
-POPPLER_GLOB = "Microsoft/WinGet/Packages/oschwartz10612.Poppler_*/poppler-*/Library/bin"  # as in common.py
 MIN_WORDS = 8  # a paragraph has at least this many words, as a supplement's paragraphs do (parse.py)
 LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl", "\ufb05": "st", "\ufb06": "st"})
 HYPHENS = ("-", "\u00ad", "\u2010", "\u2011")
@@ -84,11 +82,11 @@ class Unreadable(Exception):
 def poppler() -> tuple[str, str] | None:
     """(program, version) of Poppler's pdftotext. Xpdf's program of the same name is passed over (Git for Windows
     brings one): it lays text out differently and has no -bbox-layout."""
+    from .programs import poppler_dirs
+
     found = shutil.which("pdftotext")
     places = [Path(found)] if found else []
-    local = os.environ.get("LOCALAPPDATA", "")
-    if local:
-        places += [folder / "pdftotext.exe" for folder in sorted(Path(local).glob(POPPLER_GLOB), reverse=True)]
+    places += [folder / "pdftotext.exe" for folder in poppler_dirs()]
     for exe in places:
         if not exe.exists():
             continue

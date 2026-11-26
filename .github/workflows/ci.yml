@@ -1,0 +1,143 @@
+# Build and check litwik on Windows and Linux, with PyTorch for the processor; then build the launchers and check that
+# one installs litwik on a runner with nothing set up. A tag v* also makes a draft release with the wheel and launchers.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.13.5"
+  PYTHONUTF8: "1"
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: The app (type check, tests, build into src/litwik/web)
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Outside programs (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils antiword pandoc
+      - name: The locked environment, PyTorch for the processor
+        run: uv sync --locked --extra cpu
+      - name: litwik doctor
+        run: uv run --no-sync litwik doctor
+      - name: Tests that need no private wiki
+        run: uv run --no-sync python tests/run_portable.py
+      - name: The release wheel
+        if: runner.os == 'Linux'
+        run: uv run --no-sync python packaging/locked_wheel.py --out dist
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: wheel
+          path: dist/*.whl
+
+  launchers:
+    name: launcher (${{ matrix.os }}, ${{ matrix.variant }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        variant: [cpu, cu128]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: PyApp, compiled with the wheel inside (cargo is on the runners)
+        shell: bash
+        run: uv run --no-project --python 3.12 python packaging/pyapp.py --wheel dist/litwik-*.whl --variant ${{ matrix.variant }} --out out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ matrix.os }}-${{ matrix.variant }}
+          path: out/*
+
+  launcher-check:
+    # A runner where nothing is set up for litwik: the launcher alone installs Python, litwik and its packages.
+    name: launcher installs litwik (${{ matrix.os }}, cpu)
+    needs: launchers
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: launcher-${{ matrix.os }}-cpu
+          path: launcher
+      - name: First run installs litwik; then litwik doctor
+        shell: bash
+        run: |
+          exe=$(ls launcher/litwik-*)
+          chmod +x "$exe" || true
+          "$exe" doctor
+          "$exe" doctor --json > doctor.json
+      - name: The test scripts (only tests/ and src/; nothing is installed from them)
+        uses: actions/checkout@v4
+        with:
+          path: checkout
+          sparse-checkout: |
+            tests
+            src
+      - name: The installed Python runs the portable tests
+        shell: bash
+        run: |
+          exe=$(ls launcher/litwik-*)
+          python_path=$("$exe" self python-path)
+          "$python_path" checkout/tests/run_portable.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: doctor-${{ matrix.os }}
+          path: doctor.json
+
+  release:
+    # A tag v* makes a draft release: nothing is published until it is published by hand.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [launchers, launcher-check]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Draft release with the wheel and the launchers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft --generate-notes assets/litwik-*

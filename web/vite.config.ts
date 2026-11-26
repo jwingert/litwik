@@ -8,6 +8,8 @@ const service = process.env.LITWIK_SERVICE ?? 'http://127.0.0.1:8765';
 export default defineConfig({
   plugins: [react()],
   server: { host: '127.0.0.1', port: 5173, proxy: { '/api': { target: service, changeOrigin: false } } },
-  build: { outDir: 'dist', sourcemap: false },
+  // The built app goes into the Python package, so that the wheel (and a downloaded litwik) carries it: install.py
+  // serves it from there. The folder holds nothing else, so it is emptied before each build.
+  build: { outDir: '../src/litwik/web', emptyOutDir: true, sourcemap: false },
   test: { environment: 'jsdom', globals: false },
 });

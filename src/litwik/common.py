@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import sqlite3
 from pathlib import Path
 
@@ -86,20 +85,7 @@ def migrate_candidates(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS candidates_duplicate_of ON candidates(duplicate_of)")
     conn.commit()
 
-POPPLER_GLOB ="Microsoft/WinGet/Packages/oschwartz10612.Poppler_*/poppler-*/Library/bin"
-
-
-def tool(name: str) -> str | None:
-    """Find a command-line tool (pdftotext, antiword) on PATH or in its known install folder."""
-    found = shutil.which(name)
-    if found:
-        return found
-    local = Path(os.environ.get("LOCALAPPDATA", ""))
-    for folder in sorted(local.glob(POPPLER_GLOB)) + [Path(r"C:\Program Files\Git\mingw64\bin")]:
-        exe = folder / f"{name}.exe"
-        if exe.exists():
-            return str(exe)
-    return None
+from .programs import POPPLER_GLOB, tool  # noqa: E402,F401 - where outside programs are found (programs.py)
 
 
 def connect(path: Path = DB_PATH) -> sqlite3.Connection:

@@ -95,7 +95,7 @@ def _claude(status: dict, cli: str | None) -> dict:
     spec = agents.agents().get("claude", {})
     return {"id": "claude", "kind": "claude-code", "group": "claude", "label": spec.get("label", "Claude Code"), "state": state, "detail": detail,
             "fix": fix, "used_for": ["chat", "reading"], "sends_to": "Anthropic, through your Claude Code", "local": False, "base_url": "",
-            "model": "", "key": None, "builtin": True, "installed": cli is not None, "can_sign_in": cli is not None and (os.name == "nt" or sys.platform == "darwin"),
+            "model": "", "key": None, "builtin": True, "installed": cli is not None, "can_sign_in": cli is not None and (os.name == "nt" or sys.platform == "darwin" or _linux_terminal() is not None),
             "sign_in_command": sign_in_command(cli)}
 
 
@@ -198,7 +198,31 @@ def _open_terminal(cli: str) -> None:
         script = f'tell application "Terminal" to do script "{cli} auth login"'
         subprocess.Popen(["osascript", "-e", script, "-e", 'tell application "Terminal" to activate'])
     else:
-        raise OSError("no terminal to open on this system")
+        terminal = _linux_terminal()
+        if terminal is None:
+            raise OSError("no terminal program found (x-terminal-emulator, gnome-terminal, konsole, xfce4-terminal or xterm), "
+                          "or no desktop session")
+        subprocess.Popen([*terminal, cli, "auth", "login"], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# Terminal programs of Linux desktops, each with the flags that make it run a command and stay open afterwards.
+LINUX_TERMINALS = (("x-terminal-emulator", ("-e",)), ("gnome-terminal", ("--",)), ("konsole", ("--hold", "-e")),
+                   ("xfce4-terminal", ("--hold", "-x")), ("xterm", ("-hold", "-e")))
+
+
+def _linux_terminal() -> list[str] | None:
+    """The first terminal program of this Linux desktop and its flags; None without a desktop session (a server, an
+    SSH login), where the app shows the command to type instead."""
+    import shutil
+
+    if os.name == "nt" or sys.platform == "darwin" or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return None
+    for name, flags in LINUX_TERMINALS:
+        found = shutil.which(name)
+        if found:
+            return [found, *flags]
+    return None
 
 
 TERMINAL = [_open_terminal]  # a list so a test can stand in for it

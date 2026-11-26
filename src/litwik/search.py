@@ -42,6 +42,8 @@ import sqlite_vec  # noqa: F401
 
 from . import paperindex, vectors
 from .common import EMBED_MODEL, EMBED_MODELS, RERANK_MODEL, connect
+from .config import MODEL_REVISIONS
+from .install import device
 from .passagetext import paper_context, rerank_texts
 
 RRF_K = 60
@@ -118,11 +120,17 @@ def release(idle_seconds: float = 0.0) -> bool:
             _RESTING.clear()
         gc.collect()
         with contextlib.suppress(Exception):
-            import torch
-
-            torch.cuda.empty_cache()
+            _empty_cache()
     RELEASED[0] += 1
     return True
+
+
+def _empty_cache() -> None:
+    """Give the graphics card the memory PyTorch holds for this process and no longer uses. Nothing to do without one."""
+    import torch
+
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def embedder(model: str | None = None):
@@ -131,7 +139,7 @@ def embedder(model: str | None = None):
         _use()
         if ("embed", model) not in _MODELS:
             from sentence_transformers import SentenceTransformer
-            _MODELS["embed", model] = SentenceTransformer(model, device="cuda")
+            _MODELS["embed", model] = SentenceTransformer(model, device=device(), revision=MODEL_REVISIONS.get(model))
             _RESTING["embed", model] = sys.getrefcount(_MODELS["embed", model])
         return _MODELS["embed", model]
 
@@ -143,10 +151,11 @@ def reranker(model: str | None = None):
         if ("rerank", model) not in _MODELS:
             import torch
             from sentence_transformers import CrossEncoder
-            # Half precision: 3.4x faster than fp32 on the gold set (2.3 s -> 0.67 s for 50 passages) with the
-            # same hit@1/5/10 (measured 2026-11-21).
-            _MODELS["rerank", model] = CrossEncoder(model, device="cuda", max_length=MAX_TOKENS,
-                                                    model_kwargs={"torch_dtype": torch.float16})
+            # Half precision on a graphics card: 3.4x faster than fp32 on the gold set (2.3 s -> 0.67 s for 50
+            # passages) with the same hit@1/5/10 (measured 2026-11-21). The processor keeps full precision.
+            on = device()
+            _MODELS["rerank", model] = CrossEncoder(model, device=on, max_length=MAX_TOKENS, revision=MODEL_REVISIONS.get(model),
+                                                    model_kwargs={"torch_dtype": torch.float16} if on.startswith("cuda") else {})
             _RESTING["rerank", model] = sys.getrefcount(_MODELS["rerank", model])
         return _MODELS["rerank", model]
 
@@ -172,23 +181,19 @@ _pause = time.sleep
 
 def _when_there_is_room(work):
     """What `work` returns; a full card is emptied of what this process does not need, and asked again after a wait."""
-    import torch
-
     for wait in (*WAITS, None):
         try:
             return work()
         except RuntimeError as exc:
             if wait is None or not _card_full(exc):
                 raise
-            torch.cuda.empty_cache()
+            _empty_cache()
             _pause(wait)
 
 
 def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
     """The embeddings of texts to be found, in order: texts of a length go together, long ones a few at a time. When the
     GPU runs out of memory on a batch, its texts are done one by one, waiting for room if there is none."""
-    import torch
-
     out = np.zeros((len(texts), EMBED_MODELS[model][0]), dtype="float32")
     order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
     at = 0
@@ -204,7 +209,7 @@ def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
             except RuntimeError as exc:
                 if not _card_full(exc):
                     raise
-                torch.cuda.empty_cache()
+                _empty_cache()
                 made = np.vstack([_when_there_is_room(lambda i=i: embedder(model).encode([texts[i]], normalize_embeddings=True, show_progress_bar=False))
                                   for i in batch])
         out[batch] = made
@@ -214,8 +219,6 @@ def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
 def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch_size: int = RERANK_BATCH):
     """Cross-encoder relevance (0-1) of each (query, text) pair. When the GPU runs out of memory (several litwik
     processes share it), the pairs are done again a few at a time."""
-    import torch
-
     with _GPU:
         for size in sorted({batch_size, RERANK_BATCH, 2}, reverse=True):
             try:
@@ -223,7 +226,7 @@ def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch
             except RuntimeError as exc:
                 if not _card_full(exc):
                     raise
-                torch.cuda.empty_cache()
+                _empty_cache()
         return reranker(model).predict(pairs, batch_size=1, show_progress_bar=False)
 
 
