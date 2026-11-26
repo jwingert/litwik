@@ -1450,8 +1450,20 @@ def _tier_of(model: str | None) -> str:
 def run_cost(d: str) -> dict:
     """List-price cost of one workflow run from its agents' transcripts (each API message counted once). Prices per
     million tokens: Opus 5.5 in 4 / out 20 / cache read 0.20; Sonnet 5.5 2 / 10 / 0.10; cache writes 1.25x input
-    (5-minute TTL) or 2x (1-hour); claude-opus-5 is the classifier's fallback model."""
+    (5-minute TTL) or 2x (1-hour); claude-opus-5 is the classifier's fallback model. A folder of `litwik flows run`
+    (<kb dir>/flows/<stamp>-<workflow>) holds each agent's outcome instead, with the list-price dollars the SDK reported
+    for it: those are summed, by the same label (the part before the colon)."""
     by: dict[str, float] = collections.defaultdict(float)
+    pieces = os.path.join(d, "pieces.jsonl")
+    if os.path.exists(pieces):
+        for line in open(pieces, encoding="utf-8"):
+            try:
+                x = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(x.get("usd"), (int, float)):
+                by[str(x.get("piece") or "agent").split(":")[0] or "agent"] += x["usd"]
+        return {k: round(v, 2) for k, v in by.items()}
     for f in sorted(glob.glob(os.path.join(d, "agent-*.jsonl"))):
         msgs = {}
         for line in open(f, encoding="utf-8"):

@@ -59,8 +59,8 @@ const todo = args.papers.map(withPaths).filter((p) => p.pairs > 0)
 log(`${todo.length} papers with candidate pairs (${args.papers.length - todo.length} without)`)
 const results = await parallel(todo.map((p) => () =>
   once(linkPrompt(p), { label: `link:${p.citekey}`, phase: 'Link', schema: LINKED, effort: EFFORT, maxTurns: TURNS,
-    // its pairs, the papers' text (to read the passages a pair cites), and its own links file
-    tools: ['read', 'write'], read: [p.input, `${args.claimsInput}/*.txt`], write: [p.out] },
+    // its pairs, the papers' text (to read the passages a pair cites), the wiki's pages, and its own links file
+    tools: ['read', 'write'], read: [p.input, `${args.claimsInput}/*.txt`, `${wiki.root}/wiki`], write: [p.out] },
     (r) => r.pairs > 0 && r.replicates + r.extends + r.qualifies + r.conflicts + r.unrelated === r.pairs)))
 const missing = todo.filter((p, i) => !results[i]).map((p) => p.citekey)
 if (missing.length) log(`No result for: ${missing.join(', ')}`)

@@ -155,6 +155,11 @@ check("a line for the log" in log and "== Last" in log and "NOT DONE fail:one" i
       "the run's folder keeps the log, every agent's outcome and what the script returned")
 check(summary["agents"] == 6 and summary["done"] == 5 and summary["not_done"] == {"failed": 1} and summary["usd"] == 0.12 and summary["refused_calls"] > 0
       and summary["usd_is"] == "estimate", "the run's summary counts the agents, the tokens, the dollars (an estimate on a plan) and the refused calls")
+os.environ["LITWIK_WIKI"] = str(WIKI.config_path)
+from litwik import batch  # noqa: E402  (it reads the wiki when it is imported)
+
+check(batch.run_cost(str(folder)) == {"write": 0.06, "review": 0.04, "fail": 0.02},
+      "`litwik batch cost` reads a flows run's folder: the list-price dollars by label, as it does the Workflow tool's transcripts")
 
 print("\nWhat an agent() call may ask for")
 flow = flows.Run(WIKI, SCRIPTS / "probe.js", {}, harness_=StandIn(), echo=False)

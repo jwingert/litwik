@@ -96,11 +96,13 @@ async function once(prompt, o, usable) {
 const PAGES = args.pages.map((p) => ({ input: `${args.topicsRoot}/input/${p.page}.json`,
   outPage: `${args.topicsRoot}/out/${p.page}.md`, outMembers: `${args.topicsRoot}/out/${p.page}.members.jsonl`,
   review: `${args.topicsRoot}/out/${p.page}.review.json`, ...p }))
-// What each stage may read and write: the page, its input and its own work files.
+// What each stage may read and write: the wiki's pages (the page, other topic pages, the papers' source pages), the
+// page's input, the papers' text, and its own work files.
+const READS = [`${wiki.root}/wiki`, `${args.claimsInput}/*.txt`]
 const LIMITS = {
-  rewrite: (p) => ({ tools: ['read', 'write'], read: [p.wikiPage, p.input, `${args.claimsInput}/*.txt`], write: [p.outPage, p.outMembers] }),
-  review: (p) => ({ tools: ['read', 'write'], read: [p.wikiPage, p.outPage, p.input, p.outMembers], write: [p.review] }),
-  fix: (p) => ({ tools: ['read', 'write'], read: [p.review, p.wikiPage, p.input], write: [p.outPage] }),
+  rewrite: (p) => ({ tools: ['read', 'write'], read: [p.wikiPage, p.input, ...READS], write: [p.outPage, p.outMembers] }),
+  review: (p) => ({ tools: ['read', 'write'], read: [p.wikiPage, p.outPage, p.input, p.outMembers, ...READS], write: [p.review] }),
+  fix: (p) => ({ tools: ['read', 'write'], read: [p.review, p.wikiPage, p.input, ...READS], write: [p.outPage] }),
 }
 const stage = (name, p, schema, phase) => ({ label: `${name}:${p.page}`, phase, schema, effort: EFFORT[name], maxTurns: TURNS[name], ...LIMITS[name](p) })
 log(`${PAGES.length} topic pages; effort ${JSON.stringify(EFFORT)}`)
