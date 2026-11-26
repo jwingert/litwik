@@ -42,6 +42,15 @@ does not know are kept and shown as they are.
     litwik runs record FILE [--final]   write status.json from FILE (one run's status object; - for standard
                                         input). --final: the run has ended, so it also goes into history.jsonl and,
                                         when discovery_ran, [discovery] last_run becomes the day the run started.
+    litwik runs gate [--allowance-now P] [--json]
+                                        whether the wiki's runs may take on more work this week, and how many papers
+                                        the caps leave (exit 3 when not). `litwik batch select` and `litwik flows run
+                                        --weekly` ask it themselves, so a batch is never handed out past the cap.
+
+The gate holds the caps in code, as far as they are measured: the week's use is what the runs recorded (a run still
+going counts with the allowance_after of its latest step, or of the run, so a run records it after every workflow),
+and, when the run gives it, the week's total use now (--allowance-now, the percent get_usage shows), which also
+counts against the ceiling.
 
 Discovery is due on a run that starts at least `every_weeks` weeks after the last search, less three days, so that
 a run that started late does not push the next search back a week.
@@ -315,6 +324,9 @@ def _record(raw: dict, now: dt.datetime) -> dict:
     started, ended = _when(raw.get("started")), _when(raw.get("ended"))
     state = str(raw.get("state") or "").strip().lower() or ("running" if started and not ended else "unknown")
     before, after = _number(raw.get("allowance_before")), _number(raw.get("allowance_after"))
+    if after is None and isinstance(raw.get("steps"), list):  # a run still going: what its latest step recorded
+        measured = [_number(s.get("allowance_after")) for s in raw["steps"] if isinstance(s, dict)]
+        after = next((m for m in reversed(measured) if m is not None), None)
     return dict(raw) | {
         "state": state,
         "points_used": round(after - before, 2) if before is not None and after is not None and after >= before else None,
@@ -409,6 +421,54 @@ def week(runs: list[dict], settings: dict, now: dt.datetime) -> dict:
             "includes_running": any(r["state"] == "running" for r in these),
             "points_left": round(max(limits["weekly_cap_percent"] - points, 0), 2),
             "usd_left": round(max(limits["weekly_cost_cap_usd"] - usd, 0), 2) if limits["weekly_cost_cap_usd"] else None}
+
+
+def gate(wiki: config.Wiki, allowance_now: float | None = None, now: dt.datetime | None = None) -> dict:
+    """Whether the wiki's runs may take on more work this week, as far as it is measured: {"ok", "why", "points_used",
+    "points_left", "usd_left", "papers_max", ...}. Not when the run is paused; when the week's runs have used the weekly
+    cap (a run still going counts with what it has recorded, and with the use since its start when `allowance_now`, the
+    week's total use in percent now, is given); when the dollar cap is reached; or when the week's total use is at the
+    ceiling. papers_max is what the caps leave at the measured points (and dollars) a paper."""
+    now = now or _now()
+    settings = read(wiki)["settings"]
+    limits = settings["runs"]
+    done = status(wiki, now)
+    wk = week(done["history"], settings, now)
+    used = wk["points_used"]
+    latest = done["latest"]
+    if allowance_now is not None:
+        if _number(allowance_now) is None or not 0 <= allowance_now <= 100:
+            raise RunsError("the week's total use now is a percent from 0 to 100")
+        running = latest if latest and latest["state"] == "running" and not latest["stale"] else None
+        before = _number(running.get("allowance_before")) if running else None
+        if before is not None and _when(running.get("started")) and _when(running["started"]) >= week_start(now):
+            used = round(used - (running["points_used"] or 0) + max(allowance_now - before, 0), 2)
+    rates = estimates(done["history"])
+    cap, ceiling = limits["weekly_cap_percent"], limits["total_ceiling_percent"]
+    left = max(cap - used, 0.0)
+    if allowance_now is not None:
+        left = min(left, max(ceiling - allowance_now, 0.0))
+    def fit(room: float, each: float) -> int:  # whole papers in the room left (0.4 a paper in 30 points is 75, not 74.99)
+        return int(math.floor(room / each + 1e-9)) if each > 0 else 0
+
+    papers = fit(left, rates["points_per_paper"])
+    usd_left = wk["usd_left"]
+    if usd_left is not None:
+        papers = min(papers, fit(usd_left, rates["usd_per_paper"]))
+    why = ""
+    if limits["paused"]:
+        why = "the scheduled run is paused ([runs] paused in wiki.toml)"
+    elif allowance_now is not None and allowance_now >= ceiling:
+        why = f"the week's total use is {allowance_now:g}%, at or past the ceiling of {ceiling:g}%"
+    elif used >= cap:
+        why = f"the wiki's runs have used {used:g} points of the week's allowance, and its cap is {cap:g}"
+    elif usd_left is not None and usd_left <= 0:
+        why = f"the week's runs have cost ${wk['cost_usd']:,.2f} at list prices, and the cap is ${limits['weekly_cost_cap_usd']:,.2f}"
+    elif papers < 1:
+        why = f"what the caps leave ({left:g} points) is less than a paper takes ({rates['points_per_paper']:g} points)"
+    return {"ok": not why, "why": why, "points_used": used, "points_left": round(left, 2), "usd_left": usd_left, "papers_max": papers,
+            "points_per_paper": rates["points_per_paper"], "usd_per_paper": rates["usd_per_paper"], "weekly_cap_percent": cap,
+            "total_ceiling_percent": ceiling, "allowance_now": allowance_now, "since": wk["since"]}
 
 
 def next_run(now: dt.datetime, latest: dict | None, paused: bool) -> tuple[dt.datetime, dict]:
@@ -911,12 +971,15 @@ def describe_queue(q: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="litwik runs", description="The scheduled weekly run: its limits, its ingest queue and what each run did.")
-    sub = parser.add_subparsers(dest="command", metavar="{show,record,queue}")
+    sub = parser.add_subparsers(dest="command", metavar="{show,record,gate,queue}")
     show_p = sub.add_parser("show", help="the limits, this week's use, whether discovery is due, the last run and the next (the default)")
     show_p.add_argument("--json", action="store_true", help="print everything as JSON")
     record_p = sub.add_parser("record", help="write a run's status (the run's side)")
     record_p.add_argument("file", help="a JSON file holding the run's status object, or - for standard input")
     record_p.add_argument("--final", action="store_true", help="the run has ended: add it to the history")
+    gate_p = sub.add_parser("gate", help="whether the caps leave room for more work this week, and for how many papers (exit 3: no)")
+    gate_p.add_argument("--allowance-now", type=float, help="the week's total use in percent now, as get_usage shows it")
+    gate_p.add_argument("--json", action="store_true", help="print it as JSON")
     queue_p = sub.add_parser("queue", help="papers to ingest first: add, remove, list")
     queue_sub = queue_p.add_subparsers(dest="action", required=True, metavar="{add,remove,list}")
     add_p = queue_sub.add_parser("add", help="queue a paper, by OpenAlex id or DOI")
@@ -933,6 +996,14 @@ def main(argv: list[str] | None = None) -> int:
             o = overview(wiki)
             print(json.dumps(o, indent=2, ensure_ascii=False) if getattr(args, "json", False) else describe(o))
             return 0
+        if args.command == "gate":
+            g = gate(wiki, args.allowance_now)
+            if args.json:
+                print(json.dumps(g, indent=2))
+            else:
+                print(("Room for " + f"{g['papers_max']} papers" if g["ok"] else f"No more work this week: {g['why']}")
+                      + f" ({g['points_used']:g} of {g['weekly_cap_percent']:g} points used since {g['since']}; {g['points_left']:g} left)")
+            return 0 if g["ok"] else 3
         if args.command == "record":
             try:
                 text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")

@@ -986,8 +986,12 @@ const out = {};
     const pipeline = async (items, ...stages) => { const r = []; for (const it of items) { let v = it; for (const st of stages) v = await st(v, it); r.push(v); } return r; };
     let parses = true;
     try {
-      const run = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'return (async () => {' + src + '})()');
-      try { await run(args, agent, parallel, pipeline, () => {}, () => {}); } catch (e) { /* a stand-in result the script cannot use: it still parsed */ }
+      // the names litwik's host (workflows/host.mjs) gives a script: a script refuses to run where host is not litwik's
+      const run = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'host', 'wiki', 'litwik', 'budget',
+                               'return (async () => {' + src + '})()');
+      try { await run(args, agent, parallel, pipeline, () => {}, () => {}, {name: 'litwik'}, {name: 'w', root: 'R', kb: 'K'},
+                      async () => ({exit_code: 0, output: ''}), {total: null, spent: () => 0, remaining: () => Infinity}); }
+      catch (e) { /* a stand-in result the script cannot use: it still parsed */ }
     } catch (e) { parses = false; }
     out[file] = {parses, prompts};
   }

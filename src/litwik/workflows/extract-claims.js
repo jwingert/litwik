@@ -8,6 +8,10 @@ export const meta = {
   ],
 }
 
+// Run it with litwik, never with the Workflow tool: `litwik flows run extract-claims <args.json>`. Each agent is then a piece of
+// work of litwik's harness: no shell, no web, and it reads and writes only the files its call names below.
+if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('extract-claims runs under litwik: litwik flows run extract-claims <args.json>')
+
 // args: { configFile, checker, papers: [{ citekey, version, input, claims, verdicts, words }] }  (litwik claims prepare)
 const EXTRACTED = {
   type: 'object',
@@ -39,7 +43,7 @@ function extractPrompt(p) {
 Paper: ${p.citekey}. Its text is in ${p.input}, passage by passage (about ${p.words} words). Each passage starts with a heading line "=== <pid> | <kind> | <section>"; the text under that line is the passage. The top of the file lists the figures and tables that exist.
 Controlled values and guidance: the JSON file ${args.configFile} ("kinds", "directions", "state_variables", "span_words", example areas, layers and cell types, and "guidance"). Follow its guidance.
 
-1. Read the whole paper file, to the end (read it in parts if the Read tool stops early).
+1. Read the whole paper file, to the end (read it in parts if a read stops early).
 2. List the paper's claims, one per distinct statement:
    - "finding": a result of this paper, from the Results text, figure legends or supplement. Cover every distinct result in the Results, including null results and controls that rule an explanation out. Usually 30 to 70 for a full article, fewer for a short report.
    - "method": a fact about how the study was done that a reader needs to weigh the findings: species and strain, preparation, recording method, areas and layers, how cell types were identified, the task, which state variables were measured, regressed out or controlled, and sample sizes. Usually 8 to 20.
@@ -55,10 +59,9 @@ Controlled values and guidance: the JSON file ${args.configFile} ("kinds", "dire
    - "species", "area", "layer", "cell_type": short strings, empty when not applicable.
    - "state_variable": one or more of the config's state_variables, separated by "; ", or empty.
    - "direction": "increase", "decrease" or "mixed" for a change in a measured quantity; "no change" for a null result (no significant or no apparent change); empty when the claim is not about a change in a quantity (most methods and interpretations).
-5. Write ${p.claims} with the Write tool: one JSON object per line, ids c001, c002, ... in the paper's order, exactly these keys:
+5. Write ${p.claims}: one JSON object per line, ids c001, c002, ... in the paper's order, exactly these keys:
 {"id": "c001", "kind": "finding", "claim": "...", "span": "...", "pid": "...", "context_pids": [], "figure": "", "species": "", "area": "", "layer": "", "cell_type": "", "state_variable": "", "direction": ""}
-6. Check the file by running this command with the Bash tool:
-${args.checker} "${p.claims}"
+6. Check the file with the litwik tool and the command ["claims", "check", "${p.claims}"].
    It lists every claim whose span is not in its passage (and where it is, if it is elsewhere), whose figure or context passage does not exist, whose id is repeated, or whose fields are invalid. Fix each one (copy the span again exactly, correct the pid or the figure) or delete the claim, rewrite the file, and run the check again, until it reports that all pass (at most 5 rounds).
 7. Return the citekey, the path written, the number of claims, the counts by kind, and how many check failures remain.
 
@@ -76,7 +79,7 @@ function verifyPrompt(p) {
    - "partly": the gist is right, but something is overstated or lacks a qualifier, a number is wrong or not in the span, the context is not established where the rule allows or is wrong, the figure panel is wrong, the kind is wrong, or the direction field is wrong.
    - "unsupported": the span does not state this result, states the opposite, or the claim reports another study's result.
    When unsure, do not answer "supported".
-5. Write ${p.verdicts} with the Write tool: one JSON object per line, one line per claim, in the same order:
+5. Write ${p.verdicts}: one JSON object per line, one line per claim, in the same order:
 {"id": "c001", "claim_start": "<the claim's first eight words, copied exactly>", "verdict": "supported" | "partly" | "unsupported", "problems": [zero or more of: "overstated", "missing-qualifier", "wrong-number", "wrong-direction", "wrong-context", "wrong-figure", "wrong-kind", "not-in-span", "other-study"], "note": "<at most 25 words; say what is wrong unless supported>"}
 6. Re-read the file you wrote and confirm it has one valid line per claim, each "claim_start" matching its claim. Fix it if not.
 
@@ -87,9 +90,11 @@ Return the citekey, the path written, the number of claims, and the counts of su
 log(`${args.papers.length} papers: one extractor, then one blind support reader each`)
 const results = await pipeline(
   args.papers,
-  (p) => agent(extractPrompt(p), { label: `extract:${p.citekey}`, phase: 'Extract', schema: EXTRACTED }),
+  (p) => agent(extractPrompt(p), { label: `extract:${p.citekey}`, phase: 'Extract', schema: EXTRACTED, maxTurns: (args.maxTurns || {}).extract || 150,
+    tools: ['read', 'write', 'run'], read: [p.input, args.configFile], write: [p.claims], commands: ['claims check'], names: [p.citekey] }),
   (extracted, p) => (extracted
-    ? agent(verifyPrompt(p), { label: `verify:${p.citekey}`, phase: 'Verify', schema: VERIFIED })
+    ? agent(verifyPrompt(p), { label: `verify:${p.citekey}`, phase: 'Verify', schema: VERIFIED, maxTurns: (args.maxTurns || {}).verify || 100,
+        tools: ['read', 'write'], read: [p.input, args.configFile, p.claims], write: [p.verdicts] })
         .then((verified) => ({ extracted, verified }))
     : { extracted: null, verified: null }),
 )

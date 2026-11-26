@@ -8,10 +8,21 @@ export const meta = {
   ],
 }
 
+// Run it with litwik, never with the Workflow tool: `litwik flows run propagate-corrections <args.json>`. Each agent is then a piece of
+// work of litwik's harness: no shell, no web, and it reads and writes only the files its call names below.
+if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('propagate-corrections runs under litwik: litwik flows run propagate-corrections <args.json>')
+
 // args (litwik batch reread-cites writes them to <kb dir>/ingest/<batch>/cites-args.json):
 //   { wiki, root, out, input, papers: [{ citekey, lines }], model?, effort? }
-const PAPERS = args.papers.map((p) => ({ ...p, input: `${args.root}\\${p.citekey}.json`, page: `${args.out}\\${p.citekey}.page.md`,
-  text: `${args.input}\\${p.citekey}.txt`, edits: `${args.root}\\${p.citekey}.edits.json`, checked: `${args.root}\\${p.citekey}.checked.json` }))
+const PAPERS = args.papers.map((p) => ({ ...p, input: `${args.root}/${p.citekey}.json`, page: `${args.out}/${p.citekey}.page.md`,
+  text: `${args.input}/${p.citekey}.txt`, edits: `${args.root}/${p.citekey}.edits.json`, checked: `${args.root}/${p.citekey}.checked.json` }))
+const TURNS = { edit: 80, check: 60, ...(args.maxTurns || {}) }
+// The editor reads what changed, the paper, its page and the wiki's pages, and writes its proposed edits; the checker reads
+// the same and the edits, and writes its verdicts. Neither edits a page: litwik batch reread-apply does, afterwards.
+const LIMITS = {
+  edit: (p) => ({ tools: ['read', 'write'], read: [p.input, p.page, p.text, args.wiki], write: [p.edits] }),
+  check: (p) => ({ tools: ['read', 'write'], read: [p.input, p.page, p.text, p.edits, args.wiki], write: [p.checked] }),
+}
 const MODEL = args.model || 'opus'
 const EFFORT = args.effort || 'medium'
 const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only.`
@@ -38,7 +49,7 @@ Paper: ${p.citekey}
    Edit a line when it states something the paper or its figures contradict, gives a number or panel that was corrected, claims more than the corrected record allows, or leaves out a qualifier that changes what a reader concludes.
 3. For each edit, change as few words as possible: correct, qualify or attribute ("the authors report; the plotted values do not show it"). Keep every other paper's claims and links exactly, the line's markup (bullet, table pipes, callout markers "> [!warning]"), and the link to this paper unless nothing on the line rests on it any more.
    "old" is copied character for character from the line (the whole line, or a stretch of it long enough to be unique on the page); "new" replaces it.
-4. Write ${p.edits} with the Write tool as one JSON list, in the order of the lines (an empty list when none is needed):
+4. Write ${p.edits} as one JSON list, in the order of the lines (an empty list when none is needed):
 [{"page": "<page name without .md>", "line": 12, "old": "...", "new": "...", "why": "<at most 30 words: which correction, and what was wrong>"}]
    Re-read it and make sure it parses.
 
@@ -55,7 +66,7 @@ For each edit, find the paper's own words (and, for a value marked "read from" a
 - is the new wording supported by the paper, as written: direction, numbers, panel, population, scope and hedge?
 - was the old wording really wrong, or claiming more than the paper supports? An edit that only rephrases is not needed: refuse it.
 - does it leave everything that rests on other papers as it was (claims, links, table structure, callout markers)?
-Write ${p.checked} with the Write tool as one JSON list, one object per edit in order:
+Write ${p.checked} as one JSON list, one object per edit in order:
 [{"n": 0, "ok": true | false, "note": "<at most 30 words; for a refusal, what is wrong>"}]
 
 Do not edit any other file. Return the citekey, the number of edits and how many you accept.`
@@ -71,11 +82,13 @@ async function once(prompt, o, usable) {
 log(`${PAPERS.length} papers; ${MODEL}, effort ${EFFORT}`)
 const results = await pipeline(
   PAPERS,
-  (p) => once(editPrompt(p), { label: `edit:${p.citekey}`, phase: 'Edit', schema: EDITED, model: MODEL, effort: EFFORT }, (x) => x.lines_read > 0),
+  (p) => once(editPrompt(p), { label: `edit:${p.citekey}`, phase: 'Edit', schema: EDITED, model: MODEL, effort: EFFORT, maxTurns: TURNS.edit,
+    ...LIMITS.edit(p) }, (x) => x.lines_read > 0),
   async (edited, p) => {
     if (!edited) return { citekey: p.citekey, edited: null }
     if (!edited.edits) return { citekey: p.citekey, edited, checked: 'no edits' }
-    const checked = await once(checkPrompt(p), { label: `check:${p.citekey}`, phase: 'Check', schema: CHECKED, model: MODEL, effort: EFFORT }, () => true)
+    const checked = await once(checkPrompt(p), { label: `check:${p.citekey}`, phase: 'Check', schema: CHECKED, model: MODEL, effort: EFFORT,
+      maxTurns: TURNS.check, ...LIMITS.check(p) }, () => true)
     return { citekey: p.citekey, edited, checked }
   },
 )

@@ -14,7 +14,9 @@ Selection (adopted 2026-11-22, the human's choice: the most on-topic and essenti
   Only papers whose JATS XML is in NCBI's PMC dataset on AWS are taken (the ingest reads XML).
 
 Usage, from inside the wiki:
-  litwik batch select <batch> [--n N] [--kinds primary,review]   the next papers (selected.json)
+  litwik batch select <batch> [--n N] [--kinds primary,review] [--allowance-now P]
+                                           the next papers (selected.json); none when the week's cap is used up, and
+                                           no more than the caps leave (litwik runs gate)
   litwik batch meta <batch>                OpenAlex and PubMed lookups (meta.json)
   litwik batch keys <batch>                citekeys (keys.tsv): first author, PubMed year, two title words; unique
   litwik batch fetch <batch>               litwik fetch_paper and jats_text for each paper (fetch.json, text/)
@@ -189,7 +191,16 @@ def s3_listing(pmcid: str):
                    "imgs": sum(k.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".tif")) for k in f)}
 
 
-def cmd_select(batch: str, n: int, kinds: list[str]) -> int:
+def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None = None) -> int:
+    from . import runs
+    from .common import WIKI
+    g = runs.gate(WIKI, allowance_now)
+    if not g["ok"]:
+        print(f"No batch: {g['why']} (litwik runs gate)")
+        return 3
+    if n > g["papers_max"]:
+        print(f"{n} papers asked for; the caps leave room for {g['papers_max']} ({g['points_left']:g} points at {g['points_per_paper']:g} a paper)")
+        n = g["papers_max"]
     conn = connect()
     fac = {}
     for line in (VAULT / "discovery" / "facet-tags.jsonl").read_text(encoding="utf-8").splitlines():
@@ -496,6 +507,28 @@ def cmd_fetch(batch: str, force: bool = False) -> int:
 
 
 # ------------------------------------------------------------------------------------------------------- read args
+def supplement_texts(b: Path, files: list[Path]) -> list[str]:
+    """The supplements as text, in the batch's text folder (<citekey>-supp-<N>.txt), for the readers of read-scope, which
+    run no program: PDFs with pdftotext, .doc with antiword, .docx from its XML (parse.supplement_text). A file with no
+    text (a spreadsheet, a movie, a scan) is left out."""
+    from .parse import supplement_text
+    out = []
+    for path in files:
+        dest = b / "text" / f"{path.stem}.txt"
+        if not dest.exists():
+            try:
+                text = supplement_text(path)
+            except Exception as exc:  # noqa: BLE001 - one supplement that cannot be read is named and left out
+                print(f"  {path.name}: no text ({type(exc).__name__}: {exc})")
+                continue
+            if not text.strip():
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
+        out.append(str(dest))
+    return out
+
+
 def cmd_read_args(batch: str) -> int:
     b = bdir(batch)
     meta = load(b / "meta.json")
@@ -515,12 +548,13 @@ def cmd_read_args(batch: str) -> int:
         row = conn.execute("SELECT reason FROM candidates WHERE openalex = ?", (cand,)).fetchone()
         t = (tags.get(cand) or tags.get(m["openalex"]) or {}).get("tags", {})
         t = t if isinstance(t, dict) else {x: 1.0 for x in t}
+        supp = sorted(p for p in (VAULT / "raw" / "papers").glob(f"{key}-supp-*") if p.is_file())
         papers.append({"citekey": key, "title": m["title"], "year": int(m["pm_year"] or m["year"]),
                        "journal": m["journal"], "first_author": first_author(m),
-                       "text": str(text), "supp": sorted(p.name for p in (VAULT / "raw" / "papers").glob(f"{key}-supp-*")),
+                       "text": str(text), "supp": [p.name for p in supp], "suppText": supplement_texts(b, supp),
                        "reason": row[0] if row else "",
                        "jev": ", ".join(f"{k} {v:.2f}" for k, v in sorted(t.items(), key=lambda kv: -kv[1])) or "none"})
-    args = {"vault": str(VAULT), "scratch": str(KB_DIR / "claims" / "scratch"), "papers": papers}
+    args = {"vault": str(VAULT), "papers": papers}
     save(b / "read-args.json", args)
     print(f"{len(papers)} papers with text; missing text: {missing}; written {b / 'read-args.json'}")
     return 0
@@ -751,9 +785,8 @@ def save_repair(b: Path, rnd: str, papers: list[dict]) -> Path:
     from .claims import CONFIG, WORK as CLAIMS
     from .common import ASSETS, WIKI
     save(b / f"repair-{rnd}.json", papers)
-    tool = f'"{Path(sys.executable).as_posix()}" -X utf8 -m litwik --wiki "{WIKI.config_path.as_posix()}"'
     save(b / f"repair-{rnd}-args.json", {
-        "configFile": str(CONFIG), "checker": f"{tool} claims check", "figures": f"{tool} figures", "index": str(WIKI.root / "index.md"),
+        "configFile": str(CONFIG), "index": str(WIKI.root / "index.md"),
         "claimsRoot": str(CLAIMS), "date": time.strftime("%Y-%m-%d"), "from": "repair", "round": rnd,
         "dirs": {"out": str(CLAIMS_OUT), "input": str(CLAIMS / "input"), "sources": str(SOURCES), "assets": str(ASSETS)}, "papers": papers})
     return b / f"repair-{rnd}-args.json"
@@ -978,9 +1011,8 @@ def cmd_reread(batch: str, keys: list[str] | None, pending: bool, date: str, rev
     made = len(papers)
     if (b / "reread-args.json").exists():  # papers prepared earlier in this batch stay in it
         papers = [p for p in load(b / "reread-args.json")["papers"] if p["citekey"] not in {x["citekey"] for x in papers}] + papers
-    tool = f'"{Path(sys.executable).as_posix()}" -X utf8 -m litwik --wiki "{WIKI.config_path.as_posix()}"'
     save(b / "reread-args.json", {
-        "configFile": str(CONFIG), "checker": f"{tool} claims check", "zoom": f"{tool} batch zoom",
+        "configFile": str(CONFIG),
         "claimsRoot": str(CLAIMS), "date": date, "round": RND,
         "dirs": {"out": str(CLAIMS_OUT), "input": str(CLAIMS / "input"), "assets": str(ASSETS),
                  "papers": str(VAULT / "raw" / "papers"), "batch": str(b)},
@@ -1463,6 +1495,7 @@ def main() -> int:
     p.add_argument("batch")
     p.add_argument("--n", type=int, default=100)
     p.add_argument("--kinds", default="primary", help="paper kinds, comma-separated (primary, review, methods)")
+    p.add_argument("--allowance-now", type=float, help="the week's total use in percent now (get_usage): held to the ceiling too")
     for name in ("meta", "keys", "fetch", "read-args", "build"):
         p = sub.add_parser(name)
         p.add_argument("batch")
@@ -1506,7 +1539,7 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     if a.cmd == "select":
-        return cmd_select(a.batch, a.n, [k.strip() for k in a.kinds.split(",") if k.strip()])
+        return cmd_select(a.batch, a.n, [k.strip() for k in a.kinds.split(",") if k.strip()], a.allowance_now)
     if a.cmd == "meta":
         return cmd_meta(a.batch)
     if a.cmd == "keys":

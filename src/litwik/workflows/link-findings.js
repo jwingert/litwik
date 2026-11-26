@@ -5,8 +5,12 @@ export const meta = {
   phases: [{ title: 'Link', detail: 'one agent per paper judges its candidate pairs' }],
 }
 
+// Run it with litwik, never with the Workflow tool: `litwik flows run link-findings <args.json>`. Each agent is then a piece of
+// work of litwik's harness: no shell, no web, and it reads and writes only the files its call names below.
+if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('link-findings runs under litwik: litwik flows run link-findings <args.json>')
+
 // args (litwik findings candidates writes them to <kb dir>/findings/args.json):
-//   { claimsInput, findingsRoot, papers: [{ citekey, input, out, pairs }], effort? }
+//   { claimsInput, findingsRoot, papers: [{ citekey, input, out, pairs }], effort?, maxTurns? }
 const LINKED = {
   type: 'object',
   properties: {
@@ -16,6 +20,7 @@ const LINKED = {
   required: ['citekey', 'pairs', 'replicates', 'extends', 'qualifies', 'conflicts', 'unrelated'],
 }
 const EFFORT = args.effort || 'medium'
+const TURNS = args.maxTurns || 60
 
 function linkPrompt(p) {
   return `You are linking one paper's results to results of other papers, for a research wiki on how behavioural state, movement, task engagement and context shape sensory processing. This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only.
@@ -30,13 +35,12 @@ For each general finding and each of its candidates, judge how the two results r
 - "unrelated": the results answer different questions.
 Judge from the statements, scopes and quoted evidence. When they leave the relation unclear, read the passages they cite in the papers' text files under ${args.claimsInput} (<citekey>.txt; each passage starts with "=== <pid> |"). Nothing from outside the papers.
 
-Write ${p.out} with the Write tool: one JSON object per line, one per pair, exactly these keys:
+Write ${p.out}: one JSON object per line, one per pair, exactly these keys:
 {"gid": "G2", "other": "<the other paper's citekey>", "other_gid": "G4", "relation": "replicates" | "extends" | "qualifies" | "conflicts" | "unrelated", "confidence": 0.0, "note": "<at most 30 words: what differs between the two results, and why this relation>", "evidence": ["c012"], "other_evidence": ["c031"]}
 "evidence" and "other_evidence": the ids of the evidence claims your judgment rests on, from the file.
 Confidence: 0.9 or more only when the scopes clearly match (or clearly differ) and the quotes state both directions; 0.5 to 0.8 when one of them leaves room; below 0.5 when it is close to a guess.
 Re-read the file you wrote and confirm it has one valid line per pair.
 
-Do not open other files under ${args.findingsRoot}, and do not run commands.
 Return the citekey, the number of pairs judged, and the counts by relation.`
 }
 
@@ -49,12 +53,14 @@ async function once(prompt, o, usable) {
 }
 
 // A paper may give only { citekey, pairs }: its input and output paths follow from findingsRoot.
-const withPaths = (p) => ({ input: `${args.findingsRoot}\\input\\${p.citekey}.json`,
-  out: `${args.findingsRoot}\\out\\${p.citekey}.links.jsonl`, ...p })
+const withPaths = (p) => ({ input: `${args.findingsRoot}/input/${p.citekey}.json`,
+  out: `${args.findingsRoot}/out/${p.citekey}.links.jsonl`, ...p })
 const todo = args.papers.map(withPaths).filter((p) => p.pairs > 0)
 log(`${todo.length} papers with candidate pairs (${args.papers.length - todo.length} without)`)
 const results = await parallel(todo.map((p) => () =>
-  once(linkPrompt(p), { label: `link:${p.citekey}`, phase: 'Link', schema: LINKED, effort: EFFORT },
+  once(linkPrompt(p), { label: `link:${p.citekey}`, phase: 'Link', schema: LINKED, effort: EFFORT, maxTurns: TURNS,
+    // its pairs, the papers' text (to read the passages a pair cites), and its own links file
+    tools: ['read', 'write'], read: [p.input, `${args.claimsInput}/*.txt`], write: [p.out] },
     (r) => r.pairs > 0 && r.replicates + r.extends + r.qualifies + r.conflicts + r.unrelated === r.pairs)))
 const missing = todo.filter((p, i) => !results[i]).map((p) => p.citekey)
 if (missing.length) log(`No result for: ${missing.join(', ')}`)

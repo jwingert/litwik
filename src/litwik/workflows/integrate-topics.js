@@ -9,13 +9,16 @@ export const meta = {
   ],
 }
 
+// Run it with litwik, never with the Workflow tool: `litwik flows run integrate-topics <args.json>`. Each agent is then a piece of
+// work of litwik's harness: no shell, no web, and it reads and writes only the files its call names below.
+if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('integrate-topics runs under litwik: litwik flows run integrate-topics <args.json>')
+
 // args (litwik topics route writes them to <kb dir>/topics/args.json):
 //   { pages: [{ page, input, wikiPage, outPage, outMembers, review, members, candidates }], claimsInput, topicsRoot,
-//     sources, index, date, effort? }
+//     sources, index, date, effort?, maxTurns? }
 const EFFORT = { rewrite: 'medium', review: 'medium', fix: 'medium', ...(args.effort || {}) }
+const TURNS = { rewrite: 120, review: 80, fix: 80, ...(args.maxTurns || {}) }
 const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one page and this step only.`
-// Agents for other pages run at the same time and share /tmp (see lean-ingest.js: two agents once ran each other's /tmp/fix.py).
-const SCRATCH = (p) => `Helper scripts, if you write any (for example to read the input JSON), go in ${args.topicsRoot}\\scratch\\ with names that start with "${p.page}-", never in /tmp, the Temp folder or any other shared place: agents for other pages run at the same time. Never run a script you did not write in this step.`
 
 const REWRITTEN = {
   type: 'object',
@@ -40,12 +43,12 @@ const FIXED = {
 function rewritePrompt(p) {
   return `You are integrating newly ingested papers into one topic page of a research wiki on how behavioural state, movement, task engagement and context shape sensory processing. ${ONE_STEP}
 
-The page: ${p.wikiPage} (read it whole; do not edit it). Its input: ${p.input}, a JSON object with the page's current members (the verified general findings already assigned to it), the new candidates routed to it by their tags (${p.candidates}), and the links that involve a new candidate (replicates, extends, qualifies, conflicts, with a confidence and a note). Every finding gives its paper (citekey), its scope (species, area, layer, cell type, state variable, direction) and what the paper did about the other state variables. New candidates also give up to two evidence items: the exact sentence each quotes (span), with its passage id and figure. Current members give no quotes, because those were checked when they joined the page; if you need a member's exact wording, its paper's text is in ${args.claimsInput}\\<citekey>.txt. The wiki's rules are in its CLAUDE.md (sections 2, 3 and 5): follow them.
+The page: ${p.wikiPage} (read it whole; do not edit it). Its input: ${p.input}, a JSON object with the page's current members (the verified general findings already assigned to it), the new candidates routed to it by their tags (${p.candidates}), and the links that involve a new candidate (replicates, extends, qualifies, conflicts, with a confidence and a note). Every finding gives its paper (citekey), its scope (species, area, layer, cell type, state variable, direction) and what the paper did about the other state variables. New candidates also give up to two evidence items: the exact sentence each quotes (span), with its passage id and figure. Current members give no quotes, because those were checked when they joined the page; if you need a member's exact wording, its paper's text is in ${args.claimsInput}/<citekey>.txt. The wiki's rules are in its CLAUDE.md (sections 2, 3 and 5): follow them.
 
-1. Membership. For each candidate, decide whether it bears on this page's subject as the page defines it (its Summary, Definition / scope, and topic_tags). A finding that only shares a tag does not belong. Write ${p.outMembers} with the Write tool: one JSON object per line for every member, the current ones you keep and the new ones you add:
+1. Membership. For each candidate, decide whether it bears on this page's subject as the page defines it (its Summary, Definition / scope, and topic_tags). A finding that only shares a tag does not belong. Write ${p.outMembers}: one JSON object per line for every member, the current ones you keep and the new ones you add:
 {"citekey": "...", "gid": "G3", "note": "<at most 20 words: which sub-claim of the page it bears on>"}
    Keep every current member unless it plainly does not bear on the page; never drop one silently: name it in your returned count of rejected.
-2. Rewrite the page and write it to ${p.outPage} with the Write tool:
+2. Rewrite the page and write it to ${p.outPage}:
    - Frontmatter: the page's own, with "updated: ${args.date}" and every cited paper's citekey in "sources". Keep "topic_tags" as they are.
    - Write the prose from the members: Summary; Definition / scope; Evidence, organised by sub-claim, each sub-claim stated with the papers that support, extend, qualify or contradict it, every empirical sentence citing its source pages as [[citekey|Author Year]] with the figure panel where the finding gives one, and the species, area, cell type and state-variable measure carried. A sentence or two per sub-claim: the evidence table, which "litwik topics compile" generates between the markers, carries the details.
    - Keep the existing text that is still right. Never silently drop or reverse an older claim: if a new finding contradicts it, keep it and add a "> [!warning] Contradiction" callout naming both papers and the condition that differs, under Contradictions and open questions. For a debate page, update the evidence-for and evidence-against tables and change the verdict only with a sentence saying why.
@@ -53,7 +56,7 @@ The page: ${p.wikiPage} (read it whole; do not edit it). Its input: ${p.input}, 
    - Your own synthesis is marked "*Wiki note:*". Nothing from outside the findings, their quotes and the page. A source page's "Flagged by the reviewer" section lists items that failed verification: never use them.
    - Keep the generated region exactly as it is (the lines from "<!-- litwik:generated start: findings -->" to "<!-- litwik:generated end -->"); if the page has none, add an "## Evidence table" heading with those two marker lines, empty between them, after the Evidence section.
 3. If findings here need a topic page the wiki does not have, return it as a proposal (title, the tags it would cover, why). Do not create it.
-Do not open other files under ${args.topicsRoot} except your own helper scripts, and write only the two files named above and those scripts. ${SCRATCH(p)}
+Write only the two files named above.
 Return the page name, the number of members, how many you added and rejected, how many Contradiction callouts you added, whether the page was written, and any proposals.`
 }
 
@@ -67,9 +70,9 @@ Check every sentence of the rewritten page that states an empirical result or ci
 - a claim of the old page that the new page dropped or reversed without a Contradiction callout or a stated reason;
 - statements not marked "*Wiki note:*" that no finding supports;
 - the generated region between "<!-- litwik:generated start: findings -->" and "<!-- litwik:generated end -->" is not to be checked.
-Write ${p.review} with the Write tool as one JSON object:
+Write ${p.review} as one JSON object:
 {"problems": [{"section": "", "quote": "<at most 20 words copied from the rewritten page>", "problem": "unsupported" | "overstated" | "wrong-citation" | "wrong-figure" | "missing-context" | "dropped-claim" | "unmarked-synthesis", "note": "<at most 25 words>"}]}
-Do not edit the files you are checking, and do not run commands.
+Do not edit the files you are checking.
 Return the page name, the number of problems, and how many are dropped claims.`
 }
 
@@ -77,7 +80,7 @@ function fixPrompt(p) {
   return `You are fixing a rewritten topic page after a blind review. ${ONE_STEP}
 Read the review (${p.review}), the rewritten page (${p.outPage}), the page as it was (${p.wikiPage}) and the findings (${p.input}).
 For each problem: correct the sentence so the cited findings support it exactly as written, restore a dropped claim (or add the Contradiction callout or the reason it is superseded), mark your own synthesis as "*Wiki note:*", or remove the sentence when nothing supports it. Change nothing else, and keep the generated region exactly as it is.
-Rewrite ${p.outPage} with the Write tool. Do not edit other files. ${SCRATCH(p)}
+Rewrite ${p.outPage}. Do not edit other files.
 Return the page name and how many problems you fixed and left unfixed.`
 }
 
@@ -90,21 +93,27 @@ async function once(prompt, o, usable) {
 }
 
 // A page may give only { page, wikiPage, members, candidates }: its work files follow from topicsRoot.
-const PAGES = args.pages.map((p) => ({ input: `${args.topicsRoot}\\input\\${p.page}.json`,
-  outPage: `${args.topicsRoot}\\out\\${p.page}.md`, outMembers: `${args.topicsRoot}\\out\\${p.page}.members.jsonl`,
-  review: `${args.topicsRoot}\\out\\${p.page}.review.json`, ...p }))
+const PAGES = args.pages.map((p) => ({ input: `${args.topicsRoot}/input/${p.page}.json`,
+  outPage: `${args.topicsRoot}/out/${p.page}.md`, outMembers: `${args.topicsRoot}/out/${p.page}.members.jsonl`,
+  review: `${args.topicsRoot}/out/${p.page}.review.json`, ...p }))
+// What each stage may read and write: the page, its input and its own work files.
+const LIMITS = {
+  rewrite: (p) => ({ tools: ['read', 'write'], read: [p.wikiPage, p.input, `${args.claimsInput}/*.txt`], write: [p.outPage, p.outMembers] }),
+  review: (p) => ({ tools: ['read', 'write'], read: [p.wikiPage, p.outPage, p.input, p.outMembers], write: [p.review] }),
+  fix: (p) => ({ tools: ['read', 'write'], read: [p.review, p.wikiPage, p.input], write: [p.outPage] }),
+}
+const stage = (name, p, schema, phase) => ({ label: `${name}:${p.page}`, phase, schema, effort: EFFORT[name], maxTurns: TURNS[name], ...LIMITS[name](p) })
 log(`${PAGES.length} topic pages; effort ${JSON.stringify(EFFORT)}`)
 const results = await pipeline(
   PAGES,
-  (p) => once(rewritePrompt(p), { label: `rewrite:${p.page}`, phase: 'Rewrite', schema: REWRITTEN, effort: EFFORT.rewrite },
-    (r) => r.page_written),
+  (p) => once(rewritePrompt(p), stage('rewrite', p, REWRITTEN, 'Rewrite'), (r) => r.page_written),
   (written, p) => (written
-    ? once(reviewPrompt(p), { label: `review:${p.page}`, phase: 'Review', schema: REVIEWED, effort: EFFORT.review }, () => true)
+    ? once(reviewPrompt(p), stage('review', p, REVIEWED, 'Review'), () => true)
         .then((reviewed) => ({ page: p.page, written, reviewed }))
     : { page: p.page, written: null }),
   async (r, p) => {
     if (!r.written || !r.reviewed || !r.reviewed.problems) return r
-    const fixed = await once(fixPrompt(p), { label: `fix:${p.page}`, phase: 'Fix', schema: FIXED, effort: EFFORT.fix }, () => true)
+    const fixed = await once(fixPrompt(p), stage('fix', p, FIXED, 'Fix'), () => true)
     return { ...r, fixed }
   },
 )

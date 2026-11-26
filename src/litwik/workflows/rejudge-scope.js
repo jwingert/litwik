@@ -8,11 +8,17 @@ export const meta = {
   ],
 }
 
+// Run it with litwik, never with the Workflow tool: `litwik flows run rejudge-scope <args.json>`. Each agent is then a piece of
+// work of litwik's harness: no shell, no web, and it reads and writes only the files its call names below.
+if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('rejudge-scope runs under litwik: litwik flows run rejudge-scope <args.json>')
+
 // textDir: the papers' readable full text (litwik jats_text <citekey> --out <textDir>). The judges see neither the first
 // reader's decision nor that it was borderline. A paper is "out" only when both judges say so; one vote out is "split".
 const MODEL = args.model || 'opus'
 const EFFORT = args.effort || 'medium'
-const PAPERS = args.papers.map((k) => ({ citekey: k, text: `${args.textDir}\\${k}.txt` }))
+const TURNS = args.maxTurns || 40
+const PAPERS = args.papers.map((k) => ({ citekey: k, text: `${args.textDir}/${k}.txt` }))
+const RULES = `${args.vault}/config/scope.json`
 const JUDGED = {
   type: 'object',
   properties: {
@@ -29,8 +35,8 @@ const JUDGED = {
 const prompt = (p) => `You are deciding whether one scientific paper belongs in a research wiki, from its full text and the wiki's scope rules. This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only. Write no files.
 
 Paper: ${p.citekey}.
-Full text with every figure legend: ${p.text} (read it in parts if the Read tool stops early).
-The scope rules are the "rules" string in ${args.vault}\\config\\scope.json. Read them first, word by word; they are the only standard.
+Full text with every figure legend: ${p.text} (read it in parts if a read stops early).
+The scope rules are the "rules" string in ${RULES}. Read them first, word by word; they are the only standard.
 
 1. Read the abstract, the Methods, and enough of the Results and legends to know what was recorded, manipulated and measured, in which species and areas, and under which behavioral or state conditions.
 2. Decide. Judge what the study itself manipulates or measures, not what its topic is near to, and not what its Discussion or Introduction mentions. Ask which numbered part of the rules it falls under and whether each condition that part sets is met (for a non-auditory area: active or moving behavior, or arousal during behavior; for part 3: brainwide state or movement signals that bear on sensory cortex, or a measurement method central to this literature). Then ask whether any line of OUT OF SCOPE applies.
@@ -40,7 +46,8 @@ The scope rules are the "rules" string in ${args.vault}\\config\\scope.json. Rea
 Do not open the wiki's pages or any other file, and do not search the web.`
 
 async function judge(p, phaseTitle, label) {
-  const o = { label: `${label}:${p.citekey}`, phase: phaseTitle, schema: JUDGED, model: MODEL, effort: EFFORT }
+  const o = { label: `${label}:${p.citekey}`, phase: phaseTitle, schema: JUDGED, model: MODEL, effort: EFFORT, tools: ['read'], read: [p.text, RULES],
+    maxTurns: TURNS }
   const first = await agent(prompt(p), o)
   if (first && first.citekey) return first
   log(`${o.label}: no result; retrying once in a fresh agent`)

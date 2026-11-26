@@ -44,6 +44,7 @@ TOOLS = {
     "batch": "ingest batches for the weekly run: select (queue, then priority), meta, keys, fetch, read-args, drafts, "
              "build, repair, merge, checklist, cost",
     "runs": "the scheduled weekly run: its limits, the ingest queue, and what each run recorded (show, record, queue)",
+    "flows": "workflow scripts run by litwik: every agent with no shell or web, held to the files it is given (run, list, check)",
     "request_openalex_key": "request your own OpenAlex key (interactive)",
     "doctor": "check that this install works: Python, SQLite, PyTorch, the app, the models, outside programs; a small test build",
 }

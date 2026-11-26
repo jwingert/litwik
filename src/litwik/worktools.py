@@ -6,17 +6,20 @@ limits are the ones below. They are checked here, in Python, before anything is 
 rests on a model keeping to its instructions, or on a paper's text not telling it otherwise.
 
   read    list_files, read_file, search_files, view_image
-          Inside the wiki's folder and the wiki's knowledge-base folder (<kb dir>), where the papers' text is.
-          Paths are given from the wiki's folder (wiki/sources/x.md, raw/papers/x.xml); kb: names <kb dir>
-          (kb:claims/input/x.txt).
+          Inside the wiki's folder and the wiki's knowledge-base folder (<kb dir>), where the papers' text is, and
+          only what the piece of work says (its `read` areas, when it names any, and its write areas). Paths are
+          given from the wiki's folder (wiki/sources/x.md, raw/papers/x.xml); kb: names <kb dir>
+          (kb:claims/input/x.txt). A listing or a search skips every file the piece may not read, one by one.
   write   write_file, edit_file
-          Inside the wiki's folder and <kb dir>, and only where the piece of work says (its `write` areas, when it
-          names any), less what is never written (below). A file of the wiki's folder that is replaced is kept
-          first, under <kb dir>/builder/replaced/.
+          Inside the wiki's folder and <kb dir>, and only where the piece of work says (its `write` areas, which a
+          piece with these tools must name), less what is never written (below). A file of the wiki's folder that
+          is replaced is kept first, under <kb dir>/builder/replaced/.
   run     litwik
           litwik's own commands from the fixed list COMMANDS: checks and read-outs. There is no shell: a command
           is a list of words handed to litwik's own Python, so nothing in it is read as a pipe, a redirect or a
-          second command, and every word is checked against what that command takes.
+          second command, and every word is checked against what that command takes (a piece may be held to some
+          names: its own citekey). It runs as `python -P`, from an empty folder, so no file a piece wrote is
+          imported or run in place of litwik's own.
   kb      search_papers, get_passage
           The knowledge base's search over the papers' own text, and a passage by its ID.
 
@@ -26,8 +29,10 @@ like one), the knowledge base's database and model cache, a Python environment k
 Never written: raw/ (the papers' files are the source of truth, and only litwik's own tools add to them); the
 wiki's settings and contract (wiki.toml, CLAUDE.md, the folder of topic files that wiki.toml names: scope, questions,
 gold set); anything whose name starts with a dot (.claude, .mcp.json, .git, .obsidian: files that other programs
-run or load); full text fetched ahead of the wiki (<kb dir>/fulltext); the records of runs, updates and the builder
-itself (<kb dir>/runs, updates, builder, archive).
+run or load); a CLAUDE.md or CLAUDE.local.md at any depth (Claude Code reads them as instructions), and files that a
+program would load or run (.py, .pth, .bat, .cmd, .ps1, .sh, .exe and the like: PROGRAM_FILES); full text fetched
+ahead of the wiki (<kb dir>/fulltext); the records of runs, updates and the builder itself (<kb dir>/runs, updates,
+builder, archive).
 
 There is no tool for the web and none that starts another program. A call that is turned down tells the model why,
 and is noted in `WorkTools.refused` for the record of the piece.
@@ -42,6 +47,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,8 +77,15 @@ PICTURES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".
             ".tif": "image/tiff", ".tiff": "image/tiff", ".bmp": "image/bmp"}
 NOT_TEXT = {*PICTURES, ".pdf", ".zip", ".gz", ".docx", ".doc", ".xlsx", ".pptx", ".sqlite", ".db", ".bin", ".pt", ".npy", ".mp4", ".svgz"}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.#:@+-]{0,199}$")  # a citekey, a page name, a passage ID: never a path
-KB_KEPT = ("fulltext", "runs", "updates", "builder", "archive", "keys")  # folders of <kb dir> no model writes into
+KB_KEPT = ("fulltext", "runs", "updates", "builder", "archive", "keys", "flows")  # folders of <kb dir> no model writes into
 KB_CLOSED = ("venv", ".venv", "hf")                                     # and those it does not read either
+# Files that other programs read as instructions (Claude Code, at any depth of the folder it works in; other agents'
+# own) and files that a program loads or runs: a piece of work never writes one, wherever it may write otherwise.
+INSTRUCTION_FILES = ("claude.md", "claude.local.md", "agents.md", "gemini.md")
+PROGRAM_FILES = (".py", ".pyc", ".pyo", ".pyw", ".pyz", ".pth", ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".sh", ".bash", ".zsh", ".fish",
+                 ".exe", ".com", ".scr", ".msi", ".dll", ".so", ".dylib", ".vbs", ".vbe", ".wsf", ".hta", ".reg", ".lnk", ".url", ".jar",
+                 ".js", ".mjs", ".cjs")
+NUMBER = re.compile(r"^\d{1,6}(\.\d{1,6})?$")  # a word that is a plain number: a page, a fraction of a page
 
 
 class Refused(Exception):
@@ -183,6 +196,11 @@ class Limits:
             return "that is a folder, not a file"
         if any(part.startswith(".") for part in parts):
             return "a file or folder whose name starts with a dot belongs to another program, and is never written"
+        name = path.name.lower().rstrip(" .")  # Windows drops trailing dots and spaces: "x.py." is x.py
+        if name in INSTRUCTION_FILES:
+            return f"{path.name} is read by Claude Code and other agents as instructions, so a piece of work never writes one"
+        if name.endswith(PROGRAM_FILES):
+            return "a file that a program would load or run (.py, .bat, .ps1, .sh and the like) is never written by a piece of work"
         if area == "wiki":
             if parts[0].lower() == "raw":
                 return "raw/ holds the papers' own files, which are never changed"
@@ -201,16 +219,22 @@ class Limits:
 class Command:
     """One of litwik's commands a model may run. `flags`: the switches it may add; `needs`: the ones it must give;
     `files`: its other words are files, which must be readable here (otherwise they are names: citekeys, pages);
-    `words`: how few and how many of those it takes."""
+    `words`: how few and how many of those it takes. `kinds`, when given, says what each of those words is, in
+    order: "name", "number", "file" (read here) or "out" (a file the command writes, which must lie where the piece
+    may write). `module`: the module that runs it, when it is not one of the `litwik` command's own tools."""
     what: str
     flags: tuple[str, ...] = ()
     needs: tuple[str, ...] = ()
     files: bool = False
     words: tuple[int, int] = (0, 0)
+    kinds: tuple[str, ...] = ()
+    module: str = ""
 
 
 # Checks and read-outs only. What changes the wiki or the knowledge base (import, publish, compile, build, fetch),
-# what is billed and what reaches the network is run by litwik's own order of work, never by a model.
+# what is billed and what reaches the network is run by litwik's own order of work, never by a model. Three write
+# work files of their own, and nothing else: the zoom its picture (where the piece may write), a removal's check the
+# notes beside its plan.
 COMMANDS: dict[str, Command] = {
     "lint": Command("structural check of the wiki's pages: broken links, missing frontmatter, pages that no index lists"),
     "status": Command("where every work in scope stands: screened in, full text on disk, searchable, in the wiki", flags=("--json",)),
@@ -225,12 +249,22 @@ COMMANDS: dict[str, Command] = {
     "findings show": Command("a paper's links to other papers' general findings", words=(1, 1)),
     "findings conflicts": Command("the conflict links that are not checked yet, with both statements and their evidence", flags=("--all",)),
     "topics blocks": Command("the blocks of a topic page that a split plan may move", words=(1, 1)),
+    "topics split": Command("check a split plan without carrying it out: what the split would write, and what it refuses",
+                            flags=("--dry-run",), needs=("--dry-run",), files=True, words=(1, 1)),
+    "batch zoom": Command("part of a page of a paper's published PDF at 300 dpi, as a picture: the citekey, the page, then left top right "
+                          "bottom as fractions of the page (0 to 1), then the picture's file", words=(7, 7),
+                          kinds=("name", "number", "number", "number", "number", "number", "out")),
+    "removal check": Command("an edited page of a paper's removal, against the page it was made from: what is still wrong",
+                             flags=("--pages",), words=(1, 40)),
+    "removal_set check": Command("an edited page of a set's removal, against the page it was made from: what is still wrong",
+                                 flags=("--pages",), words=(1, 40), module="litwik.removal_set"),
 }
 
 
-def command_of(limits: Limits, words: Any, allowed: Iterable[str] = ()) -> tuple[str, list[str]]:
-    """Check a command a model wants to run. Returns its name in COMMANDS and the words to hand to litwik, with
-    files named in full. Raises Refused with what to tell the model."""
+def command_of(tools: "WorkTools", words: Any) -> tuple[str, list[str], Command]:
+    """Check a command a model wants to run, against the piece of work's tools: the commands it may run, the names
+    it may give, what it may read and where it may write. Returns its name in COMMANDS, the words to hand to litwik
+    (files named in full) and the command. Raises Refused with what to tell the model."""
     if not isinstance(words, list) or not words or not all(isinstance(w, str) and w.strip() for w in words):
         raise Refused('give the command as a list of words, such as ["claims", "check", "kb:claims/out/x.claims.jsonl"]')
     words = [w.strip() for w in words]
@@ -239,7 +273,7 @@ def command_of(limits: Limits, words: Any, allowed: Iterable[str] = ()) -> tuple
     tool = words[0].replace("-", "_")
     two = f"{tool} {words[1]}" if len(words) > 1 else ""
     name = two if two in COMMANDS else tool if tool in COMMANDS else ""
-    allowed = [a for a in allowed if a]
+    allowed = [a for a in tools.commands if a]
     if not name or (allowed and name not in allowed):
         may = sorted(allowed or COMMANDS)
         raise Refused(f"'{' '.join(words[:2])}' is not a command a piece of work may run. litwik's commands open to it: " + "; ".join(may)
@@ -256,14 +290,19 @@ def command_of(limits: Limits, words: Any, allowed: Iterable[str] = ()) -> tuple
         if spec.words[1] == 0:
             raise Refused(f"'{name}' takes no other words here, so '{word}' is refused. One command at a time: there is no shell, and nothing "
                           f"is read as a second command.")
-        if spec.files:
-            path = limits.place(word)
-            why = limits.read(path)
-            if why:
-                raise Refused(f"{word}: {why}")
-            out.append(str(path))
+        kind = (spec.kinds[given - 1] if given <= len(spec.kinds) else "") if spec.kinds else ("file" if spec.files else "name")
+        if kind == "file":
+            out.append(str(tools.readable(word)))
+        elif kind == "out":
+            out.append(str(tools.writable(word)))
+        elif kind == "number":
+            if not NUMBER.match(word):
+                raise Refused(f"'{word}' is not a number '{name}' takes here")
+            out.append(word)
         elif not NAME.match(word):
             raise Refused(f"'{word}' is not a name '{name}' takes: give a citekey or a page name, not a path")
+        elif tools.names and word not in tools.names:
+            raise Refused(f"'{word}': this piece of work may name only {', '.join(tools.names)}")
         else:
             out.append(word)
     low, high = spec.words
@@ -272,22 +311,31 @@ def command_of(limits: Limits, words: Any, allowed: Iterable[str] = ()) -> tuple
     missing = [flag for flag in spec.needs if flag not in out]
     if missing:
         raise Refused(f"'{name}' is run with {' '.join(missing)} here")
-    return name, [*name.split(), *out]
+    return name, [*name.split(), *out], spec
 
 
-def _run(wiki: Wiki, words: list[str]) -> tuple[int, str]:
-    """Hand the words to litwik's own Python for this wiki. No shell takes part."""
-    env = {k: v for k, v in os.environ.items() if k != "LITWIK_WIKI"} | {"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+def _run(wiki: Wiki, words: list[str], module: str = "") -> tuple[int, str]:
+    """Hand the words to litwik's own Python for this wiki. No shell takes part. `python -P` and an empty working
+    folder of its own: nothing in the wiki's folder or anywhere a piece may write (a json.py, a litwik/ folder, a
+    pdftotext.bat) is imported or run in place of litwik's own. `module`: a tool that is not one of the `litwik`
+    command's own, which is told the wiki by LITWIK_WIKI."""
+    env = {k: v for k, v in os.environ.items() if k != "LITWIK_WIKI"} | {"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1",
+                                                                         "NoDefaultCurrentDirectoryInExePath": "1"}
+    if module:
+        command = [sys.executable, "-P", "-m", module, *words[1:]]
+        env["LITWIK_WIKI"] = str(wiki.config_path)
+    else:
+        command = [sys.executable, "-P", "-m", "litwik", "--wiki", str(wiki.config_path), *words]
     try:
-        done = subprocess.run([sys.executable, "-m", "litwik", "--wiki", str(wiki.config_path), *words], cwd=str(wiki.root), env=env,
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=COMMAND_S, stdin=subprocess.DEVNULL,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        with tempfile.TemporaryDirectory(prefix="litwik-run-") as empty:
+            done = subprocess.run(command, cwd=empty, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=COMMAND_S, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         return 124, f"stopped after {COMMAND_S} seconds"
     return done.returncode, (done.stdout or "") + (("\n" + done.stderr) if done.stderr and done.stderr.strip() else "")
 
 
-RUNNER: list[Callable[[Wiki, list[str]], tuple[int, str]]] = [_run]  # a list so a test can stand in for the program
+RUNNER: list[Callable[..., tuple[int, str]]] = [_run]  # a list so a test can stand in for the program: (wiki, words, module)
 
 
 # ---------------------------------------------------------------------------------------------- the tools
@@ -351,11 +399,13 @@ SCHEMAS: dict[str, tuple[str, dict]] = {
 
 class WorkTools:
     """The tools of one piece of work on one wiki. `tools`: which of ALL it is offered. `write`: the areas it may
-    write in (patterns from the wiki's folder, or kb:...; none: wherever the limits allow). `commands`: the
-    commands of COMMANDS it may run (none: all of them)."""
+    write in (patterns from the wiki's folder, or kb:...), which a piece offered write_file or edit_file must name
+    ("**": wherever the limits allow). `read`: the areas it may read in, besides its write areas (none: wherever the
+    limits allow). `commands`: the commands of COMMANDS it may run (none: all of them). `names`: the names (citekeys,
+    pages) its commands may be given (none: any name)."""
 
     def __init__(self, wiki: Wiki, tools: Iterable[str] = READ, write: Iterable[str] = (), commands: Iterable[str] = (), label: str = "",
-                 kb: Any = None):
+                 kb: Any = None, read: Iterable[str] = (), names: Iterable[str] = ()):
         tools = tuple(tools)
         unknown = [t for t in tools if t not in ALL]
         if unknown:
@@ -363,9 +413,14 @@ class WorkTools:
         unlisted = [c for c in commands if c not in COMMANDS]
         if unlisted:
             raise ValueError(f"not one of litwik's commands a piece may run: {', '.join(unlisted)}")
+        write = tuple(a for a in write if str(a).strip())
+        if any(t in WRITE for t in tools) and not write:
+            raise ValueError("a piece of work that writes names where: its write areas (\"**\" for wherever the limits allow)")
         self.wiki, self.limits = wiki, Limits(wiki)
         self.offered = tuple(t for t in ALL if t in tools)
-        self.areas, self.commands = tuple(write), tuple(commands)
+        self.areas, self.commands = write, tuple(commands)
+        self.read_areas = tuple(a for a in read if str(a).strip())
+        self.names = tuple(n for n in names if str(n).strip())
         self.refused: list[dict] = []   # what the limits turned down: {"tool", "what", "why"}
         self.calls: list[dict] = []     # every call: {"tool", "ok"}
         self.seen: dict | None = None   # the picture view_image last looked at, for the harness to show the model
@@ -384,13 +439,25 @@ class WorkTools:
                 description += "The commands: " + "; ".join(f"{c} ({COMMANDS[c].what})" for c in sorted(self.commands or COMMANDS)) + "."
             if name in WRITE and self.areas:
                 description += " This piece of work may write in: " + ", ".join(self.areas) + "."
+            if name in READ and self.read_areas:
+                description += " This piece of work may read only: " + ", ".join(self.read_areas + self.areas) + "."
             out.append({"type": "function", "function": {"name": name, "description": description, "parameters": parameters}})
         return out
 
     # -- the limits, as the tools and a harness's own guard ask them
+    def why_not_read(self, path: Path) -> str:
+        """Why the piece may not read a path that `place` resolved, or "" when it may."""
+        why = self.limits.read(path)
+        if why or not self.read_areas:
+            return why
+        shown = self.limits.shown(path)
+        if any(_glob(a).match(shown) for a in self.read_areas + self.areas):
+            return ""
+        return "this piece of work may read only: " + ", ".join(self.read_areas + self.areas)
+
     def readable(self, given: Any) -> Path:
         path = self.limits.place(given)
-        why = self.limits.read(path)
+        why = self.why_not_read(path)
         if why:
             raise Refused(f"{given}: {why}")
         return path
@@ -452,8 +519,8 @@ class WorkTools:
         found, more = [], False
         for entry in sorted(base.rglob(pattern) if deep else base.glob(pattern)):
             real = _real(entry)
-            if self.limits.read(real):
-                continue  # a key, the database, or a link that leads outside
+            if self.why_not_read(real):
+                continue  # a key, the database, a link that leads outside, or a file this piece may not read
             if len(found) >= LISTED:
                 more = True
                 break
@@ -507,7 +574,7 @@ class WorkTools:
             if entry.suffix.lower() in NOT_TEXT or not entry.is_file():
                 continue
             real = _real(entry)
-            if self.limits.read(real) or real.stat().st_size > MAX_FILE:
+            if self.why_not_read(real) or real.stat().st_size > MAX_FILE:
                 continue
             scanned += 1
             if scanned > SCANNED or time.monotonic() - began > SEARCH_S:
@@ -587,8 +654,8 @@ class WorkTools:
 
     # -- run
     def _litwik(self, command: list[str]) -> dict:
-        name, words = command_of(self.limits, command, self.commands)
-        code, output = RUNNER[0](self.wiki, words)
+        name, words, spec = command_of(self, command)
+        code, output = RUNNER[0](self.wiki, words, spec.module)
         if len(output) > COMMAND_HEAD + COMMAND_TAIL:
             output = output[:COMMAND_HEAD] + f"\n... [{len(output) - COMMAND_HEAD - COMMAND_TAIL:,} characters left out] ...\n" + output[-COMMAND_TAIL:]
         return {"command": "litwik " + " ".join(command), "exit_code": code, "output": output}

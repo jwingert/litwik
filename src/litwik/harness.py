@@ -16,8 +16,10 @@ view, ~/.litwik/agents.toml) and a model. A connection is one of three routes, a
 
   claude   Claude Code on your own sign-in, through the Claude Agent SDK. Each piece is a session of its own that
            is given nothing it was not handed: no settings of the folder or the user, no other MCP servers, only
-           the built-in file tools the piece is offered (Read, Glob, Grep, Write, Edit) plus litwik's own
-           (`litwik`, the knowledge base). Nothing is asked of anyone (permission mode dontAsk): what is not
+           the built-in file tools the piece is offered (Read, Write, Edit) plus litwik's own (list_files and
+           search_files, which skip every file the piece may not read, one by one; `litwik`; the knowledge base).
+           Claude Code's own Glob and Grep are never offered: a search of a folder would read the key files in it.
+           Nothing is asked of anyone (permission mode dontAsk): what is not
            allowed outright is refused, and a guard before every tool call (a PreToolUse hook) holds each call to
            worktools' limits whatever the allow rules say. There is no Bash: litwik's commands go through the
            `litwik` tool, which has no shell.
@@ -37,7 +39,11 @@ Dollars. Every piece is logged through spend.py with its tokens and its price.
 The plan's limit. A session the app starts is not paused at the plan's limit: the call fails. So the Claude
 harness pauses itself. At the first rate-limit warning it finishes the piece in hand and then asks for nothing
 more: every later `run` returns at once with `stopped == "paused"` and when the limit resets, as far as Claude Code
-said. `resume()` lifts the pause; when to call it belongs to whoever holds the order of work.
+said. `resume()` lifts the pause; when to call it belongs to whoever holds the order of work. `warn_at` (a share,
+0 to 1) lets a warning pass while the window it is about is used less than that, as far as Claude Code said: a run
+held to its own ceiling (90% of the week, say) is then not stopped by a warning at 80%. A refusal always pauses.
+
+A keyed model whose price is not known is not asked at all: what it bills could not be held to the month's limit.
 
     python -m litwik.harness [--json]     the wiki builder's seat of the active wiki, and whether it can work now
 """
@@ -50,6 +56,7 @@ import base64
 import contextlib
 import datetime as dt
 import json
+import os
 import sys
 import threading
 import time
@@ -70,11 +77,13 @@ ROUTES = {"claude": "Claude, on your own sign-in or your own API key", "keyed": 
 CLAUDE_DEFAULT = "sonnet"        # the model the ingest was measured with (2026-11-22); a seat or a piece may name another
 SERVER = "litwik-work"           # the in-process MCP server that gives Claude Code litwik's own tools
 # worktools' tools as Claude Code's built-in ones; the rest are served by SERVER
-CLAUDE_TOOL = {"list_files": "Glob", "read_file": "Read", "search_files": "Grep", "view_image": "Read", "write_file": "Write", "edit_file": "Edit"}
+# (list_files and search_files are litwik's own on this route too: Claude Code's Glob and Grep would read a key file in a folder)
+CLAUDE_TOOL = {"read_file": "Read", "view_image": "Read", "write_file": "Write", "edit_file": "Edit"}
 # never part of a piece of work, whatever a model asks: named so that they are not even offered
 CLAUDE_NEVER = ["Bash", "PowerShell", "BashOutput", "KillShell", "WebFetch", "WebSearch", "Agent", "Task", "NotebookEdit", "Skill",
-                "AskUserQuestion", "Workflow", "EnterPlanMode", "ExitPlanMode", "CronCreate", "RemoteTrigger"]
+                "AskUserQuestion", "Workflow", "EnterPlanMode", "ExitPlanMode", "CronCreate", "RemoteTrigger", "Glob", "Grep"]
 REPAIRS = 2                      # times a model is asked again for a result that does not have the shape
+SYSTEM_INLINE = 6000             # characters of instructions passed to Claude Code on its command line; longer ones go in a file
 WAITS = (5, 20, 60, 120)         # seconds a refused call (429, an overloaded server) is waited out before each new try
 TIMEOUT_S = {"keyed": 600, "local": 1800}
 PICTURE_REFUSED = (400, 404, 415, 422)
@@ -113,8 +122,11 @@ class Piece:
     tools     which of worktools' tools it may use (READ, WRITE, RUN, KB, or single names)
     shape     the JSON Schema its result must have; None: the result is plain text
     system    more standing instructions, after litwik's own
-    write     where it may write: patterns from the wiki's folder or kb:... (none: wherever worktools allows)
+    write     where it may write: patterns from the wiki's folder or kb:...; a piece with write tools names them
+              ("**": wherever worktools allows)
+    read      where else it may read: the same kind of patterns (none: wherever worktools allows)
     commands  the litwik commands it may run, from worktools.COMMANDS (none: all of them)
+    names     the names (citekeys, pages) its commands may be given (none: any)
     model     another model than the seat's, for this piece
     effort    low, medium, high: for a harness that takes it (Claude Code)
     max_rounds  rounds of tool use before the piece is given up
@@ -126,7 +138,9 @@ class Piece:
     shape: dict | None = None
     system: str = ""
     write: tuple[str, ...] = ()
+    read: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
+    names: tuple[str, ...] = ()
     model: str = ""
     effort: str = ""
     max_rounds: int = 40
@@ -140,7 +154,8 @@ class Outcome:
     ok        the work was done and its result has the shape asked for
     result    the result: the object of the shape, or the text
     stopped   why it did not finish, when it did not: "shape" (the result never had the shape), "rounds", "budget"
-              (max_usd), "limit" (the month's limit for billed calls), "rate-limit" (the plan refused the call),
+              (max_usd), "limit" (the month's limit for billed calls), "unpriced" (a billed model whose price is not
+              known: not asked), "rate-limit" (the plan refused the call),
               "paused" (not asked: the harness is paused), "stopped" (by the caller), "failed"
     usd       the dollars, and `dollars` says what they are: "billed" (money spent, counted against the month's limit),
               "estimate" (what work done on a plan would have cost at list prices: not money spent), "free" (a model
@@ -373,6 +388,7 @@ class Harness:
     def __init__(self, wiki: Wiki, seat: Seat):
         self.wiki, self.seat = wiki, seat
         self.paused: dict | None = None   # set at a rate-limit warning: nothing more is asked until resume()
+        self.warn_at: float | None = None  # a warning about a window used less than this share does not pause
         self._stop = threading.Event()
 
     async def run(self, piece: Piece) -> Outcome:
@@ -383,7 +399,7 @@ class Harness:
             outcome.error = f"Not asked: the wiki builder is paused since Claude warned of the plan's limit ({self.paused.get('type') or 'limit'}){until}."
             return outcome
         began = time.perf_counter()
-        tools = WorkTools(self.wiki, piece.tools, piece.write, piece.commands, label=piece.name)
+        tools = WorkTools(self.wiki, piece.tools, piece.write, piece.commands, label=piece.name, read=piece.read, names=piece.names)
         try:
             await self._work(piece, tools, outcome)
         except Exception as exc:  # noqa: BLE001 - whoever holds the order of work reads the outcome and goes on
@@ -429,6 +445,8 @@ class Harness:
         text = SYSTEM.format(title=self.wiki.title, tools=", ".join(names) or "none", paths=paths, ending=ending)
         if tools.areas and any(t in tools.offered for t in WRITE):
             text += "\n\nThis piece of work may write only in: " + ", ".join(tools.areas) + "."
+        if tools.read_areas and any(t in tools.offered for t in READ):
+            text += "\n\nIt may read only: " + ", ".join(tools.read_areas + tools.areas) + "."
         return text + (("\n\n" + piece.system.strip()) if piece.system.strip() else "")
 
 
@@ -480,6 +498,11 @@ class LoopHarness(Harness):
         outcome.usd = 0.0 if rate.known else None
         outcome.dollars = "free" if rate.free else "billed" if rate.known else "unknown"
         outcome.basis = "nothing is billed: " + rate.basis if rate.free else f"billed by use ({rate.basis})" if rate.known else f"not priced: {rate.basis}"
+        if counted and not rate.known:
+            outcome.stopped = "unpriced"
+            outcome.error = (f"Not asked: the price of {model} at {self.seat.label} is not known ({rate.basis}), so what it bills could not be held "
+                             "to the month's limit. Set its prices (price_in_per_m, price_out_per_m) under Agents.")
+            return
         schemas = tools.schemas()
         messages: list[dict] = [{"role": "system", "content": self._system(piece, tools, list(tools.offered), PATHS["loop"])},
                                 {"role": "user", "content": piece.prompt}]
@@ -612,21 +635,10 @@ class ClaudeHarness(Harness):
             tools.note_refusal(name, json.dumps(args, default=str), why)
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}
 
-        def inside(pattern: Any) -> None:
-            text = str(pattern or "")
-            if text.startswith(("/", "\\", "~")) or ":" in text[:3] or ".." in text.replace("\\", "/").split("/"):
-                raise Refused("a pattern names files inside the folder searched, such as **/*.md")
-
         offered = {CLAUDE_TOOL[t] for t in tools.offered if t in CLAUDE_TOOL}
         try:
             if name == "Read" and name in offered:
                 tools.readable(args.get("file_path") or "")
-            elif name == "Glob" and name in offered:
-                tools.readable(args.get("path") or "")
-                inside(args.get("pattern"))
-            elif name == "Grep" and name in offered:
-                tools.readable(args.get("path") or "")
-                inside(args.get("glob"))
             elif name in ("Write", "Edit") and name in offered:
                 if not str(args.get("file_path") or "").strip():
                     raise Refused("no file was named")
@@ -671,9 +683,16 @@ class ClaudeHarness(Harness):
 
         guard.__name__ = "_guard"
         kb = self.wiki.kb_dir
+        system: Any = self._system(piece, tools, named, PATHS["claude"].format(root=self.wiki.root, kb=kb))
+        if len(system) > SYSTEM_INLINE:  # a long one (a wiki's contract) would not fit on Windows' command line: a file of its own
+            folder = kb / "builder" / "prompts"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:10]}.md"
+            path.write_text(system, encoding="utf-8")
+            system = {"type": "file", "path": str(path)}
         return ClaudeAgentOptions(
             cwd=str(self.wiki.root), cli_path=agents.claude_program(self.seat.spec), model=model or None,
-            system_prompt=self._system(piece, tools, named, PATHS["claude"].format(root=self.wiki.root, kb=kb)),
+            system_prompt=system,
             # only the piece's own tools exist in the session, and only they are allowed outright
             tools=built_in, allowed_tools=named, disallowed_tools=list(CLAUDE_NEVER),
             mcp_servers={SERVER: self._server(tools, ours)} if ours else {}, strict_mcp_config=True,
@@ -698,7 +717,9 @@ class ClaudeHarness(Harness):
         rank = {"allowed": 0, "allowed_warning": 1, "rejected": 2}
         if outcome.limit is None or rank.get(status, 0) >= rank.get(outcome.limit.get("status", ""), 0):
             outcome.limit = notice
-        if status in ("allowed_warning", "rejected") and (self.paused is None or rank[status] >= rank.get(self.paused.get("status", ""), 0)):
+        used = notice["utilization"]
+        below = status == "allowed_warning" and self.warn_at is not None and isinstance(used, (int, float)) and used < self.warn_at
+        if status in ("allowed_warning", "rejected") and not below and (self.paused is None or rank[status] >= rank.get(self.paused.get("status", ""), 0)):
             self.paused = notice | {"piece": outcome.piece}
 
     async def _listen(self, client: Any, outcome: Outcome) -> Any:
@@ -757,7 +778,17 @@ class ClaudeHarness(Harness):
             from claude_agent_sdk import ClaudeSDKClient
 
             self.client = ClaudeSDKClient
-        client = self.client(self._options(piece, tools, outcome.model))
+        options = self._options(piece, tools, outcome.model)
+        try:
+            await self._session(piece, options, outcome)
+        finally:
+            prompt = getattr(options, "system_prompt", None)
+            if isinstance(prompt, dict) and prompt.get("type") == "file":
+                with contextlib.suppress(OSError):
+                    os.remove(prompt["path"])
+
+    async def _session(self, piece: Piece, options: Any, outcome: Outcome) -> None:
+        client = self.client(options)
         self._live.add(client)
         try:
             await client.connect()

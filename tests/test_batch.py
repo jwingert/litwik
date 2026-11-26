@@ -286,7 +286,7 @@ with contextlib.redirect_stdout(said):
 args = batch.load(T / "kb" / "ingest" / "s1" / "repair-num-args.json")
 check([p["citekey"] for p in args["papers"]] == ["five-2020-running"] and batch.load(T / "kb" / "ingest" / "s1" / "repair-num.json") == args["papers"],
       "only a paper with such claims that can be repaired is in the round")
-check(args["from"] == "repair" and args["round"] == "num" and {"out", "input", "sources", "assets"} <= set(args["dirs"]) and args["checker"].endswith("claims check"),
+check(args["from"] == "repair" and args["round"] == "num" and {"out", "input", "sources", "assets"} <= set(args["dirs"]) and "checker" not in args,
       "the workflow's args start it at its repair step")
 check(all(x in said.getvalue() for x in ("two-2020-running: its page is human-reviewed", "four-2020-running: no claims file", "three-2020-running: its claims file is not what is stored")),
       "the others are named, each with its reason")

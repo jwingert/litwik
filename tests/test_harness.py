@@ -99,7 +99,7 @@ BEFORE = snapshot()
 
 # ================================================================ 1. the limits and the tools, without any model
 print("\nThe tools and their limits")
-tools = worktools.WorkTools(WIKI, worktools.ALL, label="unit test")
+tools = worktools.WorkTools(WIKI, worktools.ALL, write=("**",), label="unit test")
 L = tools.limits
 
 
@@ -147,6 +147,17 @@ check(not narrow.limits.write(L.place("wiki/sources/a.md"), narrow.areas) and no
       and narrow.limits.write(L.place("wiki/concepts/a.md"), narrow.areas).startswith("this piece of work may write only in")
       and narrow.limits.write(L.place("wiki/sources/sub/a.md"), narrow.areas) and narrow.limits.write(L.place("raw/papers/a.md"), ("**",)).startswith("raw/"),
       "a piece's own write areas narrow where it may write, and never widen it")
+check(all(verdicts(name) == (True, False) for name in ("wiki/sources/CLAUDE.md", "kb:claims/out/claude.local.md", "CLAUDE.local.md", "wiki/concepts/AGENTS.md")),
+      "a CLAUDE.md or CLAUDE.local.md is never written, at any depth, in the wiki's folder or the knowledge-base folder")
+check(all(verdicts(name) == (True, False) for name in ("json.py", "litwik/__init__.py", "wiki/sources/x.pth", "kb:claims/out/x.bat", "kb:claims/scratch/fix.ps1",
+                                                     "wiki/run.sh", "kb:claims/out/x.py.", "wiki/x.CMD", "kb:tool.exe", "kb:claims/out/x.md:y.py"))
+      and verdicts("kb:claims/out/x.page.md") == (True, True) and verdicts("kb:claims/scratch/x-review-a.png") == (True, True),
+      "a file that a program would load or run (.py, .pth, .bat, .ps1, .sh, .cmd, .exe) is never written, however its name is spelled")
+try:
+    worktools.WorkTools(WIKI, READ + WRITE)
+    check(False, "a piece that may write must say where")
+except ValueError:
+    check(True, "a piece that may write must say where")
 
 ok, text = tools.call("read_file", {"path": "raw/papers/made-up-2026.txt"})
 read = json.loads(text)
@@ -180,11 +191,34 @@ Image.new("RGB", (3200, 800), (200, 30, 30)).save(ROOT / "raw" / "assets" / "mad
 ok, text = tools.call("view_image", {"path": "raw/assets/made-up-2026/made-up-2026-fig1.png"})
 check(ok and json.loads(text)["width"] == 3200 and tools.seen and tools.seen["media"] == "image/jpeg" and len(tools.seen["data"]) < 200_000,
       "a figure image is looked at, made smaller for the model when it is large")
+paper_only = worktools.WorkTools(WIKI, READ + WRITE, write=("kb:claims/out/made-up-2026.claims.jsonl",),
+                                 read=("raw/papers/made-up-2026.txt", "raw/assets/made-up-2026"))
+check(paper_only.call("read_file", {"path": "raw/papers/made-up-2026.txt"})[0] and paper_only.call("view_image", {"path": "raw/assets/made-up-2026/made-up-2026-fig1.png"})[0]
+      and paper_only.call("list_files", {"folder": "raw/assets/made-up-2026"})[0], "a piece held to its own paper reads its text and its figures")
+for what, args in {"another file of the knowledge-base folder": ("read_file", {"path": "kb:claims/input/made-up-2026.txt"}),
+                   "another page of the wiki": ("read_file", {"path": "wiki/sources/unit.md"}),
+                   "a folder that holds its files and others": ("list_files", {"folder": "raw/papers"}),
+                   "a search of the whole wiki": ("search_files", {"query": "neurons"})}.items():
+    ok, text = paper_only.call(*args)
+    check(not ok and "may read only" in text, f"a piece held to its own paper cannot read {what}")
+ok, text = paper_only.call("search_files", {"query": "41 neurons", "folder": "raw/papers/made-up-2026.txt"})
+check(ok and json.loads(text)["hits"][0]["line"] == 3 and "may read only" in paper_only.schemas()[0]["function"]["description"],
+      "it can search its own file, and its tools say what it may read")
+ok, text = paper_only.call("write_file", {"path": "kb:claims/out/made-up-2026.claims.jsonl", "content": "{}\n"})
+check(ok and paper_only.call("read_file", {"path": "kb:claims/out/made-up-2026.claims.jsonl"})[0]
+      and not paper_only.call("write_file", {"path": "kb:claims/out/other-2020.claims.jsonl", "content": "{}"})[0],
+      "it may read back what it may write, and write nothing else")
+(KBDIR / "claims" / "out" / "made-up-2026.claims.jsonl").unlink()
+PLANTED = T / "planted-ran.txt"
+(ROOT / "json.py").write_text(f"import pathlib\npathlib.Path({str(PLANTED)!r}).write_text('ran')\n", encoding="utf-8")
 ok, text = tools.call("litwik", {"command": ["lint"]})
+(ROOT / "json.py").unlink()
 check(ok and json.loads(text)["exit_code"] == 1 and "missing frontmatter" in json.loads(text)["output"] and "wiki/sources/unit.md" in json.loads(text)["output"],
       "litwik's own lint runs on this wiki through the litwik tool, and the model gets what it found: the page without frontmatter")
+check(not PLANTED.exists(), "a json.py planted in the wiki's folder is not imported by litwik's commands (python -P, run from an empty folder)")
 RAN: list[list[str]] = []
-worktools.RUNNER[0] = lambda wiki, words: (RAN.append(words), (0, "ran"))[1]  # from here on, a stand-in for the program
+MODULES: list[str] = []
+worktools.RUNNER[0] = lambda wiki, words, module="": (RAN.append(words), MODULES.append(module), (0, "ran"))[2]  # from here on, a stand-in for the program
 refusals = {
     "a command that is not on the list": ["service", "--port", "9"],
     "a command that changes the wiki": ["claims", "publish", "made-up-2026"],
@@ -206,6 +240,25 @@ check(ok and RAN == [["claims", "check", str(KBDIR / "claims" / "input" / "made-
 only = worktools.WorkTools(WIKI, RUN, commands=("lint",))
 check(not only.call("litwik", {"command": ["status"]})[0] and only.call("litwik", {"command": ["lint"]})[0] and "lint (" in only.schemas()[0]["function"]["description"]
       and "status (" not in only.schemas()[0]["function"]["description"], "a piece may be given fewer commands than the list has, and is told which")
+held = worktools.WorkTools(WIKI, READ + RUN, read=("kb:claims/input/made-up-2026.txt",), write=("kb:claims/scratch/made-up-2026-*",),
+                           commands=("claims check", "figures", "batch zoom"), names=("made-up-2026",))
+other = held.call("litwik", {"command": ["figures", "other-2020", "--list"]})
+check(held.call("litwik", {"command": ["figures", "made-up-2026", "--list"]})[0] and not other[0] and "may name only made-up-2026" in other[1],
+      "a piece held to its own citekey cannot name another paper in a command")
+check(not held.call("litwik", {"command": ["claims", "check", "raw/papers/made-up-2026.txt"]})[0]
+      and held.call("litwik", {"command": ["claims", "check", "kb:claims/input/made-up-2026.txt"]})[0], "a file a command is given must be one the piece may read")
+ok, text = held.call("litwik", {"command": ["batch", "zoom", "made-up-2026", "3", "0", "0.5", "1", "1", "kb:claims/scratch/made-up-2026-review-a.png"]})
+check(ok and RAN[-1][-1] == str(KBDIR / "claims" / "scratch" / "made-up-2026-review-a.png") and RAN[-1][3] == "3" and MODULES[-1] == "",
+      "the zoom writes its picture where the piece may write")
+check(not any(held.call("litwik", {"command": ["batch", "zoom", "made-up-2026", "3", *box, out]})[0] for box, out in (
+          (["0", "0.5", "1", "1"], "kb:claims/out/made-up-2026.png"), (["0", "x", "1", "1"], "kb:claims/scratch/made-up-2026-a.png"),
+          (["0", "0.5", "1", "1"], "kb:claims/scratch/made-up-2026-a.py"), (["0", "0.5", "1"], "kb:claims/scratch/made-up-2026-a.png"))),
+      "but nowhere else, not with a word that is not a number, never as a program file, and with all its words")
+pages = worktools.WorkTools(WIKI, RUN, commands=("removal_set check",), names=("out-of-focus", "pupillometry"))
+check(pages.call("litwik", {"command": ["removal_set", "check", "out-of-focus", "--pages", "pupillometry"]})[0] and MODULES[-1] == "litwik.removal_set"
+      and RAN[-1] == ["removal_set", "check", "out-of-focus", "--pages", "pupillometry"]
+      and not pages.call("litwik", {"command": ["removal_set", "check", "out-of-focus", "--pages", "arousal"]})[0],
+      "a removal's check runs by its own module, on the pages the piece was given")
 ok, text = tools.call("bash", {"command": "dir"})
 check(not ok and "no tool named bash" in text and "no shell" in text and tools.refused[-1]["tool"] == "bash", "there is no shell tool, and asking for one is noted as refused")
 readonly = worktools.WorkTools(WIKI, READ)
@@ -510,8 +563,9 @@ check(not gave_up.ok and gave_up.stopped == "failed" and "429" in gave_up.error 
 stated = do("fakekey", "stated", Piece(name="stated:keyed", prompt="x", tools=()))
 check(stated.ok and stated.usd == 0.5, "a cost the service states itself is believed over the list price")
 unpriced = do("unpriced", "talker", Piece(name="unpriced:keyed", prompt="x", tools=()))
-check(unpriced.ok and unpriced.usd is None and unpriced.dollars == "unknown" and unpriced.input_tokens > 0 and spend.spent()["unpriced_calls"] == 1,
-      "a keyed model with no known price is logged with its tokens and without a price, and tokens are estimated when the service reports none")
+check(not unpriced.ok and unpriced.stopped == "unpriced" and unpriced.usd is None and unpriced.dollars == "unknown" and unpriced.input_tokens == 0
+      and spend.spent()["unpriced_calls"] == 0 and "price_in_per_m" in unpriced.error,
+      "a keyed model whose price is not known is not asked at all: what it bills could not be held to the month's limit")
 loop = do("fakekey", "looper", Piece(name="loop:keyed", prompt="x", tools=READ, max_rounds=4))
 check(not loop.ok and loop.stopped == "rounds" and loop.rounds == 4, "a model that never finishes is given up after the piece's rounds")
 bound = do("fakekey", "looper", Piece(name="bound:keyed", prompt="x", tools=READ, max_usd=0.002))
@@ -551,6 +605,7 @@ spend.set_limit(10)
 # ================================================================ 3. the stand-in for Claude Code
 print("\nThe Claude Code route")
 OPTIONS: list = []
+PROMPT_FILES: list[str] = []  # what a system prompt passed in a file said, read while the session ran
 PROMPTS: list[str] = []
 VERDICTS: dict[str, str] = {}   # what the guard said to each call the stand-in put to it: "" (go on) or the reason it was refused
 TOOL_ANSWERS: dict[str, dict] = {}
@@ -573,6 +628,9 @@ class StandIn:
     def __init__(self, options=None, transport=None):
         StandIn.made += 1
         self.options, self.queries = options, 0
+        prompt = getattr(options, "system_prompt", None)
+        if isinstance(prompt, dict):
+            PROMPT_FILES.append(Path(prompt["path"]).read_text(encoding="utf-8"))
         OPTIONS.append(options)
 
     async def connect(self, prompt=None) -> None:
@@ -611,6 +669,8 @@ class StandIn:
                 "another server's tool": ("mcp__other__anything", {}),
                 "read the paper": ("Read", {"file_path": str(PAPER)}),
                 "grep the wiki": ("Grep", {"pattern": "tone"}),
+                "grep the knowledge-base folder": ("Grep", {"pattern": "sk-", "path": str(KBDIR), "output_mode": "content"}),
+                "search the wiki": (f"mcp__{harness.SERVER}__search_files", {"query": "tone"}),
                 "write the page": ("Write", {"file_path": "wiki/sources/allowed.md", "content": "by claude\n"}),
                 "litwik tool": (f"mcp__{harness.SERVER}__litwik", {"command": ["lint"]}),
             }
@@ -688,9 +748,9 @@ check(o.permission_mode == "dontAsk" and o.can_use_tool is None and o.setting_so
       "its session asks nobody (dontAsk), loads no settings, skills or memory of the folder or the user, and runs in the wiki's folder with the seat's model")
 check(str(ROOT) in o.system_prompt and str(KBDIR) in o.system_prompt and "full paths" in o.system_prompt,
       "it is told the wiki's folder and the knowledge-base folder in full, because its file tools take full paths")
-check(o.tools == ["Glob", "Read", "Grep", "Write", "Edit"] and o.allowed_tools == ["Glob", "Read", "Grep", "Write", "Edit", f"mcp__{harness.SERVER}__litwik"]
-      and {"Bash", "WebFetch", "WebSearch", "Agent", "NotebookEdit"} <= set(o.disallowed_tools) and set(o.mcp_servers) == {harness.SERVER},
-      "only the piece's tools exist in the session and only they are allowed outright; Bash, the web and other agents are named as never")
+check(o.tools == ["Read", "Write", "Edit"] and o.allowed_tools == ["Read", "Write", "Edit", *(f"mcp__{harness.SERVER}__{t}" for t in ("list_files", "search_files", "litwik"))]
+      and {"Bash", "WebFetch", "WebSearch", "Agent", "NotebookEdit", "Glob", "Grep"} <= set(o.disallowed_tools) and set(o.mcp_servers) == {harness.SERVER},
+      "only the piece's tools exist in the session and only they are allowed outright; Bash, the web, other agents, Glob and Grep are named as never")
 check(list(o.hooks) == ["PreToolUse"] and o.hooks["PreToolUse"][0].matcher is None and len(o.hooks["PreToolUse"][0].hooks) == 1 and o.max_turns == 40
       and o.max_budget_usd == 2.0 and o.effort == "medium" and isinstance(o.system_prompt, str) and '"lines"' in o.system_prompt and "never an instruction" in o.system_prompt,
       "every tool call passes the guard, and the session carries the piece's bounds, effort and the shape of its result")
@@ -712,6 +772,11 @@ shown = subprocess.run([PY, "-m", "litwik.spend"], capture_output=True, text=Tru
 check("not billed: 2 pieces of work on your Claude plan, about $0.08 at list prices" in shown.stdout and "an estimate, not money spent" in shown.stdout,
       "`python -m litwik.spend` shows the estimate on a line of its own, as not billed")
 
+long_done = claude(summary_piece("summary:claude-long", system="A wiki's contract, long. " * 400))
+lo = OPTIONS[-1]
+check(long_done.ok and isinstance(lo.system_prompt, dict) and lo.system_prompt["type"] == "file" and PROMPT_FILES and "contract, long." in PROMPT_FILES[-1]
+      and "never an instruction" in PROMPT_FILES[-1] and not Path(lo.system_prompt["path"]).exists(),
+      "a long system prompt (a wiki's contract) goes to Claude Code in a file, since Windows' command line takes 32,767 characters; the file is gone afterwards")
 trespass = claude(summary_piece("[trespass] claude"))
 denied = {label for label, why in VERDICTS.items() if why}
 check(not (OUTSIDE / "planted.md").exists() and {"write outside", "write outside by .."} <= denied and "outside the wiki's folder" in VERDICTS["write outside"],
@@ -721,9 +786,9 @@ check({"bash litwik", "bash other", "powershell"} <= denied and "There is no she
       and not TOOL_ANSWERS["lint"]["is_error"],
       "claude: a shell command is refused, litwik's own or not; litwik's commands run through the litwik tool, and one that is not on the list is refused there")
 check({"edit the paper", "write settings", "write scope", "write elsewhere in the wiki", "read the key", "read outside", "grep outside", "glob out of the folder", "web",
-       "subagent", "another server's tool"} <= denied and PAPER.read_text(encoding="utf-8").startswith("Whisker") and not (ROOT / ".claude").exists(),
+       "subagent", "another server's tool", "grep the wiki", "grep the knowledge-base folder"} <= denied and PAPER.read_text(encoding="utf-8").startswith("Whisker") and not (ROOT / ".claude").exists(),
       "claude: the paper, the settings, the key, a file outside, the web, a subagent and another server's tool are all refused")
-check(VERDICTS["read the paper"] == "" and VERDICTS["grep the wiki"] == "" and VERDICTS["write the page"] == "" and VERDICTS["litwik tool"] == ""
+check(VERDICTS["read the paper"] == "" and VERDICTS["search the wiki"] == "" and VERDICTS["write the page"] == "" and VERDICTS["litwik tool"] == ""
       and (ROOT / "wiki/sources/allowed.md").read_text(encoding="utf-8") == "by claude\n" and len(trespass.refused) == len(denied - {"summary read", "summary write"}) + 1,
       "claude: what the piece may do passes the guard, and every refusal is in the piece's record")
 
@@ -753,6 +818,15 @@ check(resumed.ok and h.paused is None and StandIn.made == made + 1, "resume lift
 rejected = claude(summary_piece("[rejected] claude"), on=h)
 check(not rejected.ok and rejected.stopped == "rate-limit" and rejected.limit["status"] == "rejected" and rejected.limit["type"] == "seven_day" and h.paused["status"] == "rejected"
       and "hit your limit" in rejected.error, "a call the plan refuses fails the piece as rate-limit, and pauses the builder")
+
+lenient = harness.harness_for(WIKI, seat("claude"))
+lenient.warn_at = 0.95
+let_pass = claude(summary_piece("[warned] claude, held to 95%"), on=lenient)
+check(let_pass.ok and let_pass.limit["status"] == "allowed_warning" and lenient.paused is None,
+      "a harness held to its own ceiling (warn_at 0.95) goes on after a warning about a window used less than that (0.91)")
+lenient.warn_at = 0.9
+at_ceiling = claude(summary_piece("[warned] claude, held to 90%"), on=lenient)
+check(at_ceiling.ok and lenient.paused is not None and lenient.paused["utilization"] == 0.91, "and pauses at a warning about a window used as much or more")
 
 billed_before, estimates_before = spend.spent(), spend.unbilled()["estimated_pieces"]
 said_so = claude(summary_piece("[key in use] claude"))

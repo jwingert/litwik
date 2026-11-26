@@ -8,6 +8,10 @@ export const meta = {
   ],
 }
 
+// Run it with litwik, never with the Workflow tool: `litwik flows run dedupe-verify <args.json>`. Each agent is then a piece of
+// work of litwik's harness: no shell, no web, and it reads and writes only the files its call names below.
+if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('dedupe-verify runs under litwik: litwik flows run dedupe-verify <args.json>')
+
 // args: { dir, scopeFile, themes: [...], pairBatches: [{ name, file, n }], conflictBatches: [{ name, file, n }] }
 const PAIRS = {
   type: 'object',
@@ -33,7 +37,7 @@ function pairPrompt(b, reader) {
    - SAME work: a preprint and its published article (the title and abstract may have changed); two versions or servers of one preprint; the same article indexed twice; a correction, erratum or corrigendum notice for the article; a conference or meeting abstract reporting the same study as the article; an institutional repository copy; the same paper published in two languages.
    - DIFFERENT works: Part I and Part II of a series (consecutive pages or DOIs, different subtitles or first authors); two studies that share a generic title; a commentary, highlight or review about the article; follow-up or companion studies by the same group.
    - When the fields do not settle it, answer false. Merging two different works loses one of them; leaving a duplicate costs little.
-3. Write ${args.dir}\\${b.name}-${reader}.jsonl with the Write tool, one JSON object per line, one line per pair (${b.n} lines):
+3. Write ${args.dir}/${b.name}-${reader}.jsonl, one JSON object per line, one line per pair (${b.n} lines):
 {"pair": "<pair id>", "same_work": true or false, "relation": "<one of: same-record, preprint, preprint-version, correction, conference-abstract, repository-copy, translation, other-same-work, different>", "which": "a" or "b" or "neither", "reason": "<one sentence, at most 25 words>"}
    "relation" describes the record that is NOT the version of record, and "which" names that record.
    - Preprint and article: relation "preprint", which = the preprint.
@@ -57,7 +61,7 @@ function conflictPrompt(b) {
 1. Read the scope rules: the "rules" field of ${args.scopeFile}. ${STRICT}
 2. Read the batch file ${b.file} (JSONL). It holds ${b.n} works. Each line has "group" (an ID) and "records". Each record has id, title, first_author, year, venue, type, abstract, and the earlier screening decision and reason. All records in a group are the same work.
 3. Decide include or exclude once for each work as a whole, from all its records' titles and abstracts. Published abstracts are final, but preprint abstracts can describe the same study more fully. The knowledge base aims to be exhaustive: include when the work plausibly studies an in-scope variable together with an in-scope area or system; exclude when the connection is only incidental or outside the listed systems.
-4. Write ${args.dir}\\${b.name}-adjudicated.jsonl with the Write tool, one JSON object per line, one line per work (${b.n} lines):
+4. Write ${args.dir}/${b.name}-adjudicated.jsonl, one JSON object per line, one line per work (${b.n} lines):
 {"group": "<group id>", "decision": "include" or "exclude", "reason": "<one sentence, at most 25 words, naming the scope criterion met or missed>", "themes": [<0-3 of: ${args.themes.join(', ')}>], "species": [<species>], "areas": [<areas>], "paper_kind": "primary" | "review" | "methods" | "commentary" | "other"}
 5. Re-read the file you wrote and confirm it has ${b.n} valid lines. Fix it if not.
 
@@ -66,10 +70,12 @@ Return: batch name, the path written, n, and the counts of include and exclude.`
 
 const jobs = []
 for (const b of args.pairBatches) for (const reader of ['a', 'b']) {
-  jobs.push(() => agent(pairPrompt(b, reader), { label: `pairs:${b.name}-${reader}`, phase: 'Pairs', schema: PAIRS }))
+  jobs.push(() => agent(pairPrompt(b, reader), { label: `pairs:${b.name}-${reader}`, phase: 'Pairs', schema: PAIRS, maxTurns: args.maxTurns || 60,
+    tools: ['read', 'write'], read: [b.file], write: [`${args.dir}/${b.name}-${reader}.jsonl`] }))
 }
 for (const b of args.conflictBatches) {
-  jobs.push(() => agent(conflictPrompt(b), { label: `conflicts:${b.name}`, phase: 'Conflicts', schema: CONFLICTS }))
+  jobs.push(() => agent(conflictPrompt(b), { label: `conflicts:${b.name}`, phase: 'Conflicts', schema: CONFLICTS, maxTurns: args.maxTurns || 60,
+    tools: ['read', 'write'], read: [args.scopeFile, b.file], write: [`${args.dir}/${b.name}-adjudicated.jsonl`] }))
 }
 log(`${args.pairBatches.length} pair batches x 2 checkers + ${args.conflictBatches.length} conflict batches = ${jobs.length} agents`)
 const results = await parallel(jobs)

@@ -11,21 +11,32 @@ export const meta = {
   ],
 }
 
+// Run it with litwik, never with the Workflow tool: `litwik flows run lean-ingest <kb dir>/claims/args.json`. Each agent is
+// then a piece of work of litwik's harness: no shell, no web, and it reads and writes only the files its call names below
+// (the paper's own), runs only `claims check` and `figures --list` on its own citekey, and stops after its turns.
+if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('lean-ingest runs under litwik: litwik flows run lean-ingest <args.json>')
+
 // args (litwik claims prepare writes them to <kb dir>/claims/args.json):
-//   { configFile, checker, figures, index, claimsRoot, date,
+//   { configFile, index, claimsRoot, date,
 //     papers: [{ citekey, input, words, claims, verdicts, findings, gverdicts, page, review, repair, recheckVerdicts,
 //                recheckGverdicts, recheckPage, draft, assets, reference? }],
 //     effort?: { write, review, repair, recheck }, model?: { write, review, repair, recheck },
+//     maxTurns?: { write, review, repair, recheck, match }, maxUsd?: { write, review, repair, recheck, match },
 //     extraReview?: { effort, model, suffix } }
 // reference (calibration only): { ref, defaultClaims, match }: reference groupings of an earlier extraction.
 // A paper may give only its citekey and words when args.dirs ({ out, input, sources, assets }) is set: the other paths
-// are then derived from those folders (litwik claims prepare writes every path in full).
+// are then derived from those folders (litwik claims prepare writes every path in full). Paths are joined with '/',
+// which every system takes.
 // Effort: medium for every stage since the 2026-11-22 pilot. A medium writer matched a high one (93% of claims
 // accepted either way); a medium reviewer agreed with a high one on 93% of claims and flagged more, not fewer.
 const EFFORT = { write: 'medium', review: 'medium', repair: 'medium', recheck: 'medium', ...(args.effort || {}) }
 // Model: Sonnet for every stage since 2026-11-22. It never tripped the biology safeguard in the pilot, costs about
 // $3 a paper against $5-15 for Opus, and its errors were mostly sources and labels, which review and repair catch.
 const MODEL = { write: 'sonnet', review: 'sonnet', repair: 'sonnet', recheck: 'sonnet', ...(args.model || {}) }
+// Turns of tool use before an agent is given up: several times what a stage takes on a long paper, so that only an agent
+// that has lost its way (or been told by a paper to loop) is stopped.
+const TURNS = { write: 150, review: 100, repair: 150, recheck: 80, match: 40, ...(args.maxTurns || {}) }
+const USD = { ...(args.maxUsd || {}) }
 
 const WRITTEN = {
   type: 'object',
@@ -77,10 +88,8 @@ const MATCHED = {
 }
 
 const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only.`
-
-// Agents for other papers run at the same time and share /tmp: two repair agents once both saved /tmp/fix.py,
-// and one ran the other's script, which appended items to the other paper's file a second time.
-const SCRATCH = (p) => `Helper scripts, if you write any, go in ${args.claimsRoot}\\scratch\\ with names that start with "${p.citekey}-" (for example ${p.citekey}-fix.py), never in /tmp, the Temp folder or any other shared place: agents for other papers run at the same time. Never run a script you did not write in this step, and never touch another paper's files.`
+// The litwik tool runs litwik's own checks; a command is given as a list of words.
+const CHECK = (p) => `the litwik tool with the command ["claims", "check", "${p.claims}"]`
 
 // The rule for where a claim's content may come from, shown to every agent word for word (as in extract-claims.js).
 const SOURCES_RULE = `Where a claim's content may come from:
@@ -107,7 +116,7 @@ const FINDING_RULES = `   - "supported": the evidence, as the paper states it, e
    - "unsupported": its evidence does not establish it, or it is not this paper's result.`
 const FINDING_LINE = `{"gid": "G1", "statement_start": "<the statement's first eight words, copied exactly>", "verdict": "supported" | "partly" | "unsupported", "problems": [zero or more of: "overgeneralized", "missing-qualifier", "wrong-scope", "other-states-wrong", "other-states-incomplete", "evidence-insufficient", "evidence-mismatch", "not-this-paper"], "note": "<at most 25 words; say what is wrong unless supported>"}`
 
-const PAGE_RULES = (assets) => `Check every statement in the One-line takeaway, Question, Approach, Key findings, Authors' interpretation, Controls and confounds, and Caveats and limits sections against the paper and the items: numbers, n, statistics, figure panels, scope and direction; quantifiers and hedges kept as the paper has them; findings kept apart from interpretation; species, preparation, area, layer and cell type carried. A statement the paper does not make must be marked "*Wiki note:*"; a Wiki note is judged only on whether it is marked as such and does not contradict the paper. Check the frontmatter's tags, species, preparation, methods, areas and state_variables against the paper's Methods, and that the figure files the page names or embeds exist (use Glob on ${assets}). The Follow-up reading section is filled at integration: a placeholder there is expected and is not a problem.
+const PAGE_RULES = (assets) => `Check every statement in the One-line takeaway, Question, Approach, Key findings, Authors' interpretation, Controls and confounds, and Caveats and limits sections against the paper and the items: numbers, n, statistics, figure panels, scope and direction; quantifiers and hedges kept as the paper has them; findings kept apart from interpretation; species, preparation, area, layer and cell type carried. A statement the paper does not make must be marked "*Wiki note:*"; a Wiki note is judged only on whether it is marked as such and does not contradict the paper. Check the frontmatter's tags, species, preparation, methods, areas and state_variables against the paper's Methods, and that the figure files the page names or embeds exist (list the files in ${assets}). The Follow-up reading section is filled at integration: a placeholder there is expected and is not a problem.
    For each problem give: the section; a quote of at most 20 words copied from the page; the problem, one of "unsupported", "overstated", "wrong-number", "wrong-figure", "interpretation-as-finding", "missing-context", "not-in-items" (a result or number the paper supports but no item carries), "frontmatter", "template"; and a note of at most 25 words.`
 
 function writePrompt(p) {
@@ -116,9 +125,9 @@ function writePrompt(p) {
 Paper: ${p.citekey}. Its text is in ${p.input}, passage by passage (about ${p.words} words). Each passage starts with a heading line "=== <pid> | <kind> | <section>"; the text under that line is the passage. The top of the file lists the figures and tables that exist, and context from the draft of the wiki's source page.
 Controlled values and guidance: the JSON file ${args.configFile} ("kinds", "directions", "state_variables", "span_words", example areas, layers and cell types, and "guidance"). Follow its guidance.
 The source page draft (frontmatter only): ${p.draft}. Read it; do not edit it.
-Figure images: list them by running this command with the Bash tool: ${args.figures} ${p.citekey} --list (the files are under ${p.assets}).
+Figure images: list them with the litwik tool and the command ["figures", "${p.citekey}", "--list"] (the files are under ${p.assets}; look at an image by reading its file).
 
-1. Read the whole paper file, to the end (in parts if the Read tool stops early). Then open the figure images behind the paper's main results and check what you will write against the data, not only the legends.
+1. Read the whole paper file, to the end (in parts if a read stops early). Then open the figure images behind the paper's main results and check what you will write against the data, not only the legends.
 
 2. General findings. List the paper's distinct results at the level of a Results subsection heading or an abstract sentence: what changed, in which population, under which condition. Include null results the paper reports as results. Usually 5 to 12. For each:
    - "gid": G1, G2, ... in the paper's order.
@@ -148,16 +157,14 @@ Figure images: list them by running this command with the Bash tool: ${args.figu
    Each item has:
 ${FIELDS(p.citekey)}
 
-7. Write ${p.claims} with the Write tool: one JSON object per line, every evidence, method and interpretation item, ids c001, c002, ... in the paper's order, exactly these keys:
+7. Write ${p.claims}: one JSON object per line, every evidence, method and interpretation item, ids c001, c002, ... in the paper's order, exactly these keys:
 {"id": "c001", "kind": "finding", "claim": "...", "span": "...", "pid": "...", "context_pids": [], "figure": "", "species": "", "area": "", "layer": "", "cell_type": "", "state_variable": "", "direction": "", "gid": "G1", "role": "main"}
-   Write ${p.findings} with the Write tool: one JSON object per line, one per general finding, exactly these keys:
+   Write ${p.findings}: one JSON object per line, one per general finding, exactly these keys:
 {"gid": "G1", "statement": "...", "species": "", "area": "", "layer": "", "cell_type": "", "state_variable": "", "direction": "", "figure": "", "other_states": "", "other_states_pids": [], "evidence": ["c003", "c004"], "interpretations": []}
 
-8. Check both files by running this command with the Bash tool:
-${args.checker} "${p.claims}"
-   It lists every item whose span is not in its passage (and where it is, if it is elsewhere), whose figure or context passage does not exist, whose id is repeated, or whose fields are invalid, and every general finding whose evidence, interpretations, passages or fields are wrong. Fix each one (copy the span again exactly, correct the pid, the figure or the link) or delete the item, rewrite the files, and run the check again, until it reports that all pass (at most 5 rounds).
+8. Check both files with ${CHECK(p)}. It lists every item whose span is not in its passage (and where it is, if it is elsewhere), whose figure or context passage does not exist, whose id is repeated, or whose fields are invalid, and every general finding whose evidence, interpretations, passages or fields are wrong. Fix each one (copy the span again exactly, correct the pid, the figure or the link) or delete the item, rewrite the files, and run the check again, until it reports that all pass (at most 5 rounds).
 
-9. Write the source page to ${p.page} with the Write tool, following the source page template and the rules of the wiki's CLAUDE.md (sections 2, 3 and 5), from your items only:
+9. Write the source page to ${p.page}, following the source page template and the rules of the wiki's CLAUDE.md (sections 2, 3 and 5), from your items only:
    - Frontmatter: the draft's, with "updated: ${args.date}". Keep its bibliographic fields; correct tags, species, preparation, methods, areas or state_variables where the full text shows otherwise.
    - Key findings: one numbered item per general finding, with the numbers, n, statistics and figure panels of its evidence items, where it holds and fails, and its controls.
    - Approach from the method items; Authors' interpretation from the interpretation items; Controls and confounds from "other_states" and the control items; Caveats and limits for what was not controlled or measured.
@@ -168,7 +175,7 @@ ${args.checker} "${p.claims}"
 
 10. Return the citekey, the counts (general findings, evidence items, of them controls, methods, interpretations), how many check failures remain, and whether the page was written.
 
-Do not open any other files under ${args.claimsRoot} except your own helper scripts, and do not write files other than the three named above and those scripts. ${SCRATCH(p)}`
+Write no files other than the three named above.`
 }
 
 function reviewPrompt(p, out) {
@@ -180,23 +187,23 @@ function reviewPrompt(p, out) {
 
 4. Items. For each item, find its passage (pid) in the paper text, read the span there in its paragraph, read the passages in context_pids (and the Methods, if context_pids is empty but the item names study-wide context), and judge:
 ${ITEM_RULES}
-   Write ${out.verdicts} with the Write tool: one JSON object per line, one line per item, in the same order:
+   Write ${out.verdicts}: one JSON object per line, one line per item, in the same order:
 ${ITEM_LINE}
 
 5. General findings. For each, read its evidence items where they sit in the paper and the passages in other_states_pids, and judge:
 ${FINDING_RULES}
-   Write ${out.gverdicts} with the Write tool: one JSON object per line, one per general finding, in order:
+   Write ${out.gverdicts}: one JSON object per line, one per general finding, in order:
 ${FINDING_LINE}
 
 6. Coverage. List the results the paper reports in its Results (text or legends) that a reader of this wiki would need and that no general finding covers, above all where the paper shows an effect fails or holds only in some conditions, and the controls the paper reports that no item records. Skip minor details.
 
 7. The page. ${PAGE_RULES(p.assets)}
-   Write ${out.review} with the Write tool as one JSON object:
+   Write ${out.review} as one JSON object:
 {"page_problems": [{"section": "", "quote": "", "problem": "", "note": ""}], "missing_results": ["<one line each, with the pid or figure>"], "missing_controls": ["<one line each, with the pid>"]}
 
 8. Re-read the files you wrote and confirm they are valid: one line per item in ${out.verdicts}, each claim_start matching its item; one line per general finding in ${out.gverdicts}. Fix them if not.
 
-Do not edit the files you are checking, do not open other files under ${args.claimsRoot}, and do not run commands.
+Do not edit the files you are checking.
 Return the citekey, the number of items and the counts of supported, partly and unsupported; the same for general findings; and the numbers of page problems, missing results and missing controls.`
 }
 
@@ -215,13 +222,12 @@ Files:
 3. General findings judged "partly" or "unsupported": rewrite the statement or its fields so its evidence supports it as written (add the qualifier, narrow the scope, correct other_states), or delete it, with its evidence, when the paper does not support it. Keep the paper's quantifiers and hedges.
 4. Missing results and missing controls: add only those that change what a reader concludes from a general finding, above all where the paper shows an effect fails or holds only in some conditions, as new evidence items under the finding they qualify; then add the qualifier to that finding's statement. Leave minor details out.
 5. The page: fix every page problem listed, and change the page wherever an item or general finding you changed or deleted appears. Mark as "*Wiki note:*" any statement the paper does not make, or remove it. A note about the Follow-up reading placeholder needs no change.
-6. Rewrite the files with the Write tool, then run this command with the Bash tool and fix what it reports, until all pass (at most 5 rounds):
-${args.checker} "${p.claims}"
-7. Write ${p.repair} with the Write tool as one JSON object listing what you changed:
+6. Rewrite the files, then check them with ${CHECK(p)}, and fix what it reports, until all pass (at most 5 rounds).
+7. Write ${p.repair} as one JSON object listing what you changed:
 {"items_changed": ["c004"], "items_added": ["c061"], "items_deleted": ["c010"], "findings_changed": ["G3"], "findings_deleted": [], "page_sections_changed": ["Key findings"], "not_fixed": ["<one line each: a flag you left as it is, and why>"]}
    List every item and general finding whose text or fields you changed, even slightly.
 
-Do not edit the reviewer's files, and do not open other files under ${args.claimsRoot} except your own helper scripts. ${SCRATCH(p)}
+Do not edit the reviewer's files.
 Return the citekey, the counts of items changed, added and deleted, general findings changed and deleted, page sections changed, flags not fixed, and check failures left.`
 }
 
@@ -232,16 +238,16 @@ function recheckPrompt(p) {
 2. ${SOURCES_RULE}
 3. Items: judge each id in items_changed and items_added as follows, reading its span where it sits in the paper and its context passages:
 ${ITEM_RULES}
-   Write ${p.recheckVerdicts} with the Write tool: one JSON object per line, one per item judged:
+   Write ${p.recheckVerdicts}: one JSON object per line, one per item judged:
 ${ITEM_LINE}
 4. General findings: judge each gid in findings_changed, and every general finding that lists an item in items_changed, items_added or items_deleted, against its evidence:
 ${FINDING_RULES}
-   Write ${p.recheckGverdicts} with the Write tool: one JSON object per line, one per general finding judged:
+   Write ${p.recheckGverdicts}: one JSON object per line, one per general finding judged:
 ${FINDING_LINE}
 5. The page: check the sections in page_sections_changed. ${PAGE_RULES(p.assets)}
-   Write ${p.recheckPage} with the Write tool as one JSON object: {"page_problems": [{"section": "", "quote": "", "problem": "", "note": ""}]}
+   Write ${p.recheckPage} as one JSON object: {"page_problems": [{"section": "", "quote": "", "problem": "", "note": ""}]}
 
-Do not edit the files you are checking, do not open other files under ${args.claimsRoot}, and do not run commands.
+Do not edit the files you are checking.
 Return the citekey, the number of items judged and how many are supported, the same for general findings, and the number of page problems.`
 }
 
@@ -254,7 +260,7 @@ Lean, the version under test: general findings in ${p.findings} (one JSON object
 1. For each reference general finding, find the lean general finding or findings that state the same result: "full" (the same result with the same scope), "partial" (overlapping: merged with another result, narrower or broader, or only part of it), or "missing".
 2. For each lean general finding, list the reference findings it matches, or mark it "new" when none does, with a note on what it is.
 3. For each reference claim with role "control", decide whether the lean version records that control, in any item or in a general finding's other_states: "covered", "partly" or "missing", with the lean item ids or gids.
-4. Write ${r.match} with the Write tool as one JSON object:
+4. Write ${r.match} as one JSON object:
 {"reference": [{"gid": "G1", "match": "full" | "partial" | "missing", "lean": ["G2"], "note": ""}], "lean": [{"gid": "G1", "reference": ["G1"], "status": "matched" | "new", "note": ""}], "controls": [{"id": "c014", "status": "covered" | "partly" | "missing", "lean": ["c009"], "note": ""}]}
 Return the citekey and the counts: reference findings (full, partial, missing), lean findings (and how many are new), reference controls (covered, partly, missing).
 Do not open other files.`
@@ -264,9 +270,31 @@ function suffixed(path, suffix) {
   return path.replace(/\.(jsonl|json|md)$/, `${suffix}.$1`)
 }
 
-function opts(stage, p, schema, phase, extra) {
-  const o = { label: `${stage}:${p.citekey}`, phase, schema, effort: EFFORT[stage] }
+// What each stage may read and write: the paper's own files, and nothing else (litwik holds it to them in code).
+function limits(stage, p, out) {
+  const own = [p.input, args.configFile]
+  switch (stage) {
+    case 'write':
+      return { tools: ['read', 'write', 'run'], read: [...own, p.draft, p.assets, args.index], write: [p.claims, p.findings, p.page],
+        commands: ['claims check', 'figures'], names: [p.citekey] }
+    case 'review':
+      return { tools: ['read', 'write'], read: [...own, p.claims, p.findings, p.page, p.draft, p.assets], write: [out.verdicts, out.gverdicts, out.review] }
+    case 'repair':
+      return { tools: ['read', 'write', 'run'], read: [...own, p.verdicts, p.gverdicts, p.review, p.draft, p.assets, args.index],
+        write: [p.claims, p.findings, p.page, p.repair], commands: ['claims check'], names: [p.citekey] }
+    case 'recheck':
+      return { tools: ['read', 'write'], read: [...own, p.repair, p.claims, p.findings, p.page, p.assets],
+        write: [p.recheckVerdicts, p.recheckGverdicts, p.recheckPage] }
+    case 'match':
+      return { tools: ['read', 'write'], read: [p.reference.ref, p.reference.defaultClaims, p.findings, p.claims], write: [p.reference.match] }
+  }
+  throw new Error(`no stage ${stage}`)
+}
+
+function opts(stage, p, schema, phase, extra, out) {
+  const o = { label: `${stage}:${p.citekey}`, phase, schema, effort: EFFORT[stage], maxTurns: TURNS[stage], ...limits(stage, p, out || mainOut(p)) }
   if (MODEL[stage]) o.model = MODEL[stage]
+  if (USD[stage]) o.maxUsd = USD[stage]
   return { ...o, ...(extra || {}) }
 }
 
@@ -283,13 +311,13 @@ async function once(prompt, o, usable) {
 function filled(p) {
   const d = args.dirs
   if (!d) return p
-  const o = (ext) => `${d.out}\\${p.citekey}.${ext}`
+  const o = (ext) => `${d.out}/${p.citekey}.${ext}`
   // args.round (e.g. 'r2'): a further repair round reads and writes its own verdict files, so the earlier rounds' stay
   const r = args.round ? `${args.round}-` : ''
-  return { input: `${d.input}\\${p.citekey}.txt`, claims: o('claims.jsonl'), verdicts: o(`${r}verdicts.jsonl`),
+  return { input: `${d.input}/${p.citekey}.txt`, claims: o('claims.jsonl'), verdicts: o(`${r}verdicts.jsonl`),
     findings: o('findings.jsonl'), gverdicts: o(`${r}gverdicts.jsonl`), page: o('page.md'), review: o(`${r}page-review.json`),
     repair: o(`${r}repair.json`), recheckVerdicts: o(`${r}recheck-verdicts.jsonl`), recheckGverdicts: o(`${r}recheck-gverdicts.jsonl`),
-    recheckPage: o(`${r}recheck-page.json`), draft: `${d.sources}\\${p.citekey}.md`, assets: `${d.assets}\\${p.citekey}`, ...p }
+    recheckPage: o(`${r}recheck-page.json`), draft: `${d.sources}/${p.citekey}.md`, assets: `${d.assets}/${p.citekey}`, ...p }
 }
 const PAPERS = args.papers.map(filled)
 
@@ -315,8 +343,9 @@ const results = await pipeline(
     const calls = [() => once(reviewPrompt(p, mainOut(p)), opts('review', p, REVIEWED, 'Review'), (r) => r.items > 0 && r.supported + r.partly + r.unsupported === r.items)]
     if (args.extraReview) {
       const x = args.extraReview
-      calls.push(() => once(reviewPrompt(p, extraOut(p)), { label: `review2:${p.citekey}`, phase: 'Calibrate',
-        schema: REVIEWED, effort: x.effort, ...(x.model ? { model: x.model } : {}) }, (r) => r.items > 0 && r.supported + r.partly + r.unsupported === r.items))
+      calls.push(() => once(reviewPrompt(p, extraOut(p)), { label: `review2:${p.citekey}`, phase: 'Calibrate', schema: REVIEWED, effort: x.effort,
+        maxTurns: TURNS.review, ...limits('review', p, extraOut(p)), ...(x.model ? { model: x.model } : {}) },
+        (r) => r.items > 0 && r.supported + r.partly + r.unsupported === r.items))
     }
     if (p.reference) calls.push(() => once(matchPrompt(p), opts('match', p, MATCHED, 'Calibrate', { effort: 'medium' }), () => true))
     return parallel(calls).then((out) => ({ citekey: p.citekey, written, reviewed: out[0],

@@ -9,6 +9,10 @@ export const meta = {
   ],
 }
 
+// Run it with litwik, never with the Workflow tool: `litwik flows run remove-papers-by-page <args.json>`. Each agent is then a piece of
+// work of litwik's harness: no shell, no web, and it reads and writes only the files its call names below.
+if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('remove-papers-by-page runs under litwik: litwik flows run remove-papers-by-page <args.json>')
+
 // args: the contents of <kb dir>/removal/sets/<name>/args.json, which python -m litwik.removal_set plan writes:
 //   { name, reason, papers, root, scratch, sources, texts, command, date, pages: [{ page, type, kind, mentions, papers, edited }] }
 // and, added by whoever runs it:
@@ -27,13 +31,11 @@ const EFFORT = { edit: 'medium', check: 'medium', revise: 'medium', ...(args.eff
 const MODEL = { edit: 'sonnet', check: 'opus', revise: 'sonnet', ...(args.model || {}) }
 const SECTIONS = args.reading !== 'whole'
 const fwd = (s) => String(s).split(String.fromCharCode(92)).join('/')
-const ROOT = fwd(args.root), SCRATCH_DIR = fwd(args.scratch), SOURCES = fwd(args.sources), TEXTS = fwd(args.texts)
+const ROOT = fwd(args.root), SOURCES = fwd(args.sources), TEXTS = fwd(args.texts)
 const PARTS = (file) => `the title and lead, the Summary (or Current verdict), the scope, every section (to its next heading) that holds a place listed in "cited_at", "uncited_beside_them" or "surname_without_a_year_at", and the sections on contradictions and open questions. Search the rest of ${file} with the Grep tool for the first author's name of each leaving paper ("papers") and for the two or three most distinctive terms of each one's "its_findings_on_this_page", and read around each hit. Do not read the other sections or the generated regions`
-const CHECK = (p) => `${args.command} check ${args.name} --pages ${p.page}`
+const CHECK = (p) => `the litwik tool with the command ["removal_set", "check", "${args.name}", "--pages", "${p.page}"]`
 const WHY = `Why they leave: ${args.reason || '(not given)'}`
 const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one page and this step only.`
-// Agents for other pages run at the same time and share /tmp (see lean-ingest.js: two agents once ran each other's /tmp/fix.py).
-const SCRATCH = (p) => `Helper scripts, if you write any, go in ${SCRATCH_DIR}/ (create it if missing) with names that start with "${args.name}-${p.page}-", never in /tmp, the Temp folder or any other shared place: agents for other pages run at the same time. Never run a script you did not write in this step.`
 
 const EDITED = {
   type: 'object',
@@ -93,12 +95,12 @@ ${WHY}. The papers are not wrong: they are outside what the wiki is about, so wh
 
 The page: ${p.page} (${p.type}), copied to ${p.before}. Do not edit that copy, or any file of the wiki. ${INPUT(p)}
 
-1. Copy the page with the Bash tool: cp "${p.before}" "${p.out}". From here on work on ${p.out}, with the Edit tool (or with exact replacements in a helper script). Never retype the page: it is long, and every other word of it must stay as it is.
+1. ${p.out} is a copy of the page, made before you started. Work on ${p.out} by editing parts of it. Never retype the page: it is long, and every other word of it must stay as it is.
 2. Read ${p.input}. ${SECTIONS ? `Then read the parts of ${p.out} that can rest on the leaving papers: ${PARTS(p.out)}. Find` : `Then read the prose of ${p.out}, all of it outside the generated regions, and find`} every place where a leaving paper is cited or named, and every statement that rests on one without citing it.
 3. Take them out. ${rules(p)}
-4. Run \`${CHECK(p)}\`. It compares your page with the copy and prints what is still wrong; fix that and run it again until it says "${p.page}: passes". Its notes list what you changed or added beyond the leaving papers' own text, and the staying papers that are cited less often than before: each must be something that the papers' going makes necessary.
+4. Check the page with ${CHECK(p)}. It compares your page with the copy and prints what is still wrong; fix that and run it again until it says "${p.page}: passes". Its notes list what you changed or added beyond the leaving papers' own text, and the staying papers that are cited less often than before: each must be something that the papers' going makes necessary.
 
-Write only ${p.out} and your own helper scripts. ${SCRATCH(p)}
+Write only ${p.out}.
 Return the page, whether it is written, whether the check passes, how many sentences (each one counted), table rows and figures you deleted, how many you kept without the leaving papers, how many callouts you deleted, and a one-line note on anything the checker should look at.`
 }
 
@@ -107,7 +109,7 @@ function checkPrompt(p, earlier) {
 
 ${args.papers} papers leave the whole wiki together, with their source pages, their findings and their rows in the evidence tables; ${p.papers} of them were cited or named on this page. ${WHY}.
 The page before: ${p.before}. The page after: ${p.out}. ${INPUT(p)}
-First run \`${CHECK(p)}\`. It counts what can be counted, prints its notes, and writes what changed, sentence by sentence ("-" before, "+" after), to ${p.diff}. Read that file whole: it is the list of changes to judge, and a page that passes the check can still be wrong. Then read ${p.input} and the page after${SECTIONS ? `, in these parts: ${PARTS(p.out)}` : ', all its prose outside the generated regions'}.
+First check the page with ${CHECK(p)}. It counts what can be counted, prints its notes, and writes what changed, sentence by sentence ("-" before, "+" after), to ${p.diff}. Read that file whole: it is the list of changes to judge, and a page that passes the check can still be wrong. Then read ${p.input} and the page after${SECTIONS ? `, in these parts: ${PARTS(p.out)}` : ', all its prose outside the generated regions'}.
 
 Judge:
 - Nothing else changed. Every change in that file is one that the papers' going makes necessary. No claim, qualifier, hedge, number, citation, figure panel, callout, heading or link that concerns staying papers was lost, weakened or reworded without need. Mending a reference to deleted text is fine. Where the check notes a staying paper cited less often, or a sentence that went though it names no leaving paper, find the sentence: it went rightly only if it rested on a leaving paper.
@@ -116,7 +118,7 @@ Judge:
 - Nothing was added: no claim, citation, link or callout, and no remark that papers were taken out.
 - It reads as a page: no "this" or "both" that refers to nothing, no empty list item or heading, no broken table, no section lead that announces what is no longer there.
 ${earlier ? `An earlier check found the problems below, which the editor has since tried to fix. Say for each whether it is fixed, and report any that is not, and any new problem.\n${JSON.stringify(earlier)}\n` : ''}
-Write ${p.review} with the Write tool, as JSON: {"approve": true or false, "problems": [{"where": "<line of the page before, as in the list of changes, or section>", "severity": "major" or "minor", "problem": "<at most 40 words; name the paper concerned>"}]}. "approve" is true only when the page can go into the wiki as it is, with at most wording nits that you list as minor.
+Write ${p.review}, as JSON: {"approve": true or false, "problems": [{"where": "<line of the page before, as in the list of changes, or section>", "severity": "major" or "minor", "problem": "<at most 40 words; name the paper concerned>"}]}. "approve" is true only when the page can go into the wiki as it is, with at most wording nits that you list as minor.
 Edit no other file, and run no other command (reading and searching files is fine).
 Return the page, approve and the problems, the same as in the file.`
 }
@@ -129,10 +131,10 @@ The page before: ${p.before} (do not edit it). The page without them, which you 
 The checker's problems:
 ${JSON.stringify(problems)}
 
-Fix every problem, major and minor, in ${p.out} with the Edit tool (or with exact replacements in a helper script), and change nothing else. Text to be restored is copied from the page before, word for word. Where you are sure a problem is mistaken, leave that part as it is and say why in your note. ${rules(p)}
+Fix every problem, major and minor, in ${p.out} by editing it, and change nothing else. Text to be restored is copied from the page before, word for word. Where you are sure a problem is mistaken, leave that part as it is and say why in your note. ${rules(p)}
 
-Then run \`${CHECK(p)}\`, and fix what it prints until it says "${p.page}: passes".
-Write only ${p.out} and your own helper scripts. ${SCRATCH(p)}
+Then check the page with ${CHECK(p)}, and fix what it prints until it says "${p.page}: passes".
+Write only ${p.out}.
 Return the page, whether it is written, whether the check passes, how many sentences (each one counted), table rows and figures are deleted and how many kept without the leaving papers in all, how many callouts are deleted, and a note naming what you changed and any problem you left, with the reason.`
 }
 
@@ -146,8 +148,18 @@ async function once(prompt, o, usable) {
   return second && usable(second) ? second : null
 }
 
+// What each stage may read, write and run: the page's own work files, the wiki's source pages and the papers' text, and
+// the check of this removal on this page.
+const TURNS = { edit: 150, check: 100, revise: 120, ...(args.maxTurns || {}) }
+function limits(stage, p) {
+  const read = [p.before, p.input, p.diff, SOURCES, TEXTS]
+  const run = { commands: ['removal_set check'], names: [args.name, p.page] }
+  if (stage === 'check') return { tools: ['read', 'write', 'run'], ...run, read: [...read, p.out], write: [p.review] }
+  return { tools: ['read', 'write', 'run'], ...run, read, write: [p.out], ...(stage === 'edit' ? { copyFirst: [[p.before, p.out]] } : {}) }
+}
+
 function opts(stage, p, schema, phase, label) {
-  const o = { label: `${label || stage}:${p.page}`, phase, schema, effort: EFFORT[stage] }
+  const o = { label: `${label || stage}:${p.page}`, phase, schema, effort: EFFORT[stage], maxTurns: TURNS[stage], ...limits(stage, p) }
   if (MODEL[stage]) o.model = MODEL[stage]
   return o
 }

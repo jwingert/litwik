@@ -225,7 +225,8 @@ check(claims.normalize(" ".join(block)) == long_text, "and the wrapped text is t
 prepared = json.loads((claims.WORK / "input" / f"{CK}.prepared.json").read_text(encoding="utf-8"))
 check(prepared["version"] == "published" and prepared["digest"] == claims.passages_digest(paras), "prepare records version and text")
 args = json.loads((claims.WORK / "args.json").read_text(encoding="utf-8"))
-check(args["papers"][0]["claims"].endswith(f"{CK}.claims.jsonl") and "claims check" in args["checker"], "workflow args")
+check(args["papers"][0]["claims"].endswith(f"{CK}.claims.jsonl") and "checker" not in args and "figures" not in args,
+      "workflow args: every path in full, and no command line (the agents run litwik's commands through its own tool)")
 check(not (out_dir / f"{CK}.claims.jsonl").exists() and list((claims.WORK / "archive").glob(f"*/{CK}.claims.jsonl")),
       "the earlier claims file was archived")
 

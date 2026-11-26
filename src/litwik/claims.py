@@ -766,10 +766,9 @@ def cmd_prepare(conn, citekeys: list[str], cfg: dict, keep_out: bool = False) ->
                        "inputNoMethods": str(WORK / "input" / f"{key}.nomethods.txt"), "methodsWords": m_words})
         print(f"  {key}: {kept} passages ({words:,} words){f'; skipped back matter {skipped}' if skipped else ''}"
               f"{f'; {marked} not searched, not given to the extractors' if marked else ''}")
-    python = Path(sys.executable).as_posix()
-    tool = f'"{python}" -m litwik --wiki "{WIKI.config_path.as_posix()}"'
-    args = {"configFile": str(CONFIG), "papers": papers, "checker": f"{tool} claims check",
-            "figures": f"{tool} figures", "index": str(WIKI.root / "index.md"), "claimsRoot": str(WORK),
+    # every path in full, in this system's own form; the agents run `claims check` and `figures --list` through litwik's
+    # own tool (litwik flows run lean-ingest), so no command line goes into the args
+    args = {"configFile": str(CONFIG), "papers": papers, "index": str(WIKI.root / "index.md"), "claimsRoot": str(WORK),
             "date": time.strftime("%Y-%m-%d")}
     (WORK / "args.json").write_text(json.dumps(args, indent=1), encoding="utf-8")
     print(f"wrote {len(papers)} input files under {WORK / 'input'}; workflow args in {WORK / 'args.json'}")

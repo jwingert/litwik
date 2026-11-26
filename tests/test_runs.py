@@ -366,6 +366,42 @@ status_file.write_text(json.dumps({"state": "done"}), encoding="utf-8")
 done = subprocess.run([sys.executable, "-m", "litwik.runs", "record", str(status_file), "--final"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
 check(done.returncode == 1 and "needs 'started'" in done.stderr, "and refuses a status it cannot use, with the reason")
 
+print("\n== 5b. The gate: no batch past the week's cap")
+g = make_wiki("gate")
+WED = local(2026, 11, 25, 12, 0)  # the Wednesday after the run of Sunday the 22nd
+runs.record(g, run(22, 50, 10, 30, 250), final=True)
+open_ = runs.gate(g, now=WED)
+check(open_["ok"] and open_["points_used"] == 20 and open_["points_left"] == 30 and open_["points_per_paper"] == 0.4 and open_["papers_max"] == 75,
+      "with 20 of 50 points used this week, the gate is open for what is left: 30 points, 75 papers at the measured 0.4 a paper")
+going = {"started": local(2026, 11, 25, 7, 0).isoformat(), "ended": "", "state": "running", "allowance_before": 30,
+         "steps": [{"step": "read-scope", "state": "done", "allowance_after": 45}, {"step": "ingest", "state": "done", "allowance_after": 60}]}
+runs.record(g, going)
+shut = runs.gate(g, now=WED)
+check(not shut["ok"] and shut["points_used"] == 50 and "used 50 points" in shut["why"] and "cap is 50" in shut["why"] and shut["papers_max"] == 0,
+      "a run still going counts with what its latest step recorded: 20 + 30 points is the cap, so no more work this week")
+now_given = runs.gate(g, allowance_now=55, now=WED)
+check(now_given["ok"] and now_given["points_used"] == 45 and now_given["points_left"] == 5 and now_given["papers_max"] == 12,
+      "given the week's total use now (55%), the running run counts from its start (30%): 45 points used, 5 left, 12 papers")
+check(not runs.gate(g, allowance_now=91, now=WED)["ok"] and "ceiling" in runs.gate(g, allowance_now=91, now=WED)["why"],
+      "the week's total use counts against the ceiling (90%): refused at 91%")
+check("percent from 0 to 100" in raises(lambda: runs.gate(g, allowance_now=140, now=WED)), "a total use that is not a percent is refused")
+runs.record(g, going | {"state": "done", "ended": local(2026, 11, 25, 9, 0).isoformat(), "allowance_after": 31, "papers_ingested": 2}, final=True)
+near = runs.gate(g, allowance_now=88, now=WED)
+check(near["ok"] and near["points_used"] == 21 and near["points_left"] == 2 and near["papers_max"] == 4,
+      "with 21 of 50 points used but the week's total at 88%, only the 2 points below the ceiling are left: 4 papers at the measured 0.4 a paper")
+runs.save(g, {"runs": {"weekly_cost_cap_usd": 200}})
+check(not runs.gate(g, now=WED)["ok"] and "$250.00" in runs.gate(g, now=WED)["why"] and "$200.00" in runs.gate(g, now=WED)["why"],
+      "the weekly dollar cap holds too: $250 of list-price work this week against a cap of $200")
+runs.save(g, {"runs": {"weekly_cost_cap_usd": 0, "paused": True}})
+check(not runs.gate(g, now=WED)["ok"] and "paused" in runs.gate(g, now=WED)["why"], "a paused run takes on no work")
+runs.save(g, {"runs": {"paused": False, "weekly_cap_percent": 21}})
+env = os.environ | {"LITWIK_WIKI": str(g.config_path), "PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
+said = subprocess.run([sys.executable, "-m", "litwik.runs", "gate", "--json"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+picked = subprocess.run([sys.executable, "-m", "litwik.batch", "select", "99", "--n", "10"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)
+check(said.returncode == 3 and json.loads(said.stdout)["ok"] is False and picked.returncode == 3 and "No batch:" in picked.stdout
+      and not (g.kb_dir / "ingest" / "99").exists(),
+      "`litwik runs gate` says no (exit 3) once the cap is used, and `litwik batch select` then hands out no batch")
+
 print("\n== 6. The routes, in the app's own service")
 for name in ("LITWIK_WIKI",):
     os.environ.pop(name, None)
