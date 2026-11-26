@@ -101,12 +101,17 @@ const SETUP_TOOLS =
   + 'When this chat may make changes, fill the setup in with save_scope, save_questions and save_checks, after showing what you propose; when it may not, give what you propose in your answer.';
 
 /** What the user is looking at, as one sentence for the agent, from the app's address. */
-/** A name from the address (a citekey, a page, a work, a document, a passage ID) as the chat is told it: only when it
- * looks like a name, of any letters and with spaces, and with no quotes, no line breaks and no "@" (Claude Code reads
- * "@path" as a file). The address can come from a link on any page, and what is said here goes into the chat's message. */
+/** A name from the address (a citekey, a work, a document, a passage ID) as the chat is told it: only when it looks
+ * like one. The address can come from a link on any page, and what is said here goes into the chat's message. */
 function named(text: string | null | undefined): string | null {
+  return text && /^[\w.:#+-]{1,160}$/.test(text) ? text : null;
+}
+
+/** A wiki page's name as the chat is told it: letters of any script, digits, spaces and a few marks (a page can be
+ * named like a title), but no brackets, slashes, quotes, "@", line breaks or invisible characters. */
+function pageNamed(text: string | null | undefined): string | null {
   const name = (text ?? '').trim();
-  return name && /^[^\r\n\t"'`<>{}@\\]{1,160}$/u.test(name) ? name : null;
+  return name && /^[\p{L}\p{N} ._(),&+-]{1,160}$/u.test(name) ? name : null;
 }
 
 export function viewContext(pathname: string, search: string, documentsDir = ''): string {
@@ -123,7 +128,7 @@ export function viewContext(pathname: string, search: string, documentsDir = '')
     return `The user has the paper ${name} open in the reader${passage ? `, at passage ${passage}` : ''}.`;
   }
   if (view === 'work' && name) return `The user has the work ${name} open (known by title and abstract only; use get_work).`;
-  if (view === 'wiki' && name) return `The user has the wiki page ${name} open.`;
+  if (view === 'wiki' && pageNamed(given)) return `The user has the wiki page ${pageNamed(given)} open.`;
   if (view === 'write' && name) {
     const where = documentsDir ? ` Its folder is ${documentsDir.replace(/[\\/]+$/, '')}/${name}.` : '';
     return `The user is writing the document "${name}" in the app.${where} Read it with read_document or document_outline; when this chat may `

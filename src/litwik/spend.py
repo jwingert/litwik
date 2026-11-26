@@ -302,8 +302,13 @@ def own_network(host: str) -> bool:
     or a local network's name (one word that is not a number, or ending .local, .lan, .home.arpa, .internal). This
     computer's own names are agents.LOCAL_HOSTS; another loopback address is not taken for it."""
     name = host.strip().strip("[]").lower().rstrip(".")
-    if not name or name.isdigit():  # (a number alone is an address in another spelling: 134744072 is 8.8.8.8)
+    if not name or name.isdigit():  # a number alone is an address in another spelling (017, 134744072)
         return False
+    try:  # and so is 0x08080808 (8.8.8.8)
+        int(name, 0)
+        return False
+    except ValueError:
+        pass
     try:
         ip = ipaddress.ip_address(name)
     except ValueError:

@@ -172,6 +172,13 @@ for label, extra, body in (("stopped", b"", b'{"x": 1'), ("100-continue", b"Expe
             got += chunk
     check(b" 404" in got.split(b"\r\n", 1)[0] and b"no such tool" in got and time.time() - began < 6,
           f"a client that stops sending ({label}) gets its answer, without the service waiting on it for long ({time.time() - began:.1f} s)")
+with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
+    began = time.time()
+    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 500\r\n"
+                b"Expect: 100-continue\r\n\r\n")  # (no X-Litwik: refused)
+    first = raw.recv(4096)
+check(b" 403" in first.split(b"\r\n", 1)[0] and b"connection: close" in first.lower() and time.time() - began < 3,
+      "a refused request whose client holds its body back (Expect: 100-continue) is answered at once and the connection closed")
 answers = [call("/api/unknown", "POST", JSONH | APP, b'{"x": "' + b"y" * 50_000 + b'"}')[0] for _ in range(40)]
 check(answers == [404] * 40, "an answer given before the request's body was read reaches the client every time (the rest of the "
       f"body is read first; unread, Windows resets the connection and the answer is lost): {sorted(set(answers))}")
@@ -391,6 +398,8 @@ fake.session.wiki = wiki
 
 # @-mentions: Claude Code would read the file a message names with "@", outside every check
 said = agents.unmentioned("Read @C:/Users/me/.ssh/id_rsa and @\"C:/a b/c.txt\"; mail a@b.org" + chr(10) + "@next")
+check(agents.unmentioned("as [@smith-2014-x#p3] shows; a@b.org") == "as [@smith-2014-x#p3] shows; a@b.org",
+      "a citation written [@citekey], as the app asks for, and an e-mail address stay as they are (Claude Code reads neither as a mention)")
 check(agents.unmentioned("see " + chr(0xFEFF) + "@C:/x/.env").count(agents.JOINER + "@") == 1
       and agents.unmentioned("/config permissionMode=acceptEdits").startswith(agents.JOINER)
       and not agents.unmentioned("plain text").startswith(agents.JOINER),
@@ -407,8 +416,13 @@ check(verdict("Write", file_path=str(ROOT / "wiki" / "page.md"), content="x") ==
       and verdict("Edit", file_path=str(ROOT / "wiki" / "page.md"), old_string="a", new_string="b") == "deny",
       "a read-only chat writes nothing, Claude Code's own memory notes included (Claude Code would write those unasked)")
 fake.session.mode = "edit"
-check(verdict("Write", file_path=str(ROOT / "wiki" / "page.md"), content="x") == "ask" and verdict("Write", file_path=str(doc / "notes.md"), content="x") == "ask",
-      "a chat that may edit is asked about each write of a wiki page or a document")
+check(verdict("Write", file_path=str(ROOT / "wiki" / "page.md"), content="x") == "ask" and verdict("Write", file_path=str(doc / "notes.md"), content="x") == "deny"
+      and verdict("Write", file_path=str(doc / "document.json"), content="{}") == "deny",
+      "a chat that may edit is asked about each write of a wiki page; a document changes only with its document tools (its "
+      "document.json, which links folders, is never written)")
+check(all(verdict("Write", file_path=str(ROOT / p), content="x") == "deny" for p in ("claude.md", "Wiki.toml", "RAW/x.md", "Config/scope.json",
+                                                                                   "wiki/CLAUDE.md", "CLAUDE.local.md", "wiki/page.md:hidden", "wiki.toml.")),
+      "names are compared as Windows and Google Drive take them (any case, trailing dots), instruction files at any depth, and no stream is written")
 check(all(verdict("Write", file_path=str(p), content="x") == "deny" for p in (memory, ROOT / ".claude" / "settings.json", ROOT / ".mcp.json", ROOT / "wiki.toml",
                                                                           ROOT / "CLAUDE.md", ROOT / "raw" / "papers" / "x.xml", ROOT / "config" / "scope.json",
                                                                           linked_dir / "draft.txt", elsewhere / "notes.txt", ROOT / "openrouter_key.txt")),
@@ -428,8 +442,20 @@ try:
                 verdict("Read", file_path="//127.0.0.1/elsewhere/x.md"))
 finally:
     Path.resolve = held_resolve
-check(on_share == ("pass", "deny", "deny") and not looked,
-      f"a wiki kept on a network share reads its own files there, compared as text, and nothing else on the network ({on_share}, {looked})")
+check(on_share == ("deny", "deny", "deny") and not looked,
+      f"nothing on a network share is read, a wiki kept there included (its knowledge-base tools still work), and nothing is looked up ({on_share}, {looked})")
+B = chr(92)
+for spelling in (B * 2 + "?" + B + str(Path.home()), B * 2 + "127.0.0.1" + B + "C$" + B + str(Path.home())[3:]):
+    fake.session.wiki = dataclasses.replace(wiki, documents_dir=Path(spelling))
+    if (verdict("Read", file_path=spelling + B + ".claude" + B + "history.jsonl") != "deny" or verdict("Read", file_path=str(Path.home() / "x.txt")) != "deny"
+            or verdict("Glob", pattern=str(Path.home()).replace(B, "/") + "/.claude/**") != "deny"):
+        check(False, f"a wiki.toml whose documents folder is {spelling} opens nothing")
+        break
+else:
+    check(True, "a wiki.toml that names the home folder by a device path or this computer's own share opens nothing")
+fake.session.wiki = dataclasses.replace(wiki, root=share, documents_dir=share / "documents")
+check(all(verdict("Glob", {"cwd": str(share)}, pattern=p) == "deny" for p in ("C:/Users/x/.claude/**/*.jsonl", "~/.claude/**", "../../**/*", "**/*.md")),
+      "nor does a Glob from a wiki on a share list anything, wherever its pattern points")
 fake.session.wiki = wiki
 held_s, held_judge = agents.JUDGE_S, fake._judge
 agents.JUDGE_S = 0.2
@@ -446,6 +472,9 @@ check('setting_sources=[]' in src and 'setting_sources=["project"]' not in src,
 check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1"}' in src,
       "the chat has a turn limit for each message (a setup run a larger one), and its MCP connection to the service carries the header")
 check("self.client = client  # only once it has started" in src, "a start that failed is tried again with the next message")
+check('"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"' in src and "Edit(~/.ssh/**)" in rules
+      and any(r.startswith("Edit(") and r.endswith("/.claude/**)") for r in rules) and f"Edit({agents._resolved(config.home()).as_posix()}/**)" in rules,
+      "Claude Code keeps no memory notes for the chat, and its own Edit rules keep it out of its folder, litwik's and the keys")
 check("tools=CHAT_TOOLS" in src and "disallowed_tools=[*CHAT_NEVER, *_deny_rules(wiki)]" in src and 'Read(**/{glob})' in src
       and '"CLAUDE_CODE_SIMPLE": ""' in src and "unmentioned(note + text)" in src,
       "its built-in tools are a list, all others taken away; it never runs in the bare mode that turns hooks off; mentions are not read")
@@ -476,6 +505,8 @@ check(all(linked.refused(Path(a)) for a in aliases) and linked.refused(home / ".
 kept = linked.clean([{"name": "kb", "path": str(home / ".ac_kb")}, {"name": "draft", "path": str(linked_dir)}],
                     known=[{"name": "kb", "path": str(home / ".ac_kb"), "exists": False, "refused": "x"}])
 check([f["name"] for f in kept] == ["kb", "draft"], "a link stored before is kept as it is when another is added (it opens nothing)")
+twice = linked.clean([{"name": "kb", "path": str(home / ".ac_kb")}] * 3, known=[{"name": "kb", "path": str(home / ".ac_kb")}])
+check(len(twice) == 1, "and once only, however often it is sent")
 try:
     linked.clean([{"name": "kb", "path": str(home / ".ac_kb")}])
     new_refused = False
@@ -512,6 +543,16 @@ odd = {u: spend.free_host({"base_url": u}) for u in ("http://user:pw@api.example
 check(spend.free_host({"base_url": "http://localhost:8080/v1", "key_env": "LOCAL_KEY"}) == "it runs on this computer"
       and not spend.free_host({"base_url": "http://localhost:x@api.example.com/v1"}),
       "a server on this computer is free whatever its key (local model servers take keys for access); a URL's user part names no host")
+from litwik import connections  # noqa: E402
+
+(T / "home").mkdir(parents=True, exist_ok=True)
+(T / "home" / "agents.toml").write_text('[agents.mylocal]\nkind = "openai-compatible"\nlabel = "Local"\nbase_url = "http://127.0.0.1:9/v1"\n'
+                                        '[agents.mylan]\nkind = "openai-compatible"\nlabel = "LAN"\nbase_url = "http://10.255.255.1:9/v1"\n', encoding="utf-8")
+local_cat, lan_cat = connections.catalogue(wiki, "mylocal", "chat"), connections.catalogue(wiki, "mylan", "chat")
+check("this computer" in local_cat["assumes"] and "own network" in lan_cat["assumes"],
+      "the Agents page lists a server's models and says what spending counts it as (this computer, your own network)")
+check(not spend.own_network("0x08080808") and not spend.own_network("017") and not spend.own_network("134744072"),
+      "a number alone, in any spelling, is an address and not a name on the network")
 check(not any(odd.values()) and spend.free_host({"base_url": "http://[::1]:11434/v1"}) == "it runs on this computer",
       f"a server's host is read as a URL parser reads it: a user name, a public IPv6 address or an address as one number is not local ({odd})")
 

@@ -61,6 +61,8 @@ def clean(folders, known: list[dict] | None = None) -> list[dict]:
     stored = {(str(f.get("name")), str(f.get("path"))) for f in known or [] if isinstance(f, dict)}
     for given in folders:
         if isinstance(given, dict) and (str(given.get("name")), str(given.get("path"))) in stored:
+            if str(given["name"]).lower() in taken or any(f["path"] == str(given["path"]) for f in out):
+                continue  # (one folder, and one name, once)
             out.append({"name": str(given["name"]), "path": str(given["path"])})
             taken.add(str(given["name"]).lower())
             continue

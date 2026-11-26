@@ -107,17 +107,17 @@ NOWHERE = Path("/litwik-refused-path")  # what a path the chat may not even look
 # An "@" that starts a word in a message makes Claude Code (before 2.1.248) read the file or folder it names into the
 # message, outside its tools, this chat's guard and the folders it may read (an @-mention); and a message that starts
 # with "/" runs one of its own commands (/config writes the user's Claude Code settings). A message's text can come
-# from a page, a link or a document. A word joiner put before every "@" that is not inside a word, and before a
-# leading "/", keeps Claude Code from acting on either, and the model still reads them. (Claude Code's pattern wants
-# the start of the text, whitespace in JavaScript's sense, which takes U+FEFF too, or one of 。、？！ before the "@":
-# any "@" not preceded by a letter or a digit covers them all.)
+# from a page, a link or a document. A word joiner put before such an "@", and before a leading "/", keeps Claude Code
+# from acting on either, and the model still reads them. Claude Code's pattern wants the start of the text, whitespace
+# in JavaScript's sense (Python's, plus U+FEFF), or one of 。、？！ right before the "@"; any other "@" is left as it
+# is, so a citation written [@citekey], as the app asks for, and an e-mail address stay what they are.
 JOINER = chr(0x2060)
-MENTION = re.compile("(?<![\\w" + JOINER + "])@")
+MENTION = re.compile("(^|[\\s" + "".join(map(chr, (0xFEFF, 0x3002, 0x3001, 0xFF1F, 0xFF01))) + "])@")
 
 
 def unmentioned(text: str) -> str:
     """`text` with no @-mention Claude Code would read (MENTION) and no leading "/" it would take for a command."""
-    text = MENTION.sub(JOINER + "@", text)
+    text = MENTION.sub(lambda m: m.group(1) + JOINER + "@", text)
     return JOINER + text if text.lstrip().startswith("/") else text
 
 
@@ -128,10 +128,10 @@ def _network(text: str) -> bool:
 
 
 def _resolved(path: Path) -> Path:
-    """`path` with links followed and '..' undone; as written when that fails, and, on a network share, with '..' undone
-    as text only (a lookup would open a connection)."""
+    """`path` with links followed and '..' undone; as written when that fails, or when it is on a network share or a
+    device path (a lookup would open a connection)."""
     if _network(str(path)):
-        return Path(os.path.normpath(str(path)))
+        return Path(path)
     try:
         return Path(path).resolve()
     except (OSError, RuntimeError, ValueError):
@@ -171,19 +171,26 @@ def _deny_rules(wiki: config.Wiki) -> list[str]:
                                        ".npmrc", ".pypirc", ".pgpass")]
     placed = [p.as_posix() for p in sorted(_named_keys(wiki)) if not _network(str(p))]
     placed.append(_resolved(config.home() / "keys").as_posix() + "/**")
-    return rules + [f"Read({p})" for p in homed + placed if not any(c in p for c in "()")]
+    reads = rules + [f"Read({p})" for p in homed + placed if not any(c in p for c in "()")]
+    # and the same for Edit and Write, with the folders the chat never writes in (Claude Code's own, where it would
+    # write its memory notes unasked; litwik's; the knowledge base's): Claude Code checks these before it looks at a file
+    closed = [f"{_resolved(p).as_posix()}/**" for p in (_claude_dir(), config.home(), Path(wiki.kb_dir)) if not _network(str(p))]
+    return reads + [r.replace("Read(", "Edit(", 1) for r in reads] + [f"Edit({p})" for p in closed if not any(c in p for c in "()")]
 
 
 def _never_written(target: Path, roots: list[Path]) -> bool:
-    """Whether the chat may not write `target` even when it may edit: a file or folder whose name starts with a dot
-    (other programs run or load them: .claude/settings.json, .mcp.json, .git), the wiki's settings and contract
-    (wiki.toml, CLAUDE.md, index.md and log.md aside), its sources (raw/) or its topic files (config/), as the agent
-    harness holds to (worktools.py)."""
+    """Whether the chat may not write `target` even when it may edit: anything outside the wiki's folder (`roots`: the
+    documents are changed with edit_document, which says what it changes, not by writing their files); a file or
+    folder whose name starts with a dot (other programs run or load them: .claude/settings.json, .mcp.json, .git);
+    Claude Code's instruction files at any depth (CLAUDE.md, CLAUDE.local.md); the wiki's settings (wiki.toml), its
+    sources (raw/) or its topic files (config/), as the agent harness holds to (worktools.py). Names are compared as
+    Windows and Google Drive take them: any letter case, trailing dots and spaces dropped; a name with a ':' (a
+    file's alternate stream) is never written."""
     for root in roots:
         if root in target.parents:
-            parts = target.relative_to(root).parts
-            return (any(part.startswith(".") for part in parts) or parts[0] in ("raw", "config")
-                    or (len(parts) == 1 and parts[0] in ("wiki.toml", "CLAUDE.md")))
+            parts = [part.rstrip(" .").casefold() for part in target.relative_to(root).parts]
+            return (any(part.startswith(".") or ":" in part or part in ("claude.md", "claude.local.md") for part in parts)
+                    or parts[0] in ("raw", "config") or (len(parts) == 1 and parts[0] == "wiki.toml"))
     return True
 
 
@@ -964,18 +971,23 @@ class ClaudeRuntime:
                             "this chat make changes with the switch in the chat pane, and that nothing was changed.")
             given = str(args.get("file_path") or args.get("notebook_path") or "")
             targets = self._read_targets("Read", {"file_path": given}, str(input_data.get("cwd") or "")) if given else [NOWHERE]
-            writable = self._readable_roots(linked=False)
+            own = _resolved(Path(self.session.wiki.root))  # the wiki's folder (documents change with edit_document)
+            writable = [own] if own in self._readable_roots(linked=False) else []
             closed = self._closed()
             if (any(_secret_path(t, self.session.wiki) for t in targets)
                     or any(t == c or c in t.parents for t in targets for c in closed)
                     or not all(any(t == r or r in t.parents for r in writable) for t in targets)
                     or any(_never_written(t, writable) for t in targets)):
-                return deny("Not written: this chat changes only the wiki's pages and the documents written in the app, never "
-                            "a key, a linked folder, the wiki's settings, contract or sources, or a file other programs run.")
+                return deny("Not written: this chat changes only files of the wiki's folder (a document changes with "
+                            "edit_document), never a key, a linked folder, the wiki's settings, contract, sources or topic files, "
+                            "an instruction file, or a file other programs run.")
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                                            "permissionDecisionReason": "A change to a file: the user is asked first."}}
         if name in READ_TOOLS:  # in every mode: the chat reads only its own folders, and never a key
             targets = self._read_targets(name, args, str(input_data.get("cwd") or ""))
+            if NOWHERE in targets and any(_network(str(v)) for v in (args.get("file_path"), args.get("path"), args.get("pattern"), input_data.get("cwd")) if v):
+                return deny("Files on a network share, or named by a device path, are not read in this chat: looking one up "
+                            "would sign in to that computer. The knowledge-base tools still work; say so to the user.")
             # a Grep's glob is cut at commas and spaces into several (Claude Code's own reading of it), braces aside
             aimed = str(args.get("glob") or "") if name == "Grep" else str(args.get("pattern") or "") if name == "Glob" else ""
             pieces = [piece.rstrip("/*\\") for piece in re.split(r"[\s,{}]+", aimed) if piece.strip("/*\\")]
@@ -1034,14 +1046,8 @@ class ClaudeRuntime:
         root = Path(cwd or self.session.wiki.root)
         given = str(args.get("file_path") if name == "Read" else args.get("path") or "")
         pattern = str(args.get("pattern") or "") if name == "Glob" else ""
-        if any(_network(text) for text in (given, pattern, cwd)):
-            # nothing on a network share is looked up; only the wiki's own folders there (its folder or its documents
-            # folder, as configured) are read, compared as text
-            if _network(pattern):
-                return [NOWHERE]
-            target = Path(os.path.normpath(os.path.join(str(root), os.path.expanduser(given)) if given else str(root)))
-            shares = [r for r in self._readable_roots(linked=False) if _network(str(r))]
-            return [target] if any(target == r or r in target.parents for r in shares) else [NOWHERE]
+        if any(_network(text) for text in (given, pattern, cwd, str(root))):
+            return [NOWHERE]  # refused before anything is looked up (see _judge)
         for text in (given, pattern):
             drive, rest = os.path.splitdrive(text)
             if drive and not rest.startswith(("/", "\\")):
@@ -1079,27 +1085,25 @@ class ClaudeRuntime:
         of them may be a folder linked.refused turns down (a drive, the home folder or one above it, a program's own
         folder, a network share), or lie in the knowledge base's folder, litwik's own or Claude Code's: a wiki.toml or
         a document.json that names one (a shared wiki can carry either) opens nothing. A document.json that cannot be
-        read opens nothing either. The wiki's own folder and its documents folder may be on a network share: they are
-        then taken as configured, as text, with nothing looked up (a linked folder may not be). `linked` False: the
-        wiki's folder and the documents folder only (where the chat may write, when it may)."""
+        read opens nothing either. Nothing on a network share or named by a device path is a root: a device path or a
+        share of this computer can name the home folder in another spelling, and a lookup would sign in to another
+        computer. `linked` False: the wiki's folder and the documents folder only."""
         from . import linked as links
 
         wiki = self.session.wiki
         closed = self._closed()
 
-        def fits(path: Path, own: bool = False) -> bool:
-            if _network(str(path)):
-                return own
-            if links.refused(path):
+        def fits(path: Path) -> bool:
+            if _network(str(path)) or links.refused(path):
                 return False
             real = _resolved(path)
             return not any(real == c or c in real.parents for c in closed)
 
-        roots = [_resolved(Path(wiki.root))] if fits(Path(wiki.root), own=True) else []
+        roots = [_resolved(Path(wiki.root))] if fits(Path(wiki.root)) else []
         docs = Path(wiki.documents_dir)
-        if fits(docs, own=True) and (_network(str(docs)) or docs.is_dir()):
+        if fits(docs) and docs.is_dir():
             roots.append(_resolved(docs))
-            for meta in docs.glob("*/document.json") if linked and not _network(str(docs)) else []:
+            for meta in docs.glob("*/document.json") if linked else []:
                 try:
                     folders = links.stored(json.loads(meta.read_text(encoding="utf-8")))
                     roots += [_resolved(Path(f["path"])) for f in folders if f["exists"] and fits(Path(f["path"]))]
@@ -1281,7 +1285,9 @@ class ClaudeRuntime:
             # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
             # keeps its own folder on its import path (empty is unset, for Python)
             # and never Claude Code's bare mode (CLAUDE_CODE_SIMPLE), which turns every hook off, this chat's guard too
-            env={"CLAUDE_CODE_SIMPLE": "", **({"PYTHONSAFEPATH": ""} if "PYTHONSAFEPATH" in LITWIK_SET_HERE else {})},
+            # and no auto memory: Claude Code would load and write notes of its own in its folder for this one
+            env={"CLAUDE_CODE_SIMPLE": "", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+                 **({"PYTHONSAFEPATH": ""} if "PYTHONSAFEPATH" in LITWIK_SET_HERE else {})},
             # documents written in the app live outside the wiki folder: let Claude Code read (and, when the chat
             # may edit, change) them too
             add_dirs=[str(wiki.documents_dir)] if _resolved(Path(wiki.documents_dir)) in self._readable_roots(linked=False) else [],

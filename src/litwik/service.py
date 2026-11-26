@@ -50,7 +50,7 @@ REQUEST_HEADER = "X-Litwik"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 MAX_BODY = 200 * 1024 * 1024  # bytes: a larger request body is refused (the PDF hand-over holds to its own 150 MB)
 DRAIN = 2 * 1024 * 1024       # bytes of a request's body left unread by its route that are read before the answer ends
-DRAIN_S = 2.0                 # seconds waited for each part of it (a client that stopped sending is not waited for)
+DRAIN_S = 2.0                 # seconds waited for it in all (a client that stopped sending is not waited for)
 # The referrer policy of every answer: the full address within the service, nothing to another site. ("no-referrer"
 # would make Firefox send Origin: null on the app's own requests, which the request check refuses.)
 REFERRER_POLICY = b"same-origin"
@@ -361,14 +361,14 @@ class LocalOnly:
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
             status, why = refusal(scope, headers)
             if status:
-                # take in what was sent before answering: closing with the body unread resets the connection on Windows
-                # (a body over the size limit, or of unknown length, is not read: the connection is closed instead)
-                while scope["type"] == "http" and status not in (411, 413):
-                    message = await receive()
-                    if message["type"] != "http.request" or not message.get("more_body"):
-                        break
+                # take in what was sent before answering, as `drained` does: closing with the body unread resets the
+                # connection on Windows. A body over the size limit or of unknown length is not read, nor one a client
+                # holds back until it is told to go on (Expect: 100-continue): the connection is closed instead.
+                closing = status in (411, 413) or "expect" in headers
+                if scope["type"] == "http" and not closing:
+                    closing = not await _drain(receive, asyncio.get_running_loop().time() + DRAIN_S)
                 body = json.dumps({"error": why}).encode()
-                extra = [(b"connection", b"close")] if status in (411, 413) else []
+                extra = [(b"connection", b"close")] if closing else []
                 await send({"type": "http.response.start", "status": status,
                             "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
                                         (b"x-content-type-options", b"nosniff"), *extra]})
@@ -379,28 +379,45 @@ class LocalOnly:
         await self.app(scope, receive, send)
 
 
+async def _drain(receive, until: float) -> bool:
+    """Read what is left of a request's body, DRAIN bytes at most and until `until` (the event loop's clock): True when
+    all of it was read (or the client went away)."""
+    loop, taken = asyncio.get_running_loop(), 0
+    while taken <= DRAIN:
+        left = until - loop.time()
+        if left <= 0:
+            return False
+        try:
+            message = await asyncio.wait_for(receive(), left)
+        except asyncio.TimeoutError:
+            return False
+        if message["type"] != "http.request" or not message.get("more_body"):
+            return True
+        taken += len(message.get("body", b""))
+    return False
+
+
 def drained(receive, send, expecting: bool = False):
     """`receive` and `send` for a route that may answer before it has read the request's body (a 404 for a tool that
-    does not exist, say): what is left of the body, up to DRAIN, is read before the answer's last part is sent, waiting
-    DRAIN_S at most for each part. Closed with the body unread, the connection is reset on Windows and the answer is
-    lost on the way. A client that waits for "100 Continue" (`expecting`) sends nothing more once it has an answer, so
-    nothing is waited for."""
-    done = [expecting]
+    does not exist, say). Before the answer's headers go out, what is left of the body is read (`_drain`: DRAIN bytes
+    and DRAIN_S seconds at most): closed with the body unread, the connection is reset on Windows and the answer is
+    lost on the way. When that cannot be done, or the client holds its body back until it is told to go on (`expecting`:
+    Expect: 100-continue) and the route never asked for it, the answer says the connection closes, so that nothing more
+    on it is read as this request's body."""
+    state = {"done": False, "asked": False}
 
     async def counted():
+        state["asked"] = True
         message = await receive()
         if message["type"] != "http.request" or not message.get("more_body"):
-            done[0] = True
+            state["done"] = True
         return message
 
     async def finishing(message):
-        if message["type"] == "http.response.body" and not message.get("more_body") and not done[0]:
-            taken = 0
-            try:
-                while not done[0] and taken <= DRAIN:
-                    taken += len((await asyncio.wait_for(counted(), DRAIN_S)).get("body", b""))
-            except asyncio.TimeoutError:
-                pass  # a client that stopped sending: the answer goes out as it is
+        if message["type"] == "http.response.start" and not state["done"]:
+            whole = False if expecting and not state["asked"] else await _drain(counted, asyncio.get_running_loop().time() + DRAIN_S)
+            if not whole:
+                message = {**message, "headers": [*message.get("headers", []), (b"connection", b"close")]}
         await send(message)
 
     return counted, finishing

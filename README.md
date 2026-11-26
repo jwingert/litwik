@@ -88,8 +88,8 @@ wiki's folder (`config/scope.json`, `config/facets.json`), read by the tools.
   the same checks as a save by hand would and keeps the version it replaces;
 - `start_summary`: the account of the wiki that a draft ends with.
 
-A read-only chat proposes in its answer and saves nothing (it writes no file: Claude Code's own notes and plans
-included). The agent starts no update and no step, and handles no key:
+A read-only chat proposes in its answer and saves nothing: it writes no file of the wiki's or yours (Claude Code
+keeps only its own record of the conversation, in its folder). The agent starts no update and no step, and handles no key:
 those stay with you. When Claude Code asks you something in a chat, its questions appear as a card: options to
 pick, one or several, and a field for your own words; Skip has it ask in its reply instead. A change the checks
 would refuse (a badly named option, an unknown source) goes back to the agent with the reason and is not put to
@@ -220,8 +220,10 @@ one interface:
   in the wiki's folder with the wiki's CLAUDE.md and this service's knowledge-base tools. It uses its own
   sign-in (`claude auth login`); litwik never handles a login. A chat is read-only unless you tick "Let it
   change ...", and then every edit asks first. It runs no commands, starts no agents of its own and schedules
-  nothing; it reads only the wiki's folder, the documents folder and the folders linked to a document, never a key
-  file, and writes only the wiki's pages and the documents.
+  nothing. It reads only the wiki's folder, the documents folder and the folders linked to a document, never a key
+  file or a file on a network share; it changes a document with its document tools, and writes, when allowed and
+  asked, only files of the wiki's folder other than its settings, sources, topic files, instruction files and
+  dot-files.
 - **OpenAI-compatible endpoints**: OpenRouter, Ollama, a llama-server such as the one Unsloth starts, or any
   other. litwik runs the tool loop and offers 24 read-only tools (the knowledge base's lookups, the wiki's
   pages, the Library, the documents you are writing and the files linked to them). These agents never edit the

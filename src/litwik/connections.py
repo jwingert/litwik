@@ -28,7 +28,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import agents, builder, config, tomlfile
+from . import agents, builder, config, spend, tomlfile
 from .builder import BuilderError
 from .config import Wiki
 
@@ -71,7 +71,8 @@ def _file() -> Path:
 
 
 def _is_local(spec: dict) -> bool:
-    return agents._host(spec.get("base_url", "")) in agents.LOCAL_HOSTS
+    """Whether a connection's server runs on this computer, its host read as a URL parser reads it (as spending does)."""
+    return spend.hostname(str(spec.get("base_url", ""))) in ("localhost", "127.0.0.1", "::1")
 
 
 def sign_in_command(cli: str | None) -> str:
