@@ -113,7 +113,7 @@ def _endpoint(name: str, spec: dict, slot: dict | None, listed: list[str] | None
     url = str(spec.get("base_url", ""))
     have = bool(slot and (slot["present"] or slot["in_environment"]))
     out = {"id": name, "kind": "openai-compatible", "label": spec.get("label", name), "used_for": list(USES), "local": local,
-           "sends_to": "this computer only" if local else agents._host(url) or "the endpoint", "base_url": url, "model": str(spec.get("model", "")),
+           "sends_to": "this computer only" if local else spend.hostname(url) or "the endpoint", "base_url": url, "model": str(spec.get("model", "")),
            "key": slot, "builtin": builtin,
            "group": "hosted" if name == "openrouter" else "local" if builtin and name in LOCAL_SERVERS else "custom"}
     if slot is not None and not have:

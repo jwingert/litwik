@@ -121,6 +121,26 @@ def unmentioned(text: str) -> str:
     return JOINER + text if text.lstrip().startswith("/") else text
 
 
+# JavaScript's whitespace (what its trim() drops), U+FEFF and the no-break spaces among it
+JS_SPACE = "".join(map(chr, (0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029,
+                              0x202F, 0x205F, 0x3000, 0xFEFF)))
+
+
+def as_claude_reads(text: str) -> str:
+    """A path as Claude Code reads one (its expandPath, 2.1): the whitespace around it dropped, "~" and "~/..." from the
+    home folder, and on Windows "/c/..." as C:/... . The guard judges what Claude Code will open, not what it was given:
+    a path with a space before it would otherwise be taken here for a folder inside the wiki and searched there as
+    the absolute path it is."""
+    text = str(text).strip(JS_SPACE)
+    if text == "~":
+        return str(Path.home())
+    if text.startswith("~/"):
+        return str(Path.home() / text[2:])
+    if os.name == "nt" and re.match(r"^/[A-Za-z]/", text):
+        return f"{text[1].upper()}:{text[2:]}"
+    return text
+
+
 def _network(text: str) -> bool:
     """A network share or a device path (\\\\server\\share, //server/share, \\\\?\\C:\\..., \\\\.\\...): looking one
     up opens a connection to that computer, with the user's sign-in."""
@@ -445,8 +465,8 @@ def describe() -> list[dict]:
                 note = ""
             entry |= {"available": not note, "local": False, "sends_to": "Anthropic, through your Claude Code", "note": note}
         else:
-            host = _host(spec.get("base_url", ""))
-            local = host in LOCAL_HOSTS
+            host = spend.hostname(str(spec.get("base_url", "")))  # as a URL parser reads it (localhost@api... is api...)
+            local = host in ("localhost", "127.0.0.1", "::1")
             has_key = bool(api_key(spec))
             listed = served_models(name, spec) if (local or has_key or not spec.get("needs_key")) else []
             entry["models"] = entry["models"] or listed
@@ -985,7 +1005,8 @@ class ClaudeRuntime:
                                            "permissionDecisionReason": "A change to a file: the user is asked first."}}
         if name in READ_TOOLS:  # in every mode: the chat reads only its own folders, and never a key
             targets = self._read_targets(name, args, str(input_data.get("cwd") or ""))
-            if NOWHERE in targets and any(_network(str(v)) for v in (args.get("file_path"), args.get("path"), args.get("pattern"), input_data.get("cwd")) if v):
+            if NOWHERE in targets and any(_network(as_claude_reads(str(v))) for v in (args.get("file_path"), args.get("path"),
+                                                                                   args.get("pattern"), input_data.get("cwd")) if v):
                 return deny("Files on a network share, or named by a device path, are not read in this chat: looking one up "
                             "would sign in to that computer. The knowledge-base tools still work; say so to the user.")
             # a Grep's glob is cut at commas and spaces into several (Claude Code's own reading of it), braces aside
@@ -1044,8 +1065,8 @@ class ClaudeRuntime:
         folder. A path that names a drive but no folder on it (C:notes.txt) is relative to a folder each process
         keeps for itself, so it could be read elsewhere than checked here: it stands for no folder, and is refused."""
         root = Path(cwd or self.session.wiki.root)
-        given = str(args.get("file_path") if name == "Read" else args.get("path") or "")
-        pattern = str(args.get("pattern") or "") if name == "Glob" else ""
+        given = as_claude_reads(str(args.get("file_path") if name == "Read" else args.get("path") or ""))
+        pattern = as_claude_reads(str(args.get("pattern") or "")) if name == "Glob" else ""
         if any(_network(text) for text in (given, pattern, cwd, str(root))):
             return [NOWHERE]  # refused before anything is looked up (see _judge)
         for text in (given, pattern):
@@ -1053,7 +1074,6 @@ class ClaudeRuntime:
             if drive and not rest.startswith(("/", "\\")):
                 return [Path(drive + "/DRIVE-RELATIVE")]  # outside every root, so refused
         targets = [(root / os.path.expanduser(given)).resolve() if given else root.resolve()]
-        pattern = str(args.get("pattern") or "") if name == "Glob" else ""
         fixed = re.split(r"[*?\[{]", pattern, maxsplit=1)[0]
         if fixed and (fixed.startswith(("~", "/", "\\")) or re.match(r"^[A-Za-z]:", fixed) or ".." in Path(fixed).parts):
             base = targets[0] if not Path(os.path.expanduser(fixed)).is_absolute() else Path()

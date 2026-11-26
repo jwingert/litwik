@@ -128,7 +128,7 @@ export function viewContext(pathname: string, search: string, documentsDir = '')
     return `The user has the paper ${name} open in the reader${passage ? `, at passage ${passage}` : ''}.`;
   }
   if (view === 'work' && name) return `The user has the work ${name} open (known by title and abstract only; use get_work).`;
-  if (view === 'wiki' && pageNamed(given)) return `The user has the wiki page ${pageNamed(given)} open.`;
+  if (view === 'wiki' && pageNamed(given)) return `The user has the wiki page "${pageNamed(given)}" open.`;
   if (view === 'write' && name) {
     const where = documentsDir ? ` Its folder is ${documentsDir.replace(/[\\/]+$/, '')}/${name}.` : '';
     return `The user is writing the document "${name}" in the app.${where} Read it with read_document or document_outline; when this chat may `

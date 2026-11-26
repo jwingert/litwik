@@ -179,6 +179,18 @@ with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
     first = raw.recv(4096)
 check(b" 403" in first.split(b"\r\n", 1)[0] and b"connection: close" in first.lower() and time.time() - began < 3,
       "a refused request whose client holds its body back (Expect: 100-continue) is answered at once and the connection closed")
+for label, head in (("an early answer", b"X-Litwik: 1\r\n"), ("a refusal", b"")):
+    big = b'{"x": "' + b"y" * (3 * 1024 * 1024) + b'"}'
+    try:
+        with socket.create_connection(("127.0.0.1", PORT), timeout=20) as raw:
+            raw.sendall(b"POST /api/unknown HTTP/1.1\r\nHost: 127.0.0.1\r\n" + head + b"Content-Type: application/json\r\n"
+                        b"Content-Length: " + str(len(big)).encode() + b"\r\n\r\n" + big)
+            got = raw.recv(4096)
+        status_line = got.split(b"\r\n", 1)[0]
+    except OSError as exc:
+        status_line = repr(exc).encode()
+    check(status_line.endswith((b" 404 Not Found", b" 403 Forbidden")) and b"connection: close" not in got.lower(),
+          f"{label} to a body of 3 MB the route did not read arrives, on a connection kept open ({status_line[:60]!r})")
 answers = [call("/api/unknown", "POST", JSONH | APP, b'{"x": "' + b"y" * 50_000 + b'"}')[0] for _ in range(40)]
 check(answers == [404] * 40, "an answer given before the request's body was read reaches the client every time (the rest of the "
       f"body is read first; unread, Windows resets the connection and the answer is lost): {sorted(set(answers))}")
@@ -377,6 +389,23 @@ try:
 finally:
     Path.resolve = held_resolve
 check(refused_all and not looked, f"a path on a network share, or a device path, is refused before anything is looked up ({looked})")
+
+# a path is judged as Claude Code will open it: whitespace around it dropped (JavaScript's, U+FEFF too), ~ and /c/...
+spaced = [lead + str(KB) for lead in (" ", "\t", chr(0xFEFF), chr(0xA0), " \n")]
+looked.clear()
+Path.resolve = spy
+try:
+    spaced_ok = all(verdict("Grep", pattern="x", path=s) == "deny" and verdict("Glob", pattern="**/*", path=s) == "deny" for s in spaced) \
+        and verdict("Grep", pattern="x", path=" //127.0.0.1/share") == "deny" and verdict("Grep", pattern="x", path=chr(0xFEFF) + "//127.0.0.1/s/x") == "deny"
+finally:
+    Path.resolve = held_resolve
+check(spaced_ok and not looked, f"a Grep or Glob path with whitespace before it (which Claude Code drops) is judged as the path it opens ({looked})")
+if os.name == "nt":
+    msys = "/" + str(ROOT)[0].lower() + str(ROOT)[2:].replace(os.sep, "/")
+    check(verdict("Grep", pattern="x", path=msys) == "pass" and verdict("Grep", pattern="x", path="/" + str(KB)[0].lower() + str(KB)[2:].replace(os.sep, "/")) == "deny",
+          "and a Windows path written /c/... is the C:/... folder Claude Code opens")
+check(verdict("Grep", pattern="x", path="~/.claude/projects") == "deny" and verdict("Glob", pattern="*", path="~") == "deny",
+      "~ is the home folder, as Claude Code takes it")
 
 # a wiki.toml or a document.json cannot widen what is read: the home folder, the knowledge base, litwik's and Claude Code's folders
 import dataclasses  # noqa: E402

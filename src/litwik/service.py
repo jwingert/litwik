@@ -363,10 +363,11 @@ class LocalOnly:
             if status:
                 # take in what was sent before answering, as `drained` does: closing with the body unread resets the
                 # connection on Windows. A body over the size limit or of unknown length is not read, nor one a client
-                # holds back until it is told to go on (Expect: 100-continue): the connection is closed instead.
+                # holds back until it is told to go on (Expect: 100-continue): the connection is closed instead. What
+                # is left past DRAIN is left to the server, which reads and drops it to keep the connection.
                 closing = status in (411, 413) or "expect" in headers
                 if scope["type"] == "http" and not closing:
-                    closing = not await _drain(receive, asyncio.get_running_loop().time() + DRAIN_S)
+                    await _drain(receive, asyncio.get_running_loop().time() + DRAIN_S)
                 body = json.dumps({"error": why}).encode()
                 extra = [(b"connection", b"close")] if closing else []
                 await send({"type": "http.response.start", "status": status,
@@ -401,9 +402,10 @@ def drained(receive, send, expecting: bool = False):
     """`receive` and `send` for a route that may answer before it has read the request's body (a 404 for a tool that
     does not exist, say). Before the answer's headers go out, what is left of the body is read (`_drain`: DRAIN bytes
     and DRAIN_S seconds at most): closed with the body unread, the connection is reset on Windows and the answer is
-    lost on the way. When that cannot be done, or the client holds its body back until it is told to go on (`expecting`:
-    Expect: 100-continue) and the route never asked for it, the answer says the connection closes, so that nothing more
-    on it is read as this request's body."""
+    lost on the way. What is left past that is left to the server, which reads and drops it to keep the connection (a
+    close then would reset it, and lose the answer). A client that holds its body back until it is told to go on
+    (`expecting`: Expect: 100-continue), when the route never asked for it, is told the connection closes: it will not
+    send that body, so nothing more on the connection could be told from it."""
     state = {"done": False, "asked": False}
 
     async def counted():
@@ -415,9 +417,10 @@ def drained(receive, send, expecting: bool = False):
 
     async def finishing(message):
         if message["type"] == "http.response.start" and not state["done"]:
-            whole = False if expecting and not state["asked"] else await _drain(counted, asyncio.get_running_loop().time() + DRAIN_S)
-            if not whole:
+            if expecting and not state["asked"]:
                 message = {**message, "headers": [*message.get("headers", []), (b"connection", b"close")]}
+            else:
+                await _drain(counted, asyncio.get_running_loop().time() + DRAIN_S)
         await send(message)
 
     return counted, finishing
