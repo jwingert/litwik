@@ -2198,6 +2198,22 @@ mark {
   filter: invert(1) hue-rotate(180deg);
 }
 
+/* The dark page is for the screen only. The saved document and its exports never read these colours, and a page
+   printed from the browser is on white paper, whatever the lights. */
+@media print {
+  :root[data-theme='dark'] .sheet {
+    --paper: #fff;
+  }
+
+  :root[data-theme='dark'] .sheet::after {
+    display: none;
+  }
+
+  :root[data-theme='dark'] .sheet span[style*='background-color'] {
+    filter: none;
+  }
+}
+
 /* what is selected, as it shows after the turn: a warm tint on the dark page */
 :root[data-theme='dark'] .sheet ::selection,
 :root[data-theme='dark'] .sheet .kept-selection {
@@ -2326,6 +2342,12 @@ mark {
 .sheet a {
   color: #0563c1;
   text-decoration: underline;
+}
+
+/* while the key that follows is held (Ctrl; the command key on a Mac), what a click would open shows the hand */
+.sheet--follow a,
+.sheet--follow .cite {
+  cursor: pointer;
 }
 
 .sheet hr {

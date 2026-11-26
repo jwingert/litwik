@@ -703,7 +703,13 @@ What it has so far:
   click gives the pane its own width back. The rail's state, the lamp and each width are kept in the browser. The
   same flame burns at the head of a running progress bar and wherever the app waits. With the lights out the
   writer's page is dark too: its colours are turned over and their hue kept (a red word stays red), a highlight
-  stays bright, and pictures keep their colours exactly. This is on screen only; an export is as it was.
+  stays bright, and pictures keep their colours exactly. This is on screen only: the saved document, its exports
+  and a page printed from the browser are as on white paper.
+- **Following**: in the writer a plain click puts the cursor, as in Word. With Ctrl held (the command key on a
+  Mac) a click on a link opens its address in a new tab, and a click on a citation opens the cited paper in the
+  reader, at the cited passage; in a citation of several works, the one the click fell on. A link shows where it
+  leads while the pointer is on it. Followed are web and mail addresses, pages of the app, and "#name" places in the
+  document; a file on the computer and a script are not.
 - **Agents**: the models and agents this computer can reach, connected once for every wiki. Claude Code with its
   sign-in state, a Sign in button and the command behind it; OpenRouter and TypeSafe with a field to paste a key
   into and a Check; Ollama and llama-server with whether they answer, how to start them, and their address; and

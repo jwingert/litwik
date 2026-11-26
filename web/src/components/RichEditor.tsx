@@ -8,7 +8,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
 import StarterKit from '@tiptap/starter-kit';
 import { Bold, Bot, Italic, PenLine, ShieldCheck, TextSearch, Underline } from 'lucide-react';
-import { type CSSProperties, forwardRef, type JSX, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { type CSSProperties, forwardRef, type JSX, type MouseEvent as ReactMouseEvent, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
 import { BlockId, Citation, Figure, findText, KeptSelection, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
 import { Footnote, type FootnoteView } from '../editor/footnote';
@@ -16,7 +16,8 @@ import { Pages } from '../editor/pages';
 import { References } from '../editor/references';
 import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
-import { chatToHtml, type StyledCitations } from '../lib/draft';
+import { type Cite, chatToHtml, parseCites, type StyledCitations } from '../lib/draft';
+import { citeAt, followHint, linkTarget } from '../lib/follow';
 import { type Band, bandEdge, bandLine, bands, fontLineRules, naturalLine, pageBox, type PageSetup, PX, textHeight } from '../lib/page';
 import { EditorToolbar } from './EditorToolbar';
 
@@ -62,6 +63,35 @@ interface Props {
   onVerify: (place: DocumentPlace) => void;
   /** the user asked the agent to reword what is selected */
   onReword: () => void;
+  /** the user followed a citation (Ctrl+click) to this work: open it, and say whether there was something to open */
+  onOpenCite?: (cite: Cite) => boolean;
+}
+
+/** the key that turns a click into following: the command key on a Mac, Ctrl elsewhere */
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+const follows = (event: { ctrlKey: boolean; metaKey: boolean }): boolean => (MAC ? event.metaKey : event.ctrlKey);
+
+/** How far into an element's text the point (x, y) lies, in characters; 0 when the browser cannot say. */
+function textOffsetAt(el: Element, x: number, y: number): number {
+  const doc = el.ownerDocument as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null };
+  let node: Node | null = null;
+  let offset = 0;
+  const position = doc.caretPositionFromPoint?.(x, y);
+  if (position) {
+    node = position.offsetNode;
+    offset = position.offset;
+  } else {
+    const range = doc.caretRangeFromPoint?.(x, y);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  }
+  if (!node || !el.contains(node)) return 0;
+  const before = doc.createRange();
+  before.selectNodeContents(el);
+  before.setEnd(node, offset);
+  return before.toString().length;
 }
 
 /** the blocks an agent's outline of the document lists by id (a table's cells and a list's items are paragraphs) */
@@ -74,7 +104,7 @@ const BETWEEN = 14;
 
 /** The document as pages: what you see is what is saved, and what Word will show. */
 export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEditor(
-  { value, page, onChange, onPage, citeLabel, styled, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace, onVerify, onReword },
+  { value, page, onChange, onPage, citeLabel, styled, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace, onVerify, onReword, onOpenCite },
   ref,
 ): JSX.Element {
   const written = useRef(value); // the HTML this editor last reported or was given
@@ -91,6 +121,8 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   const sheet = useRef<HTMLDivElement>(null);
   const notes = useRef<HTMLDivElement>(null); // the notes area: each footnote puts its row here (editor/footnote.ts)
   const keys = useRef<(event: KeyboardEvent) => boolean>(() => false); // the bubble's actions by key (set below)
+  const openCite = useRef(onOpenCite);
+  openCite.current = onOpenCite;
 
   const editor = useEditor({
     extensions: [
@@ -373,6 +405,71 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     [editor],
   );
 
+  // Following, as in Word: a plain click puts the cursor; with Ctrl (the command key on a Mac) it opens what a link or
+  // a citation points to. While the key is held the pointer over them says so.
+  useEffect(() => {
+    const held = (event: KeyboardEvent): void => void sheet.current?.classList.toggle('sheet--follow', follows(event));
+    const letGo = (): void => void sheet.current?.classList.remove('sheet--follow');
+    window.addEventListener('keydown', held);
+    window.addEventListener('keyup', held);
+    window.addEventListener('blur', letGo);
+    return () => {
+      window.removeEventListener('keydown', held);
+      window.removeEventListener('keyup', held);
+      window.removeEventListener('blur', letGo);
+    };
+  }, []);
+  /** What a click with the key held would open, as the act of opening it; null when there is nothing under it to follow. */
+  const followOf = (target: EventTarget | null, x: number, y: number): (() => void) | null => {
+    const el = target instanceof Element ? target : null;
+    const link = el?.closest('a[href]');
+    if (link) {
+      const to = linkTarget(link.getAttribute('href') ?? '');
+      if (to?.kind === 'url') return () => void window.open(to.href, '_blank', 'noopener,noreferrer');
+      if (to?.kind === 'anchor') {
+        const place = [...(sheet.current?.querySelectorAll('[id], [name], [data-id]') ?? [])].find((n) => [n.id, n.getAttribute('name'), n.getAttribute('data-id')].includes(to.id));
+        return place ? () => place.scrollIntoView({ block: 'center', behavior: 'smooth' }) : null;
+      }
+      return null;
+    }
+    const chip = el?.closest('.cite[data-cite]');
+    if (chip) {
+      const cites = parseCites(chip.getAttribute('data-cite') ?? '');
+      const cite = cites[citeAt(chip.textContent ?? '', textOffsetAt(chip, x, y), cites.length)];
+      // (opened as it is asked for: a work the wiki does not hold has nothing to open, and the click stays the editor's)
+      return cite && openCite.current?.(cite) ? () => undefined : null;
+    }
+    return null;
+  };
+  const followed = useRef(false);
+  const onSheetDown = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    followed.current = false;
+    if (event.button !== 0 || !follows(event)) return;
+    const open = followOf(event.target, event.clientX, event.clientY);
+    if (!open) return;
+    // the editor does not take this click: no cursor is put and nothing is selected
+    event.preventDefault();
+    event.stopPropagation();
+    followed.current = true;
+    open();
+  };
+  const onSheetClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    if (!followed.current) return;
+    followed.current = false;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  // a link says where it leads and how to go there, while the pointer is on it (the sheet's own tooltip: the link's
+  // element is the editor's, and is not written on)
+  const onSheetOver = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    const el = sheet.current;
+    if (!el) return;
+    const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    const href = link?.getAttribute('href') ?? '';
+    const tip = link && linkTarget(href) ? `${href}\n${followHint(MAC)}` : '';
+    if (el.title !== tip) el.title = tip;
+  };
+
   const box = pageBox(page);
   const band = (which: 'header' | 'footer', shown: Band): JSX.Element | null =>
     bandLine(shown) ? (
@@ -424,7 +521,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
         />
       ) : null}
       <div className="desk" onMouseDown={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}>
-        <div className="sheet" ref={sheet} style={style}>
+        <div className="sheet" ref={sheet} style={style} onMouseDownCapture={onSheetDown} onClickCapture={onSheetClick} onMouseOver={onSheetOver}>
           {band('header', bands(page, 0, pages).header)}
           <EditorContent editor={editor} />
           <div className="sheet__notes" ref={notes} aria-label="Footnotes" />

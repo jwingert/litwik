@@ -13,6 +13,7 @@ import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, t
 import { connectDocument, setPlace } from '../lib/bridge';
 import { placeContext, REWORD_REQUEST, VERIFY_REQUEST } from '../lib/chat';
 import { citeLabel, citesIn, citeValue, citeValues, noteStats, type StyledCitations, sentenceVerdict, wordCount } from '../lib/draft';
+import { paperPath } from '../lib/follow';
 import type { PageSetup } from '../lib/page';
 import { figureLabel, plural, shortCite } from '../lib/text';
 
@@ -538,6 +539,12 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
             setPart({ blocks: where.blocks, text: where.selected, n: Date.now() });
           }}
           onReword={() => window.dispatchEvent(new CustomEvent('litwik:send', { detail: REWORD_REQUEST }))}
+          onOpenCite={(cite) => {
+            // a paper of the wiki opens in the reader, at the cited passage, in a tab of its own: the document stays open
+            if (!corpus.has(cite.key)) return false;
+            window.open(paperPath(wiki.name, cite.key, cite.pid), '_blank', 'noopener');
+            return true;
+          }}
         />
         <Splitter pane="write" side="right" label="Width of the side panel" />
         <aside className="reader__side write__side">
