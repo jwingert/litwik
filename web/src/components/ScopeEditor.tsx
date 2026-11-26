@@ -4,7 +4,7 @@ import { type JSX, type ReactNode, useState } from 'react';
 
 import { type BuilderState, builderApi, type Focus, type Question, type TrySearch } from '../builderApi';
 import { answersLost, QUESTION_NAME, removeQuestion, renameQuestion, reworded, slug, TAG_NAME } from '../lib/build';
-import { addQuestion, addTag, cutOf, cutSaid, filtersSaid, questionsSaid, type QueryRow, removeOption, removeTag, renameOption, type ScopeDraft, screenQuestion, sourcesSaid, tagGroups, tagsOf, withCut } from '../lib/scope';
+import { addQuestion, addTag, cutOf, cutSaid, filtersSaid, hasCitationFilter, questionsSaid, type QueryRow, removeOption, removeTag, renameOption, type ScopeDraft, screenQuestion, sourcesSaid, tagGroups, tagsOf, withCut } from '../lib/scope';
 import { trySummary } from '../lib/setup';
 import { updatesApi } from '../updatesApi';
 import { Tag } from './common';
@@ -16,7 +16,7 @@ const HELP = {
   rules: 'What belongs and what does not, in plain words, with the borderline cases. The screening follows this text.',
   sources: 'Where papers are looked for, and the searches run in each source. A source with no search is not used.',
   questions: 'What the decision model is asked about each paper: whether it is in scope, and one question for each tag or group of tags.',
-  filters: 'Two numbers that narrow what comes in after the searches.',
+  filters: 'What narrows what comes in after the searches.',
   screening:
     'The decision model gives every paper found a probability of being in scope. A paper comes in at this number or above: lower takes in more papers, higher fewer. A higher number also takes out papers the model took in below it; papers the wiki has read, and those an agent or a person decided, stay.',
   citation:
@@ -25,8 +25,9 @@ const HELP = {
 
 /**
  * The scope of a wiki, on Build: the purpose and the tags in view, and under them the parts that open (what is in and
- * out, the sources and their searches, the questions behind the tags, the two filters). Everything is edited in
- * place; Build saves it and rebuilds from where the change is.
+ * out, the sources and their searches, the questions behind the tags, the filters). Everything is edited in
+ * place; Build saves it and rebuilds from where the change is. The citation filter shows only on a wiki whose scope
+ * file holds one (`hasCitationFilter`): a new wiki is narrowed by what its scope says.
  */
 export function ScopeEditor({
   wiki,
@@ -90,7 +91,7 @@ export function ScopeEditor({
         <Questions saved={saved} draft={draft} locked={locked} onChange={onChange} />
       </Section>
 
-      <Section title="Filters" help={HELP.filters} said={filtersSaid(draft)}>
+      <Section title="Filters" help={HELP.filters} said={filtersSaid(draft, hasCitationFilter(focus))}>
         <Filters wiki={wiki} saved={saved} focus={focus} draft={draft} locked={locked} onChange={onChange} />
       </Section>
     </div>
@@ -343,7 +344,7 @@ function TagList({ label, tags, locked, onAdd, onRemove }: { label: string; tags
   );
 }
 
-/** The two filters: how sure the screening must be, and the citation filter. */
+/** The filters: how sure the screening must be and, on a wiki whose scope file holds one, the citation filter. */
 function Filters({ wiki, saved, focus, draft, locked, onChange }: Part & { wiki: string; focus: Focus | undefined }): JSX.Element {
   const [touched, setTouched] = useState(false);
   const cut = cutOf(draft.facets);
@@ -386,31 +387,33 @@ function Filters({ wiki, saved, focus, draft, locked, onChange }: Part & { wiki:
         <b className="settings__value">{cut.toFixed(2)}</b>
         <span className="settings__said">{cutSaid(preview.data, cut, savedCut)}</span>
       </div>
-      <div className="scope__filter">
-        <label htmlFor="scope-ties" title={HELP.citation}>
-          Citation filter <CircleHelp size={12} aria-hidden="true" />
-        </label>
-        <span className="settings__ties" title="How many core papers must cite a paper, or be cited by it, for a paper outside the core to stay. 0: off.">
-          <input id="scope-ties" className="input" type="number" min={0} max={1000} step={1} value={draft.ties} readOnly={locked} onChange={(e) => onChange({ ...draft, ties: /^\d+$/.test(e.target.value) ? Number(e.target.value) : 0 })} />
-          citations to the core
-        </span>
-        <span className="settings__said">{draft.ties === 0 ? 'off' : kept !== undefined && report.data?.works !== undefined ? `${kept.toLocaleString('en-US')} of ${report.data.works.toLocaleString('en-US')} kept` : ''}</span>
-        <div className="scope__core" title="Papers with one of these tags are the core.">
-          <span className="muted">Core</span>
-          {tags.length ? (
-            tags.map((tag) => (
-              <Tag
-                key={tag}
-                tag={tag}
-                pressed={draft.coreTags.includes(tag)}
-                onClick={() => (locked ? undefined : onChange({ ...draft, coreTags: draft.coreTags.includes(tag) ? draft.coreTags.filter((t) => t !== tag) : [...draft.coreTags, tag] }))}
-              />
-            ))
-          ) : (
-            <span className="muted">no tags yet</span>
-          )}
+      {hasCitationFilter(focus) && (
+        <div className="scope__filter">
+          <label htmlFor="scope-ties" title={HELP.citation}>
+            Citation filter <CircleHelp size={12} aria-hidden="true" />
+          </label>
+          <span className="settings__ties" title="How many core papers must cite a paper, or be cited by it, for a paper outside the core to stay. 0: off.">
+            <input id="scope-ties" className="input" type="number" min={0} max={1000} step={1} value={draft.ties} readOnly={locked} onChange={(e) => onChange({ ...draft, ties: /^\d+$/.test(e.target.value) ? Number(e.target.value) : 0 })} />
+            citations to the core
+          </span>
+          <span className="settings__said">{draft.ties === 0 ? 'off' : kept !== undefined && report.data?.works !== undefined ? `${kept.toLocaleString('en-US')} of ${report.data.works.toLocaleString('en-US')} kept` : ''}</span>
+          <div className="scope__core" title="Papers with one of these tags are the core.">
+            <span className="muted">Core</span>
+            {tags.length ? (
+              tags.map((tag) => (
+                <Tag
+                  key={tag}
+                  tag={tag}
+                  pressed={draft.coreTags.includes(tag)}
+                  onClick={() => (locked ? undefined : onChange({ ...draft, coreTags: draft.coreTags.includes(tag) ? draft.coreTags.filter((t) => t !== tag) : [...draft.coreTags, tag] }))}
+                />
+              ))
+            ) : (
+              <span className="muted">no tags yet</span>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 }

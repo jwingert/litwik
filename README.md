@@ -950,7 +950,7 @@ three pages proved too lean there). What is yours to decide:
 
 | What | Where |
 |---|---|
-| the scope: the purpose, what is in and out, the searches of each source, the questions and the tags their answers assign, how sure the screening must be, and the citation filter | Build |
+| the scope: the purpose, what is in and out, the searches of each source, the questions and the tags their answers assign, how sure the screening must be and, on a wiki that has one, the citation filter | Build |
 | Database, or Database + wiki | Build |
 | which model screens and tags, and which agent (the wiki builder) drafts and reads | Build |
 | what may be spent a month on services billed by use | Database |
@@ -980,10 +980,15 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
       0.5 to start with; moved down, it says how many of the parked papers the new number would take in, counted
       by `litwik.screen accept --dry-run`; moved up, how many of the works the model took in itself it would park
       again, once `GET /updates/cut` gives that count for each cut as `taken_in.at`; it says nothing while the
-      service does not), and the *Citation filter* ("A wiki with a focus", below): the number of
+      service does not). Only on a wiki whose scope file holds one (`focus`, on or turned off), also the
+      *Citation filter* ("A wiki with a focus", below): the number of
       core works any other work must be tied to by citation, 0 for off, the tags that make a work core, chosen
       from the wiki's own, and how many works in scope the number keeps (`python -m litwik.ties report --json`,
-      for the saved core). A sign beside a name says on hover what the thing is.
+      for the saved core). No new wiki is given one, and the app has no way to add one: a wiki is narrowed by
+      what its scope says, which the decision model can judge from a title and an abstract. The citation filter
+      serves a scope that takes in work around a main topic "where that topic's literature builds on it", which
+      an abstract does not say (the user, 2026-11-26: "drop it for future builds and just use a better focus").
+      A sign beside a name says on hover what the thing is.
   - *Changing it.* Nothing is saved as it is typed: **Save** and **Undo** appear once something differs, and
     **Build** saves first. The questions are saved as a new version (`PUT /builder/facets`), the citation filter
     under `focus` in the scope file (`PUT /builder/focus`, which leaves the questions and the title pattern that

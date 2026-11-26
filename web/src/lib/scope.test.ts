@@ -7,6 +7,7 @@ import {
   cutOf,
   cutSaid,
   filtersSaid,
+  hasCitationFilter,
   queriesToSave,
   queryName,
   questionsSaid,
@@ -117,10 +118,20 @@ describe('the scope as Build edits it', () => {
     expect(questionsSaid(saved.facets)).toBe('3 tags · 3 questions');
     expect(filtersSaid(saved)).toBe('screening 0.50 · citation filter 3');
     expect(filtersSaid({ ...saved, ties: 0, facets: withCut(saved.facets, 0.3) })).toBe('screening 0.30 · citation filter off');
+    expect(filtersSaid({ ...saved, ties: 0 }, false)).toBe('screening 0.50'); // a wiki with no citation filter is not told of one
     expect(tagGroups(['species/mouse', 'prep/awake', 'species/human'])).toEqual([
       ['species', ['species/mouse', 'species/human']],
       ['prep', ['prep/awake']],
     ]);
+  });
+
+  it('shows the citation filter only on a wiki whose scope file holds one', () => {
+    const none = { on: false, core: '', tags: [], ties: 0, questions: 0, words: false, keep: 0 };
+    expect(hasCitationFilter(undefined)).toBe(false); // not read yet, or a service that does not say
+    expect(hasCitationFilter(none)).toBe(false); // a new wiki: narrowed by what its scope says
+    expect(hasCitationFilter({ ...none, on: true, ties: 8, tags: ['area/a1'] })).toBe(true);
+    expect(hasCitationFilter({ ...none, core: 'the auditory system', tags: ['area/a1'] })).toBe(true); // turned off, its definition kept
+    expect(hasCitationFilter({ ...none, keep: 2 })).toBe(true); // papers kept by hand are part of one
   });
 });
 

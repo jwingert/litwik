@@ -1,6 +1,6 @@
 /* Pure helpers for the scope as Build shows and edits it: what the wiki is about, what is in and out, its sources and
-   searches, its tags and the questions behind them, and its two filters (how sure the screening must be, and the
-   citation filter). */
+   searches, its tags and the questions behind them, and its filters (how sure the screening must be and, on a wiki
+   that has one, the citation filter). */
 
 import type { BuilderState, Focus, SourceInfo } from '../builderApi';
 import { draftOf, type FacetsDraft, facetsProblem, QUERY_NAME, slug } from './build';
@@ -154,9 +154,19 @@ export function questionsSaid(facets: FacetsDraft): string {
   return `${tags} ${tags === 1 ? 'tag' : 'tags'} · ${questions} ${questions === 1 ? 'question' : 'questions'}`;
 }
 
-/** The two filters as a line: "screening 0.50 · citation filter off". */
-export function filtersSaid(draft: Pick<ScopeDraft, 'facets' | 'ties'>): string {
-  return `screening ${cutOf(draft.facets).toFixed(2)} · citation filter ${draft.ties > 0 ? draft.ties : 'off'}`;
+/** The filters as a line: "screening 0.50", and on a wiki with a citation filter "screening 0.50 · citation filter 8". */
+export function filtersSaid(draft: Pick<ScopeDraft, 'facets' | 'ties'>, citation = true): string {
+  const screening = `screening ${cutOf(draft.facets).toFixed(2)}`;
+  return citation ? `${screening} · citation filter ${draft.ties > 0 ? draft.ties : 'off'}` : screening;
+}
+
+/**
+ * Does the wiki's scope file hold a citation filter: one that is on, or one turned off whose definition is kept? Build
+ * shows the filter only then. A wiki is narrowed by what its scope says; the citation filter serves a scope that takes
+ * in work around a main topic, which a title and an abstract cannot settle, and no new wiki is given one.
+ */
+export function hasCitationFilter(focus: Focus | undefined): boolean {
+  return focus !== undefined && (focus.on || (focus.tags?.length ?? 0) > 0 || Boolean(focus.core) || focus.questions > 0 || Boolean(focus.words) || focus.keep > 0);
 }
 
 /** The tags a question's answers assign: for a yes/no question the tags its yes sets, for a choice each option's. */
