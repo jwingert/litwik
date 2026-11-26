@@ -223,6 +223,11 @@ XPDF = Path("C:/Program Files/Git/mingw64/bin/pdftotext.exe")  # Xpdf 4, which G
 SUPPLEMENT_S = 180  # seconds pdftotext or antiword may take over one supplement
 
 
+class SupplementUnread(RuntimeError):
+    """A supplement's reader did not finish in time. The paper is then not parsed at all: leaving the supplement out
+    would number the supplements after it differently, and their passage IDs, which claims cite, would move."""
+
+
 def pdftotext() -> str | None:
     """The pdftotext that supplements are read with: Xpdf's, wherever a build is started from. Under Git Bash it is the
     first on PATH and made every supplement passage there is; a build started by the app or from PowerShell would find
@@ -243,8 +248,7 @@ def supplement_text(path: Path) -> str:
             return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                   timeout=SUPPLEMENT_S).stdout
         except subprocess.TimeoutExpired:
-            print(f"  {path.name}: not read (its reader took over {SUPPLEMENT_S} s)", file=sys.stderr, flush=True)
-            return ""
+            raise SupplementUnread(f"the reader of {path.name} took over {SUPPLEMENT_S} s") from None
     if suffix == ".docx":
         import zipfile
 

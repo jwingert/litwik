@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -330,7 +331,7 @@ check(held("papers", KB + "search_literature", {"query": "q", "layer": "both", "
       and held("papers", KB + "find_citations", {"statement": "s"}) == ("pass", None) and held("papers", KB + "get_passage", {"pid": "wiki:overview#top"})[0] == "deny"
       and held("papers", "Read", {"file_path": page})[0] == "deny" and held("papers", "Read", {"file_path": paper_file}) == ("pass", None)
       and held("papers", "Glob", {"pattern": "*.md"}) == ("allow", {"pattern": "*.md", "path": str(AC.root.resolve() / "raw")})
-      and held("papers", "Write", {"file_path": page, "content": "x"}) == ("pass", None) and held("wiki", "Bash", {"command": "ls"}) == ("pass", None)
+      and held("papers", "Write", {"file_path": page, "content": "x"}) == ("pass", None) and held("auto", "Bash", {"command": "ls"})[0] == "deny"
       and "can be asked instead" in why("papers", "Read", {"file_path": page}),
       "asked for the papers only: its search is kept to the papers, the wiki's pages are refused; the choice never grants what the chat's permissions would not")
 again = turn(chat["id"], "thanks")
@@ -496,6 +497,7 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextB
 
 OPTIONS: list = []
 PROMPTS: list[str] = []
+TOLD: list[str] = []  # the instructions file as Claude Code would read it, when it starts
 
 
 class StandIn:
@@ -507,6 +509,7 @@ class StandIn:
 
     async def connect(self, prompt=None) -> None:
         self.connected = True
+        TOLD.append(Path(self.options.extra_args["append-system-prompt-file"]).read_bytes().decode("utf-8"))
 
     async def query(self, prompt, session_id="default") -> None:
         self.prompt = prompt
@@ -543,9 +546,26 @@ status, chat = call("/api/wikis/ac/agent/sessions", {"agent": "claude", "model":
 events = turn(chat["id"], "what suppresses tone responses? then write a note")
 o = OPTIONS[-1]
 RULES = (AC.root / "CLAUDE.md").read_text(encoding="utf-8").splitlines()[0]
-check(Path(o.cwd) == AC.root and o.model == "sonnet" and o.setting_sources == [] and RULES in o.system_prompt["append"]
+check(Path(o.cwd) == AC.root and o.model == "sonnet" and o.setting_sources == [] and TOLD and RULES in TOLD[-1]
       and o.include_partial_messages and o.max_turns == agents.CLAUDE_TURNS,
       "Claude Code runs in the wiki's folder with the chosen model, the wiki's CLAUDE.md in its instructions, none of the folder's own settings, and a cap on turns")
+told_file = Path(o.extra_args["append-system-prompt-file"])
+check("append" not in o.system_prompt and "\r\n" not in TOLD[-1] and not told_file.exists() and not told_file.parent.exists(),
+      "the instructions reach it in a file (as written: no \\r\\n), not on the command line, and the file is gone once it has started")
+try:
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+    from claude_agent_sdk.types import _configure_can_use_tool
+
+    told_file.parent.mkdir(parents=True, exist_ok=True)
+    told_file.write_text("x", encoding="utf-8")
+    command = SubprocessCLITransport(prompt="", options=_configure_can_use_tool(o))._build_command()
+    told_file.unlink()
+    told_file.parent.rmdir()
+    line = subprocess.list2cmdline(command)
+    check(len(line) < 20_000 and "--append-system-prompt-file" in command and "--append-system-prompt" not in command,
+          f"the command that starts Claude Code stays well inside Windows' limit of 32,767 characters ({len(line):,}), with the wiki's CLAUDE.md of {len(TOLD[-1]):,} characters in its instructions")
+except ImportError as exc:
+    print(f"  (the command's length is not measured: {exc})")
 check(o.mcp_servers["ac-kb"] == {"type": "http", "url": f"{BASE}/mcp/ac/", "headers": {"X-Litwik": "1"}} and set(o.mcp_servers) == {"ac-kb", "litwik-docs", "litwik-setup"} and o.strict_mcp_config
       and o.allowed_tools == ["Read", "Grep", "Glob", "ToolSearch", "mcp__ac-kb", "mcp__litwik-docs__document_outline", "mcp__litwik-docs__list_linked_files",
                               "mcp__litwik-docs__read_linked_file", "mcp__litwik-docs__search_linked_files", "mcp__litwik-docs__view_linked_image",
@@ -553,7 +573,10 @@ check(o.mcp_servers["ac-kb"] == {"type": "http", "url": f"{BASE}/mcp/ac/", "head
                               "mcp__litwik-setup__try_search"]
       and "mcp__litwik-docs__edit_document" not in o.allowed_tools and "mcp__litwik-setup__save_scope" not in o.allowed_tools,
       "its knowledge-base tools are this service's, it gets the document and setup tools, and only reading is allowed outright: the wiki, the documents, the linked files, the setup")
-check(o.system_prompt["preset"] == "claude_code" and "litwik" in o.system_prompt["append"] and o.cli_path, "it keeps Claude Code's own prompt and the installed program")
+check(all(t in o.disallowed_tools for t in ("Bash", "PowerShell", "REPL", "Agent", "Monitor", "CronCreate", "ScheduleWakeup", "RemoteTrigger"))
+      and "Read(**/.env)" in o.disallowed_tools and "Read(**/*_key.txt)" in o.disallowed_tools and "Read(**/.ssh/**)" in o.disallowed_tools,
+      "it is never offered a shell, code to run, agents of its own or anything that acts later; key files are deny rules, which Claude Code also keeps out of Grep and Glob")
+check(o.system_prompt["preset"] == "claude_code" and "litwik" in TOLD[-1] and o.cli_path, "it keeps Claude Code's own prompt and the installed program")
 check([e["type"] for e in events] == ["start", "text", "tool", "tool_result", "text", "done"], "its messages become the same events")
 check("".join(e["delta"] for e in events if e["type"] == "text") == "Searching. Write was deny." and not any(e["type"] == "permission" for e in events),
       "streamed text is not repeated, and a read-only chat refuses a write without asking")

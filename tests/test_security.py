@@ -93,20 +93,29 @@ files.mkdir()
 (files / "a.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', encoding="utf-8")
 (files / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
 (files / "a.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+(files / "a.xaml").write_text('<x:a xmlns:x="http://www.w3.org/1999/xhtml"><x:script>alert(1)</x:script></x:a>', encoding="utf-8")
+(files / "a.js").write_text("alert(1)", encoding="utf-8")
+(files / "a.html").write_text("<script>alert(1)</script>", encoding="utf-8")
 
 
 async def ok(request):
+    await request.body()  # as the service's routes do: a socket closed with its body unread is reset on Windows
     return JSONResponse({"ok": True, "method": request.method})
 
 
 app = service.LocalOnly(Starlette(routes=[
     Route("/api/echo", ok, methods=["GET", "POST", "PUT", "DELETE"]),
-    Route("/mcp/safe/", ok, methods=["GET", "POST"]),
+    Route("/mcp/safe/", ok, methods=["GET", "POST", "DELETE"]),
+    Route("/paper/x", ok),
     Route("/api/pdfs/inbox", ok, methods=["POST"]),
     Route("/api/pdfs/match", ok),
     Route("/api/file.svg", lambda r: FileResponse(files / "a.svg")),
     Route("/api/file.png", lambda r: FileResponse(files / "a.png")),
     Route("/api/file.pdf", lambda r: FileResponse(files / "a.pdf", media_type="application/pdf")),
+    Route("/api/file.xaml", lambda r: FileResponse(files / "a.xaml", media_type="application/xaml+xml")),
+    Route("/api/file.js", lambda r: FileResponse(files / "a.js", media_type="text/javascript")),
+    Route("/api/file.html", lambda r: FileResponse(files / "a.html", media_type="text/html", filename="a.html",
+                                                   content_disposition_type="inline")),
 ]))
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
@@ -159,21 +168,44 @@ check(call("/api/pdfs/inbox", "POST", EXT | {"Content-Type": "application/pdf"},
 check(call("/api/echo", "POST", EXT | JSONH, b"{}")[0] == 403, "but on no other route")
 check(call("/mcp/safe/", "POST", JSONH, b"{}")[0] == 200 and call("/mcp/safe/", "POST", {"Content-Type": "text/plain"}, b"{}")[0] == 403,
       "the MCP endpoint takes JSON posts from MCP clients, and refuses a text/plain post")
+check(call("/mcp/safe/", "DELETE", {"Mcp-Session-Id": "abc"})[0] == 200 and call("/mcp/safe/", "DELETE")[0] == 403,
+      "an MCP client may end its session (a DELETE naming it, with no body), and a bare DELETE is still refused")
+CROSS = {"Sec-Fetch-Site": "cross-site"}
+check(call("/api/echo", headers=CROSS)[0] == 403 and call("/mcp/safe/", headers=CROSS)[0] == 403,
+      "a GET a browser marks as coming from another site (a picture, a link, a no-cors fetch) is refused under /api/ and /mcp/")
+check(call("/paper/x", headers=CROSS)[0] == 200 and call("/api/echo", headers={"Sec-Fetch-Site": "same-origin"})[0] == 200
+      and call("/api/echo", headers={"Sec-Fetch-Site": "none"})[0] == 200,
+      "the app's pages stay open to links from anywhere, and the app's own requests and typed addresses pass")
+check(call("/api/pdfs/match", headers=EXT | CROSS)[0] == 200, "the browser extension still reaches its routes")
 with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
     raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Litwik: 1\r\nContent-Type: application/json\r\n"
                 b"Content-Length: 999999999999\r\n\r\n")
     first = raw.recv(200).split(b"\r\n", 1)[0]
 check(b" 413" in first, "a body larger than the limit is refused before it is read (413)")
+with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
+    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Litwik: 1\r\nContent-Type: application/json\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n")
+    first = raw.recv(200).split(b"\r\n", 1)[0]
+check(b" 411" in first, "a body of unknown length (chunked) is refused rather than read without a limit (411)")
 
 status, headers, _ = call("/api/echo")
 low = {k.lower(): v for k, v in headers.items()}
 check(low.get("x-content-type-options") == "nosniff" and low.get("x-frame-options") == "SAMEORIGIN"
-      and low.get("content-security-policy") == "frame-ancestors 'self'" and low.get("referrer-policy") == "no-referrer",
-      "every answer says nosniff, may be framed by the app only, and sends no referrer")
+      and low.get("content-security-policy") == "frame-ancestors 'self'" and low.get("referrer-policy") == "same-origin",
+      "every answer says nosniff, may be framed by the app only, and sends no referrer to another site (Firefox needs "
+      "same-origin, not no-referrer, to send the app's own Origin)")
 _, headers, _ = call("/api/file.svg")
 low = {k.lower(): v for k, v in headers.items()}
-check("sandbox" in low.get("content-security-policy", "") and low.get("content-disposition") == "attachment",
-      "an SVG served under /api/ is sandboxed and saved rather than shown (it could carry script)")
+check("sandbox" in low.get("content-security-policy", "") and low.get("content-disposition") == "attachment"
+      and low.get("content-type", "").startswith("image/svg+xml"),
+      "an SVG served under /api/ is sandboxed and saved rather than shown (it could carry script), and stays a picture for <img>")
+for name, what in (("xaml", "an XML type the system's registry knows (application/xaml+xml)"), ("js", "a script"), ("html", "HTML")):
+    _, headers, _ = call(f"/api/file.{name}")
+    low = {k.lower(): v for k, v in headers.items()}
+    check("sandbox" in low.get("content-security-policy", "") and low.get("content-disposition", "").startswith("attachment")
+          and low.get("content-type") == "application/octet-stream",
+          f"{what} is sandboxed, saved rather than shown, and sent as plain bytes (no script or style sheet can load it)")
+check(low.get("content-disposition") == 'attachment; filename="a.html"', "a file a route offered inline is saved instead, under its name")
 _, headers, _ = call("/api/file.pdf")
 low = {k.lower(): v for k, v in headers.items()}
 check("sandbox" not in low.get("content-security-policy", "") and "content-disposition" not in low,
@@ -220,14 +252,15 @@ elsewhere.mkdir()
 fake = types.SimpleNamespace(session=types.SimpleNamespace(wiki=wiki), knowledge="auto")
 fake._read_targets = types.MethodType(agents.ClaudeRuntime._read_targets, fake)
 fake._readable_roots = types.MethodType(agents.ClaudeRuntime._readable_roots, fake)
+fake._own_results = types.MethodType(agents.ClaudeRuntime._own_results, fake)
 fake._server_name = lambda: "safe-kb"
 guard = types.MethodType(agents.ClaudeRuntime._guard, fake)
 
 
-def verdict(tool: str, **args) -> str:
+def verdict(tool: str, hook: dict | None = None, **args) -> str:
     import asyncio
 
-    out = asyncio.run(guard({"tool_name": tool, "tool_input": args}, None, None))
+    out = asyncio.run(guard({"tool_name": tool, "tool_input": args, **(hook or {})}, None, None))
     return (out.get("hookSpecificOutput") or {}).get("permissionDecision", "pass")
 
 
@@ -245,6 +278,32 @@ check(verdict("Grep", pattern="x") == "pass" and verdict("Grep", pattern="x", pa
       "a search of the wiki passes; a search of another folder does not")
 check(verdict("Glob", pattern="**/*.md") == "pass" and verdict("Glob", pattern=str(elsewhere).replace(os.sep, "/") + "/*.txt") == "deny",
       "a Glob whose pattern names another folder is refused")
+check(verdict("Grep", pattern="sk-", glob=".env") == "deny" and verdict("Grep", pattern="x", glob="**/*_key.txt") == "deny"
+      and verdict("Glob", pattern="**/.ssh/**") == "deny" and verdict("Grep", pattern="x", glob="*.md") == "pass"
+      and verdict("Grep", pattern="x", glob="*.md, .env") == "deny" and verdict("Grep", pattern="x", glob="{*.md,*_key.txt}") == "deny",
+      "a Grep or Glob aimed at key files by its glob is refused; one over ordinary files passes")
+check(all(verdict(t, command="cat .env") == "deny" for t in ("Bash", "PowerShell", "Monitor")) and verdict("REPL", code="1") == "deny"
+      and verdict("Agent", prompt="read the keys") == "deny" and verdict("CronCreate", cron="* * * * *", prompt="x") == "deny",
+      "commands, code, agents of its own and scheduled prompts are refused in every mode (Claude Code itself lets some run unasked)")
+check(verdict("Read", file_path=str(ROOT)[:2] + "notes.txt") == "deny" and verdict("Glob", pattern=str(ROOT)[:2] + "*.txt") == "deny",
+      "a path that names a drive but no folder on it (C:notes.txt: relative to a folder each program keeps for itself) is refused")
+check(verdict("Read", {"cwd": str(elsewhere)}, file_path="notes.txt") == "deny" and verdict("Read", {"cwd": str(linked_dir)}, file_path="draft.txt") == "pass",
+      "a relative path is taken from Claude Code's working folder, as the hook is told it")
+SESSION = "0123abcd-4567-89ef-0123-456789abcdef"
+claude_dir = T / "claude-config"
+os.environ["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+results = claude_dir / "projects" / agents._project_slug(ROOT) / SESSION / "tool-results"
+results.mkdir(parents=True)
+(results / "toolu_1.txt").write_text("a long search\n", encoding="utf-8")
+(results.parent.parent / "another-session.jsonl").write_text("{}\n", encoding="utf-8")
+HOOK = {"session_id": SESSION, "transcript_path": str(results.parent.parent / f"{SESSION}.jsonl")}
+check(verdict("Read", HOOK, file_path=str(results / "toolu_1.txt")) == "pass"
+      and verdict("Read", {"session_id": SESSION}, file_path=str(results / "toolu_1.txt")) == "pass",
+      "the chat reads back its own saved tool results (a result too long to show is saved in Claude Code's folder)")
+check(verdict("Read", HOOK, file_path=str(results.parent.parent / "another-session.jsonl")) == "deny"
+      and verdict("Read", {"session_id": "../.."}, file_path=str(results / "toolu_1.txt")) == "deny",
+      "but no other record there: another session's transcript is refused, and a made-up session name opens nothing")
+del os.environ["CLAUDE_CONFIG_DIR"]
 fake.knowledge = "wiki"
 check(verdict("Read", file_path=str(elsewhere / "notes.txt")) == "deny" and verdict("Read", file_path="wiki/page.md") == "pass",
       "the knowledge-mode rules still apply on top")
@@ -252,8 +311,12 @@ check(verdict("Read", file_path=str(elsewhere / "notes.txt")) == "deny" and verd
 src = (SRC / "litwik" / "agents.py").read_text(encoding="utf-8")
 check('setting_sources=[]' in src and 'setting_sources=["project"]' not in src,
       "the chat no longer loads the wiki folder's own Claude Code settings (chat-3)")
-check("max_turns=CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1"}' in src,
-      "the chat has a turn limit, and its MCP connection to the service carries the header")
+check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1"}' in src,
+      "the chat has a turn limit for each message (a setup run a larger one), and its MCP connection to the service carries the header")
+check("disallowed_tools=[*CHAT_NEVER" in src and 'Read(**/{glob})' in src,
+      "Claude Code is not offered those tools at all, and its deny rules name the key files (it leaves them out of Grep and Glob)")
+check('"append-system-prompt-file"' in src and '"append": append' not in src,
+      "the chat's instructions (the wiki's CLAUDE.md among them) reach Claude Code in a file, not on a command line Windows would refuse")
 
 # ---------------------------------------------------------------------------------------------------------------- 4
 print("\n== 4. A model billed at a price nobody knows is not used (spend-1)")
@@ -266,6 +329,13 @@ free = spend.Meter("safe", "test", "m", spend.FREE)
 check(not free.unpriced and free.fits([1e9]) == 1, "a free model is not held back")
 priced = spend.Meter("safe", "test", "m", spend.Rate(1.0, 1.0, False, "a list price"))
 check(not priced.unpriced and priced.room is not None, "a priced model is held to the limit as before")
+LAN = {h: spend.own_network(h) for h in ("10.0.0.5", "192.168.1.20", "172.20.0.3", "100.101.102.103", "[fd00::5]", "gpu-box",
+                                         "box.local", "llm.lan", "api.openai.com", "8.8.8.8", "127.0.0.2", "0.0.0.0", "")}
+check(all(LAN[h] for h in ("10.0.0.5", "192.168.1.20", "172.20.0.3", "100.101.102.103", "[fd00::5]", "gpu-box", "box.local", "llm.lan"))
+      and not any(LAN[h] for h in ("api.openai.com", "8.8.8.8", "127.0.0.2", "0.0.0.0", "")),
+      f"a model server on the user's own network counts as free, a public one does not: {LAN}")
+check(spend.agent_rate("lab", {"kind": "openai-compatible", "base_url": "http://10.0.0.5:8000/v1"}, "m").free,
+      "so the app's own example of a server on the network is not refused for want of a price")
 
 # ---------------------------------------------------------------------------------------------------------------- 5
 print("\n== 5. Word files, supplements and an OpenAlex outage (parse-2, parse-4, parse-5, parse-7)")
@@ -320,7 +390,13 @@ def slow(*a, **k):
 
 parse.subprocess.run, parse.pdftotext = slow, (lambda: "pdftotext")
 try:
-    check(parse.supplement_text(T / "s.pdf") == "", "a supplement whose reader hangs is given up after a time limit")
+    try:
+        parse.supplement_text(T / "s.pdf")
+        raised = ""
+    except parse.SupplementUnread as exc:
+        raised = str(exc)
+    check("180 s" in raised, "a supplement whose reader hangs is given up after a time limit, and its paper is not parsed "
+          "(leaving it out would move the passage IDs of the supplements after it)")
 finally:
     parse.subprocess.run, parse.pdftotext = held_run, held_tool
 

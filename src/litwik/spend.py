@@ -18,16 +18,17 @@ the limit. Two kinds: an estimate, which is what work done on a plan (Claude Cod
 cost at list prices, as the Claude Agent SDK works it out; and free, the tokens of a model that costs nothing (one
 on this computer). An estimate is not money spent: it says what the same work would cost if it were billed by use.
 
-What it cannot do. It counts tokens times a list price; it does not see the bill. A model whose price it does not
-know (an endpoint that lists none) is logged with its tokens and without a price, and is not counted. Only a limit
-at the provider holds for a key that leaks, or for what another program spends with it: keep one there too.
+What it cannot do. It counts tokens times a list price; it does not see the bill. A model billed by use whose price
+it does not know (an endpoint that lists none) could not be held to the limit, so no tool uses it, the chat included,
+until its price is set (`unpriced_text` says how). Only a limit at the provider holds for a key that leaks, or for
+what another program spends with it: keep one there too.
 
     python -m litwik.spend [--json]            the limit, this month's spending and what is left
     python -m litwik.spend limit DOLLARS       set the limit
 
 A price: TypeSafe's from its list (read 2026-11-19); OpenRouter's from its public list of models, kept for a day;
 `price_in_per_m` and `price_out_per_m` (dollars per million tokens) on an agent in ~/.litwik/agents.toml for any
-other endpoint; a model on this computer is free. A response that states its own cost (OpenRouter's does) is
+other endpoint; a model on this computer, or on the user's own network (`own_network`), is free. A response that states its own cost (OpenRouter's does) is
 believed over the list price.
 
 Standard library only, and it never imports the wiki-bound tools: it is read by the service too.
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import ipaddress
 import json
 import math
 import os
@@ -275,7 +277,27 @@ def left() -> float:
 def unpriced_text(rate: "Rate") -> str:
     """Why a model billed at a price nobody knows is not used, for a tool or the chat to say."""
     return (f"the price of this model is not known ({rate.basis}), so the monthly limit for services billed by use could not "
-            "hold it. Set price_in_per_m and price_out_per_m for it in agents.toml (0 and 0 for one that costs nothing)")
+            f"hold it. Set price_in_per_m and price_out_per_m (dollars per million tokens) for it in "
+            f"{config.home() / 'agents.toml'} (0 and 0 for one that costs nothing)")
+
+
+SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")  # carrier and overlay networks (Tailscale gives these out)
+
+
+def own_network(host: str) -> bool:
+    """Whether a model server's host is on the user's own network, so it is not billed by use: a private, link-local
+    or overlay-network address, or a local network's name (one word, or ending .local, .lan, .home.arpa, .internal).
+    This computer's own names are agents.LOCAL_HOSTS; another loopback address is not taken for it."""
+    name = host.strip().strip("[]").lower().rstrip(".")
+    if not name:
+        return False
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        return "." not in name or name.endswith((".local", ".lan", ".home.arpa", ".internal"))
+    if ip.is_loopback or ip.is_unspecified:
+        return False
+    return ip.is_private or ip.is_link_local or (ip.version == 4 and ip in SHARED_SPACE)
 
 
 def reached_text() -> str:
@@ -369,6 +391,8 @@ def agent_rate(name: str, spec: dict, model: str, decisions: bool = False) -> Ra
         return Rate(free=True, basis="Claude Code runs on your Claude plan, not by the token")
     if agents._host(url) in agents.LOCAL_HOSTS:
         return Rate(free=True, basis="it runs on this computer")
+    if own_network(agents._host(url)):
+        return Rate(free=True, basis="it runs on your own network")
     if "openrouter.ai" in url and model:
         price = _openrouter_price(model, decisions)
         if price is not None:

@@ -19,6 +19,8 @@ The local service (service.py) serves:
   POST /api/wikis/<wiki>/pdfs/file        file the waiting PDFs now, as `litwik pdfs file`
   GET  /api/pdfs/match?doi=<doi>          the papers of the served wikis a DOI belongs to
   POST /api/pdfs/inbox?doi=<doi>          a PDF, saved as raw/inbox/<citekey>.pdf in each wiki that needs it
+(A POST carries the header X-Litwik, as every request that changes something must, service.refusal; the browser
+extension's own origin is let through on /api/pdfs/inbox and /api/pdfs/match without it, extension_may.)
 
 In the app the list is a filter of the Library, "Missing PDFs" (works.py takes the papers from `library` below).
 

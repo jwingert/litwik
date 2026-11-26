@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import config
+from . import config, keyfiles
 from .config import Wiki
 
 READ = ("list_files", "read_file", "search_files", "view_image")
@@ -70,7 +70,6 @@ IMAGE_SIDE = 1568          # a picture's longer side, in pixels, as a model is s
 PICTURES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
             ".tif": "image/tiff", ".tiff": "image/tiff", ".bmp": "image/bmp"}
 NOT_TEXT = {*PICTURES, ".pdf", ".zip", ".gz", ".docx", ".doc", ".xlsx", ".pptx", ".sqlite", ".db", ".bin", ".pt", ".npy", ".mp4", ".svgz"}
-KEY_FILE = re.compile(r"_key(\.txt)*$|\.key$|\.pem$|^\.env(\..*)?$|api[_-]?key|^credentials\.json$", re.I)
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.#:@+-]{0,199}$")  # a citekey, a page name, a passage ID: never a path
 KB_KEPT = ("fulltext", "runs", "updates", "builder", "archive", "keys")  # folders of <kb dir> no model writes into
 KB_CLOSED = ("venv", ".venv", "hf")                                     # and those it does not read either
@@ -153,7 +152,7 @@ class Limits:
         return ("kb:" if area == "kb" else "") + ("" if inner == "." else inner)
 
     def _secret(self, path: Path) -> bool:
-        return path in self.key_files or _inside(path, self.home_keys) or bool(KEY_FILE.search(path.name))
+        return path in self.key_files or _inside(path, self.home_keys) or keyfiles.secret(path)
 
     def read(self, path: Path) -> str:
         area = self.area(path)

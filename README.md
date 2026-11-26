@@ -139,6 +139,15 @@ computer only (127.0.0.1):
 
 - `/`: the app (below), when it has been built.
 
+**What it answers.** Only requests addressed to this computer (127.0.0.1, localhost, ::1). A request that changes
+something (POST, PUT, DELETE: the `citations` and `check-draft` routes, `tools/<name>`, the PDF routes) must carry
+the header `X-Litwik` with any value, as the app, `litwik server` and the app's chat do; a script that calls the
+service sends it too (`curl -H "X-Litwik: 1" ...`). A browser page on another site cannot send that header, so it
+cannot make the service act; the routes under `/api/` and `/mcp/` also refuse what a browser marks as coming from
+another site, and files served from them that a browser could run (HTML, SVG, XML, scripts) are sandboxed and
+offered as downloads. MCP clients that post JSON to `/mcp/<wiki>/` need no header. Litwik's browser extension
+hands over PDFs on its two routes without it, by its own origin.
+
 **Models are held only while they are used.** A process loads the two models at its first search (the service at
 its start, so the app's first search is quick) and lets them go after ten minutes without one: their memory on the
 graphics card and in the process is given back, and the next search loads them again, which takes about six
@@ -1218,8 +1227,10 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     free parts of an update go on, the page says what the rest would cost, and one click raises the limit.
   - Prices: TypeSafe's from its list; OpenRouter's from its public list of models (kept for a day), or the cost
     its response states; `price_in_per_m` and `price_out_per_m` on an agent in `~/.litwik/agents.toml` for any
-    other endpoint; a model on this computer is free. A model with no known price is logged with its tokens
-    and not counted, and the page says how many such calls there were.
+    other endpoint; a model on this computer or on your own network (a private address, or a local name) is
+    free. A model billed by use whose price is not known could not be held to the limit, so neither the decision
+    tools nor the chat use it until its price is set in `~/.litwik/agents.toml` (0 and 0 for one that costs
+    nothing).
   - litwik counts tokens times a list price and cannot see the bill. Keep a limit at the provider too: only
     that one holds if a key leaks, or for what another program spends with it.
   - Work that is not billed is logged apart, in a table of its own, and never counts against the limit: the
@@ -1469,7 +1480,7 @@ uses that key instead, billed to the API account. The run exits non-zero when it
 
 ## Tests
 
-`python tests/run_portable.py` runs the 22 test scripts that need no private wiki, each in its own process with an
+`python tests/run_portable.py` runs the 23 test scripts that need no private wiki, each in its own process with an
 empty settings folder, a fixture wiki made by `litwik new`, and the model libraries offline; CI runs them on Windows
 and Linux with PyTorch for the processor. `--all` tries every script. The other seven (`test_agents`, `test_ahead`,
 `test_claims`, `test_documents`, `test_review`, `test_service`, `test_versions`) read the AC wiki's papers or

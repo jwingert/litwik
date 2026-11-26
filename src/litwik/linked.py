@@ -23,6 +23,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+from . import keyfiles
+
 MAX_FOLDERS = 8
 MAX_FILES = 4000          # files listed for one document; a folder larger than this is cut, and says so
 MAX_DEPTH = 8
@@ -62,8 +64,9 @@ def clean(folders) -> list[dict]:
         if not path.is_dir():
             raise LinkError(f"there is no folder at {path}")
         path = path.resolve()
-        if path.parent == path:
-            raise LinkError("a whole drive cannot be linked: choose a folder on it")
+        why = refused(path)
+        if why:
+            raise LinkError(why)
         if any(str(path) == f["path"] for f in out):
             continue  # the same folder twice is one link
         name = re.sub(r"[^A-Za-z0-9 ._()-]+", " ", str((given or {}).get("name", "") if isinstance(given, dict) else "")).strip(" .") or path.name
@@ -79,12 +82,32 @@ def clean(folders) -> list[dict]:
     return out
 
 
+def refused(path: Path) -> str:
+    """Why a folder may not be linked ('' when it may): a whole drive, or the home folder or a folder above it, would
+    open everything in it, keys and other programs' settings among them, to the chat and its tools."""
+    try:
+        path = Path(path).resolve()
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        return "the folder could not be found"
+    if path.parent == path:
+        return "a whole drive cannot be linked: choose a folder on it"
+    if path == home or path in home.parents:
+        return "the home folder cannot be linked as a whole: choose a folder in it"
+    return ""
+
+
 def stored(meta: dict) -> list[dict]:
-    """The folders a document.json names, as they are (one that has since gone is still listed, and marked)."""
+    """The folders a document.json names, as they are (one that has since gone is still listed, and marked). A folder
+    that may not be linked (`refused`: a file written by other means than the app can name one) is listed as not
+    there, with the reason, so that no tool reads it."""
     out = []
     for f in meta.get("folders") or []:
         if isinstance(f, dict) and f.get("name") and f.get("path"):
-            out.append({"name": str(f["name"]), "path": str(f["path"]), "exists": Path(str(f["path"])).is_dir()})
+            path = Path(str(f["path"]))
+            why = refused(path) if path.is_absolute() else "not a full path"
+            out.append({"name": str(f["name"]), "path": str(f["path"]), "exists": not why and path.is_dir(),
+                        **({"refused": why} if why else {})})
     return out
 
 
@@ -113,8 +136,8 @@ def _walk(root: Path):
         except OSError:
             continue
         for entry in entries:
-            if entry.name.startswith("~$") or entry.name in ("desktop.ini", "Thumbs.db", ".DS_Store"):
-                continue
+            if entry.name.startswith("~$") or entry.name in ("desktop.ini", "Thumbs.db", ".DS_Store") or keyfiles.secret(entry.path):
+                continue  # (a key or a credential is never listed, read or searched)
             try:
                 if entry.is_dir(follow_symlinks=False):
                     if entry.name not in SKIP and not entry.name.startswith(".") and depth + 1 < MAX_DEPTH:
@@ -156,10 +179,14 @@ def resolve(folders: list[dict], ref: str) -> Path:
     match = next((f for f in folders if f["name"].lower() == name.lower()), None)
     if match is None:
         raise LinkError(f"'{ref}' is not in a linked folder: a file is named '<folder>/<path>' (linked: {', '.join(f['name'] for f in folders) or 'none'})")
+    if match.get("refused") or refused(Path(match["path"])):
+        raise LinkError(f"the folder {match['name']} cannot be linked: {match.get('refused') or refused(Path(match['path']))}")
     root = Path(match["path"]).resolve()
     target = (root / inside).resolve()
     if not inside or (target != root and root not in target.parents):
         raise LinkError(f"'{ref}' is outside the linked folder")
+    if keyfiles.secret(root / inside) or keyfiles.secret(target):
+        raise LinkError(f"'{ref}' is a key or a credential: it is never read here")
     if not target.is_file():
         raise LinkError(f"no file '{inside}' in the linked folder {match['name']}")
     return target

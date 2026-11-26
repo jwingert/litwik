@@ -38,6 +38,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import tomllib
@@ -47,7 +48,7 @@ import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
-from . import config, owntext, spend
+from . import SET_HERE as LITWIK_SET_HERE, config, keyfiles, owntext, spend
 
 BUILT_IN: dict[str, dict] = {
     "claude": {"kind": "claude-code", "label": "Claude Code (your own sign-in)", "models": ["", "opus", "sonnet", "haiku"]},
@@ -60,23 +61,52 @@ BUILT_IN: dict[str, dict] = {
                      "base_url": "http://127.0.0.1:8001/v1"},
 }
 READ_TOOLS = ["Read", "Grep", "Glob"]                    # Claude Code tools a read-only chat may use without asking
+# Claude Code's tools the chat is never offered, in any mode: what runs commands or code (a shell, PowerShell, a
+# monitor's command, a REPL), what starts agents or workflows of its own (they would read and act out of this chat's
+# sight), and what acts later or elsewhere (scheduled prompts and wakeups, remote triggers, notifications, messages to
+# other sessions, git worktrees, language servers). Several of these need no permission in Claude Code itself, so
+# they are taken away rather than asked about; the guard refuses them too.
+CHAT_NEVER = ("Bash", "PowerShell", "Monitor", "REPL", "Agent", "Task", "Workflow", "Skill", "LSP", "CronCreate",
+              "CronDelete", "CronList", "RemoteTrigger", "ScheduleWakeup", "PushNotification", "SendMessage",
+              "EnterWorktree", "ExitWorktree", "DesignSync", "BashOutput", "KillShell")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]", "::1")
 MAX_ROUNDS = 12                                          # tool rounds per turn for an openai-compatible agent
 CLAUDE_TURNS = 60                                        # tool rounds per message for Claude Code in the chat
+CLAUDE_SETUP_TURNS = 150                                 # and in a setup run, which tries dozens of searches
 CLAUDE_MD_CHARS = 100_000                                # the wiki's CLAUDE.md, cut to this, goes in the chat's instructions
-# a key or credential by its name (the harness's rule, worktools.KEY_FILE), and folders that hold them
-KEY_NAME = re.compile(r"_key(\.txt)*$|\.key$|\.pem$|^\.env(\..*)?$|api[_-]?key|^credentials\.json$|^id_(rsa|dsa|ecdsa|ed25519)", re.I)
-SECRET_DIRS = (".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".config/gcloud")
+def _project_slug(folder: Path | str) -> str:
+    """The name Claude Code (2.1) gives a working folder's records under <config dir>/projects: every character that is
+    not a plain letter or digit made '-', a long name cut to 200 with a hash of the whole path after it."""
+    text = os.path.realpath(folder)
+    data = text.encode("utf-16-le")
+    units = [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]  # as JavaScript counts
+    slug = "".join(chr(u) if chr(u).isascii() and chr(u).isalnum() else "-" for u in units)
+    if len(slug) <= 200:
+        return slug
+    h = 0
+    for u in units:
+        h = (h * 31 + u) & 0xFFFFFFFF
+    h = abs(h - 2**32 if h >= 2**31 else h)
+    digits, out = "0123456789abcdefghijklmnopqrstuvwxyz", ""
+    while True:
+        h, r = divmod(h, 36)
+        out = digits[r] + out
+        if not h:
+            break
+    return f"{slug[:200]}-{out}"
 
 
 def _secret_path(path: Path, wiki: config.Wiki) -> bool:
-    """Whether `path` is a key or a credential (or inside a folder of them): never read by the chat, wherever it is."""
+    """Whether `path` is a key or a credential (keyfiles.py), one the wiki's settings or a connection name, or one in
+    litwik's own folder of keys: never read by the chat, wherever it is."""
     home_keys = (config.home() / "keys").resolve()
     keys = {Path(wiki.key_file(s)).resolve() for s in {"openalex", "typesafe", *wiki.keys}}
     keys |= {Path(p).resolve() for p in wiki.keys.values()}
-    posix = path.as_posix().lower()
-    return (path in keys or path == home_keys or home_keys in path.parents or bool(KEY_NAME.search(path.name))
-            or any(f"/{d}/" in posix + "/" for d in SECRET_DIRS))
+    try:
+        keys |= {(config.home() / str(spec["key_file"])).resolve() for spec in agents().values() if spec.get("key_file")}
+    except Exception:  # noqa: BLE001 - an unreadable agents.toml names no key files; the rules by name still hold
+        pass
+    return path in keys or path == home_keys or home_keys in path.parents or keyfiles.secret(path)
 TOOL_RESULT_CHARS = 12_000                               # a tool result is cut to this before it goes to a model
 PERMISSION_WAIT_S = 600
 
@@ -828,11 +858,17 @@ class ClaudeRuntime:
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": changed}}
 
         name, args = str(input_data.get("tool_name", "")), dict(input_data.get("tool_input") or {})
+        if name in CHAT_NEVER:
+            return deny("This chat does not run commands or code, start agents, or schedule anything: it reads, "
+                        "searches and, when allowed, edits documents. Tell the user so if that is what they asked for.")
         if name in READ_TOOLS:  # in every mode: the chat reads only its own folders, and never a key
-            targets = self._read_targets(name, args)
-            if any(_secret_path(t, self.session.wiki) for t in targets):
+            targets = self._read_targets(name, args, str(input_data.get("cwd") or ""))
+            # a Grep's glob is cut at commas and spaces into several (Claude Code's own reading of it), braces aside
+            aimed = str(args.get("glob") or "") if name == "Grep" else str(args.get("pattern") or "") if name == "Glob" else ""
+            pieces = [piece.rstrip("/*\\") for piece in re.split(r"[\s,{}]+", aimed) if piece.strip("/*\\")]
+            if any(_secret_path(t, self.session.wiki) for t in targets) or any(keyfiles.secret(piece) for piece in pieces):
                 return deny("Keys, tokens and credential files are never read in this chat.")
-            roots = self._readable_roots()
+            roots = self._readable_roots() + self._own_results(input_data)
             if any(not any(t == r or r in t.parents for r in roots) for t in targets):
                 return deny("Outside what this chat may read: the wiki's folder, its documents and the folders linked to a "
                             "document. Tell the user that a folder they want read can be linked to a document in the writer.")
@@ -870,11 +906,18 @@ class ClaudeRuntime:
                 return deny(refused)
         return {}
 
-    def _read_targets(self, name: str, args: dict) -> list[Path]:
+    def _read_targets(self, name: str, args: dict, cwd: str = "") -> list[Path]:
         """The files or folders a Read, Grep or Glob call would look at, resolved (links followed, '..' undone). A
-        relative path is taken from the wiki's folder, Claude Code's working folder here."""
-        root = Path(self.session.wiki.root)
+        relative path is taken from Claude Code's working folder (`cwd`, as the hook is told it), else the wiki's
+        folder. A path that names a drive but no folder on it (C:notes.txt) is relative to a folder each process
+        keeps for itself, so it could be read elsewhere than checked here: it stands for no folder, and is refused."""
+        root = Path(cwd or self.session.wiki.root)
         given = str(args.get("file_path") if name == "Read" else args.get("path") or "")
+        pattern = str(args.get("pattern") or "") if name == "Glob" else ""
+        for text in (given, pattern):
+            drive, rest = os.path.splitdrive(text)
+            if drive and not rest.startswith(("/", "\\")):
+                return [Path(drive + "/DRIVE-RELATIVE")]  # outside every root, so refused
         targets = [(root / os.path.expanduser(given)).resolve() if given else root.resolve()]
         pattern = str(args.get("pattern") or "") if name == "Glob" else ""
         fixed = re.split(r"[*?\[{]", pattern, maxsplit=1)[0]
@@ -883,6 +926,25 @@ class ClaudeRuntime:
             target = (base / os.path.expanduser(fixed)).resolve()
             targets.append(target if fixed.endswith(("/", "\\")) or target.is_dir() else target.parent)
         return targets
+
+    def _own_results(self, input_data: dict) -> list[Path]:
+        """Claude Code's folder of this chat's own saved tool results: a result too long to show (a long search, say)
+        is saved there, and the chat reads it back. Only this session's: <config dir>/projects/<the folder's name>/
+        <session id>/tool-results, by the transcript the hook is told of, and by the name Claude Code gives the folder."""
+        session = str(input_data.get("session_id") or "")
+        if not re.fullmatch(r"[0-9A-Za-z-]{8,64}", session):
+            return []
+        found = []
+        transcript = str(input_data.get("transcript_path") or "")
+        if transcript:
+            found.append(Path(transcript).parent / session / "tool-results")
+        config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+        found.append(config_dir / "projects" / _project_slug(self.session.wiki.root) / session / "tool-results")
+        out = []
+        for folder in found:
+            with contextlib.suppress(OSError, ValueError):
+                out.append(folder.resolve())
+        return out
 
     def _readable_roots(self) -> list[Path]:
         """What the chat may read: the wiki's folder, the documents folder, and every folder linked to a document."""
@@ -1050,20 +1112,31 @@ class ClaudeRuntime:
         # The wiki folder's own Claude Code settings are not loaded (setting_sources=[]): a wiki someone shared could
         # carry hooks that run commands, or allow rules, and the SDK asks no one whether to trust a folder. Its CLAUDE.md,
         # the instructions, is given to the chat here instead.
-        rules = wiki.root / "CLAUDE.md"
-        try:
-            told = rules.read_text(encoding="utf-8")[:CLAUDE_MD_CHARS] if rules.is_file() else ""
-        except OSError:
-            told = ""
+        # (a CLAUDE.md that is a link to a file outside the wiki's folder, or to a key, is not read into them)
+        rules, told = wiki.root / "CLAUDE.md", ""
+        with contextlib.suppress(OSError, ValueError):
+            real = rules.resolve()
+            if rules.is_file() and real.is_relative_to(Path(wiki.root).resolve()) and not _secret_path(real, wiki):
+                told = real.read_text(encoding="utf-8")[:CLAUDE_MD_CHARS]
         append = CLAUDE_APPEND + (f"\n\nThe wiki's own instructions, its CLAUDE.md:\n\n{told}" if told else "")
+        # The instructions reach Claude Code in a file it reads as it starts (deleted once it has): on the command line,
+        # a wiki's CLAUDE.md would pass Windows' limit on the length of a command (about 32,000 characters).
+        folder = Path(tempfile.mkdtemp(prefix="litwik-chat-"))
+        instructions = folder / "instructions.md"
+        instructions.write_bytes(append.encode("utf-8"))  # as it is: no byte-order mark, no line ends made \r\n
         options = ClaudeAgentOptions(
             cwd=str(wiki.root), cli_path=claude_cli(), model=self.session.model or None,
-            system_prompt={"type": "preset", "preset": "claude_code", "append": append},
+            system_prompt={"type": "preset", "preset": "claude_code"},
+            extra_args={"append-system-prompt-file": str(instructions)},
             # the wiki's own tools come from this service, so the chat shares the loaded models
             mcp_servers={name: {"type": "http", "url": f"{self.session.service_url}/mcp/{self.session.wiki_name}/",
                                 "headers": {"X-Litwik": "1"}},
                          DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()},
-            strict_mcp_config=True, setting_sources=[], include_partial_messages=True, max_turns=CLAUDE_TURNS,
+            strict_mcp_config=True, setting_sources=[], include_partial_messages=True,
+            max_turns=CLAUDE_SETUP_TURNS if mode_of(self.session.mode) == "setup" else CLAUDE_TURNS,
+            # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
+            # keeps its own folder on its import path (empty is unset, for Python)
+            env={"PYTHONSAFEPATH": ""} if "PYTHONSAFEPATH" in LITWIK_SET_HERE else {},
             # documents written in the app live outside the wiki folder: let Claude Code read (and, when the chat
             # may edit, change) them too
             add_dirs=[str(wiki.documents_dir)] if wiki.documents_dir.is_dir() else [],
@@ -1072,12 +1145,17 @@ class ClaudeRuntime:
             allowed_tools=[*READ_TOOLS, "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
                 "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image")),
                 *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)],
+            # never offered (CHAT_NEVER); and keys by name: Claude Code leaves them out of every Grep and Glob
+            disallowed_tools=[*CHAT_NEVER, *(f"Read(**/{glob})" for glob in keyfiles.GLOBS)],
             permission_mode="default",
             can_use_tool=self._ask,
             # the user's choice of knowledge system for a message is enforced here, tool call by tool call
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[self._guard])]})
         self.client = ClaudeSDKClient(options)
-        await self.client.connect()
+        try:
+            await self.client.connect()
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
     async def run(self, text: str, emit: Emit, knowledge: str = "auto") -> None:
         from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
@@ -1114,7 +1192,10 @@ class ClaudeRuntime:
                         content = block.content if isinstance(block.content, str) else json.dumps(block.content, default=str)
                         emit({"type": "tool_result", "id": block.tool_use_id, "ok": not block.is_error, "summary": (content or "")[:300]})
             elif isinstance(message, ResultMessage):
-                if message.is_error:
+                if message.subtype == "error_max_turns":  # the session goes on: the next message starts afresh
+                    emit({"type": "error", "message": "Stopped after the most rounds of tool use one message may take. Ask "
+                                                      "the chat to go on, or narrow the question."})
+                elif message.is_error:
                     emit({"type": "error", "message": message.result or "; ".join(message.errors or []) or message.subtype})
                 emit({"type": "done", "duration_ms": message.duration_ms, "usage": message.usage or {},
                       "cost_usd": message.total_cost_usd, "turns": message.num_turns, "stopped": False})

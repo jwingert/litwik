@@ -43,7 +43,7 @@ import time
 from . import paperindex, vectors
 from .common import CANDIDATES_DDL, DB_PATH, EMBED_MODEL, KB_DIR, SOURCES, WIKI, connect, frontmatter, short_cite
 from .owntext import MARKED
-from .parse import Paper, parse
+from .parse import Paper, SupplementUnread, parse
 from .passagetext import CONTEXT, embed_text, paper_context
 
 SCHEMA = f"""
@@ -329,7 +329,11 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
             else:
                 skipped.append(key)
             continue
-        paper = parse(key)
+        try:
+            paper = parse(key)
+        except SupplementUnread as exc:  # its passages stay as they were, under the IDs its claims cite
+            print(f"  {key}: not built again, kept as it was ({exc}); a later build tries it again")
+            continue
         if paper is None:
             if old:  # the page now reads a version with no XML: don't keep serving the other version's text
                 remove_paper(conn, key, old_version, "no XML for the version its page was read from")
@@ -382,7 +386,12 @@ def mark(citekeys: list[str] | None = None) -> dict[str, int]:
     differing: dict[str, int] = {}
     unread = []
     for key in sorted(known) if not citekeys else [k for k in citekeys if k in known]:
-        paper = parse(key) if known[key]["source_page"] else ahead.parsed(conn, key)
+        try:
+            paper = parse(key) if known[key]["source_page"] else ahead.parsed(conn, key)
+        except SupplementUnread as exc:
+            print(f"  {key}: left as it is ({exc})")
+            unread.append(key)
+            continue
         if paper is None or paper.version != (known[key]["version"] or "published"):  # (the other version's text is another text)
             unread.append(key)
             continue

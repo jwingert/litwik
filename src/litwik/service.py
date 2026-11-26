@@ -44,14 +44,27 @@ STAY_ONLINE = [False]  # `--online`: the model libraries may keep asking Hugging
 # A request that changes something (any method but GET, HEAD and OPTIONS) must carry this header. The app and litwik's
 # own clients send it; a page on another site cannot, because a browser sends a header of its own choosing across sites
 # only after asking the service first, and the service never says yes (it sends no CORS headers). The MCP endpoint is
-# also open to clients that post JSON (application/json), which a browser cannot do across sites without asking either.
+# also open to clients that post JSON (application/json) or name their MCP session (Mcp-Session-Id, as a client's
+# closing DELETE does), which a browser cannot do across sites without asking either.
 REQUEST_HEADER = "X-Litwik"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 MAX_BODY = 200 * 1024 * 1024  # bytes: a larger request body is refused (the PDF hand-over holds to its own 150 MB)
-# What a browser would run as a page or a script. Served from /api/ (a document's files, a linked folder's, figures),
-# such a file is kept from running (a sandbox) and is saved rather than shown when opened on its own.
-ACTIVE_TYPES = (b"text/html", b"image/svg+xml", b"application/xhtml+xml", b"text/xml", b"application/xml",
-                b"text/javascript", b"application/javascript", b"application/x-javascript", b"text/x-javascript")
+# The referrer policy of every answer: the full address within the service, nothing to another site. ("no-referrer"
+# would make Firefox send Origin: null on the app's own requests, which the request check refuses.)
+REFERRER_POLICY = b"same-origin"
+# What a browser cannot run, whatever the file holds. Anything else served under /api/ or /mcp/ (a document's files, a
+# linked folder's, a figure: HTML, SVG, XML of any kind, script, or a type the system's registry made up) is kept from
+# running (a sandbox), saved rather than shown when opened on its own, and, unless it is a picture, sent as plain bytes,
+# so that it cannot be loaded as a script or a style sheet either (nosniff). A picture keeps its type: the app shows a
+# document's SVG figures in <img>, where they cannot run.
+PASSIVE_TYPES = frozenset({
+    b"application/json", b"text/event-stream", b"text/plain", b"text/csv", b"text/tab-separated-values", b"text/markdown",
+    b"application/pdf", b"application/octet-stream", b"application/zip", b"application/gzip", b"application/msword",
+    b"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    b"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    b"application/vnd.openxmlformats-officedocument.presentationml.presentation", b"application/vnd.ms-excel",
+    b"image/png", b"image/jpeg", b"image/gif", b"image/webp", b"image/avif", b"image/bmp", b"image/tiff",
+    b"image/x-icon", b"image/vnd.microsoft.icon"})
 FILE_POLICY = b"sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'"
 _APP_POLICY: dict = {}
 
@@ -261,37 +274,47 @@ def refusal(scope: dict, headers: dict[str, str]) -> tuple[int, str]:
     - A browser's Origin, when there is one, must be local: not another site and not "null" (what a sandboxed frame, a
       page opened from a file or a redirect across sites sends). The one exception is litwik's own browser extension,
       matched exactly, on the two routes it uses to hand over a PDF (pdfs.extension_may).
-    - A request that changes something must carry REQUEST_HEADER (or, on the MCP endpoint, post JSON), so a page on
-      another site cannot make the service act without being able to read the answer either.
-    - Its body may not be larger than MAX_BODY."""
+    - The routes under /api/ and /mcp/ answer no request a browser marks as coming from another site (Sec-Fetch-Site:
+      cross-site): a picture, a link or a no-cors fetch on another site's page sends no Origin, but could start work
+      here. The app's own pages stay open to links from anywhere.
+    - A request that changes something must carry REQUEST_HEADER (or, on the MCP endpoint, post JSON or name its MCP
+      session), so a page on another site cannot make the service act without being able to read the answer either.
+    - Its body may not be larger than MAX_BODY, and must say its length (a chunked body is not taken)."""
     origin, path = headers.get("origin"), scope.get("path", "")
     extension = bool(origin) and scope["type"] == "http" and pdfs.extension_may(path, origin)
     if _host_name(headers.get("host", "")) not in LOCAL_NAMES:
         return 403, "this service answers local requests only"
     if origin and not extension and (origin.strip().lower() == "null" or _host_name(origin) not in LOCAL_NAMES):
         return 403, "this service answers local requests only"
-    if scope["type"] != "http" or scope.get("method", "GET").upper() in SAFE_METHODS or extension:
+    if (headers.get("sec-fetch-site", "").strip().lower() == "cross-site" and not extension
+            and path.startswith(("/api/", "/mcp/"))):
+        return 403, "this service answers local requests only"
+    if scope["type"] != "http" or scope.get("method", "GET").upper() in SAFE_METHODS:
         return 0, ""
-    mcp_json = path.startswith("/mcp/") and headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
-    if REQUEST_HEADER.lower() not in headers and not mcp_json:
+    mcp = path.startswith("/mcp/") and (headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
+                                        or "mcp-session-id" in headers)
+    if REQUEST_HEADER.lower() not in headers and not mcp and not extension:
         return 403, (f"a request that changes something must come from the litwik app or its tools: send the "
                      f"{REQUEST_HEADER} header (any value)")
-    length = headers.get("content-length", "")
+    length = headers.get("content-length", "").strip()
     if length.isdigit() and int(length) > MAX_BODY:
         return 413, f"the request is larger than this service takes ({MAX_BODY // (1024 * 1024)} MB)"
+    if not length.isdigit() and "transfer-encoding" in headers:
+        return 411, "send the request's body with its length (Content-Length): a body of unknown length is not taken"
     return 0, ""
 
 
 def secured(send, path: str):
     """Add the headers every answer carries: no guessing of content types, no framing by other sites, no referrer sent
-    on. A file served under /api/ that a browser would run (a document's HTML or SVG, a linked folder's file) is kept
-    from running and is saved rather than shown when opened on its own; what already set its own policy keeps it."""
+    to another site. A file served under /api/ or /mcp/ whose type is not one a browser cannot run (PASSIVE_TYPES) is
+    kept from running, saved rather than shown when opened on its own, and sent as plain bytes unless it is a picture;
+    what already set its own policy keeps it."""
     api = path.startswith(("/api/", "/mcp/"))
 
     async def wrapped(message):
         if message["type"] == "http.response.start":
-            headers = list(message.get("headers", []))
-            names = {k.lower() for k, _ in headers}
+            headers = [(k.lower(), v) for k, v in message.get("headers", [])]
+            names = {k for k, _ in headers}
 
             def add(name: bytes, value: bytes) -> None:
                 if name not in names:
@@ -300,11 +323,20 @@ def secured(send, path: str):
 
             add(b"x-content-type-options", b"nosniff")
             add(b"x-frame-options", b"SAMEORIGIN")
-            add(b"referrer-policy", b"no-referrer")
-            kind = next((v for k, v in headers if k.lower() == b"content-type"), b"").split(b";")[0].strip().lower()
-            if api and (kind in ACTIVE_TYPES or not kind) and message.get("status", 200) < 300:
+            add(b"referrer-policy", REFERRER_POLICY)
+            kind = next((v for k, v in headers if k == b"content-type"), b"").split(b";")[0].strip().lower()
+            passive = kind in PASSIVE_TYPES or kind.startswith((b"audio/", b"video/"))
+            if api and not passive and message.get("status", 200) < 300:
                 add(b"content-security-policy", FILE_POLICY)
-                add(b"content-disposition", b"attachment")
+                if kind and not kind.startswith(b"image/"):
+                    headers = [(k, b"application/octet-stream" if k == b"content-type" else v) for k, v in headers]
+                shown = next((v for k, v in headers if k == b"content-disposition"), None)
+                if shown is None:
+                    add(b"content-disposition", b"attachment")
+                elif not shown.strip().lower().startswith(b"attachment"):  # "inline; filename=..." keeps its name
+                    rest = shown.split(b";", 1)[1] if b";" in shown else b""
+                    saved = (b"attachment;" + rest) if rest else b"attachment"
+                    headers = [(k, saved if k == b"content-disposition" else v) for k, v in headers]
             elif api:
                 add(b"content-security-policy", b"frame-ancestors 'self'")
             message = {**message, "headers": headers}
@@ -325,13 +357,13 @@ class LocalOnly:
             status, why = refusal(scope, headers)
             if status:
                 # take in what was sent before answering: closing with the body unread resets the connection on Windows
-                # (a body over the size limit is not read: the connection is closed instead)
-                while scope["type"] == "http" and status != 413:
+                # (a body over the size limit, or of unknown length, is not read: the connection is closed instead)
+                while scope["type"] == "http" and status not in (411, 413):
                     message = await receive()
                     if message["type"] != "http.request" or not message.get("more_body"):
                         break
                 body = json.dumps({"error": why}).encode()
-                extra = [(b"connection", b"close")] if status == 413 else []
+                extra = [(b"connection", b"close")] if status in (411, 413) else []
                 await send({"type": "http.response.start", "status": status,
                             "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
                                         (b"x-content-type-options", b"nosniff"), *extra]})

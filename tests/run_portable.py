@@ -27,7 +27,7 @@ SRC = HERE.parent / "src"
 PORTABLE = [
     "test_authors.py", "test_batch.py", "test_builder.py", "test_docxread.py", "test_harness.py", "test_install.py",
     "test_lookup.py", "test_owntext.py", "test_pdfs.py", "test_pdftext.py", "test_removal.py", "test_removal_set.py",
-    "test_removal_tool.py", "test_retrieval.py", "test_runs.py", "test_screen.py", "test_setup.py", "test_status.py",
+    "test_removal_tool.py", "test_retrieval.py", "test_runs.py", "test_screen.py", "test_security.py", "test_setup.py", "test_status.py",
     "test_ties.py", "test_topics.py", "test_updates.py", "test_workmap.py",
 ]
 # Need the AC wiki's own papers or knowledge base (or its GPU models): test_agents, test_ahead, test_claims,
@@ -39,7 +39,8 @@ def run(script: str, timeout: float) -> tuple[str, int, float, str]:
     with tempfile.TemporaryDirectory(prefix="litwik_portable_") as tmp:
         home = Path(tmp) / "home"
         home.mkdir()
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("LITWIK_", "CLAUDE", "ANTHROPIC_"))}
+        # (PYTHONSAFEPATH too: litwik sets it for the processes it starts, and some scripts import a helper beside them)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("LITWIK_", "CLAUDE", "ANTHROPIC_")) and k != "PYTHONSAFEPATH"}
         env |= {"LITWIK_HOME": str(home), "HF_HUB_OFFLINE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
                 "PYTHONPATH": os.pathsep.join(filter(None, [str(SRC), env.get("PYTHONPATH", "")]))}
         fixture = Path(tmp) / "fixture"
