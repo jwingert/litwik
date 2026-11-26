@@ -324,11 +324,9 @@ def callouts(page: Page) -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------------------- what rests on a paper
-def names_of(citekey: str, raw: dict[str, str]) -> dict:
-    """How the wiki's prose names a paper, outside links. `aliases`: what its links are shown as (with a year, and shown
-    for no other paper's links) and its short citation; `pattern`: its first author's surname with the year. Neither
-    holds a name that another paper of the wiki goes by. `surname`: the surname without a year, which may be another
-    paper's. raw: the pages' texts (LF), by name."""
+def names_known(raw: dict[str, str]) -> tuple[dict, dict]:
+    """For names_of: every source page's authors and year, and what the wiki's links to source pages are shown as (with a
+    year), each with the papers it is shown for. raw: the pages' texts (LF), by name."""
     heads: dict[str, tuple[str, str]] = {}
     for name in source_names():
         fm = fields(topics._Doc(raw.get(name, "").split("\n# ", 1)[0]).fm)
@@ -342,6 +340,15 @@ def names_of(citekey: str, raw: dict[str, str]) -> dict:
     for key, (authors, year) in heads.items():
         if authors and year:
             shown.setdefault(short_cite(authors, year), set()).add(key)
+    return heads, shown
+
+
+def names_of(citekey: str, raw: dict[str, str], known: tuple[dict, dict] | None = None) -> dict:
+    """How the wiki's prose names a paper, outside links. `aliases`: what its links are shown as (with a year, and shown
+    for no other paper's links) and its short citation; `pattern`: its first author's surname with the year. Neither
+    holds a name that another paper of the wiki goes by. `surname`: the surname without a year, which may be another
+    paper's. raw: the pages' texts (LF), by name. known: names_known(raw), when several papers are asked about."""
+    heads, shown = known or names_known(raw)
 
     def surnames(authors: str) -> list[str]:
         """Family names as PubMed gives them: 'de Hoz L' -> 'de Hoz'."""
@@ -796,9 +803,16 @@ def check_page(plan: dict, entry: dict) -> dict:
     except UnicodeDecodeError as exc:
         bad(f"out/{name}.md is not UTF-8 text ({exc.reason})")
         return r
-    before, sources = load(snap), source_names()
-    find = Finder(citekey, sources, plan["paper"]["naming"])
-    strict = entry["type"] in CLAIM_TYPES  # (a source page may name it: as what its own paper says of it)
+    find = Finder(citekey, source_names(), plan["paper"]["naming"])
+    return compare(r, load(snap), out, find, {citekey}, entry["type"] in CLAIM_TYPES)
+
+
+def compare(r: dict, before: Page, out: Page, find, leaving: set[str], strict: bool) -> dict:
+    """An edited page against the page it was made from, for check_page: what is wrong goes to r["problems"], what a reader
+    should look at to r["notes"], what changed to r["diff"]. find: a Finder, or anything with its hits, by_surname and
+    target (removal_set.py checks a page for several papers at once). leaving: the citekeys that go. strict: on a page of
+    claims the paper's name goes too (a source page may name it: as what its own paper says of it)."""
+    bad, note, sources = r["problems"].append, r["notes"].append, source_names()
     says = {"link": "links to it", "figure": "shows a figure of it", "citekey": "names its citekey", "name": "names it"}
     for u in units(out):  # the paper itself
         how = find.hits(u["text"])
@@ -811,9 +825,9 @@ def check_page(plan: dict, entry: dict) -> dict:
         elif strict and find.by_surname(u["text"]):
             note(f"{where} holds its first author's surname, for it or for another paper: {short(u['text'])}")
     was, is_ = before.fm, out.fm  # frontmatter
-    if citekey in items(is_.get("sources", "")):
+    if leaving & set(items(is_.get("sources", ""))):
         bad("`sources` still lists it")
-    if [k for k in items(was.get("sources", "")) if k != citekey] != [k for k in items(is_.get("sources", "")) if k != citekey]:
+    if [k for k in items(was.get("sources", "")) if k not in leaving] != [k for k in items(is_.get("sources", "")) if k not in leaving]:
         bad("`sources` changed beyond taking the paper out")
     for k in sorted((set(was) | set(is_)) - {"updated", "sources"}):
         a, b = (" ".join(fm.get(k, "").split()) for fm in (was, is_))
@@ -823,7 +837,7 @@ def check_page(plan: dict, entry: dict) -> dict:
             same = a == b
         if not same:
             bad(f"frontmatter `{k}` changed: {short(a, 60) or 'none'} -> {short(b, 60) or 'none'}")
-    old, new = (set(topics.cited(p.doc.prose(), sources)) - {citekey} for p in (before, out))  # the other papers
+    old, new = (set(topics.cited(p.doc.prose(), sources)) - leaving for p in (before, out))  # the other papers
     for k in sorted(old - new):
         bad(f"no longer cites {k}")
     for k in sorted(new - old):
@@ -871,7 +885,7 @@ def check_page(plan: dict, entry: dict) -> dict:
         bad("almost nothing is left of the page")
     note(f"{words[0]:,} -> {words[1]:,} words outside generated regions")
     targets = [{find.target(m.group(2)) for _, line in p.lines() for m in LINK.finditer(line)} for p in (before, out)]
-    gone = sorted(targets[0] - targets[1] - old - {citekey})
+    gone = sorted(targets[0] - targets[1] - old - leaving)
     if gone:
         note(f"no longer links to {', '.join(gone)}")
     if strict and not new:
@@ -1544,7 +1558,7 @@ def cmd_undo(citekey: str, dry_run: bool = False, force: bool = False, keep_chan
 # --------------------------------------------------------------------------------------------------------------- status
 def cmd_status(citekeys: list[str]) -> int:
     """One line per paper. Exit code 1 while a removal is half done."""
-    keys = citekeys or (sorted(p.name for p in WORK.iterdir() if p.is_dir() and p.name != "scratch") if WORK.is_dir() else [])
+    keys = citekeys or (sorted(p.name for p in WORK.iterdir() if p.is_dir() and p.name not in ("scratch", "sets", "done")) if WORK.is_dir() else [])
     conn = read_only() if DB_PATH.is_file() else None
     half = 0
     for key in keys:
