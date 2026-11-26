@@ -9,7 +9,7 @@ export const meta = {
   ],
 }
 
-// args: { pages: [{ page, wikiPage, out? }], date, topicsRoot?, vault?, python?, effort?: { plan, check, revise },
+// args: { pages: [{ page, wikiPage, out? }], date, topicsRoot, vault, python, effort?: { plan, check, revise },
 //         model?: { plan, check, revise } }
 //   page: the topic page's name; wikiPage: its file; out: where the plan goes (default <topicsRoot>\split\<page>.plan.json)
 //   date: the split's date, YYYY-MM-DD (a workflow can't read the clock)
