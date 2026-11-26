@@ -51,7 +51,10 @@ PER_REQUEST = 100
 
 
 def settings() -> dict | None:
-    f = discover.scope().get("focus")
+    try:
+        f = discover.scope().get("focus")
+    except FileNotFoundError:  # a wiki without a scope file has no focus either
+        return None
     return f if isinstance(f, dict) and f.get("ties") else None
 
 
