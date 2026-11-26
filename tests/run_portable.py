@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parent / "src"
 # Scripts that build their own small wiki in a temp folder (or need none) and load no model.
 PORTABLE = [
-    "test_authors.py", "test_batch.py", "test_builder.py", "test_docxread.py", "test_harness.py", "test_install.py",
+    "test_authors.py", "test_batch.py", "test_builder.py", "test_docxread.py", "test_flows.py", "test_harness.py", "test_install.py",
     "test_lookup.py", "test_owntext.py", "test_pdfs.py", "test_pdftext.py", "test_removal.py", "test_removal_set.py",
     "test_removal_tool.py", "test_retrieval.py", "test_runs.py", "test_screen.py", "test_security.py", "test_setup.py", "test_status.py",
     "test_ties.py", "test_topics.py", "test_updates.py", "test_workmap.py",
