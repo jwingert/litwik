@@ -10,6 +10,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { Bold, Bot, Italic, PenLine, ShieldCheck, TextSearch, Underline } from 'lucide-react';
 import { type CSSProperties, forwardRef, type JSX, type MouseEvent as ReactMouseEvent, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
+import { DropLine, dropTarget, figurePlace } from '../editor/dropline';
 import { BlockId, Citation, Figure, findText, KeptSelection, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
 import { Footnote, type FootnoteView } from '../editor/footnote';
 import { Pages } from '../editor/pages';
@@ -126,7 +127,8 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true } }),
+      // (the editor's own drop cursor is off: editor/dropline.ts draws the place of a drop)
+      StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true }, dropcursor: false }),
       TextStyleKit.configure({ lineHeight: false }),
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       Subscript,
@@ -143,13 +145,15 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       KeptSelection,
       Footnote,
       Pages,
+      DropLine,
     ],
     content: value,
     editorProps: {
       attributes: { class: 'sheet__text', spellcheck: 'true' },
       // an image pasted or dropped from outside becomes a picture of the document
       handlePaste: (_view, event) => takeImages(event.clipboardData?.files),
-      handleDrop: (_view, event, _slice, moved) => !moved && takeImages((event as DragEvent).dataTransfer?.files),
+      // (a picture file dropped on the page goes to the break the drop line showed, not to where the cursor was)
+      handleDrop: (view, event, _slice, moved) => !moved && takeImages((event as DragEvent).dataTransfer?.files, dropTarget(view, event as DragEvent)),
       handleKeyDown: (_view, event) => keys.current(event),
     },
     onUpdate: ({ editor: e }) => {
@@ -163,13 +167,16 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     },
   });
 
-  const addPicture = async (file: File): Promise<void> => {
+  /** `at`: where the picture was dropped; without it the picture goes to the cursor */
+  const addPicture = async (file: File, at?: number | null): Promise<void> => {
     const src = await picture.current(file);
-    if (src) editor?.chain().focus().insertFigure(src, '').run();
+    if (!src || !editor) return;
+    if (typeof at === 'number') editor.chain().focus().insertContentAt(figurePlace(editor.view, at), { type: 'figure', attrs: { src } }).run();
+    else editor.chain().focus().insertFigure(src, '').run();
   };
-  function takeImages(files: FileList | null | undefined): boolean {
+  function takeImages(files: FileList | null | undefined, at?: number | null): boolean {
     const images = [...(files ?? [])].filter((f) => f.type.startsWith('image/'));
-    images.forEach((file) => void addPicture(file));
+    images.forEach((file) => void addPicture(file, at));
     return images.length > 0;
   }
 

@@ -2185,6 +2185,50 @@ mark {
   z-index: 7;
 }
 
+/* Where what is dragged will land (editor/dropline.ts): a line across the text at the break a picture or a block
+   will be put at, with a knob at each end, or a caret where dragged text will go. Above everything on the sheet. */
+.dropline {
+  position: absolute;
+  z-index: 9;
+  border-radius: 2px;
+  background: #c2410c;
+  pointer-events: none;
+}
+
+.dropline--block {
+  height: 3px;
+  margin-top: -1.5px;
+}
+
+.dropline--block::before,
+.dropline--block::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: inherit;
+}
+
+.dropline--block::before {
+  left: -5px;
+}
+
+.dropline--block::after {
+  right: -5px;
+}
+
+.dropline--caret {
+  width: 2px;
+  margin-left: -1px;
+}
+
+:root[data-theme='dark'] .dropline {
+  background: #ffc400;
+}
+
 /* the tools of a selection are the app's, not the page's: the editor puts them on the sheet, and they stand above
    everything on it, the turning layer too */
 .sheet :has(> .bubble) {
