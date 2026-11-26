@@ -1396,7 +1396,8 @@ search takes seconds rather than a fraction of one).
   certificate, and the Python build it downloads, are refused where it is on (Windows Security, App & browser
   control). Releases are not signed yet.
 
-What the release is made of, and how to build it (CI does it, `.github/workflows/ci.yml`):
+What the release is made of, and how to build it (CI does it, `.github/workflows/ci.yml`, when it is started by hand
+under Actions on GitHub or a tag `v*` is pushed; it does not run on every push to main):
 `packaging/locked_wheel.py` builds the wheel with the app inside and every package pinned to `uv.lock`;
 `packaging/pyapp.py` compiles a [PyApp](https://ofek.dev/pyapp/) launcher around it for one variant (needs Rust).
 

@@ -1,12 +1,14 @@
 # Build and check litwik on Windows and Linux, with PyTorch for the processor; then build the launchers and check that
 # one installs litwik on a runner with nothing set up. A tag v* also makes a draft release with the wheel and launchers.
+#
+# It runs when it is started by hand (Actions, CI, Run workflow) and on a tag v*. It does not run on a push to main or
+# on a pull request: main is pushed to many times a day, and each run takes runners on two systems (the human's
+# choice, 2026-11-26).
 name: CI
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
