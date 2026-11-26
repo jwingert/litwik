@@ -48,8 +48,8 @@ Spending. Every agent has a turn cap. The harness pauses at a rate-limit warning
 or more (default: the wiki's total_ceiling_percent, [runs] of wiki.toml), and at any refusal: what is still to do
 comes back as null, and the run says so (exit 4). --weekly: the run is part of the scheduled weekly run, which gives
 the week's total use now (--allowance-now; exit 2 without it). It is refused (exit 3) while the scheduled run is
-paused, when `runs.gate` says the caps or the ceiling leave no room, and, for a lean-ingest of new papers, when its
-args hold more papers than the caps leave. Exit 5: no agent finished.
+paused, and when `runs.gate` says the caps or the ceiling leave no room. (The batch's size is set by `batch select`,
+which counts a whole run's points a paper.) Exit 5: no agent finished.
 
 Node.js 20 or later runs the scripts: the first `node` on PATH (never the current folder's), the usual install
 folders, or LITWIK_NODE. It is run from an empty folder, with only the host, the script and the run's context
@@ -630,11 +630,6 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if not gate["ok"]:
             print(f"Not run: {gate['why']}", file=sys.stderr)
-            return 3
-        fresh = Path(args.workflow).stem == "lean-ingest" and isinstance(given, dict) and not given.get("from")
-        if fresh and len(given.get("papers") or []) > gate["papers_max"]:
-            print(f"Not run: {len(given['papers'])} papers to ingest, and the caps leave room for {gate['papers_max']} "
-                  f"({gate['points_left']:g} points at {gate['points_per_paper']:g} a paper)", file=sys.stderr)
             return 3
     warn_at = (args.warn_at if args.warn_at is not None else settings["total_ceiling_percent"]) / 100
     try:

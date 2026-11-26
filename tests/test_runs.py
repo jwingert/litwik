@@ -413,16 +413,21 @@ many = T / "lean-args.json"
 many.write_text(json.dumps({"papers": [{"citekey": f"p-{i}"} for i in range(99)]}), encoding="utf-8")
 asked = {flags: subprocess.run([sys.executable, "-m", "litwik.flows", "run", "lean-ingest", str(many), *flags.split()], env=env, capture_output=True,
                                text=True, encoding="utf-8", timeout=300)
-         for flags in ("--weekly", "--weekly --allowance-now 95", "--weekly --allowance-now 140", "--weekly --allowance-now 10")}
+         for flags in ("--weekly", "--weekly --allowance-now 95", "--weekly --allowance-now 140")}  # each refused before any agent
 weekly_select = subprocess.run([sys.executable, "-m", "litwik.batch", "select", "99", "--n", "10", "--weekly"], env=env, capture_output=True, text=True,
                                encoding="utf-8", timeout=300)
 check(asked["--weekly"].returncode == 2 and "needs --allowance-now" in asked["--weekly"].stderr and weekly_select.returncode == 2
       and "needs --allowance-now" in weekly_select.stdout,
       "a step of the scheduled run gives the week's total use: without it, flows run --weekly and batch select --weekly refuse (exit 2)")
 check(asked["--weekly --allowance-now 95"].returncode == 3 and "ceiling" in asked["--weekly --allowance-now 95"].stderr
-      and asked["--weekly --allowance-now 140"].returncode == 2 and "Traceback" not in asked["--weekly --allowance-now 140"].stderr
-      and asked["--weekly --allowance-now 10"].returncode == 3 and "99 papers to ingest" in asked["--weekly --allowance-now 10"].stderr,
-      "flows run --weekly is refused at the ceiling, says what is wrong with a number that is not a percent, and runs no lean-ingest of more new papers than the caps leave")
+      and asked["--weekly --allowance-now 140"].returncode == 2 and "Traceback" not in asked["--weekly --allowance-now 140"].stderr,
+      "flows run --weekly is refused at the ceiling, and says what is wrong with a number that is not a percent")
+runs.save(g, {"runs": {"paused": True}})
+held = subprocess.run([sys.executable, "-m", "litwik.runs", "gate", "--weekly"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+free = subprocess.run([sys.executable, "-m", "litwik.runs", "gate"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+check(held.returncode == 3 and "paused" in held.stdout and free.returncode == 0,
+      "`litwik runs gate --weekly` says no while the scheduled run is paused; without --weekly the pause is not its business")
+runs.save(g, {"runs": {"paused": False}})
 
 print("\n== 6. The routes, in the app's own service")
 for name in ("LITWIK_WIKI",):

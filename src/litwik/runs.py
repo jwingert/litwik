@@ -42,7 +42,7 @@ does not know are kept and shown as they are.
     litwik runs record FILE [--final]   write status.json from FILE (one run's status object; - for standard
                                         input). --final: the run has ended, so it also goes into history.jsonl and,
                                         when discovery_ran, [discovery] last_run becomes the day the run started.
-    litwik runs gate [--allowance-now P] [--json]
+    litwik runs gate [--weekly] [--allowance-now P] [--json]
                                         whether the wiki's runs may take on more work this week, and how many papers
                                         the caps leave (exit 3 when not). `litwik batch select` asks it for every batch,
                                         and `litwik flows run --weekly` before it starts: no batch is handed out past
@@ -993,6 +993,7 @@ def main(argv: list[str] | None = None) -> int:
     record_p.add_argument("--final", action="store_true", help="the run has ended: add it to the history")
     gate_p = sub.add_parser("gate", help="whether the caps leave room for more work this week, and for how many papers (exit 3: no)")
     gate_p.add_argument("--allowance-now", type=float, help="the week's total use in percent now, as get_usage shows it")
+    gate_p.add_argument("--weekly", action="store_true", help="for the scheduled run: refused while it is paused")
     gate_p.add_argument("--json", action="store_true", help="print it as JSON")
     queue_p = sub.add_parser("queue", help="papers to ingest first: add, remove, list")
     queue_sub = queue_p.add_subparsers(dest="action", required=True, metavar="{add,remove,list}")
@@ -1011,7 +1012,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(o, indent=2, ensure_ascii=False) if getattr(args, "json", False) else describe(o))
             return 0
         if args.command == "gate":
-            g = gate(wiki, args.allowance_now)
+            g = gate(wiki, args.allowance_now, weekly=args.weekly)
             if args.json:
                 print(json.dumps(g, indent=2))
             else:
