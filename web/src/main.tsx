@@ -5,7 +5,10 @@ import { BrowserRouter } from 'react-router-dom';
 
 import { ApiError } from './api';
 import { App } from './App';
+import { startTheme } from './lib/theme';
 import './styles.css';
+
+startTheme();
 
 const client = new QueryClient({
   defaultOptions: {

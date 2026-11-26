@@ -6,6 +6,7 @@ import { Link, useOutletContext, useParams, useSearchParams } from 'react-router
 import { api, type Paper, type Passage, type WikiInfo } from '../api';
 import { ErrorNote, Spinner } from '../components/common';
 import { RelatedPanel } from '../components/RelatedPanel';
+import { Splitter } from '../components/Splitter';
 import { WikiPage } from '../components/WikiPage';
 import { authorLine, figureLabel, listField, ownAndLeftOut, plural, sections } from '../lib/text';
 import { LINK_ORDER, pdfsApi } from '../pdfsApi';
@@ -71,6 +72,7 @@ export function PaperView(): JSX.Element {
         ) : null}
         {tab === 'page' ? <WikiPage wiki={wiki.name} slug={citekey} /> : null}
       </div>
+      <Splitter pane="reader" side="right" label="Width of the side panel" />
       <RelatedPanel wiki={wiki.name} workId={p.work} citekey={citekey} />
       {figure && byPid.get(figure) ? (
         <Lightbox wiki={wiki.name} figure={byPid.get(figure) as Passage} onClose={() => setFigure(null)} />

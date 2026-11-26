@@ -7,6 +7,7 @@ import { api, type WikiInfo } from '../api';
 import { ErrorNote, Spinner, StatusBadge, Tags } from '../components/common';
 import { QueueButton } from '../components/QueueButton';
 import { RelatedPanel } from '../components/RelatedPanel';
+import { Splitter } from '../components/Splitter';
 import { authorLine, shortCite } from '../lib/text';
 
 const LINK_NAMES: Record<string, string> = {
@@ -68,6 +69,7 @@ export function WorkView(): JSX.Element {
           </p>
         </article>
       </div>
+      <Splitter pane="reader" side="right" label="Width of the side panel" />
       <RelatedPanel wiki={wiki.name} workId={w.id} />
     </div>
   );

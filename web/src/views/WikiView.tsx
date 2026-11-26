@@ -4,6 +4,7 @@ import { Link, NavLink, useOutletContext, useParams } from 'react-router-dom';
 
 import { api, type PageInfo, type WikiInfo } from '../api';
 import { ErrorNote, Spinner } from '../components/common';
+import { Splitter } from '../components/Splitter';
 import { WikiPage } from '../components/WikiPage';
 import { WikiStrip } from '../components/WikiStrip';
 
@@ -63,6 +64,7 @@ export function WikiView(): JSX.Element {
               </div>
             ))}
           </nav>
+          <Splitter pane="wiki" side="left" label="Width of the page list" />
           <div style={{ minHeight: 0, overflow: 'auto' }}>
             {inCorpus && current ? (
               <p style={{ maxWidth: 800, margin: '16px auto -10px', padding: '0 32px' }}>

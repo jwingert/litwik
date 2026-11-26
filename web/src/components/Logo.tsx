@@ -1,5 +1,7 @@
 import type { JSX } from 'react';
 
+import { flameOutline } from '../lib/flame';
+
 /** How high the scroll's upper edge stands in the drawing (its lower edge is at 270; the letters stand on 236, the t
     reaches up to 120). At 104 the edge is just above the letters: the L, the t and the K's arm are one height. */
 const TOP = 104;
@@ -18,15 +20,9 @@ const FLAME = 9.5;
     edge and below the lower one. */
 const BOX = { x: 69, y: TOP - 5, width: 396, height: 280 - TOP };
 
-/** The outline of the flame over the i that stands at `x`: a point above, a round part below. */
+/** The outline of the flame over the i that stands at `x`: a point above, a round part below (lib/flame.ts). */
 function flame(x: number): string {
-  const k = FLAME / 8; // (drawn first with a radius of 8: these are that drawing's measures)
-  const y = 160 - FLAME;
-  const n = (value: number): number => Math.round(value * 100) / 100;
-  return (
-    `M${x} ${n(y - 16 * k)} C${n(x + 1.5 * k)} ${n(y - 10 * k)} ${n(x + 8 * k)} ${n(y - 7 * k)} ${n(x + 8 * k)} ${y} ` +
-    `A${FLAME} ${FLAME} 0 0 1 ${n(x - 8 * k)} ${y} C${n(x - 8 * k)} ${n(y - 7 * k)} ${n(x - 1.5 * k)} ${n(y - 10 * k)} ${x} ${n(y - 16 * k)} Z`
-  );
+  return flameOutline(x, 160 - FLAME, FLAME);
 }
 
 /**

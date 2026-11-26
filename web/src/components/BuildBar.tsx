@@ -1,10 +1,12 @@
 import type { JSX } from 'react';
 
 import { type BarState, fraction, type Stretch } from '../lib/layout';
+import { Flame } from './Flame';
 
 /**
  * How far a build or an update has come: one bar in stretches (draft, find, screen, index, pages, check), lit up to
- * where it is, with the stretch in hand glowing while it runs. `compact` leaves the stretches' names out.
+ * where it is, with the stretch in hand glowing while it runs and the mark's flame burning where its light ends.
+ * `compact` leaves the stretches' names out.
  */
 export function BuildBar({ list, state, compact = false }: { list: Stretch[]; state: BarState; compact?: boolean }): JSX.Element {
   const percent = Math.round(fraction(list) * 100);
@@ -15,7 +17,7 @@ export function BuildBar({ list, state, compact = false }: { list: Stretch[]; st
       <div className="bar__track" role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
         {list.map((s) => (
           <span key={s.id} className={`bar__seg is-${s.state}`} style={{ flexGrow: s.weight }}>
-            <i style={{ width: `${lit(s)}%` }} />
+            <i style={{ width: `${lit(s)}%` }}>{state === 'running' && s.state === 'now' ? <Flame className="bar__flame" size={compact ? 17 : 23} /> : null}</i>
           </span>
         ))}
       </div>

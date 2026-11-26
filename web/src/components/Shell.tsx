@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Database, FileText, Hammer, Library, type LucideIcon, MessageSquare, PenLine, Plug, Search } from 'lucide-react';
+import { BookOpen, Database, FileText, Hammer, Library, type LucideIcon, MessageSquare, PanelLeftClose, PanelLeftOpen, PenLine, Plug, Search } from 'lucide-react';
 import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
@@ -8,7 +8,9 @@ import { type NavItem, navItems } from '../lib/layout';
 import { AgentPane } from './AgentPane';
 import { BuildRunner } from './BuildRunner';
 import { ErrorNote, Spinner } from './common';
+import { Lamp } from './Flame';
 import { Logo } from './Logo';
+import { Splitter } from './Splitter';
 
 /** Where the form that makes a wiki lives. No wiki can have this name: a wiki's name starts with a letter. */
 export const NEW_WIKI = '/_new';
@@ -22,7 +24,8 @@ const NAV: Record<NavItem, { label: string; icon: LucideIcon }> = {
   build: { label: 'Build', icon: Hammer },
 };
 
-/** The frame around every view of one wiki: the rail (wiki, navigation, service state) and the search bar. */
+/** The frame around every view of one wiki: the rail (wiki, navigation, service state) and the top bar (the rail's
+    switch, the search, the chat, the lamp that switches the lights). */
 export function Shell(): JSX.Element {
   const { wiki = '' } = useParams();
   const navigate = useNavigate();
@@ -37,6 +40,12 @@ export function Shell(): JSX.Element {
   const toggleAgent = (open: boolean): void => {
     setAgentOpen(open);
     localStorage.setItem('litwik.agent.open', open ? '1' : '0');
+  };
+  // the rail can be put away, to give the page the whole width
+  const [railOpen, setRailOpen] = useState(() => localStorage.getItem('litwik.rail') !== '0');
+  const toggleRail = (): void => {
+    localStorage.setItem('litwik.rail', railOpen ? '0' : '1');
+    setRailOpen(!railOpen);
   };
   useEffect(() => setText(shownQuery), [shownQuery]);
   // a request prepared elsewhere in the app (the Wiki page's Refresh) opens the chat pane; the chat takes the text
@@ -67,7 +76,7 @@ export function Shell(): JSX.Element {
 
   const beside = agentOpen && !onDocument; // the chat's own column; with a document open the writer holds the chat
   return (
-    <div className={`shell${beside ? ' shell--agent' : ''}`}>
+    <div className={`shell${beside ? ' shell--agent' : ''}${railOpen ? '' : ' shell--norail'}`}>
       <aside className="rail">
         <Link className="brand" to={`/${wiki}`} title="litwik">
           <Logo label="litwik" />
@@ -106,6 +115,9 @@ export function Shell(): JSX.Element {
       </aside>
       <div className="main">
         <header className="topbar">
+          <button type="button" className="topbar__rail" aria-expanded={railOpen} aria-label={railOpen ? 'Hide the side bar' : 'Show the side bar'} title={railOpen ? 'Hide the side bar' : 'Show the side bar'} onClick={toggleRail}>
+            {railOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
+          </button>
           <form className="searchbox" onSubmit={submit} role="search">
             <Search size={15} />
             <input
@@ -131,6 +143,7 @@ export function Shell(): JSX.Element {
               <MessageSquare size={15} /> <span className="label">Chat</span>
             </button>
           )}
+          <Lamp />
         </header>
         <main className="content">
           {wikis.isLoading ? (
@@ -150,6 +163,7 @@ export function Shell(): JSX.Element {
           )}
         </main>
       </div>
+      {beside && current ? <Splitter pane="chat" side="right" label="Width of the chat" /> : null}
       {beside && current ? <AgentPane onClose={() => toggleAgent(false)} /> : null}
       {current ? <BuildRunner wiki={current.name} /> : null}
     </div>

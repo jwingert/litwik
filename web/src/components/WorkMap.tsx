@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import { api, type WorkFilters } from '../api';
 import { BY_PICKED, BY_STAGE, colouring, type MapPoint, tagGroups, toScreen, type View, zoomAbout } from '../lib/map';
 import { shortCite } from '../lib/text';
+import { useTheme } from '../lib/theme';
 import { ErrorNote, Spinner, StatusBadge, Tags, workPath } from './common';
 
 const HOME: View = { k: 1, ox: 0, oy: 0 };
@@ -26,6 +27,7 @@ export function WorkMap({ wiki, filters, hasWiki }: { wiki: string; filters: Wor
   const [hover, setHover] = useState<{ i: number; x: number; y: number } | null>(null);
   const [picked, setPicked] = useState('');
   const drag = useRef<{ x: number; y: number; view: View; moved: boolean } | null>(null);
+  const theme = useTheme(); // the points take their colours from the stylesheet: drawn again when the lights change
 
   const map = useQuery({
     queryKey: ['map', wiki],
@@ -137,7 +139,7 @@ export function WorkMap({ wiki, filters, hasWiki }: { wiki: string; filters: Wor
       g.arc(x, y, r + 5, 0, 6.3);
       g.stroke();
     }
-  }, [size, view, points, colours, off, lit, chosen, near.data, by, index]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [size, view, points, colours, off, lit, chosen, near.data, by, index, theme]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** The work under a screen position, if one is shown there. */
   const under = (sx: number, sy: number): number => {

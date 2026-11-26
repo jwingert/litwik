@@ -694,6 +694,14 @@ What it has so far:
   the writer's side panel instead. It is one conversation: it goes on as you move between views, and closing the
   pane keeps it. Answers stream in, tool use is shown, and passage IDs and page names in an answer are links into
   the reader and the wiki.
+- **The frame**: the top bar holds, at its left, the switch that puts the rail (the logo, the wiki and the
+  navigation) away and brings it back, so a page can have the whole width; and at its right the lamp, the logo's
+  flame. Lit, the app is on its light ground; a click puts the flame out and the lights with it (the dark ground).
+  Until the lamp is clicked the app follows the system's setting. The line between two panes can be dragged: the
+  chat beside a page, the writer's side panel, the reader's, and the list of wiki pages. A pane grows only as far
+  as the one beside it keeps a width that can be read; the arrow keys move a line that has the focus, and a double
+  click gives the pane its own width back. The rail's state, the lamp and each width are kept in the browser. The
+  same flame burns at the head of a running progress bar and wherever the app waits.
 - **Agents**: the models and agents this computer can reach, connected once for every wiki. Claude Code with its
   sign-in state, a Sign in button and the command behind it; OpenRouter and TypeSafe with a field to paste a key
   into and a Check; Ollama and llama-server with whether they answer, how to start them, and their address; and

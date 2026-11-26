@@ -8,6 +8,7 @@ import { AgentPane } from '../components/AgentPane';
 import { Empty, ErrorNote, Spinner, StatusBadge } from '../components/common';
 import { ReviewPanel } from '../components/ReviewPanel';
 import { RichEditor, type RichEditorHandle } from '../components/RichEditor';
+import { Splitter } from '../components/Splitter';
 import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type Imported, type LinkedFile, type LinkedFolder, type Support } from '../documentsApi';
 import { connectDocument, setPlace } from '../lib/bridge';
 import { placeContext, REWORD_REQUEST, VERIFY_REQUEST } from '../lib/chat';
@@ -538,6 +539,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           }}
           onReword={() => window.dispatchEvent(new CustomEvent('litwik:send', { detail: REWORD_REQUEST }))}
         />
+        <Splitter pane="write" side="right" label="Width of the side panel" />
         <aside className="reader__side write__side">
           <div className="sidehead">
             <div className="tabs" role="tablist">
