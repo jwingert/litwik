@@ -14,9 +14,10 @@ Selection (adopted 2026-11-22, the human's choice: the most on-topic and essenti
   Only papers whose JATS XML is in NCBI's PMC dataset on AWS are taken (the ingest reads XML).
 
 Usage, from inside the wiki:
-  litwik batch select <batch> [--n N] [--kinds primary,review] [--allowance-now P]
+  litwik batch select <batch> [--n N] [--kinds primary,review] [--weekly --allowance-now P]
                                            the next papers (selected.json); none when the week's cap is used up, and
-                                           no more than the caps leave (litwik runs gate)
+                                           no more than the caps leave (litwik runs gate); --weekly: the scheduled
+                                           run's, refused while it is paused
   litwik batch meta <batch>                OpenAlex and PubMed lookups (meta.json)
   litwik batch keys <batch>                citekeys (keys.tsv): first author, PubMed year, two title words; unique
   litwik batch fetch <batch>               litwik fetch_paper and jats_text for each paper (fetch.json, text/)
@@ -191,10 +192,14 @@ def s3_listing(pmcid: str):
                    "imgs": sum(k.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".tif")) for k in f)}
 
 
-def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None = None) -> int:
+def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None = None, weekly: bool = False) -> int:
     from . import runs
     from .common import WIKI
-    g = runs.gate(WIKI, allowance_now)
+    try:
+        g = runs.gate(WIKI, allowance_now, weekly=weekly)
+    except runs.RunsError as exc:
+        print(f"No batch: {exc}")
+        return 2
     if not g["ok"]:
         print(f"No batch: {g['why']} (litwik runs gate)")
         return 3
@@ -1513,6 +1518,7 @@ def main() -> int:
     p.add_argument("--n", type=int, default=100)
     p.add_argument("--kinds", default="primary", help="paper kinds, comma-separated (primary, review, methods)")
     p.add_argument("--allowance-now", type=float, help="the week's total use in percent now (get_usage): held to the ceiling too")
+    p.add_argument("--weekly", action="store_true", help="the scheduled run's batch: refused while the run is paused; needs --allowance-now")
     for name in ("meta", "keys", "fetch", "read-args", "build"):
         p = sub.add_parser(name)
         p.add_argument("batch")
@@ -1556,7 +1562,10 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     if a.cmd == "select":
-        return cmd_select(a.batch, a.n, [k.strip() for k in a.kinds.split(",") if k.strip()], a.allowance_now)
+        if a.weekly and a.allowance_now is None:
+            print("--weekly needs --allowance-now <the week's total use in percent, from get_usage>")
+            return 2
+        return cmd_select(a.batch, a.n, [k.strip() for k in a.kinds.split(",") if k.strip()], a.allowance_now, a.weekly)
     if a.cmd == "meta":
         return cmd_meta(a.batch)
     if a.cmd == "keys":

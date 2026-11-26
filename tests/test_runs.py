@@ -393,14 +393,36 @@ runs.save(g, {"runs": {"weekly_cost_cap_usd": 200}})
 check(not runs.gate(g, now=WED)["ok"] and "$250.00" in runs.gate(g, now=WED)["why"] and "$200.00" in runs.gate(g, now=WED)["why"],
       "the weekly dollar cap holds too: $250 of list-price work this week against a cap of $200")
 runs.save(g, {"runs": {"weekly_cost_cap_usd": 0, "paused": True}})
-check(not runs.gate(g, now=WED)["ok"] and "paused" in runs.gate(g, now=WED)["why"], "a paused run takes on no work")
-runs.save(g, {"runs": {"paused": False, "weekly_cap_percent": 21}})
+check(not runs.gate(g, now=WED, weekly=True)["ok"] and "paused" in runs.gate(g, now=WED, weekly=True)["why"] and runs.gate(g, now=WED)["ok"],
+      "a paused schedule takes on no work in the scheduled run, and does not hold back a batch asked for by hand")
+runs.save(g, {"runs": {"paused": False, "weekly_cost_cap_usd": 300}})
+runs.record(g, {"started": local(2026, 11, 25, 10, 0).isoformat(), "ended": "", "state": "running",
+                "steps": [{"step": "read-scope", "state": "done", "cost_usd": 40}, {"step": "ingest", "state": "done", "cost_usd": 20}]})
+paid = runs.gate(g, now=WED)
+check(not paid["ok"] and "$310.00" in paid["why"] and "$300.00" in paid["why"],
+      "a run still going counts what its steps cost against the dollar cap: $250 + $40 + $20 against $300")
+runs.save(g, {"runs": {"weekly_cost_cap_usd": 0, "weekly_cap_percent": 21}})
 env = os.environ | {"LITWIK_WIKI": str(g.config_path), "PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
 said = subprocess.run([sys.executable, "-m", "litwik.runs", "gate", "--json"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
 picked = subprocess.run([sys.executable, "-m", "litwik.batch", "select", "99", "--n", "10"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)
 check(said.returncode == 3 and json.loads(said.stdout)["ok"] is False and picked.returncode == 3 and "No batch:" in picked.stdout
       and not (g.kb_dir / "ingest" / "99").exists(),
       "`litwik runs gate` says no (exit 3) once the cap is used, and `litwik batch select` then hands out no batch")
+runs.save(g, {"runs": {"weekly_cap_percent": 50}})
+many = T / "lean-args.json"
+many.write_text(json.dumps({"papers": [{"citekey": f"p-{i}"} for i in range(99)]}), encoding="utf-8")
+asked = {flags: subprocess.run([sys.executable, "-m", "litwik.flows", "run", "lean-ingest", str(many), *flags.split()], env=env, capture_output=True,
+                               text=True, encoding="utf-8", timeout=300)
+         for flags in ("--weekly", "--weekly --allowance-now 95", "--weekly --allowance-now 140", "--weekly --allowance-now 10")}
+weekly_select = subprocess.run([sys.executable, "-m", "litwik.batch", "select", "99", "--n", "10", "--weekly"], env=env, capture_output=True, text=True,
+                               encoding="utf-8", timeout=300)
+check(asked["--weekly"].returncode == 2 and "needs --allowance-now" in asked["--weekly"].stderr and weekly_select.returncode == 2
+      and "needs --allowance-now" in weekly_select.stdout,
+      "a step of the scheduled run gives the week's total use: without it, flows run --weekly and batch select --weekly refuse (exit 2)")
+check(asked["--weekly --allowance-now 95"].returncode == 3 and "ceiling" in asked["--weekly --allowance-now 95"].stderr
+      and asked["--weekly --allowance-now 140"].returncode == 2 and "Traceback" not in asked["--weekly --allowance-now 140"].stderr
+      and asked["--weekly --allowance-now 10"].returncode == 3 and "99 papers to ingest" in asked["--weekly --allowance-now 10"].stderr,
+      "flows run --weekly is refused at the ceiling, says what is wrong with a number that is not a percent, and runs no lean-ingest of more new papers than the caps leave")
 
 print("\n== 6. The routes, in the app's own service")
 for name in ("LITWIK_WIKI",):

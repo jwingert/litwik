@@ -44,13 +44,15 @@ does not know are kept and shown as they are.
                                         when discovery_ran, [discovery] last_run becomes the day the run started.
     litwik runs gate [--allowance-now P] [--json]
                                         whether the wiki's runs may take on more work this week, and how many papers
-                                        the caps leave (exit 3 when not). `litwik batch select` and `litwik flows run
-                                        --weekly` ask it themselves, so a batch is never handed out past the cap.
+                                        the caps leave (exit 3 when not). `litwik batch select` asks it for every batch,
+                                        and `litwik flows run --weekly` before it starts: no batch is handed out past
+                                        the caps. `paused` stops only the scheduled run (--weekly), not a batch asked
+                                        for by hand; a step of the scheduled run gives --weekly --allowance-now.
 
 The gate holds the caps in code, as far as they are measured: the week's use is what the runs recorded (a run still
-going counts with the allowance_after of its latest step, or of the run, so a run records it after every workflow),
-and, when the run gives it, the week's total use now (--allowance-now, the percent get_usage shows), which also
-counts against the ceiling.
+going counts with the allowance_after of its latest step, or of the run, and with what its steps cost, so a run
+records both after every workflow), and the week's total use now (--allowance-now, the percent get_usage shows),
+which also counts against the ceiling, and which the scheduled run must give.
 
 Discovery is due on a run that starts at least `every_weeks` weeks after the last search, less three days, so that
 a run that started late does not push the next search back a week.
@@ -335,6 +337,17 @@ def _record(raw: dict, now: dt.datetime) -> dict:
     }
 
 
+def _cost(run: dict) -> float | None:
+    """A run's list-price dollars: its own cost_usd, or while it has none (a run still going), what its steps cost. A
+    step's cost_usd is that step's own amount, unlike allowance_after, which is the meter's reading."""
+    own = _number(run.get("cost_usd"))
+    if own is not None:
+        return own
+    steps = [_number(s.get("cost_usd")) for s in run.get("steps") or [] if isinstance(s, dict)]
+    steps = [s for s in steps if s is not None]
+    return round(sum(steps), 2) if steps else None
+
+
 def _same_run(a: dict, b: dict) -> bool:
     start = _when(a.get("started"))
     return start is not None and start == _when(b.get("started"))
@@ -414,7 +427,7 @@ def week(runs: list[dict], settings: dict, now: dt.datetime) -> dict:
         return round(sum(v for v in map(get, these) if v is not None), 2)
 
     points = total(lambda r: r["points_used"])
-    usd = total(lambda r: _number(r.get("cost_usd")))
+    usd = total(_cost)
     limits = settings["runs"]
     return {"since": since.isoformat(timespec="minutes"), "runs": len(these), "points_used": points, "cost_usd": usd,
             "papers_ingested": int(total(lambda r: _number(r.get("papers_ingested")))),
@@ -423,9 +436,10 @@ def week(runs: list[dict], settings: dict, now: dt.datetime) -> dict:
             "usd_left": round(max(limits["weekly_cost_cap_usd"] - usd, 0), 2) if limits["weekly_cost_cap_usd"] else None}
 
 
-def gate(wiki: config.Wiki, allowance_now: float | None = None, now: dt.datetime | None = None) -> dict:
+def gate(wiki: config.Wiki, allowance_now: float | None = None, now: dt.datetime | None = None, weekly: bool = False) -> dict:
     """Whether the wiki's runs may take on more work this week, as far as it is measured: {"ok", "why", "points_used",
-    "points_left", "usd_left", "papers_max", ...}. Not when the run is paused; when the week's runs have used the weekly
+    "points_left", "usd_left", "papers_max", ...}. Not when the scheduled run is paused (`weekly`: the work is the
+    scheduled run's; work asked for by hand is not held back by the pause); when the week's runs have used the weekly
     cap (a run still going counts with what it has recorded, and with the use since its start when `allowance_now`, the
     week's total use in percent now, is given); when the dollar cap is reached; or when the week's total use is at the
     ceiling. papers_max is what the caps leave at the measured points (and dollars) a paper."""
@@ -456,7 +470,7 @@ def gate(wiki: config.Wiki, allowance_now: float | None = None, now: dt.datetime
     if usd_left is not None:
         papers = min(papers, fit(usd_left, rates["usd_per_paper"]))
     why = ""
-    if limits["paused"]:
+    if weekly and limits["paused"]:
         why = "the scheduled run is paused ([runs] paused in wiki.toml)"
     elif allowance_now is not None and allowance_now >= ceiling:
         why = f"the week's total use is {allowance_now:g}%, at or past the ceiling of {ceiling:g}%"
