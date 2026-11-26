@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert } from 'lucide-react';
 import { type JSX, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 
 import type { WikiInfo } from '../api';
 import { builderApi, type Seat } from '../builderApi';
@@ -33,7 +33,8 @@ export function BuildView(): JSX.Element {
   const name = wiki.name;
   const chat = useChat();
   const queryClient = useQueryClient();
-  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
   const start = useQuery({ queryKey: ['start', name], queryFn: () => builderApi.startState(name), staleTime: 0 });
   const builder = useQuery({ queryKey: ['builder', name], queryFn: () => builderApi.state(name), staleTime: 0 });
   const focus = useQuery({ queryKey: ['focus', name], queryFn: () => builderApi.focus(name), staleTime: 0, retry: false });
@@ -126,11 +127,12 @@ export function BuildView(): JSX.Element {
   };
   const canBuild = Boolean(data) && Boolean(draft) && !active && !u.busy && !saving && !problem && !noAgent && !(needsDraft && (chat.busy || !drafter));
 
-  const wanted = params.get('go') === '1';
+  // sent here by the form that made the wiki (router state: an address a link carries cannot start a build)
+  const wanted = (location.state as { go?: boolean } | null)?.go === true;
   useEffect(() => {
     if (!wanted || went.current || !data || !draft || chat.loading || !shownSeats) return;
     went.current = true;
-    setParams({}, { replace: true });
+    navigate(location.pathname + location.search, { replace: true, state: null });
     if (canBuild && !data.started) void build();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wanted, data, draft, chat.loading, shownSeats]);

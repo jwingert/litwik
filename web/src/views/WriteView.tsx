@@ -889,7 +889,7 @@ function FilesPanel({ wiki, doc, folders, onInsert, onChanged }: { wiki: string;
           <div className="files__name" title={f.path}>
             <b>{f.name}</b>
             <span className="muted small">{f.path}</span>
-            {f.exists ? null : <span className="badge warn">not found now</span>}
+            {f.exists ? null : <span className="badge warn" title={f.refused ?? ''}>{f.refused ? 'not linked: unlink it' : 'not found now'}</span>}
           </div>
           <button type="button" className="btn small" disabled={busy} title="Stop linking this folder. Nothing in it is touched, and pictures already in the document stay." onClick={() => void setFolders(folders.filter((x) => x.path !== f.path).map((x) => ({ name: x.name, path: x.path })))}>
             Unlink

@@ -61,6 +61,11 @@ BUILT_IN: dict[str, dict] = {
                      "base_url": "http://127.0.0.1:8001/v1"},
 }
 READ_TOOLS = ["Read", "Grep", "Glob"]                    # Claude Code tools a read-only chat may use without asking
+# Claude Code's own tools the chat is given (its MCP tools come from litwik's servers): reading, loading litwik's
+# tools, asking the user, a task list, and the two that change files, which it asks about first. Every other tool of
+# Claude Code's is taken away by this list (Claude Code denies what it does not name), and CHAT_NEVER names the ones
+# that act without asking once more, for a Claude Code that would read the list otherwise.
+CHAT_TOOLS = ["Read", "Grep", "Glob", "ToolSearch", "Edit", "Write", "AskUserQuestion", "TodoWrite"]
 # Claude Code's tools the chat is never offered, in any mode: what runs commands or code (a shell, PowerShell, a
 # monitor's command, a REPL), what starts agents or workflows of its own (they would read and act out of this chat's
 # sight), and what acts later or elsewhere (scheduled prompts and wakeups, remote triggers, notifications, messages to
@@ -96,17 +101,74 @@ def _project_slug(folder: Path | str) -> str:
     return f"{slug[:200]}-{out}"
 
 
+NOWHERE = Path("/litwik-refused-path")  # what a path the chat may not even look up stands for: inside no folder
+# An "@" that starts a word in a message makes Claude Code (before 2.1.248) read the file or folder it names into the
+# message, outside its tools, this chat's guard and the folders it may read (an @-mention); a message's text can come
+# from a page, a link or a document. A word joiner put before such an "@" keeps it from being read as a mention, and
+# the model still reads "@". (Claude Code's own pattern: start of text, whitespace, or 。、？！ before the "@".)
+JOINER = chr(0x2060)
+MENTION = re.compile("(^|[\\s" + "".join(map(chr, (0x3002, 0x3001, 0xFF1F, 0xFF01))) + "])@")
+
+
+def unmentioned(text: str) -> str:
+    """`text` with no @-mention Claude Code would read (MENTION)."""
+    return MENTION.sub(lambda m: m.group(1) + JOINER + "@", text)
+
+
+def _network(text: str) -> bool:
+    """A network share or a device path (\\\\server\\share, //server/share, \\\\?\\C:\\..., \\\\.\\...): looking one
+    up opens a connection to that computer, with the user's sign-in."""
+    return str(text)[:2].replace("\\", "/") == "//"
+
+
+def _resolved(path: Path) -> Path:
+    """`path` with links followed and '..' undone; as written when that fails, or when it is on a network share."""
+    if _network(str(path)):
+        return Path(path)
+    try:
+        return Path(path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return Path(path)
+
+
+def _claude_dir() -> Path:
+    """Claude Code's own folder: CLAUDE_CONFIG_DIR, else ~/.claude."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+
+
+def _named_keys(wiki: config.Wiki) -> set[Path]:
+    """The key files the wiki's settings and the connections of agents.toml name (any names)."""
+    named = [Path(wiki.key_file(s)) for s in {"openalex", "typesafe", *wiki.keys}] + [Path(p) for p in wiki.keys.values()]
+    try:
+        named += [config.home() / str(spec["key_file"]) for spec in agents().values() if spec.get("key_file")]
+    except Exception:  # noqa: BLE001 - an unreadable agents.toml names no key files; the rules by name still hold
+        pass
+    return {_resolved(p) for p in named}
+
+
 def _secret_path(path: Path, wiki: config.Wiki) -> bool:
     """Whether `path` is a key or a credential (keyfiles.py), one the wiki's settings or a connection name, or one in
     litwik's own folder of keys: never read by the chat, wherever it is."""
-    home_keys = (config.home() / "keys").resolve()
-    keys = {Path(wiki.key_file(s)).resolve() for s in {"openalex", "typesafe", *wiki.keys}}
-    keys |= {Path(p).resolve() for p in wiki.keys.values()}
-    try:
-        keys |= {(config.home() / str(spec["key_file"])).resolve() for spec in agents().values() if spec.get("key_file")}
-    except Exception:  # noqa: BLE001 - an unreadable agents.toml names no key files; the rules by name still hold
-        pass
-    return path in keys or path == home_keys or home_keys in path.parents or keyfiles.secret(path)
+    home_keys = _resolved(config.home() / "keys")
+    return path in _named_keys(wiki) or path == home_keys or home_keys in path.parents or keyfiles.secret(path)
+
+
+def _deny_rules(wiki: config.Wiki) -> list[str]:
+    """Claude Code's deny rules for keys. By name (unanchored), which Claude Code turns into exclusions in every Grep and
+    Glob wherever they look; and by place, anchored at the home folder (its folders and files of keys) or at the named
+    key files and litwik's folder of keys, which also hold for an @-mention and for the Read tool outside its working
+    folder. (A path with a parenthesis would break Claude Code's reading of the rule, so it is left to the guard.)"""
+    rules = [f"Read(**/{glob})" for glob in keyfiles.GLOBS]
+    homed = [f"~/{part}**" for part in keyfiles.SECRET_PARTS if part.endswith("/")]
+    homed += [f"~/{name}" for name in (".claude/.credentials.json", ".claude.json", ".git-credentials", ".netrc", "_netrc",
+                                       ".npmrc", ".pypirc", ".pgpass")]
+    placed = [p.as_posix() for p in sorted(_named_keys(wiki)) if not _network(str(p))]
+    placed.append(_resolved(config.home() / "keys").as_posix() + "/**")
+    return rules + [f"Read({p})" for p in homed + placed if not any(c in p for c in "()")]
+
+
+def _denied(why: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}
 TOOL_RESULT_CHARS = 12_000                               # a tool result is cut to this before it goes to a model
 PERMISSION_WAIT_S = 600
 
@@ -849,10 +911,18 @@ class ClaudeRuntime:
         self.told_mode = session.mode  # what Claude Code last knew about its permission to change things
 
     async def _guard(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
-        """Before each tool Claude Code runs: hold it to the knowledge system the user chose for this message. With
-        "auto" nothing is held back. It never grants what the chat's permissions would not."""
-        def deny(why: str) -> dict:
-            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}
+        """Before each tool Claude Code runs (`_judge`). A guard that fails refuses: Claude Code takes a hook that fails
+        for no decision, and Read, Grep and Glob would then be allowed outright, anywhere."""
+        try:
+            return await self._judge(input_data)
+        except Exception as exc:  # noqa: BLE001 - whatever went wrong, the call is refused
+            return _denied(f"Refused: this chat could not check the request ({type(exc).__name__}). Say so to the user.")
+
+    async def _judge(self, input_data: dict) -> dict:
+        """Hold each tool to what this chat may do: never the tools of CHAT_NEVER; reading only in its own folders, and
+        never a key; and the knowledge system the user chose for this message. With "auto" nothing more is held
+        back. It never grants what the chat's permissions would not."""
+        deny = _denied
 
         def with_input(changed: dict) -> dict:  # only for tools this chat allows outright
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": changed}}
@@ -868,6 +938,9 @@ class ClaudeRuntime:
             pieces = [piece.rstrip("/*\\") for piece in re.split(r"[\s,{}]+", aimed) if piece.strip("/*\\")]
             if any(_secret_path(t, self.session.wiki) for t in targets) or any(keyfiles.secret(piece) for piece in pieces):
                 return deny("Keys, tokens and credential files are never read in this chat.")
+            if name != "Read" and any(t == k or t in k.parents for t in targets for k in _named_keys(self.session.wiki)):
+                return deny("That folder holds a key file the settings name, so it is not searched as a whole: search a "
+                            "folder inside it, or read the files by name.")
             roots = self._readable_roots() + self._own_results(input_data)
             if any(not any(t == r or r in t.parents for r in roots) for t in targets):
                 return deny("Outside what this chat may read: the wiki's folder, its documents and the folders linked to a "
@@ -914,6 +987,8 @@ class ClaudeRuntime:
         root = Path(cwd or self.session.wiki.root)
         given = str(args.get("file_path") if name == "Read" else args.get("path") or "")
         pattern = str(args.get("pattern") or "") if name == "Glob" else ""
+        if any(_network(text) for text in (given, pattern, cwd)):
+            return [NOWHERE]  # refused before anything is looked up
         for text in (given, pattern):
             drive, rest = os.path.splitdrive(text)
             if drive and not rest.startswith(("/", "\\")):
@@ -947,20 +1022,32 @@ class ClaudeRuntime:
         return out
 
     def _readable_roots(self) -> list[Path]:
-        """What the chat may read: the wiki's folder, the documents folder, and every folder linked to a document."""
+        """What the chat may read: the wiki's folder, the documents folder, and every folder linked to a document. None
+        of them may be a folder linked.refused turns down (a drive, the home folder or one above it, a program's own
+        folder, a network share), or lie in the knowledge base's folder, litwik's own or Claude Code's: a wiki.toml or
+        a document.json that names one (a shared wiki can carry either) opens nothing. A document.json that cannot be
+        read opens nothing either."""
         from . import linked
 
         wiki = self.session.wiki
-        roots = [Path(wiki.root).resolve()]
+        closed = [_resolved(Path(wiki.kb_dir)), _resolved(config.home()), _resolved(_claude_dir())]
+
+        def fits(path: Path) -> bool:
+            if _network(str(path)) or linked.refused(path):
+                return False
+            real = _resolved(path)
+            return not any(real == c or c in real.parents for c in closed)
+
+        roots = [_resolved(Path(wiki.root))] if fits(Path(wiki.root)) else []
         docs = Path(wiki.documents_dir)
-        if docs.is_dir():
-            roots.append(docs.resolve())
+        if fits(docs) and docs.is_dir():
+            roots.append(_resolved(docs))
             for meta in docs.glob("*/document.json"):
                 try:
                     folders = linked.stored(json.loads(meta.read_text(encoding="utf-8")))
-                except (OSError, ValueError):
+                    roots += [_resolved(Path(f["path"])) for f in folders if f["exists"] and fits(Path(f["path"]))]
+                except Exception:  # noqa: BLE001 - a document.json that cannot be read opens nothing
                     continue
-                roots += [Path(f["path"]).resolve() for f in folders if f["exists"]]
         return roots
 
     def _document_tools(self):
@@ -1136,7 +1223,8 @@ class ClaudeRuntime:
             max_turns=CLAUDE_SETUP_TURNS if mode_of(self.session.mode) == "setup" else CLAUDE_TURNS,
             # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
             # keeps its own folder on its import path (empty is unset, for Python)
-            env={"PYTHONSAFEPATH": ""} if "PYTHONSAFEPATH" in LITWIK_SET_HERE else {},
+            # and never Claude Code's bare mode (CLAUDE_CODE_SIMPLE), which turns every hook off, this chat's guard too
+            env={"CLAUDE_CODE_SIMPLE": "", **({"PYTHONSAFEPATH": ""} if "PYTHONSAFEPATH" in LITWIK_SET_HERE else {})},
             # documents written in the app live outside the wiki folder: let Claude Code read (and, when the chat
             # may edit, change) them too
             add_dirs=[str(wiki.documents_dir)] if wiki.documents_dir.is_dir() else [],
@@ -1145,8 +1233,10 @@ class ClaudeRuntime:
             allowed_tools=[*READ_TOOLS, "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
                 "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image")),
                 *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)],
-            # never offered (CHAT_NEVER); and keys by name: Claude Code leaves them out of every Grep and Glob
-            disallowed_tools=[*CHAT_NEVER, *(f"Read(**/{glob})" for glob in keyfiles.GLOBS)],
+            # its own tools by a list, all others taken away; CHAT_NEVER once more; and keys by name, which Claude
+            # Code leaves out of every Grep and Glob
+            tools=CHAT_TOOLS,
+            disallowed_tools=[*CHAT_NEVER, *_deny_rules(wiki)],
             permission_mode="default",
             can_use_tool=self._ask,
             # the user's choice of knowledge system for a message is enforced here, tool call by tool call
@@ -1168,7 +1258,7 @@ class ClaudeRuntime:
         if self.session.mode != self.told_mode:  # the user flipped the switch since the last message
             note += CLAUDE_MODE_NOTE[self.session.mode]
             self.told_mode = self.session.mode
-        await self.client.query(note + text)
+        await self.client.query(unmentioned(note + text))
         self.streamed = False
         async for message in self.client.receive_response():
             if isinstance(message, StreamEvent):

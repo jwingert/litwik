@@ -317,7 +317,7 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
     if full:  # (a paper indexed ahead of the wiki has no source page and never had one: `litwik ahead` keeps those)
         citekeys = sorted({*citekeys, *(r[0] for r in conn.execute("SELECT citekey FROM papers WHERE coalesce(source_page, '') != ''"))})
     forget_stale(conn, embed)
-    skipped = []
+    skipped, kept = [], []
     for key in citekeys:
         old = conn.execute("SELECT version, source_page FROM papers WHERE citekey = ?", (key,)).fetchone()
         old_version = (old["version"] or "published") if old else None  # rows built before 2026-11-21 are published
@@ -330,9 +330,10 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
                 skipped.append(key)
             continue
         try:
-            paper = parse(key)
+            paper = parse(key, strict=old is not None)
         except SupplementUnread as exc:  # its passages stay as they were, under the IDs its claims cite
             print(f"  {key}: not built again, kept as it was ({exc}); a later build tries it again")
+            kept.append(key)
             continue
         if paper is None:
             if old:  # the page now reads a version with no XML: don't keep serving the other version's text
@@ -358,6 +359,8 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
     if skipped:
         print(f"  not indexed ({len(skipped)}): no source page, or no XML for the version its page was read from: "
               f"{', '.join(skipped)}")
+    if kept:
+        print(f"  not built again ({len(kept)}), kept as they were: a supplement's reader took too long: {', '.join(kept)}")
     resolve_refs(conn)
     with conn:
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('built', ?)", (time.strftime("%Y-%m-%d %H:%M"),))
@@ -387,7 +390,7 @@ def mark(citekeys: list[str] | None = None) -> dict[str, int]:
     unread = []
     for key in sorted(known) if not citekeys else [k for k in citekeys if k in known]:
         try:
-            paper = parse(key) if known[key]["source_page"] else ahead.parsed(conn, key)
+            paper = parse(key, strict=True) if known[key]["source_page"] else ahead.parsed(conn, key)
         except SupplementUnread as exc:
             print(f"  {key}: left as it is ({exc})")
             unread.append(key)

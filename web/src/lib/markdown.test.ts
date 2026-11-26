@@ -133,4 +133,14 @@ describe('pictures from other sites', () => {
       expect(ownPicture(src)).toBe(false);
     }
   });
+
+  it("loads no route of the service but its picture routes: a picture's address is fetched without a click", () => {
+    expect(ownPicture('/api/wikis/ac/figure/image?id=x-fig2')).toBe(true);
+    expect(ownPicture('/api/wikis/ac/documents/draft/file?path=figures%2Fa.png')).toBe(true);
+    for (const src of ['/api/wikis/ac/updates/cut?x=1', '/api/wikis/ac/builder/focus/report', '/mcp/ac/', '../../../../../../../../../../api/wikis/ac/updates/cut',
+      '%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/api/wikis/ac/search?q=x', '\\api\\wikis\\ac\\updates\\cut']) {
+      expect(ownPicture(src)).toBe(false);
+    }
+    expect(renderPage('![x](/api/wikis/ac/updates/cut?go=1)', target)).not.toContain('<img');
+  });
 });

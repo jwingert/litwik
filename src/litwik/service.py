@@ -49,6 +49,7 @@ STAY_ONLINE = [False]  # `--online`: the model libraries may keep asking Hugging
 REQUEST_HEADER = "X-Litwik"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 MAX_BODY = 200 * 1024 * 1024  # bytes: a larger request body is refused (the PDF hand-over holds to its own 150 MB)
+DRAIN = 2 * 1024 * 1024       # bytes of a request's body left unread by its route that are read before the answer ends
 # The referrer policy of every answer: the full address within the service, nothing to another site. ("no-referrer"
 # would make Firefox send Origin: null on the app's own requests, which the request check refuses.)
 REFERRER_POLICY = b"same-origin"
@@ -63,6 +64,7 @@ PASSIVE_TYPES = frozenset({
     b"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     b"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     b"application/vnd.openxmlformats-officedocument.presentationml.presentation", b"application/vnd.ms-excel",
+    b"multipart/byteranges",  # parts of a file asked for by ranges (a PDF in the reader): each part keeps its own type
     b"image/png", b"image/jpeg", b"image/gif", b"image/webp", b"image/avif", b"image/bmp", b"image/tiff",
     b"image/x-icon", b"image/vnd.microsoft.icon"})
 FILE_POLICY = b"sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'"
@@ -274,19 +276,21 @@ def refusal(scope: dict, headers: dict[str, str]) -> tuple[int, str]:
     - A browser's Origin, when there is one, must be local: not another site and not "null" (what a sandboxed frame, a
       page opened from a file or a redirect across sites sends). The one exception is litwik's own browser extension,
       matched exactly, on the two routes it uses to hand over a PDF (pdfs.extension_may).
-    - The routes under /api/ and /mcp/ answer no request a browser marks as coming from another site (Sec-Fetch-Site:
-      cross-site): a picture, a link or a no-cors fetch on another site's page sends no Origin, but could start work
-      here. The app's own pages stay open to links from anywhere.
+    - The routes under /api/ and /mcp/ answer only requests a browser marks as the app's own or as typed in
+      (Sec-Fetch-Site same-origin or none; other clients send none): a picture, a link or a no-cors fetch on another
+      page, even one served from this computer on another port, sends no Origin, but could start work here. The
+      app's own pages stay open to links from anywhere.
     - A request that changes something must carry REQUEST_HEADER (or, on the MCP endpoint, post JSON or name its MCP
       session), so a page on another site cannot make the service act without being able to read the answer either.
-    - Its body may not be larger than MAX_BODY, and must say its length (a chunked body is not taken)."""
+    - Its body may not be larger than MAX_BODY, and must say its length: a chunked body is not taken, with or
+      without a Content-Length beside it (the chunks would win, and could run past the limit)."""
     origin, path = headers.get("origin"), scope.get("path", "")
     extension = bool(origin) and scope["type"] == "http" and pdfs.extension_may(path, origin)
     if _host_name(headers.get("host", "")) not in LOCAL_NAMES:
         return 403, "this service answers local requests only"
     if origin and not extension and (origin.strip().lower() == "null" or _host_name(origin) not in LOCAL_NAMES):
         return 403, "this service answers local requests only"
-    if (headers.get("sec-fetch-site", "").strip().lower() == "cross-site" and not extension
+    if (headers.get("sec-fetch-site", "").strip().lower() not in ("", "same-origin", "none") and not extension
             and path.startswith(("/api/", "/mcp/"))):
         return 403, "this service answers local requests only"
     if scope["type"] != "http" or scope.get("method", "GET").upper() in SAFE_METHODS:
@@ -299,8 +303,8 @@ def refusal(scope: dict, headers: dict[str, str]) -> tuple[int, str]:
     length = headers.get("content-length", "").strip()
     if length.isdigit() and int(length) > MAX_BODY:
         return 413, f"the request is larger than this service takes ({MAX_BODY // (1024 * 1024)} MB)"
-    if not length.isdigit() and "transfer-encoding" in headers:
-        return 411, "send the request's body with its length (Content-Length): a body of unknown length is not taken"
+    if "transfer-encoding" in headers:
+        return 411, "send the request's body with its length (Content-Length) only: a chunked body is not taken"
     return 0, ""
 
 
@@ -370,8 +374,30 @@ class LocalOnly:
                 await send({"type": "http.response.body", "body": body})
                 return
             if scope["type"] == "http":
-                send = secured(send, scope.get("path", ""))
+                receive, send = drained(receive, secured(send, scope.get("path", "")))
         await self.app(scope, receive, send)
+
+
+def drained(receive, send):
+    """`receive` and `send` for a route that may answer before it has read the request's body (a 404 for a tool that
+    does not exist, say): what is left of the body, up to DRAIN, is read before the answer's last part is sent.
+    Closed with the body unread, the connection is reset on Windows and the answer is lost on the way."""
+    done = [False]
+
+    async def counted():
+        message = await receive()
+        if message["type"] != "http.request" or not message.get("more_body"):
+            done[0] = True
+        return message
+
+    async def finishing(message):
+        if message["type"] == "http.response.body" and not message.get("more_body") and not done[0]:
+            taken = 0
+            while not done[0] and taken <= DRAIN:
+                taken += len((await counted()).get("body", b""))
+        await send(message)
+
+    return counted, finishing
 
 
 class HandedOver:

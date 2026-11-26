@@ -8,10 +8,14 @@ import { NewWikiForm } from '../components/builder/NewWikiForm';
 import { ErrorNote } from '../components/common';
 import { Logo } from '../components/Logo';
 
-/** Where a wiki made in the app opens: its Build page, where the build starts at once. */
+/** Where a wiki made in the app opens: its Build page, where the build starts at once. (Told by the router's state,
+ * not the address: a link from anywhere can carry an address, and a build costs.) */
 export function setupAddress(name: string): string {
-  return `/${name}/build?go=1`;
+  return `/${name}/build`;
 }
+
+/** The router state that tells the Build page to start the build. */
+export const START_BUILD = { go: true } as const;
 
 /** The form that makes a wiki: what the app shows on a machine with none yet, and what "New wiki…" opens. */
 export function FirstWikiView(): JSX.Element {
@@ -21,9 +25,9 @@ export function FirstWikiView(): JSX.Element {
   const [path, setPath] = useState('');
   const [error, setError] = useState<unknown>(null);
 
-  const open = async (row: WikiRow, to: string): Promise<void> => {
+  const open = async (row: WikiRow, to: string, start = false): Promise<void> => {
     await queryClient.invalidateQueries(); // the service has just started around this wiki: everything asked before is out of date
-    navigate(to || `/${row.name}`);
+    navigate(to || `/${row.name}`, start ? { state: START_BUILD } : undefined);
   };
   const register = (event: FormEvent): void => {
     event.preventDefault();
@@ -38,7 +42,7 @@ export function FirstWikiView(): JSX.Element {
   return (
     <div className="page lean firstwiki">
       <Logo label="litwik" />
-      <NewWikiForm onMade={(row) => open(row, setupAddress(row.name))} />
+      <NewWikiForm onMade={(row) => open(row, setupAddress(row.name), true)} />
       <details className="lean__more">
         <summary>A wiki folder that already exists</summary>
         {error ? <ErrorNote error={error} /> : null}

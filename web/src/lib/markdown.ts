@@ -15,12 +15,25 @@ export interface PageTarget {
 
 const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
 
-/** Whether a picture's address is the service's own (a path here, or a picture in the text itself). A picture from
-    another site is not loaded: its address could carry what a chat answer was led to put there, and loading it would
-    send that away without a click. The page's Content-Security-Policy holds to the same rule (service.py). */
+/** The service's routes that give pictures: a wiki's figures and assets, and a document's files. */
+const PICTURE_ROUTE = /^\/api\/wikis\/[^/]+\/(asset|figure\/image|documents\/[^/]+\/file)$/;
+
+/** Whether a picture's address may be loaded: a picture in the text itself, or one of the service's picture routes, or
+    a page of the app (where nothing runs). A picture from another site is not loaded: its address could carry what a
+    chat answer was led to put there, and loading it would send that away without a click (the page's
+    Content-Security-Policy holds to the same rule, service.py). Nor is any other route of the service: a picture's
+    address is fetched without a click, and some routes start work. */
 export function ownPicture(src: string): boolean {
   if (/^data:image\//i.test(src)) return true;
-  if (src.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(src)) return false; // another host, or any scheme
+  let url: URL;
+  try {
+    url = new URL(src, 'http://here.invalid/a/b/c/d/e/f/g/h/');
+  } catch {
+    return false;
+  }
+  if (url.origin !== 'http://here.invalid') return false; // another host, or any scheme
+  const path = url.pathname;
+  if (path.startsWith('/api/') || path.startsWith('/mcp/')) return PICTURE_ROUTE.test(path);
   return true;
 }
 

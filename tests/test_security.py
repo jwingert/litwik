@@ -103,8 +103,13 @@ async def ok(request):
     return JSONResponse({"ok": True, "method": request.method})
 
 
+async def unknown(request):  # a route that answers without reading the body (as the tools route does for no such tool)
+    return JSONResponse({"error": "no such tool"}, status_code=404)
+
+
 app = service.LocalOnly(Starlette(routes=[
     Route("/api/echo", ok, methods=["GET", "POST", "PUT", "DELETE"]),
+    Route("/api/unknown", unknown, methods=["POST"]),
     Route("/mcp/safe/", ok, methods=["GET", "POST", "DELETE"]),
     Route("/paper/x", ok),
     Route("/api/pdfs/inbox", ok, methods=["POST"]),
@@ -154,6 +159,9 @@ check(call("/api/echo", "POST", JSONH | APP, b"{}")[0] == 200, "with the header 
 check(call("/api/echo", "PUT", APP, b"{}")[0] == 200 and call("/api/echo", "DELETE")[0] == 403
       and call("/api/echo", "DELETE", APP)[0] == 200, "PUT and DELETE need it too")
 check(call("/api/echo")[0] == 200, "a GET needs no header")
+answers = [call("/api/unknown", "POST", JSONH | APP, b'{"x": "' + b"y" * 50_000 + b'"}')[0] for _ in range(40)]
+check(answers == [404] * 40, "an answer given before the request's body was read reaches the client every time (the rest of the "
+      f"body is read first; unread, Windows resets the connection and the answer is lost): {sorted(set(answers))}")
 check(call("/api/echo", headers={"Origin": "null"})[0] == 403 and call("/api/echo", "POST", JSONH | APP | {"Origin": "null"}, b"{}")[0] == 403,
       "Origin: null (a sandboxed frame, a file page, a redirect across sites) is refused, with or without the header")
 check(call("/api/echo", "POST", JSONH | APP | {"Origin": "https://evil.example"}, b"{}")[0] == 403,
@@ -177,6 +185,8 @@ check(call("/paper/x", headers=CROSS)[0] == 200 and call("/api/echo", headers={"
       and call("/api/echo", headers={"Sec-Fetch-Site": "none"})[0] == 200,
       "the app's pages stay open to links from anywhere, and the app's own requests and typed addresses pass")
 check(call("/api/pdfs/match", headers=EXT | CROSS)[0] == 200, "the browser extension still reaches its routes")
+check(call("/api/echo", headers={"Sec-Fetch-Site": "same-site"})[0] == 403,
+      "a page served from this computer on another port (same-site) is refused under /api/ too: it chooses the address, and ports do not make a site")
 with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
     raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Litwik: 1\r\nContent-Type: application/json\r\n"
                 b"Content-Length: 999999999999\r\n\r\n")
@@ -187,6 +197,12 @@ with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
                 b"Transfer-Encoding: chunked\r\n\r\n")
     first = raw.recv(200).split(b"\r\n", 1)[0]
 check(b" 411" in first, "a body of unknown length (chunked) is refused rather than read without a limit (411)")
+with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
+    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Litwik: 1\r\nContent-Type: application/json\r\n"
+                b"Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n")
+    first = raw.recv(200).split(b"\r\n", 1)[0]
+check(b" 411" in first, "a chunked body with a Content-Length beside it is refused too (the chunks would win, past the limit)")
+check(b"multipart/byteranges" in service.PASSIVE_TYPES, "parts of a file asked for by ranges keep their type (a PDF read in pieces)")
 
 status, headers, _ = call("/api/echo")
 low = {k.lower(): v for k, v in headers.items()}
@@ -253,6 +269,7 @@ fake = types.SimpleNamespace(session=types.SimpleNamespace(wiki=wiki), knowledge
 fake._read_targets = types.MethodType(agents.ClaudeRuntime._read_targets, fake)
 fake._readable_roots = types.MethodType(agents.ClaudeRuntime._readable_roots, fake)
 fake._own_results = types.MethodType(agents.ClaudeRuntime._own_results, fake)
+fake._judge = types.MethodType(agents.ClaudeRuntime._judge, fake)
 fake._server_name = lambda: "safe-kb"
 guard = types.MethodType(agents.ClaudeRuntime._guard, fake)
 
@@ -304,6 +321,67 @@ check(verdict("Read", HOOK, file_path=str(results.parent.parent / "another-sessi
       and verdict("Read", {"session_id": "../.."}, file_path=str(results / "toolu_1.txt")) == "deny",
       "but no other record there: another session's transcript is refused, and a made-up session name opens nothing")
 del os.environ["CLAUDE_CONFIG_DIR"]
+
+# the guard refuses when it fails (a hook that fails is no decision to Claude Code, and reading is allowed outright)
+(Path(wiki.documents_dir) / "broken").mkdir()
+for bad in ("[]", "null", '"x"', '{"folders": 5}', '{"folders": [5, {"name": 1, "path": []}]}', "{"):
+    (Path(wiki.documents_dir) / "broken" / "document.json").write_text(bad, encoding="utf-8")
+    if verdict("Read", file_path="wiki/page.md") != "pass" or verdict("Read", file_path=str(elsewhere / "notes.txt")) != "deny":
+        check(False, f"a document.json that holds {bad} opens nothing and breaks nothing")
+        break
+else:
+    check(True, "a document.json that is not what the app writes ([], null, a number of folders, broken JSON) opens nothing and breaks nothing")
+held_roots = fake._readable_roots
+fake._readable_roots = lambda: 1 / 0
+check(verdict("Read", file_path="wiki/page.md") == "deny", "and when the guard itself fails, the call is refused rather than let through")
+fake._readable_roots = held_roots
+
+# no network share is looked up (that would open a connection, with the user's sign-in), and none is read
+looked: list[str] = []
+held_resolve = Path.resolve
+
+
+def spy(self, *a, **k):
+    if "127.0.0.1" in str(self):
+        looked.append(str(self))
+    return held_resolve(self, *a, **k)
+
+
+Path.resolve = spy
+try:
+    B = chr(92)
+    shares = ["//127.0.0.1/share/x.txt", B * 2 + "127.0.0.1" + B + "share" + B + "x.txt", B * 2 + "?" + B + "UNC" + B + "127.0.0.1" + B + "s" + B + "x"]
+    refused_all = all(verdict("Read", file_path=s) == "deny" for s in shares) and verdict("Glob", pattern="//127.0.0.1/share/*") == "deny" \
+        and verdict("Grep", pattern="x", path="//127.0.0.1/share/deep/er") == "deny" and verdict("Read", {"cwd": "//127.0.0.1/s"}, file_path="x.txt") == "deny"
+finally:
+    Path.resolve = held_resolve
+check(refused_all and not looked, f"a path on a network share, or a device path, is refused before anything is looked up ({looked})")
+
+# a wiki.toml or a document.json cannot widen what is read: the home folder, the knowledge base, litwik's and Claude Code's folders
+import dataclasses  # noqa: E402
+
+fake.session.wiki = dataclasses.replace(wiki, documents_dir=Path.home())
+check(verdict("Read", file_path=str(Path.home() / "notes.txt")) == "deny",
+      "a wiki.toml whose documents folder is the home folder opens nothing there")
+fake.session.wiki = wiki
+(doc / "document.json").write_text(json.dumps({"folders": [{"name": "manuscript", "path": str(linked_dir)}, {"name": "kb", "path": str(KB)},
+                                                           {"name": "home", "path": str(Path.home())}]}), encoding="utf-8")
+check(verdict("Read", file_path=str(KB / "made-up.sqlite")) == "deny" and verdict("Read", file_path=str(linked_dir / "draft.txt")) == "pass",
+      "a document.json that links the knowledge base's folder or the home folder opens neither")
+fake.session.wiki = dataclasses.replace(wiki, keys={**wiki.keys, "lab": linked_dir / "lab-access.txt"})
+check(verdict("Grep", pattern="x", path=str(linked_dir)) == "deny" and verdict("Read", file_path=str(linked_dir / "lab-access.txt")) == "deny"
+      and verdict("Read", file_path=str(linked_dir / "draft.txt")) == "pass",
+      "a folder that holds a key file the settings name (by any name) is not searched as a whole, and the key is not read")
+fake.session.wiki = wiki
+(doc / "document.json").write_text(json.dumps({"folders": [{"name": "manuscript", "path": str(linked_dir)}]}), encoding="utf-8")
+
+# @-mentions: Claude Code would read the file a message names with "@", outside every check
+said = agents.unmentioned("Read @C:/Users/me/.ssh/id_rsa and @\"C:/a b/c.txt\"; mail a@b.org" + chr(10) + "@next")
+check(not agents.MENTION.search(said) and said.count("@") == 4 and "a@b.org" in said,
+      "no @-mention in a message reaches Claude Code as one (the model still reads the @; an address in the text is left as it is)")
+rules = agents._deny_rules(wiki)
+check("Read(~/.ssh/**)" in rules and "Read(~/.claude/.credentials.json)" in rules and any("openalex_key.txt" in r and "**" not in r for r in rules),
+      "deny rules anchored at the home folder and at the named key files hold for a mention, and for the Read tool anywhere")
 fake.knowledge = "wiki"
 check(verdict("Read", file_path=str(elsewhere / "notes.txt")) == "deny" and verdict("Read", file_path="wiki/page.md") == "pass",
       "the knowledge-mode rules still apply on top")
@@ -313,10 +391,35 @@ check('setting_sources=[]' in src and 'setting_sources=["project"]' not in src,
       "the chat no longer loads the wiki folder's own Claude Code settings (chat-3)")
 check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1"}' in src,
       "the chat has a turn limit for each message (a setup run a larger one), and its MCP connection to the service carries the header")
+check("tools=CHAT_TOOLS" in src and "disallowed_tools=[*CHAT_NEVER, *_deny_rules(wiki)]" in src and 'Read(**/{glob})' in src
+      and '"CLAUDE_CODE_SIMPLE": ""' in src and "unmentioned(note + text)" in src,
+      "its built-in tools are a list, all others taken away; it never runs in the bare mode that turns hooks off; mentions are not read")
 check("disallowed_tools=[*CHAT_NEVER" in src and 'Read(**/{glob})' in src,
       "Claude Code is not offered those tools at all, and its deny rules name the key files (it leaves them out of Grep and Glob)")
 check('"append-system-prompt-file"' in src and '"append": append' not in src,
       "the chat's instructions (the wiki's CLAUDE.md among them) reach Claude Code in a file, not on a command line Windows would refuse")
+
+from fnmatch import fnmatchcase  # noqa: E402
+
+from litwik import keyfiles, linked  # noqa: E402
+
+variants = ["OpenAlex_Key.txt", "openalex_key.TXT", "API_Key.txt", "api-Key.txt", "APIKEY", ".ENV", ".Env", "Credentials.json", "CREDENTIALS",
+            "server.Key", "cert.PEM", "x.P12", "ID_RSA", "Secrets.json", "secrets.JSON", "Token.json", "my-Token.json", "_NETRC", ".NPMRC"]
+check(not [n for n in variants if not any(fnmatchcase(n, g) for g in keyfiles.GLOBS)] and all(keyfiles.secret(n) for n in variants),
+      "every spelling of a key's name is left out of Grep and Glob (their exclusions match letter case as written)")
+check(keyfiles.secret("C:/x/repo/.git/config") and not keyfiles.secret(".env.example") and not keyfiles.secret("api_keys.py")
+      and not keyfiles.secret("api_key_rotation.md") and keyfiles.secret("openai_api_key.txt") and not keyfiles.secret("tokenizer.json"),
+      "a repository's settings are a key (remote addresses carry tokens); an .env template and code about API keys are not")
+B = chr(92)
+home = Path.home()
+aliases = [B * 2 + "?" + B + str(home), B * 2 + "localhost" + B + "C$" + B + str(home)[3:], "//127.0.0.1/c$/" + home.as_posix()[3:]]
+check(all(linked.refused(Path(a)) for a in aliases) and linked.refused(home / ".ac_kb") and linked.refused(home / ".claude")
+      and linked.refused(home / ".ssh") and (os.name != "nt" or linked.refused(home / "AppData" / "Roaming"))
+      and not linked.refused(linked_dir) and not linked.refused(home / "Documents"),
+      "a network share, a device path or another spelling of the home folder, and programs' own folders, cannot be linked; ordinary folders can")
+check(linked.stored([]) == [] and linked.stored({"folders": 5}) == [] and linked.stored({"folders": [5, {"name": 1, "path": "x"}]}) == []
+      and linked.stored({"folders": [{"name": "kb", "path": str(home / ".ac_kb")}]})[0]["refused"],
+      "a document.json of the wrong shape lists nothing, and a stored link to a refused folder is listed as refused")
 
 # ---------------------------------------------------------------------------------------------------------------- 4
 print("\n== 4. A model billed at a price nobody knows is not used (spend-1)")
@@ -336,6 +439,13 @@ check(all(LAN[h] for h in ("10.0.0.5", "192.168.1.20", "172.20.0.3", "100.101.10
       f"a model server on the user's own network counts as free, a public one does not: {LAN}")
 check(spend.agent_rate("lab", {"kind": "openai-compatible", "base_url": "http://10.0.0.5:8000/v1"}, "m").free,
       "so the app's own example of a server on the network is not refused for want of a price")
+check(not spend.agent_rate("gw", {"kind": "openai-compatible", "base_url": "http://10.0.0.5:8000/v1", "needs_key": True}, "m").free
+      and not spend.agent_rate("gw", {"kind": "openai-compatible", "base_url": "http://gpu-box/v1", "key_env": "GW_KEY"}, "m").free,
+      "but a server on the network that asks for a key may be a gateway that bills: it needs a price")
+odd = {u: spend.free_host({"base_url": u}) for u in ("http://user:pw@api.example.com/v1", "http://[2001:db8::1]:8080/v1",
+                                                    "http://134744072/v1", "http://[2606:4700::1111]:8080/v1")}
+check(not any(odd.values()) and spend.free_host({"base_url": "http://[::1]:11434/v1"}) == "it runs on this computer",
+      f"a server's host is read as a URL parser reads it: a user name, a public IPv6 address or an address as one number is not local ({odd})")
 
 # ---------------------------------------------------------------------------------------------------------------- 5
 print("\n== 5. Word files, supplements and an OpenAlex outage (parse-2, parse-4, parse-5, parse-7)")
@@ -391,12 +501,13 @@ def slow(*a, **k):
 parse.subprocess.run, parse.pdftotext = slow, (lambda: "pdftotext")
 try:
     try:
-        parse.supplement_text(T / "s.pdf")
+        parse.supplement_text(T / "s.pdf", strict=True)
         raised = ""
     except parse.SupplementUnread as exc:
         raised = str(exc)
-    check("180 s" in raised, "a supplement whose reader hangs is given up after a time limit, and its paper is not parsed "
-          "(leaving it out would move the passage IDs of the supplements after it)")
+    check("180 s" in raised, "a supplement whose reader hangs is given up after a time limit; for a paper already indexed, the paper "
+          "is not parsed again (leaving it out would move the passage IDs of the supplements after it)")
+    check(parse.supplement_text(T / "s.pdf") == "", "a paper not indexed yet is read without it (nothing cites its IDs yet)")
 finally:
     parse.subprocess.run, parse.pdftotext = held_run, held_tool
 

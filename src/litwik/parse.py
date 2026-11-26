@@ -224,8 +224,9 @@ SUPPLEMENT_S = 180  # seconds pdftotext or antiword may take over one supplement
 
 
 class SupplementUnread(RuntimeError):
-    """A supplement's reader did not finish in time. The paper is then not parsed at all: leaving the supplement out
-    would number the supplements after it differently, and their passage IDs, which claims cite, would move."""
+    """A supplement's reader did not finish in time, for a paper already indexed (`strict`). The paper is then not
+    parsed at all: leaving the supplement out would number the supplements after it differently, and their passage
+    IDs, which claims cite, would move. A paper not yet indexed is parsed without it (nothing cites its IDs yet)."""
 
 
 def pdftotext() -> str | None:
@@ -236,7 +237,7 @@ def pdftotext() -> str | None:
     return str(XPDF) if XPDF.exists() else tool("pdftotext")
 
 
-def supplement_text(path: Path) -> str:
+def supplement_text(path: Path, strict: bool = False) -> str:
     """Plain text of a supplement: PDF via pdftotext, .doc via antiword, .docx as zipped XML. In a .docx the instructions
     of Word's fields (a reference manager's data, the page numbers of a contents list) stand between owntext.FIELD's
     marks: without_fields leaves them out, with_fields gives the text as it was read until 2026-11-24."""
@@ -248,7 +249,10 @@ def supplement_text(path: Path) -> str:
             return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                   timeout=SUPPLEMENT_S).stdout
         except subprocess.TimeoutExpired:
-            raise SupplementUnread(f"the reader of {path.name} took over {SUPPLEMENT_S} s") from None
+            if strict:
+                raise SupplementUnread(f"the reader of {path.name} took over {SUPPLEMENT_S} s") from None
+            print(f"  {path.name}: not read (its reader took over {SUPPLEMENT_S} s)", file=sys.stderr, flush=True)
+            return ""
     if suffix == ".docx":
         import zipfile
 
@@ -391,7 +395,8 @@ def _segments(paragraphs: list[str]) -> list[str]:
     return [" ".join(x) for x in out if x]
 
 
-def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False, left_out: list[LeftOut] | None = None) -> list[Passage]:
+def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False, left_out: list[LeftOut] | None = None,
+                      strict: bool = False) -> list[Passage]:
     """Supplementary figure legends (matched to figS images) and other supplement paragraphs, of one version. What is
     not the paper's own (owntext.supplement_is) is marked by its kind; that, and a copy of the article, is noted in
     `left_out`.
@@ -403,7 +408,7 @@ def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False,
     n = 0
     items: list[dict] = []    # in the files' order: numbered text, legends, and text still to be numbered
     for path in sorted(PAPERS.glob(f"{stem}-supp-*")):
-        marked = supplement_text(path)
+        marked = supplement_text(path, strict)
         text = owntext.with_fields(marked)
         if not text.strip():
             continue
@@ -522,7 +527,9 @@ def main_xml(citekey: str) -> tuple[Path, str] | None:
     return None
 
 
-def parse(citekey: str) -> Paper | None:
+def parse(citekey: str, strict: bool = False) -> Paper | None:
+    """A paper's text from its XML and supplements. `strict`: the paper is indexed already, so a supplement that cannot
+    be read in time stops the parse (SupplementUnread) rather than move the passage IDs of those after it."""
     found = main_xml(citekey)
     if found is None:
         return None
@@ -532,7 +539,7 @@ def parse(citekey: str) -> Paper | None:
     paper.version, paper.xml = version, xml.relative_to(PAPERS.parent.parent).as_posix()
     have = {p.pid for p in paper.passages}
     abstract = [p.text for p in paper.passages if p.kind == "abstract"]
-    paper.passages += [p for p in parse_supplements(citekey, abstract, preprint, paper.left_out) if p.pid not in have]
+    paper.passages += [p for p in parse_supplements(citekey, abstract, preprint, paper.left_out, strict) if p.pid not in have]
     return paper
 
 

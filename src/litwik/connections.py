@@ -427,10 +427,10 @@ def catalogue(wiki: Wiki, conn_id: str, use: str, search: str = "") -> dict:
             return out | {"models": _openrouter_offers(rows, cost, "", "chat"), "source": "openrouter.ai: models that can use tools, the most used this week first"}
         except BuilderError as exc:
             return out | {"note": f"{exc} The model's name can still be typed in."}
-    local = _is_local(spec)
+    free = spend.free_host(spec)  # this computer, or the user's own network without a key: as spending counts it
     listed = agents.served_models(conn_id, spec)
     note = "" if listed else f"Nothing is answering at {spec.get('base_url')}, so its models cannot be listed."
     return out | {"source": str(spec.get("base_url", "")), "note": note,
-                  "assumes": "it runs on this computer, so nothing is billed" if local else "the endpoint sets its own prices, which it does not list",
-                  "models": [_offer(m, m, cost, route="chat", free=local, price_note="runs on this computer" if local else "priced by the endpoint")
+                  "assumes": f"{free}, so nothing is billed" if free else "the endpoint sets its own prices, which it does not list",
+                  "models": [_offer(m, m, cost, route="chat", free=bool(free), price_note=free.replace("it ", "", 1) if free else "priced by the endpoint")
                              for m in listed if search.lower() in m.lower()]}

@@ -12,29 +12,44 @@ from pathlib import Path
 # A key or a credential by its file name: litwik's own key files (<service>_key.txt), certificates and private keys,
 # environment files, and the sign-in files of common tools (git, npm, PyPI, PostgreSQL, netrc, Claude Code).
 KEY_NAME = re.compile(
-    r"_key(\.txt)*$|\.key$|\.pem$|\.p12$|\.pfx$|^\.env(\..*)?$|api[_-]?key|^\.?credentials(\.json)?$"
+    r"_key(\.txt)*$|\.key$|\.pem$|\.p12$|\.pfx$|^\.env(\..*)?$|^\.?credentials(\.json)?$"
     r"|^id_(rsa|dsa|ecdsa|ed25519)|^\.git-credentials$|^[._]netrc$|^\.npmrc$|^\.pypirc$|^\.pgpass$|^\.claude\.json$"
     r"|(^|[_.-])token\.json$|^secrets?\.(json|ya?ml|toml)$", re.I)
-# Folders that hold keys: any file in them. (Claude Code's own folder is not one: its saved tool results are the
-# chat's own reading. Its sign-in, .credentials.json, is a key by name; its user settings lie outside every folder the
+# A name that says it holds an API key, unless it is code or a text about one (api_keys.py, api_key_rotation.md)
+API_KEY = re.compile(r"api[_-]?key", re.I)
+CODE_OR_TEXT = {".py", ".js", ".mjs", ".ts", ".tsx", ".md", ".rst", ".ipynb", ".r", ".rmd", ".m", ".jl", ".java", ".go",
+                ".rs", ".c", ".cpp", ".h", ".cs", ".html", ".css", ".tex", ".bib"}
+# Environment files that are templates, with no keys in them
+TEMPLATE = re.compile(r"^\.env\.(example|sample|template|dist|defaults)$", re.I)
+# Folders that hold keys: any file in them; and files that hold them by where they are (a repository's settings,
+# where remote addresses carry tokens). (Claude Code's own folder is not one: its saved tool results are the chat's
+# own reading. Its sign-in, .credentials.json, is a key by name; its user settings lie outside every folder the
 # chat may read.)
-SECRET_PARTS = (".ssh/", ".aws/", ".gnupg/", ".azure/", ".kube/", ".docker/", ".config/gcloud/", ".config/gh/")
+SECRET_PARTS = (".ssh/", ".aws/", ".gnupg/", ".azure/", ".kube/", ".docker/", ".config/gcloud/", ".config/gh/", ".git/config")
+
+
+def _anycase(glob: str) -> str:
+    """A glob that matches its letters in either case ([kK][eE][yY]): ripgrep's exclusions match case as written."""
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else c for c in glob)
 
 
 # The same as globs, for tools that take globs: Claude Code turns a deny rule Read(**/<glob>) into an exclusion
-# (ripgrep's --glob !...) in every Grep and Glob, wherever they look (agents.py). Globs match letter case as written:
-# the usual spellings are listed; a Read is checked by `secret`, which ignores case.
-GLOBS = ("*_key", "*_key.txt", "*_key.txt.txt", "*_KEY", "*_KEY.txt", "*.key", "*.pem", "*.p12", "*.pfx", ".env", ".env.*",
-         "*api_key*", "*api-key*", "*apikey*", "*API_KEY*", "*Api_Key*", "*ApiKey*", "*apiKey*", "credentials",
-         ".credentials", "credentials.json", ".credentials.json", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
-         ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".claude.json", "*token.json",
-         "secret.json", "secrets.json", "secret.yaml", "secrets.yaml", "secret.yml", "secrets.yml", "secret.toml",
-         "secrets.toml", ".git/config", *(f"{part}**" for part in SECRET_PARTS))
+# (ripgrep's --glob !...) in every Grep and Glob, wherever they look (agents.py). Every letter matches either case.
+GLOBS = tuple(_anycase(g) for g in (
+    "*_key", "*_key.txt", "*_key.txt.txt", "*.key", "*.pem", "*.p12", "*.pfx", ".env", ".env.*", "*api_key*", "*api-key*",
+    "*apikey*", "credentials", ".credentials", "credentials.json", ".credentials.json", "id_rsa*", "id_dsa*", "id_ecdsa*",
+    "id_ed25519*", ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".claude.json", "*token.json",
+    "secret.json", "secrets.json", "secret.yaml", "secrets.yaml", "secret.yml", "secrets.yml", "secret.toml",
+    "secrets.toml", *(part + ("**" if part.endswith("/") else "") for part in SECRET_PARTS)))
 
 
 def secret(path: Path | str) -> bool:
     """Whether a file is a key or a credential by its name, or sits in a folder of them."""
     path = Path(path)
+    name = path.name
     posix = "/" + path.as_posix().lower().strip("/") + "/"
-    return bool(KEY_NAME.search(path.name)) or any(
-        f"/{part}" in posix if part.endswith("/") else f"/{part}/" in posix for part in SECRET_PARTS)
+    if any(f"/{part}" in posix if part.endswith("/") else f"/{part}/" in posix for part in SECRET_PARTS):
+        return True
+    if TEMPLATE.match(name):
+        return False
+    return bool(KEY_NAME.search(name)) or (bool(API_KEY.search(name)) and path.suffix.lower() not in CODE_OR_TEXT)

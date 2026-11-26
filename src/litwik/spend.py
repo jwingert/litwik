@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import ipaddress
+import urllib.parse
 import json
 import math
 import os
@@ -281,23 +282,34 @@ def unpriced_text(rate: "Rate") -> str:
             f"{config.home() / 'agents.toml'} (0 and 0 for one that costs nothing)")
 
 
-SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")  # carrier and overlay networks (Tailscale gives these out)
+# The user's own networks: private IPv4 ranges, link-local, the carrier and overlay range (Tailscale gives these out),
+# and IPv6 unique-local and link-local. (Python's is_private takes documentation and other reserved ranges too.)
+OWN_NETWORKS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+                                                       "100.64.0.0/10", "fc00::/7", "fe80::/10"))
+
+
+def hostname(url: str) -> str:
+    """The host of a server's address, as a URL parser reads it (no user, no port; an IPv6 address without brackets)."""
+    try:
+        return (urllib.parse.urlsplit(url if "://" in url else f"http://{url}").hostname or "").rstrip(".")
+    except ValueError:
+        return ""
 
 
 def own_network(host: str) -> bool:
-    """Whether a model server's host is on the user's own network, so it is not billed by use: a private, link-local
-    or overlay-network address, or a local network's name (one word, or ending .local, .lan, .home.arpa, .internal).
-    This computer's own names are agents.LOCAL_HOSTS; another loopback address is not taken for it."""
+    """Whether a model server's host is on the user's own network: a private, link-local or overlay-network address,
+    or a local network's name (one word that is not a number, or ending .local, .lan, .home.arpa, .internal). This
+    computer's own names are agents.LOCAL_HOSTS; another loopback address is not taken for it."""
     name = host.strip().strip("[]").lower().rstrip(".")
-    if not name:
+    if not name or name.isdigit():  # (a number alone is an address in another spelling: 134744072 is 8.8.8.8)
         return False
     try:
         ip = ipaddress.ip_address(name)
     except ValueError:
         return "." not in name or name.endswith((".local", ".lan", ".home.arpa", ".internal"))
-    if ip.is_loopback or ip.is_unspecified:
-        return False
-    return ip.is_private or ip.is_link_local or (ip.version == 4 and ip in SHARED_SPACE)
+    if ip.version == 6 and ip.ipv4_mapped:  # ::ffff:a.b.c.d is that IPv4 address
+        ip = ip.ipv4_mapped
+    return any(ip in net for net in OWN_NETWORKS if net.version == ip.version)
 
 
 def reached_text() -> str:
@@ -378,6 +390,20 @@ def _openrouter_price(model: str, decisions: bool) -> tuple[float, float] | None
     return found
 
 
+def free_host(spec: dict) -> str:
+    """Why a connection's server bills nothing ('' when it may): it runs on this computer, or on the user's own network
+    and takes no key (a server on the network that asks for a key may be a gateway that bills, so it needs a price)."""
+    from . import agents
+
+    url = str(spec.get("base_url", ""))
+    host = hostname(url)
+    if agents._host(url) in agents.LOCAL_HOSTS or host in ("localhost", "127.0.0.1", "::1"):
+        return "it runs on this computer"
+    if own_network(host) and not (spec.get("needs_key") or spec.get("key_file") or spec.get("key_env")):
+        return "it runs on your own network"
+    return ""
+
+
 def agent_rate(name: str, spec: dict, model: str, decisions: bool = False) -> Rate:
     """What a model reached through one of the agents of agents.toml costs."""
     from . import agents
@@ -389,10 +415,9 @@ def agent_rate(name: str, spec: dict, model: str, decisions: bool = False) -> Ra
     url = str(spec.get("base_url", ""))
     if spec.get("kind") == "claude-code":
         return Rate(free=True, basis="Claude Code runs on your Claude plan, not by the token")
-    if agents._host(url) in agents.LOCAL_HOSTS:
-        return Rate(free=True, basis="it runs on this computer")
-    if own_network(agents._host(url)):
-        return Rate(free=True, basis="it runs on your own network")
+    basis = free_host(spec)
+    if basis:
+        return Rate(free=True, basis=basis)
     if "openrouter.ai" in url and model:
         price = _openrouter_price(model, decisions)
         if price is not None:

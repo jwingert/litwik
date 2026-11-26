@@ -51,8 +51,10 @@ export interface Imported {
 export interface LinkedFolder {
   name: string;
   path: string;
-  /** false when the folder is no longer there (a drive that is not connected, a folder renamed) */
+  /** false when the folder is no longer there (a drive that is not connected, a folder renamed), or may not be linked */
   exists: boolean;
+  /** why the folder may not be linked (a drive, the home folder, a program's own folder, a network share) */
+  refused?: string;
 }
 
 /** One file of a linked folder, named "<folder name>/<path inside it>". */

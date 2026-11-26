@@ -101,11 +101,23 @@ const SETUP_TOOLS =
   + 'When this chat may make changes, fill the setup in with save_scope, save_questions and save_checks, after showing what you propose; when it may not, give what you propose in your answer.';
 
 /** What the user is looking at, as one sentence for the agent, from the app's address. */
+/** A name from the address (a citekey, a page, a work, a document, a passage ID) as the chat is told it: only when it
+ * looks like one. The address can come from a link on any page, and what is said here goes into the chat's message. */
+function named(text: string | null | undefined): string | null {
+  return text && /^[\w.:#+-]{1,160}$/.test(text) ? text : null;
+}
+
 export function viewContext(pathname: string, search: string, documentsDir = ''): string {
-  const parts = pathname.split('/').filter(Boolean).map(decodeURIComponent);
-  const [, view, name] = parts;
+  let parts: string[];
+  try {
+    parts = pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  } catch {
+    return ''; // an address that does not decode says nothing
+  }
+  const [, view, given] = parts;
+  const name = named(given);
   if (view === 'paper' && name) {
-    const passage = new URLSearchParams(search).get('p');
+    const passage = named(new URLSearchParams(search).get('p'));
     return `The user has the paper ${name} open in the reader${passage ? `, at passage ${passage}` : ''}.`;
   }
   if (view === 'work' && name) return `The user has the work ${name} open (known by title and abstract only; use get_work).`;
@@ -122,7 +134,8 @@ export function viewContext(pathname: string, search: string, documentsDir = '')
   if (view === 'database')
     return `The user has Database open: what was built, as numbers, with Refresh (find, screen and index what is new), the month's spending limit and the screening's cut. ${SETUP_TOOLS}`;
   if (view === 'search') {
-    const q = new URLSearchParams(search).get('q');
+    // what was searched, as words only: no quotes, no line breaks, no "@" (Claude Code reads "@path" as a file), and short
+    const q = (new URLSearchParams(search).get('q') ?? '').replace(/["@\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
     return q ? `The user is looking at search results for "${q}".` : '';
   }
   return '';

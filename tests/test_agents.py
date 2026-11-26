@@ -142,7 +142,7 @@ import uvicorn  # noqa: E402
 app = service.create_app({"ac": AC}, PORT)
 server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
 threading.Thread(target=server.run, daemon=True).start()
-from litwik import agents  # noqa: E402  (after create_app settled the process's wiki)
+from litwik import agents, keyfiles  # noqa: E402  (after create_app settled the process's wiki)
 
 
 def call(path: str, body: dict | None = None, method: str | None = None, headers: dict | None = None):
@@ -574,7 +574,9 @@ check(o.mcp_servers["ac-kb"] == {"type": "http", "url": f"{BASE}/mcp/ac/", "head
       and "mcp__litwik-docs__edit_document" not in o.allowed_tools and "mcp__litwik-setup__save_scope" not in o.allowed_tools,
       "its knowledge-base tools are this service's, it gets the document and setup tools, and only reading is allowed outright: the wiki, the documents, the linked files, the setup")
 check(all(t in o.disallowed_tools for t in ("Bash", "PowerShell", "REPL", "Agent", "Monitor", "CronCreate", "ScheduleWakeup", "RemoteTrigger"))
-      and "Read(**/.env)" in o.disallowed_tools and "Read(**/*_key.txt)" in o.disallowed_tools and "Read(**/.ssh/**)" in o.disallowed_tools,
+      and f"Read(**/{keyfiles._anycase('.env')})" in o.disallowed_tools and f"Read(**/{keyfiles._anycase('*_key.txt')})" in o.disallowed_tools
+      and "Read(~/.ssh/**)" in o.disallowed_tools and o.tools == agents.CHAT_TOOLS and "Bash" not in o.tools and "WebFetch" not in o.tools
+      and o.env.get("CLAUDE_CODE_SIMPLE") == "",
       "it is never offered a shell, code to run, agents of its own or anything that acts later; key files are deny rules, which Claude Code also keeps out of Grep and Glob")
 check(o.system_prompt["preset"] == "claude_code" and "litwik" in TOLD[-1] and o.cli_path, "it keeps Claude Code's own prompt and the installed program")
 check([e["type"] for e in events] == ["start", "text", "tool", "tool_result", "text", "done"], "its messages become the same events")

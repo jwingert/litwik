@@ -13,6 +13,7 @@ What a chat agent reads here goes to the model that runs the chat, like everythi
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -83,18 +85,49 @@ def clean(folders) -> list[dict]:
 
 
 def refused(path: Path) -> str:
-    """Why a folder may not be linked ('' when it may): a whole drive, or the home folder or a folder above it, would
-    open everything in it, keys and other programs' settings among them, to the chat and its tools."""
+    """Why a folder may not be linked ('' when it may). A whole drive, the home folder or a folder above it would open
+    everything in it to the chat and its tools; so would the folders where programs keep their settings and keys (a
+    hidden folder in the home folder, such as .ssh, .claude, .litwik or a knowledge base's; AppData; ~/Library), and a
+    folder of keys anywhere. A network share or a device path (\\\\server\\share, \\\\?\\C:\\...) is refused before
+    anything is looked up: a lookup would open a connection to that computer, and such a path can name the home folder
+    in another spelling."""
+    text = str(path)
+    if text[:2].replace("\\", "/") == "//":
+        return "a folder on a network share, or named by a device path, cannot be linked: link it by its drive letter"
     try:
         path = Path(path).resolve()
         home = Path.home().resolve()
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return "the folder could not be found"
+    if str(path)[:2].replace("\\", "/") == "//":
+        return "a folder on a network share, or named by a device path, cannot be linked: link it by its drive letter"
     if path.parent == path:
         return "a whole drive cannot be linked: choose a folder on it"
     if path == home or path in home.parents:
         return "the home folder cannot be linked as a whole: choose a folder in it"
+    if home in path.parents and path.relative_to(home).parts[0].startswith("."):
+        return "a hidden folder in the home folder holds a program's settings or keys, and cannot be linked"
+    temp = Path(tempfile.gettempdir()).resolve()
+    for place in _program_places(home):
+        if (path == place or place in path.parents) and not (path == temp or temp in path.parents):
+            return f"{place} holds programs' settings and sign-ins, and cannot be linked"
+    if keyfiles.secret(path / "x"):
+        return "a folder of keys cannot be linked"
     return ""
+
+
+def _program_places(home: Path) -> list[Path]:
+    """Where programs keep their settings, caches and sign-ins, outside hidden folders: AppData on Windows (its Temp
+    folder aside), ~/Library on macOS."""
+    places = [home / "AppData", home / "Library"]
+    for name in ("APPDATA", "LOCALAPPDATA"):
+        if os.environ.get(name):
+            places.append(Path(os.environ[name]))
+    out = []
+    for place in places:
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
+            out.append(place.resolve())
+    return out
 
 
 def stored(meta: dict) -> list[dict]:
@@ -102,9 +135,10 @@ def stored(meta: dict) -> list[dict]:
     that may not be linked (`refused`: a file written by other means than the app can name one) is listed as not
     there, with the reason, so that no tool reads it."""
     out = []
-    for f in meta.get("folders") or []:
-        if isinstance(f, dict) and f.get("name") and f.get("path"):
-            path = Path(str(f["path"]))
+    folders = meta.get("folders") if isinstance(meta, dict) else None
+    for f in folders if isinstance(folders, list) else []:
+        if isinstance(f, dict) and isinstance(f.get("name"), str) and isinstance(f.get("path"), str) and f["name"] and f["path"]:
+            path = Path(f["path"])
             why = refused(path) if path.is_absolute() else "not a full path"
             out.append({"name": str(f["name"]), "path": str(f["path"]), "exists": not why and path.is_dir(),
                         **({"refused": why} if why else {})})
