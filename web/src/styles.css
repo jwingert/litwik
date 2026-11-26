@@ -2076,6 +2076,137 @@ mark {
   background: var(--surface-2);
 }
 
+.popover.menu hr {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+/* a menu where the pointer is (a right click on a picture of the document); the one that holds is ticked */
+.popover.menu.contextmenu {
+  position: fixed;
+  z-index: 60;
+  min-width: 230px;
+}
+
+.popover.menu.contextmenu [aria-checked='true']::before {
+  content: '\2713';
+  float: right;
+  margin-left: 12px;
+  color: var(--accent-text);
+}
+
+/* ------------------------------------------------------------------ the writer: cropping a picture (components/CropDialog.tsx) */
+.cropper {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(8 10 16 / 88%);
+}
+
+/* the picture and, under it and as wide as it, the buttons */
+.cropper__box {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: min(360px, 100%);
+  max-width: min(1100px, 100%);
+}
+
+/* the whole picture; what the frame leaves out is dimmed by the frame's own wide shadow */
+.cropper__picture {
+  position: relative;
+  align-self: center;
+  overflow: hidden;
+  line-height: 0;
+  user-select: none;
+}
+
+.cropper__picture img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 140px);
+  background: #fff;
+}
+
+.cropper__frame {
+  position: absolute;
+  box-shadow: 0 0 0 9999px rgb(8 10 16 / 62%);
+  outline: 1px solid #fff;
+  cursor: move;
+  touch-action: none;
+}
+
+.cropper__hold {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #fff;
+  border-radius: 2px;
+  background: #c2410c;
+  touch-action: none;
+}
+
+.cropper__hold--n,
+.cropper__hold--s {
+  left: calc(50% - 7px);
+  cursor: ns-resize;
+}
+
+.cropper__hold--e,
+.cropper__hold--w {
+  top: calc(50% - 7px);
+  cursor: ew-resize;
+}
+
+.cropper__hold--n,
+.cropper__hold--nw,
+.cropper__hold--ne {
+  top: -1px;
+}
+
+.cropper__hold--s,
+.cropper__hold--sw,
+.cropper__hold--se {
+  bottom: -1px;
+}
+
+.cropper__hold--w,
+.cropper__hold--nw,
+.cropper__hold--sw {
+  left: -1px;
+}
+
+.cropper__hold--e,
+.cropper__hold--ne,
+.cropper__hold--se {
+  right: -1px;
+}
+
+.cropper__hold--nw,
+.cropper__hold--se {
+  cursor: nwse-resize;
+}
+
+.cropper__hold--ne,
+.cropper__hold--sw {
+  cursor: nesw-resize;
+}
+
+.cropper__foot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.cropper__gap {
+  flex: 1;
+}
+
 .popover.form {
   width: 300px;
 }
@@ -2788,6 +2919,20 @@ mark {
   position: relative;
   line-height: 0;
   cursor: grab;
+}
+
+/* A cropped picture shows through a box of the kept part's shape; the whole picture lies in it, larger than the box
+   (lib/crop.ts gives the box its shape and the picture its place, on the elements themselves). */
+.figure__clip--on {
+  position: relative;
+  margin: 0 auto;
+  overflow: hidden;
+}
+
+.sheet figure .figure__clip--on img {
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
 }
 
 .figure__grip {

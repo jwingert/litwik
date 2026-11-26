@@ -18,6 +18,7 @@ import type { Node as ProseNode } from '@tiptap/pm/model';
 import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
+import { cropLayout, cropValue, parseCrop } from '../lib/crop';
 import { type StyledCitations, styledCitation } from '../lib/draft';
 import { parsePoints } from '../lib/page';
 
@@ -42,7 +43,8 @@ declare module '@tiptap/core' {
     citation: { insertCitation: (cites: string) => ReturnType };
     figure: {
       insertFigure: (src: string, caption: string) => ReturnType;
-      setFigure: (attrs: { width?: number; wrap?: FigureWrap; align?: FigureAlign }) => ReturnType;
+      /** `crop`: what is cut from each side, as lib/crop.ts writes it; null takes the crop back */
+      setFigure: (attrs: { width?: number; wrap?: FigureWrap; align?: FigureAlign; crop?: string | null }) => ReturnType;
     };
     moveBlock: { moveBlock: (direction: 'up' | 'down') => ReturnType };
     pageBreak: { insertPageBreak: () => ReturnType };
@@ -360,6 +362,12 @@ export const Figure = Node.create({
         parseHTML: (element: HTMLElement) => (['left', 'right'].includes(element.getAttribute('data-align') ?? '') ? element.getAttribute('data-align') : 'center'),
         renderHTML: (attrs: Record<string, unknown>) => (attrs.align && attrs.align !== 'center' ? { 'data-align': String(attrs.align) } : {}),
       },
+      /** what is cut from each side of the picture, in percent: "left top right bottom" (lib/crop.ts). The file is whole. */
+      crop: {
+        default: null,
+        parseHTML: (element: HTMLElement) => cropValue(parseCrop(element.getAttribute('data-crop'))) || null,
+        renderHTML: (attrs: Record<string, unknown>) => (attrs.crop ? { 'data-crop': String(attrs.crop) } : {}),
+      },
     };
   },
   parseHTML() {
@@ -378,17 +386,35 @@ export const Figure = Node.create({
     return ({ node, editor, getPos }) => {
       const dom = document.createElement('figure');
       const frame = document.createElement('div');
+      const clip = document.createElement('div');
       const img = document.createElement('img');
       const grip = document.createElement('span');
       const caption = document.createElement('figcaption');
       frame.className = 'figure__frame';
       frame.contentEditable = 'false';
+      clip.className = 'figure__clip';
       img.draggable = false;
       grip.className = 'figure__grip';
       grip.title = 'Drag to resize';
-      frame.append(img, grip);
+      clip.append(img);
+      frame.append(clip, grip);
       dom.append(frame, caption);
       let current = node;
+      // a cropped picture shows through a box of the kept part's shape; the shape is known once the picture has loaded
+      const cut = (): void => {
+        const crop = parseCrop(current.attrs.crop as string | null);
+        if (crop && img.naturalWidth && img.naturalHeight) {
+          const lay = cropLayout(crop, img.naturalWidth, img.naturalHeight);
+          clip.classList.add('figure__clip--on');
+          clip.style.aspectRatio = String(lay.ratio);
+          clip.style.maxWidth = `calc((var(--page-text, 648pt) - 6em) * ${lay.ratio})`; // with its caption, it fits on one page
+          Object.assign(img.style, { position: 'absolute', ...lay.picture });
+        } else {
+          clip.classList.remove('figure__clip--on');
+          clip.removeAttribute('style');
+          img.removeAttribute('style');
+        }
+      };
       const draw = (n: ProseNode): void => {
         current = n;
         const src = editor.storage.figure.resolve(String(n.attrs.src));
@@ -398,7 +424,9 @@ export const Figure = Node.create({
         dom.dataset.align = String(n.attrs.align ?? 'center');
         dom.dataset.id = String(n.attrs.id ?? '');
         caption.dataset.empty = n.content.size === 0 ? 'true' : 'false';
+        cut();
       };
+      img.addEventListener('load', cut);
       draw(node);
       grip.addEventListener('mousedown', (event) => {
         event.preventDefault();

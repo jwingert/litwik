@@ -9,6 +9,7 @@ import {
   ArrowUp,
   Baseline,
   Bold,
+  Crop as CropIcon,
   FileCog,
   Highlighter,
   Image as ImageIcon,
@@ -62,10 +63,12 @@ interface Props {
   onWantFigure: () => void;
   /** an image file chosen from this computer */
   onPicture: (file: File) => void;
+  /** crop the picture the cursor is in */
+  onCrop: () => void;
 }
 
 /** The formatting bar: what Word's Home, Insert and Layout tabs hold that a manuscript uses. */
-export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, onWantFigure, onPicture }: Props): JSX.Element {
+export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, onWantFigure, onPicture, onCrop }: Props): JSX.Element {
   const [open, setOpen] = useState<Open>('');
   const [grid, setGrid] = useState({ rows: 3, cols: 3 });
   const bar = useRef<HTMLDivElement>(null);
@@ -367,10 +370,11 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, 
             />
             % of the text width
           </label>
+          {button('Crop', <CropIcon size={15} />, onCrop)}
           {button('Move up (Alt+Shift+Up)', <ArrowUp size={15} />, () => run().moveBlock('up').run())}
           {button('Move down (Alt+Shift+Down)', <ArrowDown size={15} />, () => run().moveBlock('down').run())}
           {button('Delete the picture', <Trash2 size={15} />, () => run().deleteNode('figure').run())}
-          <span className="muted small">Drag the corner to resize, or drag the picture to move it.</span>
+          <span className="muted small">Drag the corner to resize, or drag the picture to move it. Right-click it for these as a menu.</span>
         </div>
       ) : null}
     </div>

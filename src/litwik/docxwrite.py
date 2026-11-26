@@ -260,7 +260,10 @@ class _Writer:
         runs = "".join(self.inline(c, dict(f or {}), pre) for c in node.children)
         return f"<w:p>{self.ppr(node, 'SourceCode' if pre else named, lst)}{self.anchor(anchor_from or node)}{runs}</w:p>"
 
-    def picture(self, src: str, width_percent: float, inline_in: str | None = None) -> str:
+    def picture(self, src: str, width_percent: float, inline_in: str | None = None, crop: tuple[float, float, float, float] | None = None) -> str:
+        """A picture as a drawing. `crop` (percent cut from the left, top, right and bottom) is written as the
+        picture's source rectangle, which is how Word itself crops: the file is embedded whole, and Word can change
+        the crop or take it back."""
         path = self.files(src)
         if path is None or path.suffix.lower() not in IMAGE_TYPES:
             self.warnings.append(f"the picture {src} was left out: {'no such file' if path is None else 'Word does not take this kind of image'}")
@@ -275,10 +278,14 @@ class _Writer:
             self.warnings.append(f"the picture {src} could not be read and was left out")
             return self.run(f"[picture: {src}]", {"italic": True})
         dpi = dpi if 50 <= dpi <= 1200 else 96.0
-        natural = px_w * 72 / dpi
+        # the part of the picture that shows: all of it, or what the crop leaves
+        kept_w, kept_h = (1 - (crop[0] + crop[2]) / 100, 1 - (crop[1] + crop[3]) / 100) if crop else (1.0, 1.0)
+        cut = (f'<a:srcRect l="{round(crop[0] * 1000)}" t="{round(crop[1] * 1000)}" r="{round(crop[2] * 1000)}" b="{round(crop[3] * 1000)}"/>'
+               if crop else "")
+        natural = px_w * kept_w * 72 / dpi
         # a figure takes the share of the text width the editor shows it at; a picture in a line of text keeps its own size
         width = min(self.text_width, self.text_width * max(5.0, min(100.0, width_percent)) / 100 if inline_in is None else natural)
-        height = width * px_h / px_w
+        height = width * (px_h * kept_h) / (px_w * kept_w)
         self.pictures += 1
         name = f"image{self.pictures}{path.suffix.lower()}"
         self.media[name] = path.read_bytes()
@@ -287,7 +294,7 @@ class _Writer:
         return (f'<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/>'
                 f'<wp:docPr id="{n}" name="Picture {n}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>'
                 f'<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr>'
-                f'<pic:cNvPr id="{n}" name="{escape(path.name)}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/>'
+                f'<pic:cNvPr id="{n}" name="{escape(path.name)}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/>{cut}'
                 f'<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
                 f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>')
 
@@ -360,7 +367,7 @@ class _Writer:
         out = []
         if img is not None:
             out.append(f'<w:p><w:pPr><w:keepNext/>{frame}<w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="{jc}"/></w:pPr>'
-                       f'{self.picture(img.attrs.get("src", ""), share)}</w:p>')
+                       f'{self.picture(img.attrs.get("src", ""), share, crop=richdoc.crop_of(node.attrs.get("data-crop")))}</w:p>')
         if caption is not None and (richdoc.inline_text(caption).strip() or self.anchors):
             runs = "".join(self.inline(c, {}) for c in caption.children)
             out.append(f'<w:p><w:pPr><w:pStyle w:val="Caption"/>{frame}{ind}</w:pPr>{self.anchor(node)}{runs}</w:p>')

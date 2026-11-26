@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -110,6 +111,36 @@ check(p["size"] == "a4" and p["orientation"] == "landscape" and p["margins"] == 
       "the page comes back: paper, orientation, margins, body font and size, spacing, header, and where and how the page number stands")
 check(back["notes"] == [] and "code stays" in text and "The end." in text and all(n.attrs.get("data-id") for n in root.walk() if n.tag in richdoc.IDENTIFIED),
       "nothing was left out, so nothing is noted; every block has an id")
+
+print("\n== 1b. A cropped picture")
+check(richdoc.crop_of("10 0 12.5 5") == (10.0, 0.0, 12.5, 5.0) and richdoc.crop_of(" 10,0, 12.5 ,5 ") == (10.0, 0.0, 12.5, 5.0)
+      and all(richdoc.crop_of(v) is None for v in (None, "", "0 0 0 0", "10 0 12", "a b c d", "10 -2 0 0", "10 0 nan 0", "inf 0 0 0"))
+      and richdoc.crop_of("70 60 70 60") == (70.0, 60.0, 25.0, 35.0) and richdoc.crop_of("120 0 0 0") == (95.0, 0.0, 0.0, 0.0),
+      "a figure's crop is four amounts, read as the editor reads them: nothing is cut twice, and something of the picture is always left")
+check(richdoc.crop_text((10.0, 0.0, 12.5, 5.0)) == "10 0 12.5 5" and richdoc.crop_text((33.33333, 0.004, 0, 0)) == "33.33 0 0 0"
+      and richdoc.crop_text(None) == "" and richdoc.crop_text((0, 0, 0, 0)) == "", "and written as it is read; a crop of nothing is no crop")
+CROPPED = ('<p data-id="c0">Before.</p>\n<figure data-id="c1" data-width="40" data-crop="25 10 25 0"><img src="figures/plot.png">'
+           '<figcaption>The middle of the plot.</figcaption></figure>\n<p data-id="c2">After.</p>\n')
+cropped = T / "cropped.docx"
+docxwrite.write(cropped, richdoc.parse(CROPPED), PAGE, "Cropped", files=lambda src: PIC if src == "figures/plot.png" else None)
+with zipfile.ZipFile(cropped) as z:
+    cxml = z.read("word/document.xml").decode("utf-8")
+    whole = Image.open(io.BytesIO(z.read(next(n for n in z.namelist() if n.startswith("word/media/image1"))))).size
+extent = re.search(r'<wp:extent cx="(\d+)" cy="(\d+)"/>', cxml)
+text_width = docxread.PAPER[PAGE["size"]][0] - PAGE["margins"]["left"] - PAGE["margins"]["right"]
+check('<a:blip r:embed="rId' in cxml and re.search(r'<a:blip r:embed="\w+"/><a:srcRect l="25000" t="10000" r="25000" b="0"/><a:stretch>', cxml) is not None,
+      "the export writes the crop as the picture's source rectangle, where Word keeps a crop")
+check(extent is not None and abs(int(extent.group(1)) / int(extent.group(2)) - (400 * 0.5) / (200 * 0.9)) < 0.01
+      and abs(int(extent.group(1)) / 12700 - text_width * 0.4) < 1.5,
+      "the picture is as wide as the figure says, and as high as the part that is kept makes it")
+check(whole == (400, 200), "the file in the Word document is the whole picture: the crop can be changed there, or taken back")
+back_c = docxread.read(cropped.read_bytes(), "cropped.docx")
+fig_c = next(n for n in richdoc.parse(back_c["html"]).walk() if n.tag == "figure")
+check(fig_c.attrs.get("data-crop") == "25 10 25 0" and fig_c.attrs.get("data-width") == "40"
+      and Image.open(io.BytesIO(back_c["pictures"]["image1.png"])).size == (400, 200),
+      "read back, the figure has the same crop and the same width, and its picture is whole")
+check("data-crop" not in back["html"] and "srcRect" not in zipfile.ZipFile(out).read("word/document.xml").decode("utf-8"),
+      "a picture that is not cropped carries no crop, in the document or in the Word file")
 
 print("\n== 2. What Word writes that the writer does not")
 NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '

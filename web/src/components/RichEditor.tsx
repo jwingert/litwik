@@ -17,9 +17,11 @@ import { Pages } from '../editor/pages';
 import { References } from '../editor/references';
 import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
+import { type Crop, cropValue, parseCrop, widthAfterCrop } from '../lib/crop';
 import { type Cite, chatToHtml, parseCites, type StyledCitations } from '../lib/draft';
 import { citeAt, followHint, linkTarget } from '../lib/follow';
 import { type Band, bandEdge, bandLine, bands, fontLineRules, naturalLine, pageBox, type PageSetup, PX, textHeight } from '../lib/page';
+import { CropDialog } from './CropDialog';
 import { EditorToolbar } from './EditorToolbar';
 
 export interface RichEditorHandle {
@@ -477,6 +479,48 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     if (el.title !== tip) el.title = tip;
   };
 
+  // A picture's own menu, on a right click: what the toolbar's Picture row holds, where the pointer is. Elsewhere on
+  // the page the browser's menu stays (it has the spelling suggestions).
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [cropping, setCropping] = useState<{ src: string; crop: Crop | null } | null>(null);
+  const onSheetMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    const figure = event.target instanceof Element && event.target.closest('.figure__frame') ? event.target.closest('figure') : null;
+    if (!figure || !editor) return;
+    let at = -1;
+    editor.state.doc.descendants((n, pos) => {
+      if (at < 0 && n.type.name === 'figure' && String(n.attrs.id ?? '') === (figure.dataset.id ?? '') && editor.view.nodeDOM(pos) === figure) at = pos;
+      return at < 0;
+    });
+    if (at < 0) return;
+    event.preventDefault();
+    editor.chain().setNodeSelection(at).run(); // the menu's commands act on the picture that is selected
+    setMenu({ x: event.clientX, y: event.clientY });
+  };
+  useEffect(() => {
+    if (!menu) return undefined;
+    const away = (event: Event): void => {
+      if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
+      if (event.type === 'mousedown' && event.target instanceof Element && event.target.closest('.contextmenu')) return;
+      if (event.type === 'blur' && event.target !== window) return; // (the window itself lost the focus, not a field in it)
+      setMenu(null);
+    };
+    for (const name of ['mousedown', 'keydown', 'wheel', 'resize', 'blur']) window.addEventListener(name, away, true);
+    return () => {
+      for (const name of ['mousedown', 'keydown', 'wheel', 'resize', 'blur']) window.removeEventListener(name, away, true);
+    };
+  }, [menu]);
+  // (asked of the editor when it is needed: this component is not drawn again for every move of the cursor)
+  const figureAttrs = (): { src?: string; wrap?: string; crop?: string | null; width?: number } | null => (editor?.isActive('figure') ? editor.getAttributes('figure') : null);
+  const figureNow = menu ? figureAttrs() : null;
+  const openCrop = (): void => {
+    const figure = figureAttrs();
+    if (figure?.src) setCropping({ src: fileOf.current(figure.src), crop: parseCrop(figure.crop) });
+  };
+  const menuDo = (act: () => void) => (): void => {
+    setMenu(null);
+    act();
+  };
+
   const box = pageBox(page);
   const band = (which: 'header' | 'footer', shown: Band): JSX.Element | null =>
     bandLine(shown) ? (
@@ -525,10 +569,11 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
           onCitation={() => (selected() ? findCitation() : onFindCitation(''))}
           onWantFigure={onWantFigure}
           onPicture={(file) => void addPicture(file)}
+          onCrop={openCrop}
         />
       ) : null}
       <div className="desk" onMouseDown={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}>
-        <div className="sheet" ref={sheet} style={style} onMouseDownCapture={onSheetDown} onClickCapture={onSheetClick} onMouseOver={onSheetOver}>
+        <div className="sheet" ref={sheet} style={style} onMouseDownCapture={onSheetDown} onClickCapture={onSheetClick} onMouseOver={onSheetOver} onContextMenu={onSheetMenu}>
           {band('header', bands(page, 0, pages).header)}
           <EditorContent editor={editor} />
           <div className="sheet__notes" ref={notes} aria-label="Footnotes" />
@@ -590,6 +635,58 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
             </button>
           </div>
         </BubbleMenu>
+      ) : null}
+      {menu && editor && figureNow ? (
+        <div className="popover menu contextmenu" role="menu" aria-label="Picture" style={{ left: Math.min(menu.x, window.innerWidth - 250), top: Math.min(menu.y, window.innerHeight - 290) }}>
+          {(
+            [
+              ['none', 'Top and bottom'],
+              ['left', 'Square: picture on the left'],
+              ['right', 'Square: picture on the right'],
+            ] as const
+          ).map(([wrap, label]) => (
+            <button key={wrap} type="button" role="menuitemradio" aria-checked={(figureNow.wrap ?? 'none') === wrap} onMouseDown={(e) => e.preventDefault()} onClick={menuDo(() => editor.chain().focus().setFigure({ wrap }).run())}>
+              {label}
+            </button>
+          ))}
+          <hr />
+          <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={menuDo(openCrop)}>
+            Crop
+          </button>
+          {figureNow.crop ? (
+            <button
+              type="button"
+              role="menuitem"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={menuDo(() => editor.chain().focus().setFigure({ crop: null, width: widthAfterCrop(Number(figureNow.width) || 100, parseCrop(figureNow.crop), null) }).run())}
+            >
+              Whole picture
+            </button>
+          ) : null}
+          <hr />
+          <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={menuDo(() => editor.chain().focus().moveBlock('up').run())}>
+            Move up
+          </button>
+          <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={menuDo(() => editor.chain().focus().moveBlock('down').run())}>
+            Move down
+          </button>
+          <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={menuDo(() => editor.chain().focus().deleteNode('figure').run())}>
+            Delete
+          </button>
+        </div>
+      ) : null}
+      {cropping && editor ? (
+        <CropDialog
+          src={cropping.src}
+          crop={cropping.crop}
+          onCancel={() => setCropping(null)}
+          onDone={(crop) => {
+            // the part that is kept stays the size it was on the page, as in Word: the picture's width follows the cut
+            const was = Number(figureAttrs()?.width) || 100;
+            setCropping(null);
+            editor.chain().focus().setFigure({ crop: cropValue(crop) || null, width: widthAfterCrop(was, cropping.crop, crop) }).run();
+          }}
+        />
       ) : null}
     </div>
   );

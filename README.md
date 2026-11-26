@@ -710,6 +710,14 @@ What it has so far:
   reader, at the cited passage; in a citation of several works, the one the click fell on. A link shows where it
   leads while the pointer is on it. Followed are web and mail addresses, pages of the app, and "#name" places in the
   document; a file on the computer and a script are not.
+- **Pictures in the writer**: while a picture is dragged, a line across the text shows the exact break it will be
+  put at, and the drop lands there; a picture file dropped in from outside goes to that break too. A right click on a
+  picture opens its own menu: how the text wraps (top and bottom, or square with the picture on the left or on the
+  right), Crop, moving it up or down, deleting it. Crop shows the whole picture with a frame to drag; what is kept
+  stays the size it was on the page. The file is never cut: the document keeps the crop (`data-crop`), the Word
+  export writes it as Word's own crop, and a Word file's crop is read back, so it can be changed or taken back in
+  either. Text on both sides of a picture at once (Word's square wrap around a picture in the middle) is not
+  offered: a browser cannot flow text that way, and the page shows only what the Word file will show.
 - **Agents**: the models and agents this computer can reach, connected once for every wiki. Claude Code with its
   sign-in state, a Sign in button and the command behind it; OpenRouter and TypeSafe with a field to paste a key
   into and a Check; Ollama and llama-server with whether they answer, how to start them, and their address; and

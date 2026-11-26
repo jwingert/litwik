@@ -313,7 +313,8 @@ class _Reader:
 
     # -- pictures
     def picture(self, drawing, part: str) -> dict | None:
-        """A picture of the document: its file under figures/, its width in points, and how it sits."""
+        """A picture of the document: its file under figures/, its width in points, how it sits, and its crop (what
+        Word cut from each side: the file in the document is whole, and the crop is kept as a crop)."""
         blip = drawing.find(f".//{A}blip")
         rid = blip.get(f"{R}embed", "") if blip is not None else ""
         if not rid:  # an older picture: <v:imagedata r:id>
@@ -339,7 +340,15 @@ class _Reader:
         if anchor is not None and (anchor.find(f"{WP}wrapSquare") is not None or anchor.find(f"{WP}wrapTight") is not None):
             side = anchor.findtext(f"{WP}positionH/{WP}align") or ""
             wrap = side if side in ("left", "right") else ""
-        return {"src": f"figures/{self._filed[member]}", "width": width, "wrap": wrap}
+        rect = drawing.find(f".//{A}srcRect")
+        crop = ""
+        if rect is not None:  # in thousandths of a percent; a negative amount adds a margin, which is none here
+            try:
+                cut = [max(0.0, int(rect.get(side) or 0) / 1000) for side in ("l", "t", "r", "b")]
+            except ValueError:
+                cut = []
+            crop = richdoc.crop_text(richdoc.crop_of(" ".join(str(x) for x in cut)))
+        return {"src": f"figures/{self._filed[member]}", "width": width, "wrap": wrap, "crop": crop}
 
     def _file(self, member: str) -> str:
         """Keep a picture for the document's figures/ folder; one a browser cannot show is made a PNG. '' when it
@@ -669,6 +678,8 @@ class _Reader:
                     attrs += f' data-wrap="{pic["wrap"]}"'
                 elif pic["align"] in ("left", "right") and share < 100:
                     attrs += f' data-align="{pic["align"]}"'
+                if pic.get("crop"):
+                    attrs += f' data-crop="{pic["crop"]}"'
                 out.append(f'<figure{attrs}><img src="{html.escape(pic["src"])}"><figcaption>{caption}</figcaption></figure>')
             elif b[0] == "caption":  # a caption with no picture before it (a table's, say)
                 out.append(f'<p data-style="caption">{b[1]}</p>')

@@ -10,6 +10,8 @@ The editor is what-you-see-is-what-you-get, so the file holds formatting as well
   <span data-footnote="true" data-id="...">the note's text, with <em>marks</em> and citations</span>   a footnote, kept
       where its number stands in the text; notes are numbered in the order they come
   <figure data-id="..." data-width="80"><img src="figures/fig1.png"><figcaption>...</figcaption></figure>
+      data-wrap="left" lets the text flow past it; data-crop="10 0 12.5 5" shows a part of the picture: what is cut
+      from its left, top, right and bottom, in percent of its width and height (the file itself stays whole)
   <ul> <ol> <li>, <table> <tr> <th> <td>, <blockquote>, <pre>, <hr>, <div data-page-break="true"></div>
 
 Every block, and every footnote, carries a `data-id` that stays with it while it is edited, which is what lets a
@@ -172,6 +174,30 @@ def length_pt(value: str | None, default: float = 0.0) -> float:
 
 
 # ------------------------------------------------------------------------------------------ citations
+CROP_KEPT = 5.0  # the least share of a picture's width, and of its height, that a crop leaves, in percent
+
+
+def crop_of(value: str | None) -> tuple[float, float, float, float] | None:
+    """A figure's data-crop: what is cut from the picture's left, top, right and bottom, in percent of its width and
+    of its height. None when there is none, or it does not say four amounts. Read as the editor reads it
+    (web/src/lib/crop.ts): nothing is cut twice, and CROP_KEPT percent is left each way."""
+    try:
+        parts = [float(x) for x in re.split(r"[\s,]+", (value or "").strip()) if x]
+    except ValueError:
+        return None
+    if len(parts) != 4 or any(x != x or x < 0 or x == float("inf") for x in parts):
+        return None
+    most = 100.0 - CROP_KEPT
+    left, top = min(parts[0], most), min(parts[1], most)
+    crop = (left, top, min(parts[2], most - left), min(parts[3], most - top))
+    return crop if any(round(x, 2) > 0 for x in crop) else None
+
+
+def crop_text(crop: tuple[float, float, float, float] | None) -> str:
+    """A crop as a figure carries it: "10 0 12.5 5". '' when nothing is cut."""
+    return " ".join(f"{x:.2f}".rstrip("0").rstrip(".") for x in crop) if crop and any(round(x, 2) > 0 for x in crop) else ""
+
+
 def cite_parts(value: str) -> list[tuple[str, str | None]]:
     """The citations in one `data-cite` value: [(key, passage part or None), ...]."""
     out = []
