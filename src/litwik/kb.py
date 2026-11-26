@@ -108,6 +108,9 @@ class Kb:
         limits wiki hits to page types such as concept, debate, hub, source.
         Say in the query what study you mean: species, area, preparation, what was done. Passages are found by
         what they say and by which paper they are from.
+        A hit is one paragraph. When it does not settle the question by itself (it points at something it does not
+        name, or gives a result without its condition, comparison or sample), read around it with get_passage
+        (`context` 2 or 3), or search again with `papers` set to that paper, before you state anything from it.
         `boost` puts papers with some tags a little forward, such as {"species": ["mouse"], "area": ["a1"]}: the
         safe way to say what you care about, because nothing is left out. `filters` takes the same and searches
         only papers that match (any value in a field, every field; "year_from" and "year_to" are fields too): use
@@ -138,8 +141,9 @@ class Kb:
             {"in_wiki": paperindex.wiki_counts(conn)} if self.wiki.builds_wiki() else {})  # (a search-only wiki has no such split)
 
     def get_passage(self, pid: str, context: int = 1) -> list[dict]:
-        """A passage by ID plus `context` neighboring passages on each side, in document order. A wiki
-        section's ID (wiki:<page>#<section>) gives that section with its neighbours on the same page.
+        """A passage by ID plus `context` neighboring passages on each side, in document order: the way to read
+        what a search hit leans on (what "this effect" refers to, the condition or group a result belongs to, the
+        control in the next paragraph). A wiki section's ID (wiki:<page>#<section>) gives that section with its neighbours on the same page.
         A passage of kind "review" (a peer-review file, a reply to the reviewers, a reporting form) is not the paper's
         own text and is never quoted as the paper's words; one of kind "back" is back matter (funding, data
         statements). Neither is found by a search."""
