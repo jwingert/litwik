@@ -151,8 +151,14 @@ while time.time() < deadline:
 
 JSONH = {"Content-Type": "application/json"}
 APP = {"X-Litwik": "1"}
-status, _, body = call("/api/echo", "POST", JSONH, b"{}")
+status, _, body = call("/api/echo", "POST", {"Content-Type": "application/octet-stream"}, b"{}")
 check(status == 403 and b"X-Litwik" in body, "a POST without the app's header is refused, and the answer says why")
+check(call("/api/echo", "POST", JSONH, b"{}")[0] == 200 and call("/api/echo", "POST", {"Content-Type": "Application/JSON; charset=utf-8"}, b"{}")[0] == 200,
+      "a JSON post passes without the header (no page on another site can send one without asking first): litwik's MCP "
+      "servers of sessions started before the header rule keep passing their searches to the service")
+check(call("/api/echo", "POST", JSONH | {"Origin": "https://evil.example"}, b"{}")[0] == 403
+      and call("/api/echo", "POST", JSONH | {"Sec-Fetch-Site": "cross-site"}, b"{}")[0] == 403,
+      "while a JSON post from another site's page is refused by its Origin and by Sec-Fetch-Site")
 check(call("/api/echo", "POST", {"Content-Type": "text/plain"}, b"{}")[0] == 403,
       "a text/plain POST (what a form or a no-cors fetch on another site sends) is refused")
 check(call("/api/echo", "POST", JSONH | APP, b"{}")[0] == 200, "with the header it passes")
@@ -174,8 +180,8 @@ for label, extra, body in (("stopped", b"", b'{"x": 1'), ("100-continue", b"Expe
           f"a client that stops sending ({label}) gets its answer, without the service waiting on it for long ({time.time() - began:.1f} s)")
 with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
     began = time.time()
-    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 500\r\n"
-                b"Expect: 100-continue\r\n\r\n")  # (no X-Litwik: refused)
+    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/octet-stream\r\nContent-Length: 500\r\n"
+                b"Expect: 100-continue\r\n\r\n")  # (neither X-Litwik nor JSON: refused)
     first = raw.recv(4096)
 check(b" 403" in first.split(b"\r\n", 1)[0] and b"connection: close" in first.lower() and time.time() - began < 3,
       "a refused request whose client holds its body back (Expect: 100-continue) is answered at once and the connection closed")
@@ -205,7 +211,7 @@ EXT = {"Origin": pdfs.EXTENSION_ORIGIN}
 check(call("/api/pdfs/inbox", "POST", EXT | {"Content-Type": "application/pdf"}, b"%PDF")[0] == 200
       and call("/api/pdfs/match", headers=EXT)[0] == 200,
       "the browser extension's exact origin still hands over PDFs on its two routes without the header")
-check(call("/api/echo", "POST", EXT | JSONH, b"{}")[0] == 403, "but on no other route")
+check(call("/api/echo", "POST", EXT | {"Content-Type": "text/plain"}, b"{}")[0] == 403, "but on no other route")
 check(call("/mcp/safe/", "POST", JSONH, b"{}")[0] == 200 and call("/mcp/safe/", "POST", {"Content-Type": "text/plain"}, b"{}")[0] == 403,
       "the MCP endpoint takes JSON posts from MCP clients, and refuses a text/plain post")
 check(call("/mcp/safe/", "DELETE", {"Mcp-Session-Id": "abc"})[0] == 200 and call("/mcp/safe/", "DELETE")[0] == 403,

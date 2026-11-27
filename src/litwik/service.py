@@ -41,11 +41,12 @@ DEFAULT_PORT = 8765
 MODELS: dict[str, str] = {}  # model name -> "downloading ...", "loading", "loaded" or the error that stopped it
 STAY_ONLINE = [False]  # `--online`: the model libraries may keep asking Hugging Face after the models are downloaded
 
-# A request that changes something (any method but GET, HEAD and OPTIONS) must carry this header. The app and litwik's
-# own clients send it; a page on another site cannot, because a browser sends a header of its own choosing across sites
-# only after asking the service first, and the service never says yes (it sends no CORS headers). The MCP endpoint is
-# also open to clients that post JSON (application/json) or name their MCP session (Mcp-Session-Id, as a client's
-# closing DELETE does), which a browser cannot do across sites without asking either.
+# A request that changes something (any method but GET, HEAD and OPTIONS) must carry this header, or post JSON
+# (application/json). The app and litwik's own clients do; a page on another site cannot, because a browser sends a
+# header of its own choosing, or a JSON body, across sites only after asking the service first, and the service never
+# says yes (it sends no CORS headers). (Litwik's MCP servers of sessions started before this rule post JSON without the
+# header: refused, each would load the search models itself.) The MCP endpoint is also open to a client that names its
+# MCP session (Mcp-Session-Id, as a client's closing DELETE does), which a browser cannot send across sites either.
 REQUEST_HEADER = "X-Litwik"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 MAX_BODY = 200 * 1024 * 1024  # bytes: a larger request body is refused (the PDF hand-over holds to its own 150 MB)
@@ -281,7 +282,7 @@ def refusal(scope: dict, headers: dict[str, str]) -> tuple[int, str]:
       (Sec-Fetch-Site same-origin or none; other clients send none): a picture, a link or a no-cors fetch on another
       page, even one served from this computer on another port, sends no Origin, but could start work here. The
       app's own pages stay open to links from anywhere.
-    - A request that changes something must carry REQUEST_HEADER (or, on the MCP endpoint, post JSON or name its MCP
+    - A request that changes something must carry REQUEST_HEADER or post JSON (or, on the MCP endpoint, name its MCP
       session), so a page on another site cannot make the service act without being able to read the answer either.
     - Its body may not be larger than MAX_BODY, and must say its length: a chunked body is not taken, with or
       without a Content-Length beside it (the chunks would win, and could run past the limit)."""
@@ -296,9 +297,9 @@ def refusal(scope: dict, headers: dict[str, str]) -> tuple[int, str]:
         return 403, "this service answers local requests only"
     if scope["type"] != "http" or scope.get("method", "GET").upper() in SAFE_METHODS:
         return 0, ""
-    mcp = path.startswith("/mcp/") and (headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
-                                        or "mcp-session-id" in headers)
-    if REQUEST_HEADER.lower() not in headers and not mcp and not extension:
+    json_body = headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
+    mcp_session = path.startswith("/mcp/") and "mcp-session-id" in headers
+    if REQUEST_HEADER.lower() not in headers and not json_body and not mcp_session and not extension:
         return 403, (f"a request that changes something must come from the litwik app or its tools: send the "
                      f"{REQUEST_HEADER} header (any value)")
     length = headers.get("content-length", "").strip()

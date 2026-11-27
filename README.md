@@ -142,9 +142,10 @@ computer only (127.0.0.1):
 
 **What it answers.** Only requests addressed to this computer (127.0.0.1, localhost, ::1). A request that changes
 something (POST, PUT, DELETE: the `citations` and `check-draft` routes, `tools/<name>`, the PDF routes) must carry
-the header `X-Litwik` with any value, as the app, `litwik server` and the app's chat do; a script that calls the
-service sends it too (`curl -H "X-Litwik: 1" ...`). A browser page on another site cannot send that header, so it
-cannot make the service act; the routes under `/api/` and `/mcp/` also refuse what a browser marks as coming from
+the header `X-Litwik` with any value, or post JSON (`Content-Type: application/json`), as the app, `litwik server`
+and the app's chat do; a script that calls the service does the same (`curl -H "X-Litwik: 1" ...`). A browser page
+on another site can send neither without asking the service first, which it never allows, so it cannot make the
+service act; the routes under `/api/` and `/mcp/` also refuse what a browser marks as coming from
 another site, and files served from them that a browser could run (HTML, SVG, XML, scripts) are sandboxed and
 offered as downloads. MCP clients that post JSON to `/mcp/<wiki>/` need no header. Litwik's browser extension
 hands over PDFs on its two routes without it, by its own origin.
