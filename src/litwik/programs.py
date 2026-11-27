@@ -15,6 +15,8 @@ from pathlib import Path
 
 POPPLER_GLOB = "Microsoft/WinGet/Packages/oschwartz10612.Poppler_*/poppler-*/Library/bin"  # `winget install oschwartz10612.Poppler`
 GIT_BIN = Path(r"C:\Program Files\Git\mingw64\bin")  # Git for Windows: its pdftotext is Xpdf's, not Poppler's
+# Newer Git for Windows keeps the same programs under ucrt64 (seen on GitHub's Windows runner, 2026-11-26).
+GIT_BINS = (GIT_BIN, Path(r"C:\Program Files\Git\ucrt64\bin"))
 
 
 def poppler_dirs() -> list[Path]:
@@ -44,7 +46,7 @@ def tool(name: str) -> str | None:
         return found
     if os.name != "nt":
         return None
-    for folder in [*poppler_dirs(), GIT_BIN]:
+    for folder in [*poppler_dirs(), *GIT_BINS]:
         exe = folder / f"{name}.exe"
         if exe.exists():
             return str(exe)

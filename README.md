@@ -1501,6 +1501,11 @@ and Linux with PyTorch for the processor. `--all` tries every script. The other 
 `test_claims`, `test_documents`, `test_review`, `test_service`, `test_versions`) read the AC wiki's papers or
 knowledge base, and some need its GPU models.
 
+On Linux two of the 23 have checks that fail, as the first CI run showed (2026-11-26): `test_topics.py` (one check:
+`topics compile` rewrites a page with the system's line endings, so a CRLF page comes out LF) and
+`test_removal_tool.py` (15 of 198 checks). The runner's `KNOWN` list names them: they still run on Linux and their
+failed checks are printed, but they do not fail the run. An entry goes when its cause is fixed.
+
 `tests/test_versions.py` covers the preprint and version-of-record file rules and the preprint upgrade
 (132 checks). It works in a temp folder with a faked network, but its fixtures are real JATS XML files in the AC
 wiki's `raw/papers`, so it needs that wiki:
