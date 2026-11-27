@@ -450,8 +450,8 @@ try:
     turn(switched["id"], "hello", mode="everything")
 except urllib.error.HTTPError as exc:
     status, refused = exc.code, json.loads(exc.read() or b"{}")
-check(status == 400 and "read, edit or setup" in refused.get("error", "") and call(f"/api/agent/sessions/{switched['id']}", method="DELETE")[0] == 200,
-      "a mode that is none of the three is refused")
+check(status == 400 and "read, edit, setup or full" in refused.get("error", "") and call(f"/api/agent/sessions/{switched['id']}", method="DELETE")[0] == 200,
+      "a mode that is none of the four is refused")
 
 print("\n== 3b. The folders linked to a document: the user's own files, for the chat to read")
 from PIL import Image  # noqa: E402

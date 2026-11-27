@@ -78,7 +78,15 @@ CHAT_NEVER = ("Bash", "PowerShell", "Monitor", "REPL", "Agent", "Task", "Workflo
               "EnterWorktree", "ExitWorktree", "DesignSync", "BashOutput", "KillShell")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]", "::1")
 MAX_ROUNDS = 12                                          # tool rounds per turn for an openai-compatible agent
+# A chat the user has given Claude Code's full tools ("full", their choice in the pane) is offered everything but
+# these: what acts later or elsewhere, out of the chat's sight and with no permission asked by Claude Code itself.
+FULL_NEVER = ("CronCreate", "CronDelete", "CronList", "RemoteTrigger", "ScheduleWakeup", "PushNotification", "SendMessage",
+              "EnterWorktree", "ExitWorktree", "DesignSync")
+# and these are put to the user each time: Claude Code starts an agent or a workflow of its own without asking
+FULL_ASKS = ("Agent", "Task", "Workflow")
+SHELL_TOOLS = ("Bash", "PowerShell")
 CLAUDE_TURNS = 60                                        # tool rounds per message for Claude Code in the chat
+CLAUDE_FULL_TURNS = 300                                  # with its full tools: a task of commands and edits takes more
 CLAUDE_SETUP_TURNS = 150                                 # and in a setup run, which tries dozens of searches
 CLAUDE_MD_CHARS = 100_000                                # the wiki's CLAUDE.md, cut to this, goes in the chat's instructions
 def _project_slug(folder: Path | str) -> str:
@@ -311,13 +319,20 @@ SETUP_NO_QUESTIONS = ("Not in this run: nothing is asked while a wiki is drafted
 SETUP_RUN_ONLY = ("This run only fills in the wiki's setup (save_scope, save_questions, start_summary, and the tools that read): that "
                   "tool is not available in it.")
 SETUP_ROUNDS = 90  # tool rounds a setup run may take with an openai-compatible agent: it tries dozens of searches
-# What a chat may do: only read; make changes, each put to the person first; or draft a new wiki's setup in one run.
-MODES = ("read", "edit", "setup")
+# What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run; or,
+# for Claude Code only and by the person's own choice in the pane, work with Claude Code's full tools ("full": commands,
+# code, the web, agents of its own), as a Claude Code session in the wiki's folder would, asking as Claude Code asks.
+MODES = ("read", "edit", "setup", "full")
 
 
 def mode_of(value: Any) -> str:
     """One of MODES. True and False are what callers passed before there was a third."""
     return "edit" if value is True else value if value in MODES else "read"
+
+
+def changes(mode: Any) -> bool:
+    """Whether a chat in this mode may change things, each change put to the person first."""
+    return mode_of(mode) in ("edit", "full")
 
 BUILD_SERVER = "litwik-setup"  # the in-process tools a Claude Code chat gets for the wiki's setup (buildtools.py)
 DOCS_SERVER = "litwik-docs"  # the in-process tools a Claude Code chat gets for the user's documents
@@ -353,6 +368,10 @@ CLAUDE_MODE_NOTE = {
              "with save_scope, save_questions and save_checks, and to the wiki's files. Each change is put to them to allow "
              "first.]\n\n"),
     "read": "[The user has made this chat read-only again: change nothing.]\n\n",
+    "full": ("[The user has now given this chat Claude Code's full tools, as in a Claude Code session in this folder: "
+             "commands, code, the web and agents of your own, besides the wiki's tools. Commands (but the few Claude Code takes "
+             "for harmless), changes to files, and reading outside the wiki's folders are put to them to allow first. Keys and sign-in files stay closed, and nothing is "
+             "scheduled for later.]\n\n"),
     "setup": "[" + SETUP_RUN_SETUP_NOTE + " " + SETUP_RUN_NOTE + "]\n\n",
 }
 # the tools of each system; a tool not listed (the corpus's size, the user's documents) is offered whatever the choice
@@ -460,7 +479,7 @@ def describe() -> list[dict]:
     out = []
     for name, spec in agents().items():
         entry = {"id": name, "kind": spec["kind"], "label": spec.get("label", name), "model": spec.get("model", ""),
-                 "models": list(spec.get("models", [])), "edits": True,
+                 "models": list(spec.get("models", [])), "edits": True, "full": spec["kind"] == "claude-code",
                  "edit_scope": "the wiki, its setup and your documents" if spec["kind"] == "claude-code" else "your documents and this wiki's setup"}
         if spec["kind"] == "claude-code":
             cli = claude_cli()
@@ -705,14 +724,14 @@ class WikiTools:
         changes has the documents' and the setup's (each change put to the person) and the start summary. A setup
         run has the setup's and the start summary, and nothing else."""
         mode = mode_of(mode)
-        if mode == "edit":
+        if changes(mode):
             return self.writes | self.build.frees
         return self.build.writes | self.build.frees if mode == "setup" else {}
 
     def asks(self, name: str, mode: Any) -> bool:
         """Whether this change is put to the person first: every change of a chat that may make them, except the
         start summary, which changes nothing that is built. A setup run asks nothing."""
-        return mode_of(mode) == "edit" and name.rsplit("__", 1)[-1] in self.writes
+        return changes(mode) and name.rsplit("__", 1)[-1] in self.writes
 
     def refusal(self, name: str, arguments: dict, mode: Any = "edit") -> str:
         """Why a change to the wiki's setup would be refused as it stands, for the agent to correct; "" when it would
@@ -729,7 +748,7 @@ class WikiTools:
         problem = self.build.problem(short, arguments)
         if not problem:
             return ""
-        start = "Not put to the user, because it" if mode == "edit" and short in self.build.writes else "Not saved: it"
+        start = "Not put to the user, because it" if changes(mode) and short in self.build.writes else "Not saved: it"
         return f"{start} would be refused as it stands: {problem} Correct it and call {short} again."
 
     def describe_change(self, name: str, arguments: dict) -> tuple[str, str]:
@@ -964,6 +983,8 @@ class ClaudeRuntime:
         self.tools = WikiTools(session.wiki)
         self.knowledge = "auto"
         self.told_mode = session.mode  # what Claude Code last knew about its permission to change things
+        self.full = False         # whether Claude Code was started with its full tools: they are fixed when it starts
+        self.conversation = ""    # Claude Code's own id of this conversation, to go on with it after a restart
 
     async def _guard(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
         """Before each tool Claude Code runs (`_judge`, in a thread: it looks at files, and the service's other work
@@ -981,20 +1002,50 @@ class ClaudeRuntime:
         return [_resolved(Path(wiki.kb_dir)), _resolved(config.home()), _resolved(_claude_dir())]
 
     def _judge(self, input_data: dict) -> dict:
-        """Hold each tool to what this chat may do: never the tools of CHAT_NEVER; reading only in its own folders, and
-        never a key; and the knowledge system the user chose for this message. With "auto" nothing more is held
-        back. It never grants what the chat's permissions would not."""
+        """Hold each tool to what this chat may do (`_held`). A chat with Claude Code's full tools has Read, Grep and
+        Glob allowed here, call by call, inside its own folders (they are not allowed outright for it, so that a read
+        elsewhere is put to the user as Claude Code would put it)."""
+        out = self._held(input_data)
+        if not out and mode_of(self.session.mode) == "full" and str(input_data.get("tool_name", "")) in READ_TOOLS:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}
+        return out
+
+    def _held(self, input_data: dict) -> dict:
+        """Never the tools of CHAT_NEVER; reading only in its own folders, and never a key; and the knowledge system
+        the user chose for this message. With "auto" nothing more is held back. It never grants what the chat's
+        permissions would not.
+
+        A chat with Claude Code's full tools (mode "full", the user's choice) is held to less: never the tools of
+        FULL_NEVER, never a key, a network share by a file tool, or a write into Claude Code's, litwik's or the
+        knowledge base's folder. A read outside its folders, every write, and an agent of its own are put to the user;
+        commands, code and the web are left to Claude Code's own permissions, which ask through this chat."""
         deny = _denied
+        full = mode_of(self.session.mode) == "full"
+
+        def ask(why: str) -> dict:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": why}}
 
         def with_input(changed: dict) -> dict:  # only for tools this chat allows outright
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": changed}}
 
         name, args = str(input_data.get("tool_name", "")), dict(input_data.get("tool_input") or {})
-        if name in CHAT_NEVER:
+        if full:
+            if name in FULL_NEVER:
+                return deny("This chat schedules nothing, starts nothing on another machine and sends no messages to other "
+                            "sessions, even with Claude Code's full tools. Tell the user so if that is what they asked for.")
+            if name in FULL_ASKS:
+                return ask("An agent or a workflow of the chat's own: the user is asked first.")
+            if name in SHELL_TOOLS:  # as far as a command's own words show it: a key is not read by a command either
+                words = re.split(r"[\s\"'`;|&<>()=,]+", str(args.get("command") or ""))
+                if any(word and (keyfiles.secret(word) or _secret_path(_resolved(Path(os.path.expanduser(word))), self.session.wiki))
+                       for word in words if not _network(word)):
+                    return deny("Keys, tokens and credential files are never read in this chat, by a command either.")
+        elif name in CHAT_NEVER:
             return deny("This chat does not run commands or code, start agents, or schedule anything: it reads, "
-                        "searches and, when allowed, edits documents. Tell the user so if that is what they asked for.")
+                        "searches and, when allowed, edits documents. Tell the user that they can give this chat Claude "
+                        "Code's full tools with the switch in the chat pane, if that is what they asked for.")
         if name in WRITE_TOOLS:  # Claude Code writes some files without asking (its memory notes, plans): never here
-            if mode_of(self.session.mode) != "edit":
+            if not changes(self.session.mode):
                 return deny("This chat is read-only at the moment, so nothing is written. Tell the user that they can let "
                             "this chat make changes with the switch in the chat pane, and that nothing was changed.")
             given = str(args.get("file_path") or args.get("notebook_path") or "")
@@ -1002,6 +1053,12 @@ class ClaudeRuntime:
             own = _resolved(Path(self.session.wiki.root))  # the wiki's folder (documents change with edit_document)
             writable = [own] if own in self._readable_roots(linked=False) else []
             closed = self._closed()
+            if full:  # anywhere the user allows, but a key, and the folders Claude Code, litwik and the knowledge base keep
+                if (NOWHERE in targets or any(_secret_path(t, self.session.wiki) for t in targets)
+                        or any(t == c or c in t.parents for t in targets for c in closed)):
+                    return deny("Not written: a key, a file on a network share, and the folders of Claude Code, litwik and the "
+                                "knowledge base are never written by this chat.")
+                return ask("A change to a file: the user is asked first.")
             if (any(_secret_path(t, self.session.wiki) for t in targets)
                     or any(t == c or c in t.parents for t in targets for c in closed)
                     or not all(any(t == r or r in t.parents for r in writable) for t in targets)
@@ -1031,6 +1088,8 @@ class ClaudeRuntime:
             if any(not any(t == r or r in t.parents for r in roots)
                    or (any(t == c or c in t.parents for c in closed) and not any(t == o or o in t.parents for o in own))
                    for t in targets):
+                if full and NOWHERE not in targets:
+                    return ask("Outside the wiki's folder, its documents and the folders linked to one: the user is asked first.")
                 return deny("Outside what this chat may read: the wiki's folder, its documents and the folders linked to a "
                             "document. Tell the user that a folder they want read can be linked to a document in the writer.")
         mode = self.knowledge
@@ -1263,7 +1322,7 @@ class ClaudeRuntime:
                 return PermissionResultAllow()
         if mode == "setup":
             return PermissionResultDeny(message=SETUP_RUN_ONLY)
-        if mode != "edit":
+        if not changes(mode):
             return PermissionResultDeny(message="This chat is read-only at the moment, so that tool is not available. Tell the "
                                                 "user that they can let this chat make changes with the switch in the chat "
                                                 "pane, and that nothing was changed.")
@@ -1303,7 +1362,13 @@ class ClaudeRuntime:
         folder = Path(tempfile.mkdtemp(prefix="litwik-chat-"))
         instructions = folder / "instructions.md"
         instructions.write_bytes(append.encode("utf-8"))  # as it is: no byte-order mark, no line ends made \r\n
+        mode = mode_of(self.session.mode)
+        full = mode == "full"
+        # Its own tools by a list, all others taken away. With its full tools (the user's choice) no list is given, so
+        # Claude Code offers all of its own, and only FULL_NEVER is taken away.
+        offered = {} if full else {"tools": CHAT_TOOLS}
         options = ClaudeAgentOptions(
+            **offered, **({"resume": self.conversation} if self.conversation else {}),
             cwd=str(wiki.root), cli_path=claude_cli(), model=self.session.model or None,
             system_prompt={"type": "preset", "preset": "claude_code"},
             extra_args={"append-system-prompt-file": str(instructions)},
@@ -1312,7 +1377,7 @@ class ClaudeRuntime:
                                 "headers": {"X-Litwik": "1"}},
                          DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()},
             strict_mcp_config=True, setting_sources=[], include_partial_messages=True,
-            max_turns=CLAUDE_SETUP_TURNS if mode_of(self.session.mode) == "setup" else CLAUDE_TURNS,
+            max_turns=CLAUDE_SETUP_TURNS if mode == "setup" else CLAUDE_FULL_TURNS if full else CLAUDE_TURNS,
             # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
             # keeps its own folder on its import path (empty is unset, for Python)
             # and never Claude Code's bare mode (CLAUDE_CODE_SIMPLE), which turns every hook off, this chat's guard too
@@ -1324,13 +1389,13 @@ class ClaudeRuntime:
             add_dirs=[str(wiki.documents_dir)] if _resolved(Path(wiki.documents_dir)) in self._readable_roots(linked=False) else [],
             # reading is allowed outright: the wiki, the documents, and the files of the folders the user linked to one
             # ToolSearch only loads the definitions of tools Claude Code holds back until they are needed (ours among them)
-            allowed_tools=[*READ_TOOLS, "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
+            # (with its full tools the guard allows each read inside those folders, and a read elsewhere is asked about)
+            allowed_tools=[*([] if full else READ_TOOLS), "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
                 "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image")),
                 *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)],
             # its own tools by a list, all others taken away; CHAT_NEVER once more; and keys by name, which Claude
             # Code leaves out of every Grep and Glob
-            tools=CHAT_TOOLS,
-            disallowed_tools=[*CHAT_NEVER, *_deny_rules(wiki)],
+            disallowed_tools=[*(FULL_NEVER if full else CHAT_NEVER), *_deny_rules(wiki)],
             permission_mode="default",
             can_use_tool=self._ask,
             # the user's choice of knowledge system for a message is enforced here, tool call by tool call
@@ -1341,12 +1406,17 @@ class ClaudeRuntime:
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         self.client = client  # only once it has started: a start that failed is tried again with the next message
+        self.full = full
 
     async def run(self, text: str, emit: Emit, knowledge: str = "auto") -> None:
         from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
 
         self.emit = emit
         self.knowledge = knowledge
+        # Claude Code's tools are fixed when it starts: a switch to or from its full tools starts it again, and it goes
+        # on with the same conversation
+        if self.client is not None and (mode_of(self.session.mode) == "full") != self.full:
+            await self.close()
         if self.client is None:
             await self._connect()
         note = CLAUDE_TURN_NOTE.get(knowledge, "")
@@ -1377,6 +1447,7 @@ class ClaudeRuntime:
                         content = block.content if isinstance(block.content, str) else json.dumps(block.content, default=str)
                         emit({"type": "tool_result", "id": block.tool_use_id, "ok": not block.is_error, "summary": (content or "")[:300]})
             elif isinstance(message, ResultMessage):
+                self.conversation = message.session_id or self.conversation
                 if message.subtype == "error_max_turns":  # the session goes on: the next message starts afresh
                     emit({"type": "error", "message": "Stopped after the most rounds of tool use one message may take. Ask "
                                                       "the chat to go on, or narrow the question."})
@@ -1446,7 +1517,7 @@ class Session:
             return
         self.busy = True
         if mode in MODES:
-            self.mode = mode
+            self.mode = mode if mode != "full" or self.spec["kind"] == "claude-code" else "edit"
         while not self._events.empty():
             self._events.get_nowait()
         yield {"type": "start", "session": self.id, "agent": self.agent, "model": self.model, "mode": self.mode, "knowledge": knowledge}
@@ -1500,8 +1571,10 @@ class Sessions:
             model = model or spec.get("model", "")
             if not model:
                 raise ValueError(f"choose a model for {spec.get('label', agent)}")
-        session = Session(wiki_name, self.wikis[wiki_name], agent, spec, model or spec.get("model", ""),
-                          mode_of(mode), self.service_url)
+        mode = mode_of(mode)
+        if mode == "full" and spec["kind"] != "claude-code":  # only Claude Code has tools of its own to be given in full
+            mode = "edit"
+        session = Session(wiki_name, self.wikis[wiki_name], agent, spec, model or spec.get("model", ""), mode, self.service_url)
         self.sessions[session.id] = session
         return session
 

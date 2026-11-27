@@ -9,6 +9,8 @@ export interface AgentInfo {
   model: string;
   models: string[];
   edits: boolean;
+  /** whether a chat with it can be given Claude Code's full tools (absent from a service older than the app) */
+  full?: boolean;
   /** what a chat that may edit can change: "the wiki and your documents", or "your documents" */
   edit_scope: string;
   available: boolean;
@@ -25,8 +27,9 @@ export interface ChatInfo {
   mode: ChatMode;
 }
 
-/** What a chat may do: only read; make changes, each put to the person first; or draft a new wiki's setup in one run that asks nothing. */
-export type ChatMode = 'read' | 'edit' | 'setup';
+/** What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run that
+    asks nothing; or, with Claude Code, work with its full tools (commands, code, the web), asking as Claude Code asks. */
+export type ChatMode = 'read' | 'edit' | 'setup' | 'full';
 
 /** Which knowledge system a message is put to: the wiki's pages, the papers' text, or the agent's own choice. */
 export type Knowledge = 'auto' | 'wiki' | 'papers';

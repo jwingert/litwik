@@ -1122,7 +1122,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             return fail(400, f"knowledge is one of {', '.join(agent_mod.KNOWLEDGE)}")
         mode = data.get("mode")  # optional: whether the chat may change things, from this message on
         if mode not in (None, *agent_mod.MODES):
-            return fail(400, "mode is read, edit or setup")
+            return fail(400, "mode is read, edit, setup or full")
 
         async def stream():
             try:

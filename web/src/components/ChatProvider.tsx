@@ -15,7 +15,7 @@ export interface Choice {
   agent: string;
   model: string;
   /** whether the agent may change things (it asks before each change); it can be switched between two messages */
-  mode: 'read' | 'edit';
+  mode: 'read' | 'edit' | 'full';
   /** which knowledge system the next message is put to; it can change from one message to the next */
   knowledge: 'auto' | 'wiki' | 'papers';
 }
@@ -95,7 +95,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const unchosen = useRef(typeof remembered().agent !== 'string'); // no agent was chosen in the pane yet: the seat decides
   const [choice, setChoice] = useState<Choice>(() => {
     const kept = remembered();
-    return { agent: 'claude', model: '', ...kept, mode: kept.mode === 'edit' ? 'edit' : 'read', knowledge: knowledgeOf(kept.knowledge) };
+    return { agent: 'claude', model: '', ...kept, mode: kept.mode === 'edit' || kept.mode === 'full' ? kept.mode : 'read', knowledge: knowledgeOf(kept.knowledge) };
   });
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [session, setSession] = useState<string | null>(null);
@@ -196,7 +196,8 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     if (given === undefined) setDraft('');
     setBusy(true);
     const knowledge = choice.knowledge;
-    const mode = run ? 'setup' : agent.edits ? choice.mode : 'read';
+    // (full tools are Claude Code's own: another agent, chosen while the switch was on, may make changes and no more)
+    const mode = run ? 'setup' : !agent.edits ? 'read' : choice.mode === 'full' && !agent.full ? 'edit' : choice.mode;
     const said: Block = knowledge === 'auto' || run ? { kind: 'user', text } : { kind: 'user', text, asked: knowledge };
     setBlocks((b) => (fresh ? [said] : [...b, said]));
     try {

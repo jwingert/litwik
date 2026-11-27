@@ -201,8 +201,22 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
         />
         {agent?.edits ? (
           <label className="agent__may" title="Off: the agent only reads, and answers in the chat. On: it may make changes itself, and each one is put to you first. You can switch between two messages.">
-            <input type="checkbox" checked={choice.mode === 'edit'} onChange={(e) => chat.choose({ mode: e.target.checked ? 'edit' : 'read' })} /> Let it change{' '}
-            {agent.edit_scope || 'your documents'} <span className="muted">(it asks before each change)</span>
+            <input
+              type="checkbox"
+              checked={choice.mode !== 'read'}
+              disabled={choice.mode === 'full' && agent.full === true}
+              onChange={(e) => chat.choose({ mode: e.target.checked ? 'edit' : 'read' })}
+            />{' '}
+            Let it change {agent.edit_scope || 'your documents'} <span className="muted">(it asks before each change)</span>
+          </label>
+        ) : null}
+        {agent?.edits && agent.full ? (
+          <label
+            className="agent__may"
+            title="Off: the chat reads the wiki's folders and uses the wiki's tools. On: it works as a Claude Code session in the wiki's folder does, with commands, code, the web and agents of its own. It asks before a change to a file, reading outside the wiki's folders, and a command (a few harmless ones, such as a version check, run unasked, as in any Claude Code session), and never reads a key file. What a command you allow does is yours to judge. You can switch between two messages."
+          >
+            <input type="checkbox" checked={choice.mode === 'full'} onChange={(e) => chat.choose({ mode: e.target.checked ? 'full' : 'edit' })} /> Full Claude Code{' '}
+            <span className="muted">(commands, code, the web; it asks first)</span>
           </label>
         ) : null}
         <div className="agent__actions">

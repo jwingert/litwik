@@ -225,6 +225,15 @@ one interface:
   file or a file on a network share; it changes a document with its document tools, and writes, when allowed and
   asked, only files of the wiki's folder other than its settings, sources, topic files, instruction files and
   dot-files.
+  **Full Claude Code** is a second switch in the pane, off unless you tick it, for when you want the chat to work as a
+  Claude Code session in the wiki's folder does: it then has Claude Code's own tools (commands, code, the web, agents
+  of its own) and asks as Claude Code asks. Every change to a file, a read outside the wiki's folders and an agent of
+  its own are each put to you first, and so is a command, except the few Claude Code takes for harmless and runs
+  unasked in any session (a version check, a listing); reading inside the wiki's folders is not asked about. It still never reads or writes
+  a key or sign-in file with its file tools, refuses a command that names one, writes nothing in Claude Code's,
+  litwik's or the knowledge base's folder, schedules nothing and loads no Claude Code settings from the wiki's
+  folder. What a command you allow does is yours to judge: text the chat has read (a paper, a page, a linked file)
+  can ask it for a command, and the prompt is where you see it.
 - **OpenAI-compatible endpoints**: OpenRouter, Ollama, a llama-server such as the one Unsloth starts, or any
   other. litwik runs the tool loop and offers 24 read-only tools (the knowledge base's lookups, the wiki's
   pages, the Library, the documents you are writing and the files linked to them). These agents never edit the
