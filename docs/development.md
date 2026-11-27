@@ -4,7 +4,7 @@ Part of litwik's documentation; the short introduction is the [README](../README
 
 ## Tests
 
-`python tests/run_portable.py` runs the 23 test scripts that need no private wiki, each in its own process with an
+`python tests/run_portable.py` runs the 24 test scripts that need no private wiki, each in its own process with an
 empty settings folder, a fixture wiki made by `litwik new`, and the model libraries offline; CI runs them on Windows
 and Linux with PyTorch for the processor. `--all` tries every script. The other seven (`test_agents`, `test_ahead`,
 `test_claims`, `test_documents`, `test_review`, `test_service`, `test_versions`) read the AC wiki's papers or
