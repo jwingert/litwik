@@ -8,6 +8,7 @@ import {
   cutSaid,
   filtersSaid,
   hasCitationFilter,
+  hasSearch,
   queriesToSave,
   queryName,
   questionsSaid,
@@ -169,5 +170,13 @@ describe('questions and the tags their answers assign', () => {
     const removed = removeOption(facets, 'species', 'human');
     expect(Object.keys(removed.questions.species?.criteria ?? {})).toEqual(['mouse']);
     expect('species/human' in removed.tag_map).toBe(false);
+  });
+});
+
+describe('a setup written by hand', () => {
+  it('can be built once a search is written', () => {
+    expect(hasSearch({})).toBe(false);
+    expect(hasSearch({ pubmed: [{ name: '', query: '  ' }], openalex: [] })).toBe(false);
+    expect(hasSearch({ pubmed: [], openalex: [{ name: 'wm', query: '"auditory working memory"' }] })).toBe(true);
   });
 });

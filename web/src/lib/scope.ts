@@ -131,6 +131,11 @@ export function scopeProblem(draft: ScopeDraft, saved?: ScopeDraft): string {
   return draft.ties > 0 && draft.coreTags.length === 0 ? 'The citation filter needs its core tags.' : '';
 }
 
+/** Whether any search is written: without one, a build finds nothing. */
+export function hasSearch(queries: Record<string, QueryRow[]>): boolean {
+  return Object.values(queries).some((rows) => rows.some((row) => row.query.trim() !== ''));
+}
+
 /** The tags under their groups, in the order the groups first appear: [["species", ["species/mouse", ...]], ...]. */
 export function tagGroups(tags: string[]): [string, string[]][] {
   const groups = new Map<string, string[]>();

@@ -188,6 +188,49 @@ export function draftProgress(blocks: Block[]): DraftProgress {
   return out;
 }
 
+/** What a setup run is doing, for the line under Build's bar: by the furthest step it has saved. */
+export function draftLabel(run: DraftProgress): string {
+  if (run.summary) return 'Starting';
+  if (run.tags) return 'Summing up';
+  if (run.searches) return 'Writing the tags and questions';
+  if (run.tried) return `Trying searches · ${run.tried}`;
+  if (run.rules) return 'Writing the searches';
+  if (run.read) return 'Writing what is in and out';
+  return 'Reading your description';
+}
+
+/* Whether Build drafts a wiki's setup itself before its first build: the switch on the form that makes a wiki and on
+   Build. On unless the person turned it off for this wiki; kept in this browser. */
+export const AUTO_SETUP_LABEL = 'Auto-generate scope and questions';
+export const AUTO_SETUP_HELP = 'Build first writes what is in and out, the searches, and the tags and questions, from what you wrote. Off: you fill them in.';
+const AUTO_SETUP = 'litwik.setup.auto.';
+type Kept = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+function browserStore(): Kept | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null; // a browser that keeps nothing for this page
+  }
+}
+
+export function autoSetup(wiki: string, kept: Kept | null = browserStore()): boolean {
+  try {
+    return kept?.getItem(AUTO_SETUP + wiki) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function keepAutoSetup(wiki: string, on: boolean, kept: Kept | null = browserStore()): void {
+  try {
+    if (on) kept?.removeItem(AUTO_SETUP + wiki);
+    else kept?.setItem(AUTO_SETUP + wiki, '0');
+  } catch {
+    // nothing is kept: the switch holds while the page is open
+  }
+}
+
 /** The requests each Build tab offers. */
 export const SETUP_REQUESTS: Record<'scope' | 'questions', SetupRequest[]> = {
   scope: [

@@ -13,10 +13,10 @@ import { Needs } from '../components/Needs';
 import { ScopeEditor } from '../components/ScopeEditor';
 import { useUpdate } from '../components/useUpdate';
 import { connectionsApi } from '../connectionsApi';
-import { draftProgress, lastTurn, SETUP_DRAFT } from '../lib/build';
+import { AUTO_SETUP_HELP, AUTO_SETUP_LABEL, autoSetup, draftLabel, draftProgress, keepAutoSetup, lastTurn, SETUP_DRAFT } from '../lib/build';
 import { buildIntent, useBuildFailure, useBuildPhase } from '../lib/intent';
 import { type BarState, barState, builtNumbers, draftPart, fraction, needsFor, promptParts, sentence, stretchLabel, stretches } from '../lib/layout';
-import { queriesToSave, scopeChanges, type ScopeDraft, scopeDraft, scopeProblem } from '../lib/scope';
+import { hasSearch, queriesToSave, scopeChanges, type ScopeDraft, scopeDraft, scopeProblem } from '../lib/scope';
 import { dollars } from '../lib/updates';
 import { updatesKey } from '../updatesApi';
 
@@ -26,7 +26,8 @@ type SeatName = 'decision' | 'reading';
  * Build: the wiki's scope (its purpose and tags in view; what is in and out, the sources, the questions and the
  * filters in parts that open), a key when one is missing, Database or Database + wiki, the models, one button, and how
  * far the build has come. The pipeline is not shown: Build drafts what is missing (an agent's run that asks nothing),
- * saves what was edited, and builds from where the change is; everything it does is one bar.
+ * saves what was edited, and builds from where the change is; everything it does is one bar. Before the first build a
+ * switch says whether Build drafts the setup itself: on, unless the person turned it off or wrote the setup by hand.
  */
 export function BuildView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
@@ -43,12 +44,18 @@ export function BuildView(): JSX.Element {
   const phase = useBuildPhase(name);
   const failure = useBuildFailure(name);
   const [edited, setEdited] = useState<ScopeDraft | null>(null); // the scope as edited here; null: as saved
-  const [byHand, setByHand] = useState(false); // the scope was saved from this page before any build: Build then begins with it as it is
+  const [auto, setAutoState] = useState(() => autoSetup(name)); // the switch: Build drafts the setup itself. Off: it begins with the setup as the person wrote it
+  const flipped = useRef(false); // the switch went off by itself, with a first edit by hand: undoing the edit puts it back
   const [seats, setSeats] = useState<Record<SeatName, Seat> | null>(null); // as chosen here; null: as saved
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
   const went = useRef(false); // arriving from the form that made the wiki, the build starts by itself, once
   const saves = useRef<Promise<unknown>>(Promise.resolve()); // settings are written one after the other
+  const setAuto = (on: boolean): void => {
+    keepAutoSetup(name, on);
+    setAutoState(on);
+  };
+  useEffect(() => setAutoState(autoSetup(name)), [name]); // each wiki has its own
 
   // what the agent saves shows as it is saved
   useEffect(() => {
@@ -68,8 +75,19 @@ export function BuildView(): JSX.Element {
   const drafting = phase === 'draft';
   const active = phase !== '' || u.running;
   const problem = draft && (changes?.any || !started) ? scopeProblem(draft, started ? (savedScope ?? undefined) : undefined) : '';
+  // what the person writes by hand before any build is theirs: the switch goes off with the first such edit, and an
+  // agent drafts over it only if they turn the switch on again
+  const handEdits = !started && Boolean(changes && (changes.rules || changes.searches || changes.facets));
+  useEffect(() => {
+    if (!handEdits || !auto || active) return;
+    flipped.current = true;
+    setAuto(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handEdits]);
   // an agent drafts the setup when there is none yet, or when the purpose of a wiki not yet built was rewritten
-  const needsDraft = !started && !byHand && (!data?.ready || Boolean(changes?.prompt));
+  const needsDraft = !started && auto && (!data?.ready || Boolean(changes?.prompt));
+  // written by hand, a setup needs a search before a build can find anything
+  const noSearch = !started && !auto && draft !== null && !hasSearch(draft.queries);
   const builds = data?.wiki.builds_wiki ?? wiki.has_wiki !== false;
   const shownSeats = seats ?? (builder.data ? { decision: builder.data.settings.seats.decision, reading: builder.data.settings.seats.reading } : null);
   // the agent that reads papers also drafts the setup: it is the one this page shows, not the chat pane's
@@ -90,7 +108,7 @@ export function BuildView(): JSX.Element {
         ...(changes.searches ? { queries: queriesToSave(draft.queries) } : {}),
       });
     }
-    if (!started && (changes.rules || changes.searches || changes.facets)) setByHand(true);
+    flipped.current = false; // saved: the switch stays as it is now
     await Promise.all([['builder', name], ['focus', name], ['start', name], updatesKey(name)].map((key) => queryClient.invalidateQueries({ queryKey: key })));
     setEdited(null);
   };
@@ -107,14 +125,14 @@ export function BuildView(): JSX.Element {
   };
   const build = (): Promise<void> =>
     act(async () => {
-      const rewritten = Boolean(changes?.prompt);
-      const handMade = byHand || (!started && Boolean(changes && (changes.rules || changes.searches || changes.facets)));
+      const draftFirst = needsDraft;
       // a built wiki is rebuilt from where the change is: the searches run again when they or the purpose changed, or
       // when nothing was edited (Build then brings the wiki up to date); otherwise the update starts at what the change made due
       const searchNow = !changes?.any || changes.searches || changes.prompt;
       await saveScope();
+      setEdited(null);
       if (started) return void (await u.start(page?.can_resume ? { resume: true } : { search: searchNow }));
-      if (handMade || (data?.ready && !rewritten)) return buildIntent.want(name, 'begin');
+      if (!draftFirst) return buildIntent.want(name, 'begin'); // the setup is ready, or the person wrote it: it begins as it is
       buildIntent.want(name, 'draft');
       // one run that asks nothing; BuildRunner begins the build when it ends
       void chat.send(SETUP_DRAFT, { setup: true, fresh: true, agent: drafter?.id ?? '', model: shownSeats?.reading.model ?? '' });
@@ -125,7 +143,7 @@ export function BuildView(): JSX.Element {
       chat.stop();
     } else void u.stop();
   };
-  const canBuild = Boolean(data) && Boolean(draft) && !active && !u.busy && !saving && !problem && !noAgent && !(needsDraft && (chat.busy || !drafter));
+  const canBuild = Boolean(data) && Boolean(draft) && !active && !u.busy && !saving && !problem && !noSearch && !noAgent && !(needsDraft && (chat.busy || !drafter));
 
   // sent here by the form that made the wiki (router state: an address a link carries cannot start a build)
   const wanted = (location.state as { go?: boolean } | null)?.go === true;
@@ -158,7 +176,7 @@ export function BuildView(): JSX.Element {
   const whole = started && !active && !page?.update; // built before its updates were recorded: all of it is there
   const list = stretches(page?.progress, started ? 1 : drafting ? draftPart(run, false) : data.ready ? 1 : 0, active, whole);
   const state: BarState = phase !== '' ? 'running' : failure ? 'failed' : barState(u.running, page?.update ?? null, whole);
-  const doing = drafting ? (run.tried && !run.searches ? `${run.tried} searches tried` : 'Drafting') : phase === 'begin' ? 'Starting' : u.running ? (page?.progress?.label ?? '') : '';
+  const doing = drafting ? draftLabel(run) : phase === 'begin' ? 'Starting' : u.running ? (page?.progress?.label ?? '') : '';
   const numbers = started && page ? builtNumbers(page.lines, builds) : [];
   const spend = page?.spend;
   const shownError = error ?? u.error;
@@ -189,6 +207,21 @@ export function BuildView(): JSX.Element {
             Database + wiki
           </button>
         </div>
+        {started ? null : (
+          <label className="switch" title={AUTO_SETUP_HELP}>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={auto}
+              disabled={active}
+              onChange={(e) => {
+                flipped.current = false;
+                setAuto(e.target.checked);
+              }}
+            />
+            <span>{AUTO_SETUP_LABEL}</span>
+          </label>
+        )}
       </div>
       <div className="lean__seats">
         {shownSeats && connections.data ? (
@@ -197,7 +230,7 @@ export function BuildView(): JSX.Element {
               <span>Screens and tags</span>
               <SeatPicker lean use="decision" wiki={name} seat={shownSeats.decision} connections={connections.data.connections} onChange={(next) => setSeat('decision', next)} />
             </div>
-            {builds || !started ? (
+            {builds || (!started && auto) ? (
               <div className="lean__seat">
                 <span>{builds ? 'Wiki builder' : 'Drafts the setup'}</span>
                 <SeatPicker lean use="reading" wiki={name} seat={shownSeats.reading} connections={connections.data.connections} onChange={(next) => setSeat('reading', next)} />
@@ -221,12 +254,22 @@ export function BuildView(): JSX.Element {
             <button type="button" className="btn" disabled={saving || problem !== ''} title="Keep the changes without building now. The next build or refresh applies them." onClick={() => void act(saveScope)}>
               Save
             </button>
-            <button type="button" className="btn" disabled={saving} onClick={() => setEdited(null)}>
+            <button
+              type="button"
+              className="btn"
+              disabled={saving}
+              onClick={() => {
+                setEdited(null);
+                if (flipped.current) setAuto(true); // the switch went off with this edit
+                flipped.current = false;
+              }}
+            >
               Undo
             </button>
           </>
         ) : null}
         {changes?.any && problem ? <span className="flag">{problem}</span> : null}
+        {noSearch && !problem && !active ? <span className="flag">Add a search under Sources, or turn on auto-generate.</span> : null}
       </div>
 
       <div className="lean__progress">

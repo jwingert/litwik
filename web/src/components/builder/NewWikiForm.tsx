@@ -3,18 +3,19 @@ import { type FormEvent, type JSX, useState } from 'react';
 
 import { builderApi, type WikiRow } from '../../builderApi';
 import { documentsApi } from '../../documentsApi';
-import { slug, WIKI_NAME } from '../../lib/build';
+import { AUTO_SETUP_HELP, AUTO_SETUP_LABEL, keepAutoSetup, slug, WIKI_NAME } from '../../lib/build';
 import { promptParts } from '../../lib/layout';
 import { ErrorNote } from '../common';
 
 /**
  * The form that makes a wiki: a title, what it is about, Database or Database + wiki, and Build. The short name
  * follows the title and the folders have a usual place. Of what the person writes, the first sentence becomes the
- * topic and the whole text the brief the setup is drafted from.
+ * topic and the whole text the brief the setup is drafted from. A switch, on unless turned off, has Build write the
+ * scope, the searches, and the tags and questions from it; off, the wiki is made and the person fills them in.
  */
-export function NewWikiForm({ onMade }: { onMade: (row: WikiRow) => void | Promise<void> }): JSX.Element {
+export function NewWikiForm({ onMade }: { onMade: (row: WikiRow, auto: boolean) => void | Promise<void> }): JSX.Element {
   const places = useQuery({ queryKey: ['builder-wikis'], queryFn: () => builderApi.wikis(), staleTime: 0 });
-  const [form, setForm] = useState({ name: '', title: '', folder: '', about: '', kb_dir: '', wiki_layer: true });
+  const [form, setForm] = useState({ name: '', title: '', folder: '', about: '', kb_dir: '', wiki_layer: true, auto: true });
   const [named, setNamed] = useState(false); // the name follows the title until it is typed by hand
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -32,7 +33,10 @@ export function NewWikiForm({ onMade }: { onMade: (row: WikiRow) => void | Promi
     setError(null);
     builderApi
       .create({ name: form.name, title: form.title, folder: form.folder, topic: parts.topic, brief: parts.brief, kb_dir: form.kb_dir, wiki_layer: form.wiki_layer })
-      .then(onMade)
+      .then((row) => {
+        keepAutoSetup(row.name, form.auto);
+        return onMade(row, form.auto);
+      })
       .catch(setError)
       .finally(() => setBusy(false));
   };
@@ -73,6 +77,10 @@ export function NewWikiForm({ onMade }: { onMade: (row: WikiRow) => void | Promi
             Database + wiki
           </button>
         </div>
+        <label className="switch" title={AUTO_SETUP_HELP}>
+          <input type="checkbox" role="switch" checked={form.auto} onChange={(e) => setForm({ ...form, auto: e.target.checked })} />
+          <span>{AUTO_SETUP_LABEL}</span>
+        </label>
       </div>
       <details className="lean__more">
         <summary>{form.name ? `${form.name} · ${form.folder.trim() || usual}` : 'Name and folders'}</summary>
@@ -111,7 +119,7 @@ export function NewWikiForm({ onMade }: { onMade: (row: WikiRow) => void | Promi
       </details>
       <div className="lean__go">
         <button type="submit" className="btn primary lean__build" disabled={!ok || busy}>
-          Build
+          {form.auto ? 'Build' : 'Create'}
         </button>
       </div>
     </form>

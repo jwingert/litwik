@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Facets, Settings } from '../builderApi';
-import { answersLost, draftOf, facetsProblem, QUERY_NAME, removeQuestion, renameQuestion, reworded, settingsChanges, slug, TAG_NAME, tagSources, WIKI_NAME } from './build';
+import { answersLost, autoSetup, draftLabel, draftOf, type DraftProgress, facetsProblem, keepAutoSetup, QUERY_NAME, removeQuestion, renameQuestion, reworded, settingsChanges, slug, TAG_NAME, tagSources, WIKI_NAME } from './build';
 
 const facets: Facets = {
   path: 'config/facets.json',
@@ -105,5 +105,55 @@ describe('settings', () => {
     expect(
       settingsChanges(saved, { ...same, seats: { ...saved.seats, decision: { provider: 'openai-compatible', model: 'some/model', agent: 'openrouter' }, chat: { agent: 'ollama' } } }),
     ).toEqual({ seats: { decision: { provider: 'openai-compatible', model: 'some/model', agent: 'openrouter' }, chat: { agent: 'ollama' } } });
+  });
+});
+
+describe('a setup run, in words', () => {
+  const none: DraftProgress = { read: false, rules: false, tried: 0, searches: false, tags: false, summary: false, failed: '' };
+
+  it('says what the run is doing, by the furthest step it has saved', () => {
+    expect(draftLabel(none)).toBe('Reading your description');
+    expect(draftLabel({ ...none, read: true })).toBe('Writing what is in and out');
+    expect(draftLabel({ ...none, read: true, rules: true })).toBe('Writing the searches');
+    expect(draftLabel({ ...none, read: true, tried: 10 })).toBe('Trying searches · 10'); // an agent may try searches before it saves the rules
+    expect(draftLabel({ ...none, read: true, rules: true, tried: 12, searches: true })).toBe('Writing the tags and questions');
+    expect(draftLabel({ ...none, read: true, rules: true, tried: 12, searches: true, tags: true })).toBe('Summing up');
+    expect(draftLabel({ ...none, read: true, rules: true, tried: 12, searches: true, tags: true, summary: true })).toBe('Starting');
+  });
+});
+
+describe('auto-generate, as the browser keeps it', () => {
+  const store = (): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & { kept: Map<string, string> } => {
+    const kept = new Map<string, string>();
+    return { kept, getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v), removeItem: (k) => void kept.delete(k) };
+  };
+
+  it('is on until it is turned off, wiki by wiki', () => {
+    const s = store();
+    expect(autoSetup('sleep', s)).toBe(true);
+    keepAutoSetup('sleep', false, s);
+    expect(autoSetup('sleep', s)).toBe(false);
+    expect(autoSetup('memory', s)).toBe(true);
+    keepAutoSetup('sleep', true, s);
+    expect(autoSetup('sleep', s)).toBe(true);
+    expect(s.kept.size).toBe(0); // on is the usual state: nothing is kept for it
+  });
+
+  it('is on in a browser that keeps nothing, or refuses', () => {
+    expect(autoSetup('sleep', null)).toBe(true);
+    keepAutoSetup('sleep', false, null);
+    const refuses = {
+      getItem: (): string | null => {
+        throw new Error('denied');
+      },
+      setItem: (): void => {
+        throw new Error('denied');
+      },
+      removeItem: (): void => {
+        throw new Error('denied');
+      },
+    };
+    expect(autoSetup('sleep', refuses)).toBe(true);
+    expect(() => keepAutoSetup('sleep', false, refuses)).not.toThrow();
   });
 });

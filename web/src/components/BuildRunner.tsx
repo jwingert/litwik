@@ -28,8 +28,9 @@ export function BuildRunner({ wiki }: { wiki: string }): null {
       try {
         const state = await queryClient.fetchQuery({ queryKey: ['start', wiki], queryFn: () => builderApi.startState(wiki), staleTime: 0 });
         if (!state.started) {
-          // a run that was stopped, failed or never got its summary accepted leaves a draft that is not ready
-          if (!state.ready) return buildIntent.fail(wiki, draftProgress(lastTurn(blocks)).failed || 'The draft did not finish.');
+          // a run that was stopped, failed or never got its summary accepted leaves a draft that is not ready; a setup
+          // the person wrote themself (auto-generate off) has no draft to wait for, and begins as it is
+          if (phase === 'draft' && !state.ready) return buildIntent.fail(wiki, draftProgress(lastTurn(blocks)).failed || 'The draft did not finish.');
           await builderApi.begin(wiki);
         }
         buildIntent.clear(wiki);
