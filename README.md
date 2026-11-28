@@ -1714,3 +1714,8 @@ Also still to do: fixtures of this repo's own for the tests, and embedding model
 change (`EMBED_MODELS` in `common.py`). Search and the nine lookups take a wiki explicitly, so the service holds
 several; the batch tools still read the active wiki once, when they are imported, and so run one wiki per
 process.
+
+## License
+
+MIT: see [LICENSE](LICENSE). The search models, PyTorch and the other packages litwik installs, and the programs it
+calls (Poppler, antiword, Pandoc, Claude Code), keep their own licenses and terms; litwik ships none of them.

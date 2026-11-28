@@ -3,6 +3,8 @@ name = "litwik"
 dynamic = ["version"]
 description = "Tools that build and serve an LLM-maintained literature wiki and its knowledge base"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 # Lower bounds are the versions the AC wiki's environment was tested with; uv.lock holds that environment exactly
 # (Python 3.12; torch 2.11 with CUDA 12.8 or for the processor). Release builds pin every package to the lock
