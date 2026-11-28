@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -535,6 +536,30 @@ S.commit()
 code, out = run(lambda: dedupe.cmd_apply(S, True), ["apply"])
 check("WARNING: 1 works have records screened include and exclude" in out,
       "apply warns when the include default would settle a conflict no adjudicator saw")
+# The focus rule judges the work, and `litwik.ties exclusions` records it on the record kept for the work. Its other
+# record still says include: on the AC wiki, 305 of 2,731 works excluded this way came back at the next apply.
+S.execute("UPDATE candidates SET screened_by = 'focus', reason = 'Not on the core topic, and tied to 2 such works in scope "
+          "(fewer than 8).' WHERE openalex = 'W_C2'")
+S.commit()
+code, out = run(lambda: dedupe.cmd_apply(S, False), ["apply"])
+c = {x["openalex"]: dict(x) for x in S.execute("SELECT * FROM candidates")}
+check("WARNING" not in out and c["W_C2"]["decision"] == "exclude" and c["W_C2"]["screened_by"] == "focus"
+      and c["W_C1"]["decision"] == "exclude" and c["W_C1"]["screened_by"] == "dedupe" and "out of focus" in c["W_C1"]["reason"],
+      "an exclusion by the focus rule on one record settles the work, and its other record follows")
+code, out = run(lambda: dedupe.cmd_apply(S, False), ["apply"])
+check({x["openalex"]: dict(x) for x in S.execute("SELECT * FROM candidates")} == c, "and a second apply leaves it so")
+(dedupe.DIR / "conflicts-090-adjudicated.jsonl").write_text(json.dumps(
+    {"group": "W_C1|W_C2", "decision": "include", "reason": "an adjudicator read both abstracts"}) + "\n", encoding="utf-8")
+code, out = run(lambda: dedupe.cmd_apply(S, False), ["apply"])
+c = {x["openalex"]: dict(x) for x in S.execute("SELECT * FROM candidates")}
+check(c["W_C1"]["decision"] == "exclude" and c["W_C2"]["decision"] == "exclude", "an adjudication does not bring it back")
+(dedupe.DIR / "conflicts-090-adjudicated.jsonl").unlink()
+S.execute("UPDATE candidates SET decision = 'include', screened_by = 'fulltext', reason = 'Full text: in scope' WHERE openalex = 'W_C1'")
+S.commit()
+code, out = run(lambda: dedupe.cmd_apply(S, False), ["apply"])
+c = {x["openalex"]: dict(x) for x in S.execute("SELECT * FROM candidates")}
+check(c["W_C1"]["decision"] == "include" and c["W_C2"]["decision"] == "include" and c["W_C2"]["screened_by"] == "dedupe",
+      "a decision on the full text still comes first")
 discover.SOURCES = SOURCES
 
 print("\n== 14. dedupe links asks again about preprints with no published version yet")
@@ -574,7 +599,6 @@ check(L.execute("SELECT count(*) FROM preprint_links WHERE published_doi = '10.1
       "the found link is kept")
 
 print("\n== 15. Dedupe through OpenAlex merges and Jev pair scores")
-import json  # noqa: E402
 import urllib.error  # noqa: E402
 
 import numpy as np  # noqa: E402

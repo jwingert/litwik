@@ -41,7 +41,8 @@ as a fallback.
                                       (they stay in the table for the audit trail), adds published versions missing
                                       from the table (fetched by the link's DOI; a PMID equal to the preprint's own is
                                       dropped), sets one decision per work (a decision ingest reached on the full text
-                                      wins, then an adjudication, then include), writes discovery/dedupe-report.md.
+                                      wins, then an exclusion by the wiki's focus rule, then an adjudication, then
+                                      include), writes discovery/dedupe-report.md.
                                       A record whose decision it aligned keeps its own screening in dedupe_prior and
                                       gets it back when it leaves the group (a record dedupe added goes back to
                                       unscreened). A record already ingested always stays kept, so apply flags a work
@@ -815,8 +816,9 @@ def cmd_plan(conn, pair_batch: int, conflict_batch: int) -> None:
     human = route_refused(refused, ver, uncertain, pending)
     groups = {k: v for k, v in groups.items() if set(v) & inc}
     adj = adjudications()
-    conflicts = {k: v for k, v in groups.items()  # a full-text decision needs no adjudicator
-                 if len({rows[x]["decision"] for x in v} - {None}) > 1 and k not in adj and not full_text(rows, v)}
+    conflicts = {k: v for k, v in groups.items()  # a full-text decision needs no adjudicator, nor does the focus rule
+                 if len({rows[x]["decision"] for x in v} - {None}) > 1 and k not in adj and not full_text(rows, v)
+                 and not out_of_focus(rows, v)}
     # Batches that already have verdicts are kept as the audit record; unprocessed ones are rewritten. New batches are
     # numbered after every existing one, so a verdict file is never overwritten. An unjudged calibration sample is kept.
     def next_number(prefix: str, done_suffix: str) -> int:
@@ -878,6 +880,14 @@ def full_text(rows, members) -> list[str]:
     """The work's records decided at ingest on the full text (screened_by 'fulltext', CLAUDE.md Ingest step 5). Their
     decision settles the work, over title/abstract screening and dedupe adjudication."""
     return [x for x in members if (rows[x]["screened_by"] or "").startswith("fulltext") and rows[x]["decision"]]
+
+
+def out_of_focus(rows, members) -> list[str]:
+    """The work's records excluded by the wiki's focus rule (screened_by 'focus', written by `litwik.ties exclusions`).
+    The rule judges the work, and the exclusion is recorded on the record kept for it. One such record settles the
+    work, over title/abstract screening and dedupe adjudication: its other records said include, and would bring it
+    back. A full-text decision still comes first."""
+    return [x for x in members if rows[x]["screened_by"] == "focus" and rows[x]["decision"] == "exclude"]
 
 
 def ingested_issue(rows, members, canon, relation_of) -> str:
@@ -1002,9 +1012,13 @@ def cmd_apply(conn, dry_run: bool) -> None:
             report["ingested"].append((canon, "full-text decisions disagree: "
                                        + ", ".join(f"{x} {rows[x]['decision']}" for x in ft)))
         by_adj = False
+        focus = out_of_focus(rows, members)
         if len(ft_decisions) == 1:  # ingest read the full text, which settles the work
             work = rows[ft[0]]["decision"]
             why = f"dedupe: settled by the full text of {ft[0]} ({rows[ft[0]]['reason'] or ''})"
+        elif focus:  # the focus rule judges the work, whichever of its records the exclusion is recorded on
+            work = "exclude"
+            why = f"dedupe: out of focus, as recorded on {focus[0]} ({rows[focus[0]]['reason'] or ''})"
         elif key in adj:
             work, by_adj = adj[key]["decision"], True
             why = f"dedupe adjudication: {adj[key].get('reason', '')}"
@@ -1017,6 +1031,8 @@ def cmd_apply(conn, dry_run: bool) -> None:
             work, why = (decisions.pop() if decisions else None), ""
         if len(ft_decisions) == 1:
             src = ft[0]
+        elif focus:
+            src = focus[0]
         else:
             src = next((x for x in members if rows[x]["decision"] == work), None) if work else None
         if by_adj:  # the adjudicator's own labels for the work
