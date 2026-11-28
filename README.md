@@ -4,6 +4,19 @@ Tools that build and serve an LLM-maintained literature wiki and the knowledge b
 papers, hybrid search, an MCP server for agents, discovery and screening of candidates, deduplication, and a
 structural lint for the wiki pages.
 
+The app in the browser (`litwik service --open`): a library with a map of its works, search, a reader, a chat and a
+writer.
+
+![Half a minute of the app. Tags picked on the Library's map colour their works, and the work under the pointer shows its title. In the writer the side bar is put away, a sentence is typed, a picture's wrapping is changed from its right-click menu, and the flame switches the lights on.](docs/media/teaser.gif)
+
+**The Library's map**, with one tag picked: the songbird studies stand apart.
+
+![The map of every work in scope, lights out. The songbird studies are picked by tag and stand apart in blue, as one group.](docs/media/map.png)
+
+**The writer**, beside the chat.
+
+![A draft on a page like Word's: a title, a figure with the text wrapped around it, and citations from the wiki. The chat is on the right.](docs/media/write.png)
+
 The code was moved here on 2026-11-21 from the `tools/` folder of the AC wiki, where
 it served that one wiki. Here the code knows nothing about where a wiki is: each wiki describes itself in a
 `wiki.toml`.
