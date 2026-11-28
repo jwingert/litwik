@@ -51,3 +51,58 @@ def tool(name: str) -> str | None:
         if exe.exists():
             return str(exe)
     return None
+
+
+# ---------------------------------------------------------------------------------------------- versions
+_VERSIONS: dict[tuple[str, float], str] = {}
+
+
+def version_of(program: str | None) -> str:
+    """The version a program gives for itself, as "2.1.207"; "" when it cannot be asked. Asked once for a file as it
+    stands (its path and its date), since the answer takes a moment."""
+    import re
+    import subprocess
+
+    if not program:
+        return ""
+    try:
+        key = (str(program), Path(program).stat().st_mtime)
+    except OSError:
+        return ""
+    if key not in _VERSIONS:
+        try:
+            done = subprocess.run([str(program), "--version"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            found = re.search(r"\d+(?:\.\d+)+", done.stdout or "")
+        except (OSError, subprocess.SubprocessError):
+            found = None
+        _VERSIONS[key] = found.group(0) if found else ""
+    return _VERSIONS[key]
+
+
+def sdk_claude_version() -> str:
+    """The version of the agent program the Claude Agent SDK brings with it: the one litwik is built and tested with."""
+    try:
+        from claude_agent_sdk._cli_version import __cli_version__
+
+        return str(__cli_version__)
+    except Exception:  # noqa: BLE001 - an SDK without the record: nothing to compare with
+        return ""
+
+
+def older(version: str, than: str) -> bool:
+    """Whether a version is older than another, by its numbers; False when either is not known."""
+    def numbers(text: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in text.split(".") if part.isdigit())
+
+    return bool(version and than) and numbers(version) < numbers(than)
+
+
+def claude_behind(installed: str | None) -> str:
+    """What to tell the user when the Claude Code they installed is older than the one litwik is built for; '' when it
+    is not, or when either version is not known. An older program is refused newer models by Anthropic's service."""
+    have, built = version_of(installed), sdk_claude_version()
+    if not older(have, built):
+        return ""
+    return (f"It is version {have}, older than the {built} litwik is built for, so newer models may be refused. "
+            "Update it with `claude update`.")

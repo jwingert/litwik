@@ -771,6 +771,20 @@ check(answers_with(f"{C}/claude/sign-in") in (404, 405) and not hasattr(connecti
       and call(f"{C}?wiki=sleep")[1]["connections"][0]["state"] == "ok",
       "litwik starts no sign-in for Claude (no route, no terminal opened): it shows the command, and Check again asks the Claude Code on this computer")
 
+# an installed Claude Code older than the one litwik is built for: said on its card, with how to update it
+from litwik import programs as programs_mod  # noqa: E402
+
+version_was, built_was = programs_mod.version_of, programs_mod.sdk_claude_version
+programs_mod.version_of, programs_mod.sdk_claude_version = (lambda program: "2.1.207"), (lambda: "2.1.330")
+old_card = call(f"{C}?wiki=sleep")[1]["connections"][0]
+programs_mod.version_of = lambda program: "2.1.330"
+new_card = call(f"{C}?wiki=sleep")[1]["connections"][0]
+programs_mod.version_of, programs_mod.sdk_claude_version = version_was, built_was
+check(old_card["state"] == "ok" and old_card["fix"] == "" and "version 2.1.207, older than the 2.1.330" in old_card["detail"] and "claude update" in old_card["detail"]
+      and "older" not in new_card["detail"] and programs_mod.older("2.1.207", "2.1.280") and not programs_mod.older("2.1.330", "2.1.280")
+      and not programs_mod.older("", "2.1.280") and not programs_mod.older("2.10.0", "2.9.9") and programs_mod.version_of("C:/no/such/program") == "",
+      "a signed-in Claude Code older than the one litwik is built for says so on its card, with the command that updates it; versions compare by their numbers")
+
 # Claude on an API key of the user's: its own connection, a key file of its own, and Anthropic asked whether it takes the key
 ANTHROPIC_KEY = "sk-ant-test-0123456789"
 api = by["claude-api"]
