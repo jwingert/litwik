@@ -649,6 +649,28 @@ check([(c["citekey"], c["gid"]) for c in kid["candidates"]] == [(K8, "G1")]
       and not (topics.WORK / "input" / "test-cortex.json").exists(),
       "a new A1 running finding goes to the movement child, not to the parent")
 
+print("\n== Line endings: compile and index leave each page its own")
+# Written as text, a page took this system's line endings: a CRLF page came out LF on Linux, an LF page CRLF on Windows.
+for path, nl, name in ((CORTEX, b"\r\n", "CRLF"), (MODAL, b"\n", "LF")):
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", nl))
+    run(topics, ["litwik topics", "compile", path.stem])  # its table is there and up to date
+    was = path.read_bytes()
+    a = was.index(b"<!-- litwik:generated start: findings -->")
+    emptied = was[:a] + b"<!-- litwik:generated start: findings -->" + nl + was[was.index(b"<!-- litwik:generated end -->", a):]
+    path.write_bytes(emptied)  # its table emptied by hand, so that compile writes the page again
+    run(topics, ["litwik topics", "compile", path.stem])
+    now = path.read_bytes()
+    check(now != emptied and now == was and now.count(b"\r\n") == (now.count(b"\n") if nl == b"\r\n" else 0),
+          f"compile writes a {name} page with {name} line endings")
+HUB = WIKI / "hubs" / "locomotion-and-movement.md"
+for hub_nl, index_nl, said in ((b"\r\n", b"\n", "index writes a CRLF hub with CRLF and an LF index.md with LF"), (b"\n", b"\r\n", "and the other way round")):
+    for path, nl in ((HUB, hub_nl), (topics.INDEX, index_nl)):
+        path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", nl))
+    run(topics, ["litwik topics", "index"])
+    kept = [data.count(b"\r\n") == (data.count(b"\n") if nl == b"\r\n" else 0) and b"\n" in data
+            for data, nl in ((HUB.read_bytes(), hub_nl), (topics.INDEX.read_bytes(), index_nl))]
+    check(all(kept), f"{said} ({kept})")
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

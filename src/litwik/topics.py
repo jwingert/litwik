@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -334,6 +335,18 @@ def cite(key: str, allp: dict) -> str:
     return f"[[{key}\\|{label}]]"
 
 
+def read_page(path: Path) -> tuple[str, str]:
+    """A page's text with LF line ends, and the line ending the file itself has, for `write_page` to give it back. Read and
+    written as text, a page took this system's line endings: a CRLF page came out LF on Linux, an LF page CRLF on
+    Windows."""
+    raw = path.read_bytes().decode("utf-8")
+    return raw.replace("\r\n", "\n"), "\r\n" if raw.count("\r\n") * 2 > raw.count("\n") else "\n"
+
+
+def write_page(path: Path, text: str, nl: str) -> None:
+    path.write_bytes(text.replace("\r\n", "\n").replace("\n", nl).encode("utf-8"))
+
+
 def put_region(text: str, name: str, body: str, heading: str, before: tuple[str, ...]) -> str:
     """Replace a generated region's body; when the page has none, add it under `heading`, before the first of the
     `before` headings that the page has (or at the end)."""
@@ -379,11 +392,11 @@ def cmd_compile(conn, names: list[str], index: bool = True) -> int:
             print(f"  {name}: not a topic page; skipped")
             continue
         body, n = evidence_table(conn, name, allp)
-        text = page["path"].read_text(encoding="utf-8")
+        text, nl = read_page(page["path"])
         new = put_region(text, "findings", body, "## Evidence table",
                          ("Mechanisms", "Contradictions and open questions", "Reconciliation hypotheses", "Related"))
         if new != text:
-            page["path"].write_text(new, encoding="utf-8")
+            write_page(page["path"], new, nl)
             changed.append(name)
         print(f"  {name}: evidence table with {n} rows" + ("" if new != text else " (unchanged)"))
     if index:
@@ -461,13 +474,13 @@ def cmd_index(conn) -> int:
                           f"{_cell(', '.join(listfield(fm.get('state_variables', ''))))} | {counts.get(n, 0)} |")
         if not papers:
             plines = ["No source pages carry this hub's tags yet."]
-        text = hub["path"].read_text(encoding="utf-8")
+        text, nl = read_page(hub["path"])
         text = put_region(text, "topics", "\n".join(tlines), "## Topic pages", ("Papers",))
         text = put_region(text, "papers", "\n".join(plines), "## Papers", ())
-        hub["path"].write_text(text, encoding="utf-8")
+        write_page(hub["path"], text, nl)
         print(f"  hub {name}: {len(topics)} topic pages, {len(papers)} papers")
     reindex(sorted(hubs))
-    old = INDEX.read_text(encoding="utf-8") if INDEX.exists() else "# Index\n"
+    old, nl = read_page(INDEX) if INDEX.exists() else ("# Index\n", os.linesep)  # a new index.md gets this system's line endings
     head = old.split("\n## ", 1)[0].rstrip()
     written = dict(re.findall(r"^- \[\[([^\]|]+)\]\]:\s*(.+)$", old, re.M))
     overview = re.search(r"^## Overview\n(.*?)(?=^## |\Z)", old, re.M | re.S)
@@ -483,7 +496,7 @@ def cmd_index(conn) -> int:
         names = sorted(n for n, p in allp.items() if p["type"] in types)
         out += ["", f"## {title}"] + ([f"- [[{n}]]: {_keep(written.get(n)) or _summary(allp[n])}" for n in names] or ["None yet."])
     out += ["", "## Sources", f"{by['source']} source pages, one per paper, are listed in the hubs above."]
-    INDEX.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
+    write_page(INDEX, "\n".join(out).rstrip() + "\n", nl)
     print(f"  index.md: {sum(1 for p in allp.values() if p['type'] not in ('source',))} pages listed; "
           f"{by['source']} source pages left to the hubs")
     return 0
