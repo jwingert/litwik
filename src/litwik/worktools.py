@@ -424,6 +424,7 @@ class WorkTools:
         self.refused: list[dict] = []   # what the limits turned down: {"tool", "what", "why"}
         self.calls: list[dict] = []     # every call: {"tool", "ok"}
         self.seen: dict | None = None   # the picture view_image last looked at, for the harness to show the model
+        self.written: list[str] = []    # every file the piece wrote, as it names them (kb:claims/out/x.claims.jsonl)
         self._kb = kb
         self._kept: set[Path] = set()
         stamp = time.strftime("%Y%m%d-%H%M%S") + (f"-{re.sub(r'[^A-Za-z0-9_.-]+', '-', label)[:60]}" if label else "")
@@ -477,6 +478,11 @@ class WorkTools:
         dest = self.kept_dir / path.relative_to(self.limits.root)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dest)
+
+    def note_write(self, path: Path) -> None:
+        shown = self.limits.shown(path)
+        if shown not in self.written:
+            self.written.append(shown)
 
     def note_refusal(self, tool: str, what: str, why: str) -> None:
         self.refused.append({"tool": tool, "what": what[:300], "why": why[:400]})
@@ -631,6 +637,7 @@ class WorkTools:
         self.keep(file)
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(content, encoding="utf-8", newline="\n")
+        self.note_write(file)
         return {"path": self.limits.shown(file), "written": len(content), "replaced": replaced}
 
     def _edit_file(self, path: str, old: str, new: str, all: bool = False) -> dict:  # noqa: A002 - the tool's own word
@@ -650,6 +657,7 @@ class WorkTools:
             return {"error": "the file would be too large"}
         self.keep(file)
         file.write_text(changed, encoding="utf-8", newline="\n")
+        self.note_write(file)
         return {"path": self.limits.shown(file), "replaced": count}
 
     # -- run

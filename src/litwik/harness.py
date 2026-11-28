@@ -189,6 +189,8 @@ class Outcome:
     refused: list[dict] = field(default_factory=list)
     limit: dict | None = None
     usage: dict = field(default_factory=dict)  # tokens by kind, when the route says: input, output, cache_read, cache_write_5m, cache_write_1h
+    offered: list[str] = field(default_factory=list)  # the tools the piece was given (no shell and no web among them)
+    written: list[str] = field(default_factory=list)  # every file it wrote (on Claude Code: every write the guard let through)
 
     @property
     def estimate(self) -> bool:
@@ -416,6 +418,7 @@ class Harness:
             outcome.stopped = "failed"
         outcome.calls = outcome.calls or tools.calls
         outcome.refused = tools.refused
+        outcome.offered, outcome.written = list(tools.offered), list(tools.written)
         outcome.seconds = round(time.perf_counter() - began, 2)
         with contextlib.suppress(Exception):  # a ledger or a record that cannot be written must not lose the work
             await asyncio.to_thread(self._log, outcome)
@@ -648,7 +651,9 @@ class ClaudeHarness(Harness):
             elif name in ("Write", "Edit") and name in offered:
                 if not str(args.get("file_path") or "").strip():
                     raise Refused("no file was named")
-                tools.keep(tools.writable(args["file_path"]))
+                path = tools.writable(args["file_path"])
+                tools.keep(path)
+                tools.note_write(path)
             elif name.startswith(f"mcp__{SERVER}__") and name[len(f"mcp__{SERVER}__"):] in tools.offered:
                 pass  # litwik's own tool: it checks the call itself
             elif name == "ToolSearch":

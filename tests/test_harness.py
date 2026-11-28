@@ -761,7 +761,8 @@ check(VERDICTS["summary read"] == "" and VERDICTS["summary write"] == "" and (HA
       and any(p.read_text(encoding="utf-8") == "the page as it stood\n" for p in (KBDIR / "builder" / "replaced").rglob("made-up-2026.md")),
       "a page Claude Code replaces is kept first, as on the other routes")
 estimate = spend.unbilled()
-check(done.usd == 0.0421 and done.usage == {"input": 1200, "output": 300, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0}
+check(done.written == [PAGE] and "litwik" in done.offered and not {"Bash", "bash"} & set(done.offered)
+      and done.usd == 0.0421 and done.usage == {"input": 1200, "output": 300, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0}
       and done.estimate and done.dollars == "estimate" and (done.input_tokens, done.output_tokens) == (7000, 300) and done.model == "claude-sonnet-stand-in"
       and "estimate at list prices" in done.basis, "it reports the SDK's tokens and dollars, marked as an estimate")
 after = spend.spent()
