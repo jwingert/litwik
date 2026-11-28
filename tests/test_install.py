@@ -143,6 +143,14 @@ check({"python", "sqlite", "torch", "app", "home", "smoke", "pdftotext", "claude
 check(by_id.get("sqlite", {}).get("state") == "ok", f"SQLite loads extensions and sqlite-vec: {by_id.get('sqlite', {}).get('detail')}")
 check(by_id.get("smoke", {}).get("state") == "ok", f"a small wiki is built and searched with no model: {by_id.get('smoke', {}).get('detail')}")
 check(done.returncode == (0 if report.get("ok") else 1), "the exit code says whether everything needed is there")
+check(report.get("python") and Path(report["python"]).resolve() == Path(sys.executable).resolve(),
+      "the report names the Python litwik runs in (how CI finds the one a launcher installed)")
+tried = subprocess.run([sys.executable, "-m", "litwik", "self", "update"], capture_output=True, text=True, encoding="utf-8", env=env, cwd=str(T),
+                       timeout=120, stdin=subprocess.DEVNULL)
+builder_src = (SRC.parent / "packaging" / "pyapp.py").read_text(encoding="utf-8")
+check(tried.returncode == 2 and "does not update" in tried.stderr and '{"PYAPP_SELF_COMMAND": "none"}' in builder_src
+      and "if args.self_update else" in builder_src,
+      "litwik has no self-update: the launcher is built without PyApp's self commands unless asked, and `litwik self update` says so")
 check(by_id.get("models", {}).get("state") == "info", "with no wiki the models are only announced")
 
 failed = [m for ok, m in RESULTS if not ok]

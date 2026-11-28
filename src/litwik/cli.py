@@ -156,6 +156,10 @@ def main() -> int:
         return show()
     if name == "wikis":
         return wikis()
+    if name == "self":  # what other programs built like litwik's download call their own upkeep; litwik's has none
+        print("litwik does not update or remove itself. A newer release is a newer file to download and run; an installation is "
+              "taken away by deleting its folder (`litwik doctor` shows where its Python is).", file=sys.stderr)
+        return 2
     if name not in TOOLS:
         print(f"unknown tool '{argv[0]}'\n\n{usage()}", file=sys.stderr)
         return 2

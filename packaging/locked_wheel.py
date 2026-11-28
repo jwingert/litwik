@@ -5,8 +5,7 @@ Usage:  python packaging/locked_wheel.py [--out dist]
 The repository's pyproject.toml gives lower bounds, so that a checkout can be developed with newer packages; uv.lock
 holds the environment litwik is tested with. A release wheel carries that environment in its own metadata: each
 package `==` the locked version (torch without its +cpu or +cu128 label, so that the installer's PyTorch backend picks
-the build). The launcher (packaging/pyapp.py) installs this wheel, and its `self update` installs the newest one,
-each time with exactly the packages it was tested with.
+the build). The launcher (packaging/pyapp.py) installs this wheel, with exactly the packages it was tested with.
 
 Needs uv and the built app (`npm ci && npm run build` in web/). Writes dist/litwik-<version>-py3-none-any.whl.
 """

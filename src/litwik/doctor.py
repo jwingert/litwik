@@ -221,7 +221,8 @@ def main() -> int:
         smoke()
     failed = any(r["state"] == "missing" for r in RESULTS)
     if args.json:
-        print(json.dumps({"version": __version__, "ok": not failed, "results": RESULTS}, indent=1))
+        # "python": the interpreter litwik runs in (a launcher's own; CI runs the tests with it)
+        print(json.dumps({"version": __version__, "ok": not failed, "python": sys.executable, "results": RESULTS}, indent=1))
     else:
         print(f"litwik {__version__} on {platform.system()} {platform.machine()}")
         mark = {"ok": "ok      ", "missing": "MISSING ", "optional": "optional", "info": "        "}

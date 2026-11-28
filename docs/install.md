@@ -22,9 +22,10 @@ search takes seconds rather than a fraction of one).
 - **The search models** (3.4 GB) are downloaded when the app first starts with a wiki, with the progress at the foot
   of its rail. From then on nothing is asked of Hugging Face.
 - **`litwik doctor`** says whether everything is there, and builds and searches a small wiki in a temp folder.
-- **Updates.** `litwik self update` installs the newest release (each release pins its own packages);
-  `litwik self restore` installs the current one again from scratch; `litwik self remove` takes the installation
-  away. Wikis, `~/.litwik` and the model caches stay where they are.
+- **Updates.** The download does not update itself. A newer release is a newer file: run it, and it installs beside
+  the old one (each release pins its own packages). To take an installation away, delete its folder:
+  `%LOCALAPPDATA%\pyapp\data\litwik` on Windows, `~/.local/share/pyapp/litwik` on Linux. Wikis, `~/.litwik` and the
+  model caches stay where they are.
 - **Windows Smart App Control** blocks programs that are not signed. A launcher built without a code-signing
   certificate, and the Python build it downloads, are refused where it is on (Windows Security, App & browser
   control). Releases are not signed yet.
