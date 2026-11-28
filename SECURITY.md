@@ -16,4 +16,6 @@ litwik is early and has one maintainer. There is no release line to backport to:
 
 - Open a wiki someone else made only if you trust them: its `wiki.toml` and pages are read by the tools and by agents.
 - A chat with **Full tools** ticked can run commands after asking you. What a command you allow does is yours to judge.
+- The service has no password of its own: it answers requests from your own computer. Do not run it on a machine you
+  share with people you do not trust.
 - Keys are stored as plain files readable by your user account.

@@ -1045,6 +1045,45 @@ class ClaudeRuntime:
         self.told_mode = session.mode  # what Claude Code last knew about its permission to change things
         self.full = False         # whether Claude Code was started with its full tools: they are fixed when it starts
         self.conversation = ""    # Claude Code's own id of this conversation, to go on with it after a restart
+        # whether the program runs on an API key (billed by use): the connection says so, and then the program itself as it starts
+        self.billed = on_key(getattr(session, "spec", None) or {})
+        self.totals = [0, 0, 0.0]  # the session's running totals when last logged: tokens in, tokens out, dollars
+
+    async def _ledger(self, message: Any) -> None:
+        """Log what one message of the chat cost. On an API key: billed dollars, which count against the month's limit.
+        On the user's plan: the program's estimate at list prices, kept apart and never counted. The program reports
+        running totals of its session, so the part since the last message is what is logged."""
+        per_model = message.model_usage if isinstance(message.model_usage, dict) else {}
+
+        def since(now: float, seen: float) -> float:
+            return now - seen if now >= seen else now  # totals that fell: the program began counting again
+
+        if per_model:
+            tokens_in = sum(int(u.get("inputTokens") or 0) + int(u.get("cacheReadInputTokens") or 0) + int(u.get("cacheCreationInputTokens") or 0)
+                            for u in per_model.values())
+            tokens_out = sum(int(u.get("outputTokens") or 0) for u in per_model.values())
+            model = max(per_model, key=lambda m: float(per_model[m].get("costUSD") or 0.0))
+            new_in, new_out = int(since(tokens_in, self.totals[0])), int(since(tokens_out, self.totals[1]))
+            self.totals[:2] = [tokens_in, tokens_out]
+        else:  # no totals by model: the message's own usage
+            usage = message.usage or {}
+            new_in = sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            new_out, model = int(usage.get("output_tokens") or 0), self.session.model
+        total = message.total_cost_usd if message.total_cost_usd is not None else (
+            sum(float(u.get("costUSD") or 0.0) for u in per_model.values()) if per_model else None)
+        usd = None
+        if total is not None:
+            usd = round(since(float(total), self.totals[2]), 6)
+            self.totals[2] = float(total)
+        if not (new_in or new_out or usd):
+            return
+        with contextlib.suppress(Exception):  # a ledger that cannot be written must not end the chat
+            if self.billed:
+                await asyncio.to_thread(spend.record, self.session.wiki_name, "chat", model or self.session.model, new_in, new_out, usd,
+                                        provider=self.session.agent)
+            else:
+                await asyncio.to_thread(spend.record_unbilled, self.session.wiki_name, "chat", model or self.session.model, new_in, new_out, usd,
+                                        basis="estimate", provider=self.session.agent)
 
     async def _guard(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
         """Before each tool Claude Code runs (`_judge`, in a thread: it looks at files, and the service's other work
@@ -1468,12 +1507,18 @@ class ClaudeRuntime:
             shutil.rmtree(folder, ignore_errors=True)
         self.client = client  # only once it has started: a start that failed is tried again with the next message
         self.full = full
+        self.totals = [0, 0, 0.0]  # a program that has just started counts its session from nothing
 
     async def run(self, text: str, emit: Emit, knowledge: str = "auto") -> None:
-        from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
+        from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, SystemMessage, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
 
         self.emit = emit
         self.knowledge = knowledge
+        # a chat billed by use is held to the month's limit, as the other agents' chats are
+        if self.billed and await asyncio.to_thread(spend.left) <= 0:
+            emit({"type": "error", "message": f"Not sent: {spend.reached_text()}."})
+            emit({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
+            return
         # Claude Code's tools are fixed when it starts: a switch to or from its full tools starts it again, and it goes
         # on with the same conversation
         if self.client is not None and (mode_of(self.session.mode) == "full") != self.full:
@@ -1507,8 +1552,13 @@ class ClaudeRuntime:
                     if isinstance(block, ToolResultBlock):
                         content = block.content if isinstance(block.content, str) else json.dumps(block.content, default=str)
                         emit({"type": "tool_result", "id": block.tool_use_id, "ok": not block.is_error, "summary": (content or "")[:300]})
+            elif isinstance(message, SystemMessage):
+                source = (message.data or {}).get("apiKeySource") if message.subtype == "init" else None
+                if source is not None:  # the program itself says whether it runs on a key ("none": the plan's sign-in)
+                    self.billed = source not in ("", "none")
             elif isinstance(message, ResultMessage):
                 self.conversation = message.session_id or self.conversation
+                await self._ledger(message)
                 if message.subtype == "error_max_turns":  # the session goes on: the next message starts afresh
                     emit({"type": "error", "message": "Stopped after the most rounds of tool use one message may take. Ask "
                                                       "the chat to go on, or narrow the question."})

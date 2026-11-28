@@ -575,6 +575,45 @@ check("cli_path=claude_program(self.session.spec)" in src and "**claude_env(self
       "a chat with Claude on an API key gets the key in its program's environment only (kept out of the commands that program starts); on the "
       "user's own sign-in nothing is added, and litwik starts no sign-in")
 
+# what a chat with Claude costs goes into the ledger: billed on a key and held to the limit, an estimate on the plan
+import asyncio as _asyncio  # noqa: E402
+
+from litwik import spend  # noqa: E402
+
+
+def result(cost, tokens_in, tokens_out):
+    return types.SimpleNamespace(total_cost_usd=cost, usage={}, model_usage={"claude-test": {
+        "inputTokens": tokens_in, "outputTokens": tokens_out, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": cost}})
+
+
+chat = types.SimpleNamespace(session=types.SimpleNamespace(wiki_name="sec", agent="claude-api", model="", spec={"kind": "claude-code", "auth": "key"}),
+                             billed=True, totals=[0, 0, 0.0])
+billed0, plan0 = spend.spent(), spend.unbilled()
+_asyncio.run(agents.ClaudeRuntime._ledger(chat, result(0.25, 1000, 100)))
+_asyncio.run(agents.ClaudeRuntime._ledger(chat, result(0.40, 1800, 150)))  # running totals: 0.15 more
+billed1 = spend.spent()
+chat.billed = False
+_asyncio.run(agents.ClaudeRuntime._ledger(chat, result(0.10, 300, 30)))  # the program began counting again: all of it, as an estimate
+billed2, plan2 = spend.spent(), spend.unbilled()
+check(abs(billed1["usd"] - billed0["usd"] - 0.40) < 1e-9 and billed1["calls"] - billed0["calls"] == 2 and billed1["by_tool"].get("chat")
+      and billed1["input_tokens"] - billed0["input_tokens"] == 1800 and billed2["usd"] == billed1["usd"]
+      and abs(plan2["estimated_usd"] - plan0["estimated_usd"] - 0.10) < 1e-9 and plan2["estimated_pieces"] - plan0["estimated_pieces"] == 1,
+      "a chat with Claude on an API key is logged as billed, message by message from the program's running totals; on the plan it is an "
+      "estimate that never counts against the limit")
+left_was, said = spend.left, []
+spend.left = lambda: 0.0
+chat.billed, chat.client = True, None
+_asyncio.run(agents.ClaudeRuntime.run(chat, "hello", said.append))
+chat.billed = False
+try:
+    _asyncio.run(agents.ClaudeRuntime.run(chat, "hello", said.append))
+    went_on = False
+except AttributeError:  # past the limit check and on to starting the program, which this stand-in has not got
+    went_on = True
+spend.left = left_was
+check([e["type"] for e in said] == ["error", "done"] and "Not sent" in said[0]["message"] and "monthly limit" in said[0]["message"] and went_on,
+      "once the month's limit is reached a chat billed by use is not sent, and a chat on the plan still is")
+
 from fnmatch import fnmatchcase  # noqa: E402
 
 from litwik import keyfiles, linked  # noqa: E402

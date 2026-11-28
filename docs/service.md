@@ -103,7 +103,9 @@ one interface:
   key of your own (pasted in under Agents, kept in `~/.litwik/keys/anthropic_key.txt`, or `ANTHROPIC_API_KEY`), so
   it needs nothing else installed; it is billed to your Anthropic account by use and counted against the month's
   limit. Either way it runs in the wiki's folder with the wiki's CLAUDE.md and this service's knowledge-base tools,
-  under the same limits. A chat is read-only unless you tick "Let it
+  under the same limits. What each message cost goes into the spending ledger (`spend.py`): billed dollars on an
+  API key, where a chat is not sent once the month's limit is reached, and an estimate at list prices on your plan,
+  which never counts against the limit. A chat is read-only unless you tick "Let it
   change ...", and then every edit asks first. It runs no commands, starts no agents of its own and schedules
   nothing. It reads only the wiki's folder, the documents folder and the folders linked to a document, never a key
   file or a file on a network share; it changes a document with its document tools, and writes, when allowed and
