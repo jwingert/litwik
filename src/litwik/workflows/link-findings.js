@@ -6,7 +6,7 @@ export const meta = {
 }
 
 // args (litwik findings candidates writes them to <kb dir>/findings/args.json):
-//   { claimsInput, findingsRoot, papers: [{ citekey, input, out, pairs }], effort? }
+//   { claimsInput, findingsRoot, papers: [{ citekey, input, out, pairs }], effort?, model? }
 const LINKED = {
   type: 'object',
   properties: {
@@ -16,6 +16,9 @@ const LINKED = {
   required: ['citekey', 'pairs', 'replicates', 'extends', 'qualifies', 'conflicts', 'unrelated'],
 }
 const EFFORT = args.effort || 'medium'
+// Named, so that the judge is the same whoever runs the script. Left out, these agents took the model of the session
+// that ran them: Opus for batches 1 to 3 (CLAUDE.md: linking runs on Opus), and whatever a later session happened to be.
+const MODEL = args.model || 'opus'
 
 function linkPrompt(p) {
   return `You are linking one paper's results to results of other papers, for a research wiki on how behavioural state, movement, task engagement and context shape sensory processing. This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only.
@@ -54,7 +57,7 @@ const withPaths = (p) => ({ input: `${args.findingsRoot}\\input\\${p.citekey}.js
 const todo = args.papers.map(withPaths).filter((p) => p.pairs > 0)
 log(`${todo.length} papers with candidate pairs (${args.papers.length - todo.length} without)`)
 const results = await parallel(todo.map((p) => () =>
-  once(linkPrompt(p), { label: `link:${p.citekey}`, phase: 'Link', schema: LINKED, effort: EFFORT },
+  once(linkPrompt(p), { label: `link:${p.citekey}`, phase: 'Link', schema: LINKED, model: MODEL, effort: EFFORT },
     (r) => r.pairs > 0 && r.replicates + r.extends + r.qualifies + r.conflicts + r.unrelated === r.pairs)))
 const missing = todo.filter((p, i) => !results[i]).map((p) => p.citekey)
 if (missing.length) log(`No result for: ${missing.join(', ')}`)

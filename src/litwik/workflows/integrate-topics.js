@@ -11,8 +11,11 @@ export const meta = {
 
 // args (litwik topics route writes them to <kb dir>/topics/args.json):
 //   { pages: [{ page, input, wikiPage, outPage, outMembers, review, members, candidates }], claimsInput, topicsRoot,
-//     sources, index, date, effort? }
+//     sources, index, date, effort?, model? }
 const EFFORT = { rewrite: 'medium', review: 'medium', fix: 'medium', ...(args.effort || {}) }
+// Named, so that the writers are the same whoever runs the script. Left out, these agents took the model of the session
+// that ran them: Opus for batches 1 to 3 (CLAUDE.md: topic integration runs on Opus).
+const MODEL = { rewrite: 'opus', review: 'opus', fix: 'opus', ...(args.model || {}) }
 const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one page and this step only.`
 // Agents for other pages run at the same time and share /tmp (see lean-ingest.js: two agents once ran each other's /tmp/fix.py).
 const SCRATCH = (p) => `Helper scripts, if you write any (for example to read the input JSON), go in ${args.topicsRoot}\\scratch\\ with names that start with "${p.page}-", never in /tmp, the Temp folder or any other shared place: agents for other pages run at the same time. Never run a script you did not write in this step.`
@@ -96,15 +99,15 @@ const PAGES = args.pages.map((p) => ({ input: `${args.topicsRoot}\\input\\${p.pa
 log(`${PAGES.length} topic pages; effort ${JSON.stringify(EFFORT)}`)
 const results = await pipeline(
   PAGES,
-  (p) => once(rewritePrompt(p), { label: `rewrite:${p.page}`, phase: 'Rewrite', schema: REWRITTEN, effort: EFFORT.rewrite },
+  (p) => once(rewritePrompt(p), { label: `rewrite:${p.page}`, phase: 'Rewrite', schema: REWRITTEN, model: MODEL.rewrite, effort: EFFORT.rewrite },
     (r) => r.page_written),
   (written, p) => (written
-    ? once(reviewPrompt(p), { label: `review:${p.page}`, phase: 'Review', schema: REVIEWED, effort: EFFORT.review }, () => true)
+    ? once(reviewPrompt(p), { label: `review:${p.page}`, phase: 'Review', schema: REVIEWED, model: MODEL.review, effort: EFFORT.review }, () => true)
         .then((reviewed) => ({ page: p.page, written, reviewed }))
     : { page: p.page, written: null }),
   async (r, p) => {
     if (!r.written || !r.reviewed || !r.reviewed.problems) return r
-    const fixed = await once(fixPrompt(p), { label: `fix:${p.page}`, phase: 'Fix', schema: FIXED, effort: EFFORT.fix }, () => true)
+    const fixed = await once(fixPrompt(p), { label: `fix:${p.page}`, phase: 'Fix', schema: FIXED, model: MODEL.fix, effort: EFFORT.fix }, () => true)
     return { ...r, fixed }
   },
 )
