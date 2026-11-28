@@ -1,0 +1,123 @@
+# The app
+
+Part of litwik's documentation; the short introduction is the [README](../README.md).
+
+`web/` is the app: React, Vite and TypeScript. The service serves the built app at its root address, so
+`litwik service --open` starts everything and opens it in the browser.
+
+```
+cd web
+npm ci
+npm run build        # type-checks, then writes the app into the package: src/litwik/web (git leaves it out)
+npm test             # unit tests (Vitest)
+npm run dev          # development: the app on port 5173, with /api passed to the service on 8765
+```
+
+What it has so far:
+
+- A wiki's own address opens its **Library**, or **Build** while nothing is built yet. The navigation shows
+  **Database** once a build has started, and **Wiki** too for a wiki that builds pages.
+- **Library**: every work in scope, filtered by tag, year and kind, or ranked by closeness to a description. A work
+  not read in full yet has **Ingest first**, here, in Search's closest works and on its own page: it goes into the
+  scheduled run's ingest queue (the Wiki page lists it). Each work shows how far it has come, and the status filter keeps
+  one stage: in the wiki, searchable but not in the wiki, full text on disk, or known by its abstract only
+  ([Layers](layers.md)). **Missing PDFs** keeps the papers read in full text whose PDF the wiki does not have
+  yet, the ones the topic pages cite most first, each with links to its publisher's page (Open source, through
+  doi.org), an open-access copy and PMC. A PDF that arrives is filed by the service, and its paper leaves the list;
+  a line under the filters says what was filed lately and what lies in `raw/inbox/` that could not be. **Extension**
+  there leads to the browser extension's own page, <https://github.com/jwingert/litwik-extension>, where getting and
+  installing it is described.
+- **Search** (the bar at the top; it has no item of its own in the navigation): verbatim passages and figure legends; first-stage hits show at once and the reranked order follows.
+  **Filters** limits the search to papers with some tags or years, or (Prefer) puts them a little forward. They
+  are kept in the address, and a new question typed into the search bar on that page keeps them.
+  A paper you already know is found by its identifier, typed or pasted into the search bar or the Library's box: a
+  PMID ("36967108", "PMID 36967108", "PubMed 36967108"), a DOI, a PMC id, an OpenAlex id, or a link to PubMed,
+  PubMed Central, Europe PMC, doi.org or OpenAlex (`lookup.py`). It shows first, with where it stands: in the wiki,
+  in scope but not read yet (with Ingest first), screened out and why, not screened, or not among the candidates. A
+  number counts as a PMID only when it is the whole query and longer than a year.
+- **Reader**: a paper's parsed text with passage IDs, its figures, its PDF and its wiki page, beside the related
+  works: similar by content, cited by, cites, and the reference list.
+  What the search leaves out of a paper's file (its peer-review file and the replies, its back matter) is shown
+  after the paper's own text, under headings that are closed and say it is not searched; a link by passage ID
+  that leads into one opens it.
+- **Database**: what was built, as numbers; Refresh; the month's spending limit and how sure the screening must
+  be; each update as one line that opens; Rebuild from scratch (section "Build, Database and Wiki").
+- **Wiki**: the wiki's own pages, with links, callouts and embedded figures, under a strip that shows and steers
+  the wiki's update: how many papers are read, when the next update is, Pause, Refresh, and its two settings.
+- **Write**: documents that cite the corpus, written on a page as in Word. A toolbar sets paragraph styles, fonts,
+  sizes, colours, alignment, indents, spacing and lists; dialogs set a paragraph's indents and spacing and the
+  page's paper, margins, body text, header, footer and page numbers; there is no markup to type. The sheet shows
+  the header at its top and the footer at its foot, and in the margin at each page end the footer of the page that
+  ends and the header of the next; pages end where litwik estimates, so a number on screen can be one off, and
+  Word counts them in the export. A footnote (toolbar, or Ctrl+Alt+F) puts its number at the cursor and its text
+  in a row at the foot of the sheet, written in place; a click on a number goes to its note, a click on the note's
+  number goes back, and Enter leaves the note. A panel finds passages for a claim and puts the
+  citation in, a check scores each sentence against the corpus, and the document exports to Word and PDF as it
+  looks. Citations and the reference list show as the citation style chosen in the document's header sets them
+  (the switch beside it, As in the style, shows short labels instead). Selected text gets a small bubble beside it with four actions, each also on a key held with Alt:
+  **Find citations** (Alt+C) shows what could be cited for that claim and how well each passage fits, and a pick
+  goes in at the end of the claim; **Verify** (Alt+V) scores the selected sentences against what they cite and
+  finds a passage for one that cites nothing (with nothing selected, the paragraph the cursor is in), and can
+  hand the same sentences to the agent for a reasoned answer; **Reword** (Alt+R) sends the selection to the chat
+  agent, whose answer takes its place with a click or Alt+Enter; **Ask** (Alt+A) moves to the chat. The first two
+  need no agent: they are retrieval and scoring by the search models. Pictures come from cited
+  papers, from a file, or pasted or dropped in; a picture is resized by its corner, moved by dragging, placed left,
+  centre or right, and text can wrap around it, with the same result in Word. Tables are inserted by size, their
+  columns dragged to width, their cells merged. The draft saves itself a second after you stop typing, and earlier
+  versions are kept. The **Chat** tab of the side panel is the app's chat, in the writer: the agent is told
+  which document is open, what you have selected and in which blocks (the ids its outline of the document gives),
+  and the selection stays marked on the page while you type to it. It offers the usual requests (improve,
+  shorten, expand or check the selection; continue, review or outline the document), an answer goes into the page
+  at the cursor or in place of the selection with one click, and with "Let it change ..." ticked the agent makes
+  the change itself, each one put to you in words first. In a narrow window the side panel slides over the page
+  from the Chat button. The Review tab sends a round to co-authors as a Word file, takes in the copies that come back, and
+  shows each tracked change and comment to accept, reject or resolve; accepted changes are merged into the draft.
+  The editor is built on Tiptap and ProseMirror (MIT); the document format and the Word reading and writing are
+  litwik's own.
+- A paper's reader shows where to get its PDF when it has none ([PDFs the scripts cannot fetch](pdfs.md)).
+- **Chat**: a chat pane beside every view, opened with the Chat button; while a document is open it is a tab of
+  the writer's side panel instead. It is one conversation: it goes on as you move between views, and closing the
+  pane keeps it. Answers stream in, tool use is shown, and passage IDs and page names in an answer are links into
+  the reader and the wiki.
+- **The frame**: the top bar holds, at its left, the switch that puts the rail (the logo, the wiki and the
+  navigation) away and brings it back, so a page can have the whole width; and at its right the lamp, the logo's
+  flame. Lit, the app is on its light ground; a click puts the flame out and the lights with it (the dark ground).
+  Until the lamp is clicked the app follows the system's setting. The line between two panes can be dragged: the
+  chat beside a page, the writer's side panel, the reader's, and the list of wiki pages. A pane grows only as far
+  as the one beside it keeps a width that can be read; the arrow keys move a line that has the focus, and a double
+  click gives the pane its own width back. The rail's state, the lamp and each width are kept in the browser. The
+  same flame burns at the head of a running progress bar and wherever the app waits. With the lights out the
+  writer's page is dark too: its colours are turned over and their hue kept (a red word stays red), a highlight
+  stays bright, and pictures keep their colours exactly. This is on screen only: the saved document, its exports
+  and a page printed from the browser are as on white paper.
+- **Following**: in the writer a plain click puts the cursor, as in Word. With Ctrl held (the command key on a
+  Mac) a click on a link opens its address in a new tab, and a click on a citation opens the cited paper in the
+  reader, at the cited passage; in a citation of several works, the one the click fell on. A link shows where it
+  leads while the pointer is on it. Followed are web and mail addresses, pages of the app, and "#name" places in the
+  document; a file on the computer and a script are not.
+- **Pictures in the writer**: while a picture is dragged, a line across the text shows the exact break it will be
+  put at, and the drop lands there; a picture file dropped in from outside goes to that break too. A right click on a
+  picture opens its own menu: how the text wraps (top and bottom, or square with the picture on the left or on the
+  right), Crop, moving it up or down, deleting it. Crop shows the whole picture with a frame to drag; what is kept
+  stays the size it was on the page. The file is never cut: the document keeps the crop (`data-crop`), the Word
+  export writes it as Word's own crop, and a Word file's crop is read back, so it can be changed or taken back in
+  either. One wrapping is Word's alone: "Square: text on both sides (in Word only)". A browser cannot flow text on
+  both sides of a picture, so on the page such a picture stands in the middle with text above and below; the Word
+  file frames it in the middle, and Word carries each line on beyond the picture (seen in Word's own PDF at 30, 50
+  and 70 percent of the text width). With this wrapping the page's lines and page ends are not Word's.
+  A picture kept on another site is not the document's: the Word file would leave it out, and the app loads no
+  pictures from other sites. Pasted in with text, it becomes a note where it stood ("[picture on example.org not
+  brought in]"); one already in a draft is drawn as a box that names the site. To have it, save the picture and drop
+  the file on the page.
+- **Agents**: the models and agents this computer can reach, connected once for every wiki. Claude in its two
+  ways: on your own sign-in (how the Claude Code on this computer stands, and the command that signs it in, to run
+  yourself), and with an API key (a field to paste the key into and a Check); OpenRouter and TypeSafe with a field to paste a key
+  into and a Check; Ollama and llama-server with whether they answer, how to start them, and their address; and
+  any other OpenAI-compatible endpoint, added, changed and removed here. Each connection shows which seats it can
+  fill, where what a model reads is sent, and its models with prices.
+- **Build**: what the wiki is about, Database or Database + wiki, the two models, one button, and the build's
+  progress as a bar (section "Build, Database and Wiki").
+
+The app reads the wiki's pages and the knowledge base. It writes your documents and, from Build, Database and Wiki, a
+few of the wiki's settings; a Claude Code chat that you let make changes can change files after asking.
+Node.js is needed to build it, not to run it.
