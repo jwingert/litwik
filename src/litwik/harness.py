@@ -87,6 +87,8 @@ CLAUDE_NEVER = ["Bash", "PowerShell", "BashOutput", "KillShell", "WebFetch", "We
                 "AskUserQuestion", "Workflow", "EnterPlanMode", "ExitPlanMode", "CronCreate", "RemoteTrigger", "Glob", "Grep"]
 REPAIRS = 2                      # times a model is asked again for a result that does not have the shape
 SYSTEM_INLINE = 6000             # characters of instructions passed to Claude Code on its command line; longer ones go in a file
+MESSAGE_BYTES = 64 * 1024 * 1024  # the largest message read from Claude Code: a figure image comes back whole (the SDK's 1 MB once
+                                  # ended a writer that read one, 2026-11-27)
 WAITS = (5, 20, 60, 120)         # seconds a refused call (429, an overloaded server) is waited out before each new try
 TIMEOUT_S = {"keyed": 600, "local": 1800}
 PICTURE_REFUSED = (400, 404, 415, 422)
@@ -711,7 +713,8 @@ class ClaudeHarness(Harness):
             # nobody is there to ask: what is not allowed outright is refused
             permission_mode="dontAsk",
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[guard])]},
-            max_turns=piece.max_rounds, max_budget_usd=piece.max_usd, effort=piece.effort or None)  # type: ignore[arg-type]
+            max_turns=piece.max_rounds, max_budget_usd=piece.max_usd, effort=piece.effort or None,  # type: ignore[arg-type]
+            max_buffer_size=MESSAGE_BYTES)
 
     # -- what the session says
     def _limit(self, info: Any, outcome: Outcome) -> None:

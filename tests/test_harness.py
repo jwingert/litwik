@@ -745,6 +745,7 @@ check(done.ok and done.result == {"page": PAGE, "lines": 3} and (ROOT / PAGE).re
       "the same piece of work is done by Claude Code")
 check(o.permission_mode == "dontAsk" and o.can_use_tool is None and o.setting_sources == [] and o.strict_mcp_config and Path(o.cwd) == ROOT
       and o.model == harness.CLAUDE_MODELS["sonnet"] == "claude-sonnet-5-5" and o.env.get("FORCE_PROMPT_CACHING_5M") == "1"
+      and o.max_buffer_size == harness.MESSAGE_BYTES >= 32 * 1024 * 1024
       and o.cli_path == "claude-stand-in" and o.add_dirs == [str(KBDIR)] and o.skills == [] and o.env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY") == "1",
       "its session asks nobody (dontAsk), loads no settings, skills or memory of the folder or the user, and runs in the wiki's folder with the seat's model, "
       "named in full (the current Sonnet), its cache kept 5 minutes")
