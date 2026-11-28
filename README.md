@@ -230,16 +230,20 @@ name, and a work's row shows the first two authors, the last and how many there 
 `/api/agents` and `/api/agent/...` serve the app's chat pane (`agents.py`). Two kinds of agent answer through
 one interface:
 
-- **Claude Code**: the `claude` program installed on this machine, driven through the Claude Agent SDK. It runs
-  in the wiki's folder with the wiki's CLAUDE.md and this service's knowledge-base tools. It uses its own
-  sign-in (`claude auth login`); litwik never handles a login. A chat is read-only unless you tick "Let it
+- **Claude**, in one of two ways, both driven through the Claude Agent SDK. `claude` works through the Claude Code
+  you installed and signed in to yourself (`claude auth login`, in a terminal of your own): litwik has no sign-in for
+  Claude, starts none and sees none. `claude-api` runs the agent program the SDK brings with it on an Anthropic API
+  key of your own (pasted in under Agents, kept in `~/.litwik/keys/anthropic_key.txt`, or `ANTHROPIC_API_KEY`), so
+  it needs nothing else installed; it is billed to your Anthropic account by use and counted against the month's
+  limit. Either way it runs in the wiki's folder with the wiki's CLAUDE.md and this service's knowledge-base tools,
+  under the same limits. A chat is read-only unless you tick "Let it
   change ...", and then every edit asks first. It runs no commands, starts no agents of its own and schedules
   nothing. It reads only the wiki's folder, the documents folder and the folders linked to a document, never a key
   file or a file on a network share; it changes a document with its document tools, and writes, when allowed and
   asked, only files of the wiki's folder other than its settings, sources, topic files, instruction files and
   dot-files.
-  **Full Claude Code** is a second switch in the pane, off unless you tick it, for when you want the chat to work as a
-  Claude Code session in the wiki's folder does: it then has Claude Code's own tools (commands, code, the web, agents
+  **Full tools** is a second switch in the pane, off unless you tick it, for when you want the chat to work as a
+  Claude Code session in the wiki's folder does: it then has the program's own tools (commands, code, the web, agents
   of its own) and asks as Claude Code asks. Every change to a file, a read outside the wiki's folders and an agent of
   its own are each put to you first, and so is a command, except the few Claude Code takes for harmless and runs
   unasked in any session (a version check, a listing); reading inside the wiki's folders is not asked about. It still never reads or writes
@@ -288,9 +292,10 @@ offers for a seat with their prices (`GET .../<id>/models?use=chat|reading|decis
 public one, asked for without the key and kept for ten minutes: the most used tool-capable models for the chat
 and the wiki builder (the `reading` use), and for the decision seat its decision models by their Decision Index, then language
 models. Each offer carries a rough cost of one unit of work (1,000 candidates, a paper read in full, a question
-with a few searches) under an assumption the answer states. `POST /api/connections/claude/sign-in` opens a
-terminal window in which Claude Code runs its own `auth login`: the sign-in is Claude Code's, in its own window
-and your browser, and litwik sees no account, password or token.
+with a few searches) under an assumption the answer states. There is no route that signs anyone in: for Claude on
+your own sign-in the list carries the command (`claude auth login`) for you to run in a terminal of your own, and
+litwik sees no account, password or token. (Until 2026-11-27 a Sign in button opened a terminal for it; Anthropic's
+terms let a person sign in to their own unmodified Claude Code, and do not let another product offer that sign-in.)
 
 `/api/wikis/<wiki>/documents` serves the writer (`documents.py`). A document is a folder under the wiki's documents
 folder (`[writer] dir` in wiki.toml; by default `<Documents>/litwik/<wiki>`): `draft.html`, `document.json` (title,
@@ -761,8 +766,9 @@ What it has so far:
   pictures from other sites. Pasted in with text, it becomes a note where it stood ("[picture on example.org not
   brought in]"); one already in a draft is drawn as a box that names the site. To have it, save the picture and drop
   the file on the page.
-- **Agents**: the models and agents this computer can reach, connected once for every wiki. Claude Code with its
-  sign-in state, a Sign in button and the command behind it; OpenRouter and TypeSafe with a field to paste a key
+- **Agents**: the models and agents this computer can reach, connected once for every wiki. Claude in its two
+  ways: on your own sign-in (how the Claude Code on this computer stands, and the command that signs it in, to run
+  yourself), and with an API key (a field to paste the key into and a Check); OpenRouter and TypeSafe with a field to paste a key
   into and a Check; Ollama and llama-server with whether they answer, how to start them, and their address; and
   any other OpenAI-compatible endpoint, added, changed and removed here. Each connection shows which seats it can
   fill, where what a model reads is sent, and its models with prices.
@@ -1339,7 +1345,7 @@ Models like the chat's seat): a connection of this computer and one of its model
 
 | Route | What it is | Harness | Dollars |
 |---|---|---|---|
-| `claude` | Claude Code on your own sign-in | one Claude Agent SDK session a piece | on a Claude plan nothing is billed by the token; the SDK's estimate at list prices is logged as an estimate |
+| `claude` | Claude, on your own sign-in (the Claude Code you installed) or your own API key (`claude-api`) | one Claude Agent SDK session a piece | on a Claude plan nothing is billed by the token; the SDK's estimate at list prices is logged as an estimate. On an API key: billed by use, counted against the month's limit |
 | `keyed` | an OpenAI-compatible endpoint reached with a key, such as OpenRouter | litwik's own tool loop | billed by use, counted against the month's limit |
 | `local` | a model on this computer (Ollama, llama-server) | the same loop | none; the tokens are logged as free |
 
@@ -1451,7 +1457,7 @@ under Actions on GitHub or a tag `v*` is pushed; it does not run on every push t
 | Poppler (`pdftotext`, `pdfimages`) | papers read from a PDF, figures out of a PDF, PDF supplements | `winget install oschwartz10612.Poppler` | `sudo apt install poppler-utils` |
 | antiword | `.doc` supplements | (none packaged) | `sudo apt install antiword` |
 | Pandoc | citation styles in an export | pandoc.org | `sudo apt install pandoc` |
-| Claude Code | the chat and the wiki builder through Claude | code.claude.com/docs/en/setup | `curl -fsSL https://claude.ai/install.sh \| bash` |
+| Claude Code | only for Claude on your own Claude plan (Claude with an API key needs none) | code.claude.com/docs/en/setup | `curl -fsSL https://claude.ai/install.sh \| bash` |
 | Microsoft Word | PDF export and tracked-change revisions | Office | not available: both stay greyed out |
 
 `litwik doctor` and the app's setup list (Build) show which are found.
@@ -1481,10 +1487,9 @@ installed first from pytorch.org's index for a CUDA build. The models are loaded
   Supplements are read with Poppler's `pdftotext` on Linux and with Git for Windows' Xpdf on Windows (`parse.py`); a
   wiki built on one and rebuilt on the other may number some supplement passages differently.
 - **Graphics card.** NVIDIA's driver; the `cu128` download brings CUDA itself.
-- **Claude Code.** `curl -fsSL https://claude.ai/install.sh | bash`, or the apt, dnf or apk packages
-  (code.claude.com/docs/en/setup). Sign in once with `claude auth login`. On a desktop, the app's Sign in opens a
-  terminal for it (x-terminal-emulator, gnome-terminal, konsole, xfce4-terminal or xterm); on a server, the app shows
-  the command to run.
+- **Claude Code**, only for Claude on your own Claude plan. `curl -fsSL https://claude.ai/install.sh | bash`, or the
+  apt, dnf or apk packages (code.claude.com/docs/en/setup). Sign in once with `claude auth login`, in a terminal of
+  your own: the app shows the command and starts no sign-in. Claude with an API key needs no Claude Code.
 - **The service at login.** `examples/linux/litwik.service` is a systemd user unit for `litwik service`:
   `cp examples/linux/litwik.service ~/.config/systemd/user/ && systemctl --user enable --now litwik.service`.
 

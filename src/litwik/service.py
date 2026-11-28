@@ -6,7 +6,7 @@ Usage:
 It serves, on this computer only (127.0.0.1):
   /api/...          JSON for the app: wikis, search, papers, passages, figures, wiki pages, citation checks,
                     and the included works beyond the ingested corpus (list, similar works, citation links)
-  /api/agents, /api/agent/...   chat agents for the app: your own Claude Code, or an OpenAI-compatible endpoint
+  /api/agents, /api/agent/...   chat agents for the app: Claude (your own sign-in or API key), or an OpenAI-compatible endpoint
   /                 the app itself, when it has been built (install.app_dir: src/litwik/web, in the wheel)
   /mcp/<wiki>/      the wiki's MCP server over HTTP, the same tools `litwik server` gives over stdio
 
@@ -1300,7 +1300,6 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
     connection_routes = [
         Route("/api/connections", connection_route(lambda request, data, wiki: connections_mod.listing(wiki))),
-        Route("/api/connections/claude/sign-in", connection_route(lambda request, data, wiki: connections_mod.sign_in()), methods=["POST"]),
         Route("/api/connections/{id}", connection_route(connection_save, body=True), methods=["PUT"]),
         Route("/api/connections/{id}", connection_route(connection_remove), methods=["DELETE"]),
         Route("/api/connections/{id}/key", connection_route(connection_key, body=True), methods=["PUT"]),

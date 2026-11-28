@@ -1,13 +1,15 @@
 """The model services and agents this computer can reach (the app's Agents view).
 
-A connection is something a seat of a wiki can be given to: your own Claude Code, a hosted service (OpenRouter,
-TypeSafe), a model server on this computer (Ollama, llama-server), or another OpenAI-compatible endpoint you add.
+A connection is something a seat of a wiki can be given to: Claude (on the Claude Code you installed and signed in to
+yourself, or on your own Anthropic API key), a hosted service (OpenRouter, TypeSafe), a model server on this computer
+(Ollama, llama-server), or another OpenAI-compatible endpoint you add.
 Connections belong to the computer, not to one wiki: endpoints are kept in ~/.litwik/agents.toml and keys in
 files of their own, one key to a file. This module
 
   lists them           with what state each is in and what to do about it
   changes endpoints    adds one, changes an address or a default model, removes one
-  starts a sign-in     opens a terminal in which Claude Code runs its own `auth login`; litwik takes no part in it
+  shows a sign-in      the command that signs Claude Code in, for the user to run in a terminal of their own: litwik
+                       offers no sign-in for Claude, starts none and sees none
   lists models         what a connection offers for a seat, with prices and a rough cost of the work
 
 Nothing here reads a key back out, and nothing here is billed: a list of models is public, or free to ask for.
@@ -21,8 +23,6 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
-import sys
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -35,7 +35,7 @@ from .config import Wiki
 USES = ("chat", "reading", "decision")
 USE_NAMES = {"chat": "Chat", "reading": "Wiki builder", "decision": "Decision model"}  # the seat each use fills, as the app names it
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
-RESERVED = ("claude", "typesafe")  # connections that are not endpoints of agents.toml
+RESERVED = ("claude", "claude-api", "typesafe")  # connections that are not endpoints of agents.toml
 LOCAL_SERVERS = ("ollama", "llama-server")
 OPENROUTER_MODELS = "https://openrouter.ai/api/v1/models"
 CATALOGUE_TTL = 600.0  # seconds a fetched list of models is reused
@@ -84,20 +84,40 @@ def sign_in_command(cli: str | None) -> str:
 
 # ---------------------------------------------------------------------------------------------- the list
 def _claude(status: dict, cli: str | None) -> dict:
-    if cli is None:
-        state, detail, fix = "off", "Claude Code is not installed on this computer.", "Install it from claude.com/claude-code, then sign in here."
-    elif status.get("loggedIn") is True:
-        state, detail, fix = "ok", f"Signed in ({status.get('authMethod') or 'your own account'}).", ""
-    elif status.get("loggedIn") is False:
-        state, detail = "missing", "Installed, but not signed in."
-        fix = "Sign in with your own Claude account: press Sign in, or run the command below in a terminal. Then press Check again."
-    else:
-        state, detail, fix = "missing", "Installed. It did not say whether it is signed in.", "Press Check again, or run the command below in a terminal."
+    """Claude on the user's own sign-in: the Claude Code they installed, signed in by them in a terminal of their own."""
     spec = agents.agents().get("claude", {})
-    return {"id": "claude", "kind": "claude-code", "group": "claude", "label": spec.get("label", "Claude Code"), "state": state, "detail": detail,
-            "fix": fix, "used_for": ["chat", "reading"], "sends_to": "Anthropic, through your Claude Code", "local": False, "base_url": "",
-            "model": "", "key": None, "builtin": True, "installed": cli is not None, "can_sign_in": cli is not None and (os.name == "nt" or sys.platform == "darwin" or _linux_terminal() is not None),
-            "sign_in_command": sign_in_command(cli)}
+    if cli is None:
+        state, detail = "off", "Not set up: Claude Code, Anthropic's own program, is not installed on this computer."
+        fix = ("litwik has no sign-in for Claude. To use your Claude plan here, install Claude Code yourself (claude.com/claude-code) and "
+               "sign in to it; litwik then works through it. Or use Claude with an API key, below.")
+    elif status.get("loggedIn") is True:
+        state, detail, fix = "ok", f"The Claude Code on this computer is signed in ({status.get('authMethod') or 'your own account'}).", ""
+    elif status.get("loggedIn") is False:
+        state, detail = "missing", "The Claude Code on this computer is not signed in."
+        fix = "Sign in to it yourself: run the command below in a terminal, then press Check again. litwik has no sign-in for Claude."
+    else:
+        state, detail = "missing", "The Claude Code on this computer did not say whether it is signed in."
+        fix = "Press Check again, or run the command below in a terminal."
+    return {"id": "claude", "kind": "claude-code", "group": "claude", "label": spec.get("label", "Claude (your own sign-in)"), "state": state,
+            "detail": detail, "fix": fix, "used_for": ["chat", "reading"], "sends_to": agents.sends_to(spec), "local": False, "base_url": "",
+            "model": "", "key": None, "builtin": True, "installed": cli is not None, "sign_in_command": sign_in_command(cli)}
+
+
+def _claude_key(name: str, spec: dict, slot: dict | None) -> dict:
+    """Claude on an Anthropic API key of the user's, billed by use. Needs nothing installed beside litwik."""
+    have = bool(slot and (slot["present"] or slot["in_environment"]))
+    program = agents.claude_program(spec)
+    if program is None:
+        state, detail, fix = "off", "The agent program is missing from this installation.", "Install litwik again: the Claude Agent SDK brings the program."
+    elif have:
+        state, detail, fix = "ok", "A key is on file.", ""
+    else:
+        state, detail = "off", "No key yet."
+        fix = ("Make a key in the Claude Console (platform.claude.com) and paste it here. Work done through it is billed to your own "
+               "Anthropic account by use; nothing else has to be installed.")
+    return {"id": name, "kind": "claude-code", "group": "claude", "label": spec.get("label", name), "state": state, "detail": detail, "fix": fix,
+            "used_for": ["chat", "reading"], "sends_to": agents.sends_to(spec), "local": False, "base_url": "", "model": "", "key": slot,
+            "builtin": True, "installed": program is not None}
 
 
 def _typesafe(slot: dict | None) -> dict:
@@ -142,12 +162,13 @@ def listing(wiki: Wiki) -> dict:
     order = ["openrouter", *LOCAL_SERVERS]
     names = [n for n in order if n in specs] + sorted(n for n in specs if n not in order)
     rows = [_claude(status.result() if status else {}, cli)]
+    rows += [_claude_key(name, spec, slots.get(f"agent:{name}")) for name, spec in agents.agents().items() if agents.on_key(spec)]
     for name in names:
         rows.append(_endpoint(name, specs[name], slots.get(f"agent:{name}"), listed[name].result() if name in listed else None))
         if name == "openrouter":
             rows.append(_typesafe(slots.get("typesafe")))
     if "openrouter" not in specs:
-        rows.insert(1, _typesafe(slots.get("typesafe")))
+        rows.append(_typesafe(slots.get("typesafe")))
     return {"home": str(config.home()), "file": str(_file()), "connections": rows, "use_names": USE_NAMES}
 
 
@@ -166,17 +187,18 @@ def save_key(wiki: Wiki, conn_id: str, key: str, where: str = "shared") -> dict:
 
 def check(wiki: Wiki, conn_id: str) -> dict:
     """Is the connection usable right now? Asks the service about its key, a keyless server whether it answers, and
-    Claude Code whether it is signed in. {"ok": True, False or None (could not tell), "detail"}. Nothing is billed."""
+    the Claude Code on this computer whether it is signed in. {"ok": True, False or None (could not tell), "detail"}.
+    Nothing is billed."""
     if conn_id == "claude":
         if agents.claude_cli() is None:
-            return {"id": conn_id, "ok": False, "detail": "Claude Code is not installed on this computer."}
+            return {"id": conn_id, "ok": False, "detail": "Claude Code, Anthropic's own program, is not installed on this computer."}
         agents._CLAUDE_STATUS[0] = 0.0  # ask it again, not the answer of a minute ago
         status = agents.claude_status()
         if status.get("loggedIn") is True:
-            return {"id": conn_id, "ok": True, "detail": f"Claude Code is signed in ({status.get('authMethod') or 'your own account'})."}
+            return {"id": conn_id, "ok": True, "detail": f"The Claude Code on this computer is signed in ({status.get('authMethod') or 'your own account'})."}
         if status.get("loggedIn") is False:
-            return {"id": conn_id, "ok": False, "detail": "Claude Code is not signed in yet."}
-        return {"id": conn_id, "ok": None, "detail": "Claude Code did not say whether it is signed in."}
+            return {"id": conn_id, "ok": False, "detail": "The Claude Code on this computer is not signed in yet."}
+        return {"id": conn_id, "ok": None, "detail": "The Claude Code on this computer did not say whether it is signed in."}
     slot = _slot_id(conn_id)
     if any(k["id"] == slot for k in builder.key_slots(wiki)):
         return builder.check_key(wiki, slot) | {"id": conn_id}
@@ -188,62 +210,6 @@ def check(wiki: Wiki, conn_id: str) -> dict:
     if listed:
         return {"id": conn_id, "ok": True, "detail": f"It answers, with {len(listed)} {'model' if len(listed) == 1 else 'models'}: {', '.join(listed[:6])}."}
     return {"id": conn_id, "ok": False, "detail": f"Nothing is answering at {spec.get('base_url')}."}
-
-
-# ---------------------------------------------------------------------------------------------- Claude Code's sign-in
-def _open_terminal(cli: str) -> None:
-    """A terminal window of its own in which Claude Code runs its sign-in. The window stays open afterwards."""
-    if os.name == "nt":
-        subprocess.Popen(["cmd.exe", "/k", cli, "auth", "login"], creationflags=subprocess.CREATE_NEW_CONSOLE, close_fds=True)
-    elif sys.platform == "darwin":
-        script = f'tell application "Terminal" to do script "{cli} auth login"'
-        subprocess.Popen(["osascript", "-e", script, "-e", 'tell application "Terminal" to activate'])
-    else:
-        terminal = _linux_terminal()
-        if terminal is None:
-            raise OSError("no terminal program found (x-terminal-emulator, gnome-terminal, konsole, xfce4-terminal or xterm), "
-                          "or no desktop session")
-        subprocess.Popen([*terminal, cli, "auth", "login"], start_new_session=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-# Terminal programs of Linux desktops, each with the flags that make it run a command and stay open afterwards.
-LINUX_TERMINALS = (("x-terminal-emulator", ("-e",)), ("gnome-terminal", ("--",)), ("konsole", ("--hold", "-e")),
-                   ("xfce4-terminal", ("--hold", "-x")), ("xterm", ("-hold", "-e")))
-
-
-def _linux_terminal() -> list[str] | None:
-    """The first terminal program of this Linux desktop and its flags; None without a desktop session (a server, an
-    SSH login), where the app shows the command to type instead."""
-    import shutil
-
-    if os.name == "nt" or sys.platform == "darwin" or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        return None
-    for name, flags in LINUX_TERMINALS:
-        found = shutil.which(name)
-        if found:
-            return [found, *flags]
-    return None
-
-
-TERMINAL = [_open_terminal]  # a list so a test can stand in for it
-
-
-def sign_in() -> dict:
-    """Start Claude Code's own sign-in where the user can see it. litwik does not see the account, a password or a
-    token: the program signs itself in, in its own window and the user's browser."""
-    cli = agents.claude_cli()
-    command = sign_in_command(cli)
-    if cli is None:
-        raise BuilderError("Claude Code is not installed on this computer, so there is nothing to sign in to.", 409)
-    try:
-        TERMINAL[0](cli)
-    except OSError as exc:
-        return {"started": False, "command": command, "note": f"A terminal could not be opened from here ({str(exc)[:120]}). Run the command yourself in a terminal."}
-    agents._CLAUDE_STATUS[0] = 0.0
-    return {"started": True, "command": command,
-            "note": "A terminal window has opened, in which Claude Code asks you to sign in in your browser. When it says you are signed in, "
-                    "close that window and press Check again."}
 
 
 # ---------------------------------------------------------------------------------------------- endpoints
@@ -405,12 +371,18 @@ def catalogue(wiki: Wiki, conn_id: str, use: str, search: str = "") -> dict:
         raise BuilderError(f"there is no connection '{conn_id}'", 404)
     if spec.get("kind") == "claude-code":
         if use == "decision":
-            return out | {"note": "Claude Code is not offered as a decision model: it answers in prose, one paper at a time."}
-        names = {"": "Claude Code's default model"}
+            return out | {"note": "Claude is not offered as a decision model here: it answers in prose, one paper at a time."}
+        names = {"": "The default model"}
+        if agents.on_key(spec):
+            return out | {"source": "Anthropic's price list (claude.com/pricing)", "unit": unit,
+                          "assumes": "it is billed to your Anthropic account by use, at Anthropic's list prices, which are not read here; "
+                                     "what each piece of work cost is logged as the agent program reports it",
+                          "models": [_offer(m, names.get(m, m), cost, price_note="Anthropic's list price") for m in spec.get("models", [""])
+                                     if search.lower() in m.lower()]}
         plan = "it runs on your Claude plan, so nothing is billed per token"
         if use == "reading":
             plan += "; what the wiki builder's work would have cost at list prices is logged as an estimate, apart from what is billed"
-        return out | {"source": "Claude Code", "unit": unit, "assumes": plan,
+        return out | {"source": "The Claude Code on this computer", "unit": unit, "assumes": plan,
                       "models": [_offer(m, names.get(m, m), cost, free=True, price_note="your Claude plan") for m in spec.get("models", [""])
                                  if search.lower() in m.lower()]}
     if conn_id == "openrouter" and "openrouter.ai" in str(spec.get("base_url", "")):

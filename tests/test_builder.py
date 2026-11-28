@@ -684,7 +684,7 @@ check(tried["would_take"] == 1234 and tried["note"] == "" and f"api_key={KEY}" i
       "with the key on file an OpenAlex search is read in full; the key goes to OpenAlex and to no other source")
 kb_dir = Path(call(f"{W}/builder")[1]["settings"]["kb_dir"])
 status, saved = call(f"{KEYS_AT}/typesafe", {"key": KEY + "2", "where": "wiki"}, "PUT")
-agent_slot = next((k for k in slots if k.startswith("agent:")), "")
+agent_slot = next((k for k in slots if k.startswith("agent:") and k != "agent:claude-api"), "")  # an endpoint's key; Claude's own has its checks in 10b
 agent_before = call(f"{KEYS_AT}/{urllib.parse.quote(agent_slot, safe='')}/check", {}, "POST")[1] if agent_slot else {}
 status_a, saved_a = call(f"{KEYS_AT}/{urllib.parse.quote(agent_slot, safe='')}", {"key": KEY + "3"}, "PUT") if agent_slot else (200, {"saved_to": ""})
 check(status == 200 and (kb_dir / "typesafe_key.txt").read_text(encoding="utf-8") == KEY + "2\n" and saved["in_use"] and not (T / "home" / "keys" / "typesafe_key.txt").exists()
@@ -733,41 +733,86 @@ builder.FETCH_TRIAL[0] = builder._fetch_trial
 print("\n== 10b. Connections: what this computer can reach, for every wiki")
 from litwik import agents as agents_mod  # noqa: E402
 from litwik import connections  # noqa: E402
+from litwik import spend as spend_mod  # noqa: E402
 
 agents_mod.claude_cli = lambda: "C:/stand-in/claude.exe"
+agents_mod.bundled_cli = lambda: "C:/stand-in/sdk/claude.exe"
+saved_env = os.environ.pop("ANTHROPIC_API_KEY", None)  # a key of the computer's own is not part of this test
 agents_mod.claude_status = lambda: {"loggedIn": False, "authMethod": "none"}
 C = "/api/connections"
 status, conns = call(f"{C}?wiki=sleep")
 by = {c["id"]: c for c in conns["connections"]}
-check(status == 200 and list(by)[:5] == ["claude", "openrouter", "typesafe", "ollama", "llama-server"] and conns["file"] == str(T / "home" / "agents.toml")
+check(status == 200 and list(by)[:6] == ["claude", "claude-api", "openrouter", "typesafe", "ollama", "llama-server"] and conns["file"] == str(T / "home" / "agents.toml")
       and by["claude"]["state"] == "missing" and by["claude"]["installed"] and "auth login" in by["claude"]["sign_in_command"] and by["claude"]["key"] is None
+      and "can_sign_in" not in by["claude"] and "no sign-in for Claude" in by["claude"]["fix"] and by["claude"]["label"] == "Claude (your own sign-in)"
       and by["claude"]["used_for"] == ["chat", "reading"] and by["openrouter"]["state"] == "ok" and by["openrouter"]["key"]["id"] == "agent:openrouter"
       and by["openrouter"]["group"] == "hosted" and by["typesafe"]["state"] == "ok" and by["typesafe"]["used_for"] == ["decision"] and by["typesafe"]["key"]["own_file"]
       and by["ollama"]["group"] == "local" and by["ollama"]["local"] and (by["ollama"]["state"] == "ok" or by["ollama"]["steps"])
       and by["fake"]["group"] == "custom" and not by["fake"]["builtin"] and by["fake"]["state"] == "off" and "Nothing is answering" in by["fake"]["detail"]
       and all(c["label"] and c["detail"] and c["sends_to"] and (c["state"] != "ok" or c["fix"] == "") for c in conns["connections"]) and KEY not in json.dumps(conns),
-      "the list has Claude Code, the hosted services, the servers on this computer and the endpoints added here, each with its state and no key")
-OPENED: list[str] = []
-connections.TERMINAL[0] = OPENED.append
-status, started = call(f"{C}/claude/sign-in", {}, "POST")
-
-
-def no_terminal(cli):
-    raise OSError("no display")
-
-
-connections.TERMINAL[0] = no_terminal
-status2, not_started = call(f"{C}/claude/sign-in", {}, "POST")
+      "the list has Claude (two ways), the hosted services, the servers on this computer and the endpoints added here, each with its state and no key")
 before = call(f"{C}/claude/check?wiki=sleep", {}, "POST")[1]
 agents_mod.claude_status = lambda: {"loggedIn": True, "authMethod": "claude.ai"}
 after = call(f"{C}/claude/check?wiki=sleep", {}, "POST")[1]
-check(status == 200 and started["started"] is True and OPENED == ["C:/stand-in/claude.exe"] and "auth login" in started["command"] and status2 == 200
-      and not_started["started"] is False and "Run the command yourself" in not_started["note"] and before["ok"] is False
-      and after == {"id": "claude", "ok": True, "detail": "Claude Code is signed in (claude.ai)."}
+
+
+def answers_with(path: str) -> int:
+    """The status a POST gets, whatever its body is (a route that is not there answers in plain text)."""
+    req = urllib.request.Request(BASE + path, data=b"{}", method="POST", headers={"Content-Type": "application/json", "X-Litwik": "1"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+check(answers_with(f"{C}/claude/sign-in") in (404, 405) and not hasattr(connections, "sign_in") and not hasattr(connections, "TERMINAL")
+      and before["ok"] is False and after == {"id": "claude", "ok": True, "detail": "The Claude Code on this computer is signed in (claude.ai)."}
       and call(f"{C}?wiki=sleep")[1]["connections"][0]["state"] == "ok",
-      "Sign in opens a terminal for Claude Code's own sign-in, or gives the command when it cannot; Check again asks Claude Code itself")
-connections.TERMINAL[0] = connections._open_terminal
-check(call(f"{C}/claude/sign-in", {}, "POST", headers={"Origin": "https://evil.example"})[0] == 403, "a page from another site cannot start it")
+      "litwik starts no sign-in for Claude (no route, no terminal opened): it shows the command, and Check again asks the Claude Code on this computer")
+
+# Claude on an API key of the user's: its own connection, a key file of its own, and Anthropic asked whether it takes the key
+ANTHROPIC_KEY = "sk-ant-test-0123456789"
+api = by["claude-api"]
+check(api["kind"] == "claude-code" and api["group"] == "claude" and api["state"] == "off" and api["detail"] == "No key yet." and "platform.claude.com" in api["fix"]
+      and api["key"]["id"] == "agent:claude-api" and api["key"]["file"] == str(T / "home" / "keys" / "anthropic_key.txt") and api["key"]["env"] == "ANTHROPIC_API_KEY"
+      and api["used_for"] == ["chat", "reading"] and api["sends_to"] == "Anthropic, with your own API key" and by["claude"]["sends_to"] == "Anthropic, on your own sign-in",
+      "Claude with an API key is a connection of its own: no key yet, where the key goes, and that it is billed to the user's own account")
+check(agents_mod.claude_env(agents_mod.agents()["claude-api"]) == {} and "API key" in agents_mod.claude_ready(agents_mod.agents()["claude-api"])
+      and agents_mod.claude_env(agents_mod.agents()["claude"]) == {}, "without a key it is not ready and gives its program nothing")
+status, kept = call(f"{C}/claude-api/key?wiki=sleep", {"key": ANTHROPIC_KEY}, "PUT")
+ASKED: list = []
+
+
+def anthropic(url, **kw):
+    ASKED.append((url, kw.get("headers") or {}))
+    return (200 if (kw.get("headers") or {}).get("x-api-key") == ANTHROPIC_KEY else 401), b"{}"
+
+
+builder.HTTP[0] = anthropic
+status2, good = call(f"{C}/claude-api/check?wiki=sleep", {}, "POST")
+builder.HTTP[0] = lambda url, **kw: (401, b"{}")
+refused = call(f"{C}/claude-api/check?wiki=sleep", {}, "POST")[1]
+builder.HTTP[0] = builder.http
+api = {c["id"]: c for c in call(f"{C}?wiki=sleep")[1]["connections"]}["claude-api"]
+spec_api = agents_mod.agents()["claude-api"]
+check(status == 200 and kept["in_use"] and ANTHROPIC_KEY not in json.dumps([kept, good, api])
+      and (T / "home" / "keys" / "anthropic_key.txt").read_text(encoding="utf-8").strip() == ANTHROPIC_KEY
+      and status2 == 200 and good["ok"] is True and "Anthropic accepts" in good["detail"] and refused["ok"] is False
+      and ASKED and ASKED[0][0].startswith("https://api.anthropic.com/v1/models") and ASKED[0][1].get("anthropic-version") and "Authorization" not in ASKED[0][1]
+      and api["state"] == "ok" and api["fix"] == "",
+      "a pasted key is written to its file and never sent back; the check asks Anthropic for its list of models with the key in Anthropic's own header")
+check(agents_mod.claude_env(spec_api) == {"ANTHROPIC_API_KEY": ANTHROPIC_KEY, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"} and agents_mod.claude_ready(spec_api) == ""
+      and agents_mod.claude_program(spec_api) == "C:/stand-in/sdk/claude.exe" and agents_mod.claude_program(agents_mod.agents()["claude"]) == "C:/stand-in/claude.exe",
+      "with a key it is ready: the key goes to the SDK's own program in its environment, and the sign-in route keeps the installed program and gets no key")
+api_cat = call(f"{C}/claude-api/models?use=reading&wiki=sleep")[1]
+check([m["id"] for m in api_cat["models"]] == ["", "opus", "sonnet", "haiku"] and not any(m["free"] for m in api_cat["models"])
+      and all(m["price_note"] == "Anthropic's list price" for m in api_cat["models"]) and "billed to your Anthropic account" in api_cat["assumes"]
+      and not spend_mod.agent_rate("claude-api", spec_api, "sonnet").free and spend_mod.agent_rate("claude", agents_mod.agents()["claude"], "sonnet").free
+      and call(f"{C}/claude-api?wiki=sleep", {"base_url": "http://127.0.0.1:9/v1"}, "PUT")[0] == 400,
+      "its models are billed by use, never shown as free as the plan's are, and it cannot be turned into an endpoint")
+if saved_env is not None:
+    os.environ["ANTHROPIC_API_KEY"] = saved_env
 
 status, added = call(f"{C}/lab-box?wiki=sleep", {"label": "Lab GPU box", "base_url": "http://127.0.0.1:9/v1/", "model": "qwen-test", "needs_key": True}, "PUT")
 toml_text = (T / "home" / "agents.toml").read_text(encoding="utf-8")
@@ -843,7 +888,7 @@ check(status == 200 and down["models"] == [] and "HTTP 503" in down["note"] and 
       and call(f"{C}/claude/models?use=decision&wiki=sleep")[1]["models"] == [] and [m["id"] for m in jev["models"]] == ["jev-1.14.0"]
       and jev["models"][0]["in_per_m"] == 0.042 and jev["models"][0]["estimate_usd"] == 0.0378 and call(f"{C}/typesafe/models?use=chat&wiki=sleep")[1]["models"] == []
       and call(f"{C}/nothing/models?use=chat&wiki=sleep")[0] == 404 and call(f"{C}/claude/models?use=cook&wiki=sleep")[0] == 400,
-      "a list that cannot be fetched says so; Claude Code's models run on your plan; TypeSafe's own service lists its pinned model; odd requests are refused")
+      "a list that cannot be fetched says so; on your own sign-in Claude's models run on your plan; TypeSafe's own service lists its pinned model; odd requests are refused")
 check(all(w.get("chat") == {"agent": "claude"} for w in call("/api/wikis")[1]), "each wiki tells the app which agent its chat opens with")
 
 print("\n== 10c. The decision seat through an agent's decisions route (a stand-in for OpenRouter's)")

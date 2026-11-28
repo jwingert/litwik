@@ -41,7 +41,7 @@ a `wiki.toml`, normally at the top of that folder:
     # agent = "openrouter"            # decisions, openai-compatible: the agent in ~/.litwik/agents.toml that gives endpoint and key
     [seats.reading]                   # the wiki builder: the model that reads papers in full and writes and maintains
     agent = "claude"                  # the wiki's pages, one piece of work at a time (harness.py). `agent` is a
-    # model = "sonnet"                # connection of ~/.litwik/agents.toml: Claude Code on your own sign-in, a keyed
+    # model = "sonnet"                # connection of ~/.litwik/agents.toml: Claude ("claude": your own sign-in; "claude-api": your API key), a keyed
                                       # endpoint such as OpenRouter, or a model on this computer. `model` is one of its models
     [seats.chat]                      # the agent the app's chat opens with (and, with `model`, its model)
     agent = "claude"

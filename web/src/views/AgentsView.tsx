@@ -11,7 +11,12 @@ import { type Connection, type Connections, connectionsApi, type Use } from '../
 import { contextLabel, endpointProblem, estimateCell, groupOffers, priceLabel, STATE_LABEL, stateTone, USE_LABEL, usesInWords } from '../lib/connections';
 
 const GROUPS: { id: Connection['group']; title: string; about: string }[] = [
-  { id: 'claude', title: 'Claude Code', about: 'The Claude Code installed on this computer, with your own sign-in. It can chat, read papers and maintain the wiki.' },
+  {
+    id: 'claude',
+    title: 'Claude',
+    about:
+      "Anthropic's Claude, in one of two ways: through the Claude Code you installed and signed in to yourself, or with an API key of your own. Either way it can chat, read papers and maintain the wiki.",
+  },
   { id: 'hosted', title: 'Hosted services', about: 'Services that take a key. Paste the key in here: it is written to a file on this computer and never shown again.' },
   { id: 'local', title: 'Local models', about: 'Model servers running on this computer. Nothing a model reads leaves it.' },
   { id: 'custom', title: 'Other endpoints', about: 'Any other server that speaks the OpenAI chat protocol: a lab machine, a cloud deployment, another local server.' },
@@ -91,7 +96,7 @@ function ConnectionCard({ connection: c, wiki, reload, adopt }: { connection: Co
         Can fill {usesInWords(c.used_for)}. {c.local ? 'What a model reads stays on ' : 'What a model reads here is sent to '}
         {c.local ? 'this computer' : c.sends_to}.
       </p>
-      {c.kind === 'claude-code' ? <ClaudeSignIn connection={c} wiki={wiki} reload={reload} /> : null}
+      {c.kind === 'claude-code' && !c.key ? <OwnSignIn connection={c} wiki={wiki} reload={reload} /> : null}
       {c.key ? (
         <KeyRow bare slot={c.key} save={(key, where) => connectionsApi.saveKey(c.id, key, wiki, where)} check={() => connectionsApi.check(c.id, wiki)} onSaved={reload} />
       ) : null}
@@ -119,24 +124,17 @@ function useWork(): { busy: boolean; error: unknown; run: (work: () => Promise<v
   return { busy, error, run };
 }
 
-/** Claude Code's sign-in: its own, started in a terminal window. This page only opens that window and reads the result. */
-function ClaudeSignIn({ connection: c, wiki, reload }: { connection: Connection; wiki: string; reload: () => void }): JSX.Element {
+/** Claude on the user's own sign-in. litwik has no sign-in for Claude: this part says so, shows the command that signs
+    in the Claude Code the user installed, for them to run in a terminal of their own, and asks that program how it stands. */
+function OwnSignIn({ connection: c, wiki, reload }: { connection: Connection; wiki: string; reload: () => void }): JSX.Element {
   const { busy, error, run } = useWork();
-  const [note, setNote] = useState('');
   const [answer, setAnswer] = useState<KeyCheck | null>(null);
   const [copied, setCopied] = useState(false);
   const command = c.sign_in_command ?? '';
 
-  const signIn = (): Promise<void> =>
-    run(async () => {
-      setAnswer(null);
-      const started = await connectionsApi.signIn();
-      setNote(started.note || (started.started ? 'A terminal window is open for the sign-in. When it is done, choose Check again.' : 'The window could not be opened. Run the command below in a terminal.'));
-    });
   const check = (): Promise<void> =>
     run(async () => {
       setAnswer(await connectionsApi.check(c.id, wiki));
-      setNote('');
       reload();
     });
   const copy = async (): Promise<void> => {
@@ -152,30 +150,24 @@ function ClaudeSignIn({ connection: c, wiki, reload }: { connection: Connection;
   return (
     <div className="connection__part">
       <p className="muted small">
-        The sign-in is Claude Code's own. It runs in a terminal window and finishes in your browser, with your own Claude account. litwik takes no part in it and never sees
-        your account or a password; it only asks Claude Code whether it is signed in.
+        litwik has no sign-in for Claude. This way works through Claude Code, Anthropic's own program, when you have installed it and signed in to it yourself with your own
+        Claude account. litwik never sees your account or a password; it only asks that program whether it is signed in.
       </p>
-      <div className="connection__actions">
-        {c.can_sign_in && c.state !== 'ok' ? (
-          <button type="button" className="btn primary" disabled={busy} onClick={() => void signIn()}>
-            Sign in
-          </button>
-        ) : null}
-        <button type="button" className="btn" disabled={busy} onClick={() => void check()}>
-          Check again
-        </button>
-      </div>
-      {command && c.state !== 'ok' ? (
+      {command && c.installed && c.state !== 'ok' ? (
         <div className="connection__command">
-          <span className="muted small">Or run this in a terminal yourself:</span>
+          <span className="muted small">To sign in, run this in a terminal of your own:</span>
           <code>{command}</code>
           <button type="button" className="btn small" onClick={() => void copy()} title="Copy the command">
             <Copy size={12} /> {copied ? 'Copied' : 'Copy'}
           </button>
         </div>
       ) : null}
+      <div className="connection__actions">
+        <button type="button" className="btn" disabled={busy} onClick={() => void check()}>
+          Check again
+        </button>
+      </div>
       {error ? <ErrorNote error={error} /> : null}
-      {note ? <div className="small">{note}</div> : null}
       {answer ? <CheckAnswer answer={answer} words={['signed in', 'not signed in', 'could not tell']} /> : null}
     </div>
   );

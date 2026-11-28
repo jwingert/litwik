@@ -9,7 +9,7 @@ import { headersFor } from './lib/request';
 export type Use = 'chat' | 'reading' | 'decision';
 
 export interface Connection {
-  /** 'claude', 'openrouter', 'typesafe', 'ollama', 'llama-server', or the name of an endpoint added here */
+  /** 'claude' (your own sign-in), 'claude-api' (your own API key), 'openrouter', 'typesafe', 'ollama', 'llama-server', or the name of an endpoint added here */
   id: string;
   kind: 'claude-code' | 'openai-compatible' | 'decision-service';
   /** which card of the Agents view it belongs on */
@@ -23,7 +23,7 @@ export interface Connection {
   fix: string;
   /** the seats it can fill */
   used_for: Use[];
-  /** where what a model reads is sent: "Anthropic, through your Claude Code", "openrouter.ai", "this computer only" */
+  /** where what a model reads is sent: "Anthropic, on your own sign-in", "openrouter.ai", "this computer only" */
   sends_to: string;
   local: boolean;
   /** endpoints only: the address, and the model used when a seat names none */
@@ -33,10 +33,9 @@ export interface Connection {
   key: KeySlot | null;
   /** false for an endpoint added here, which can be changed in full and removed */
   builtin: boolean;
-  /** Claude Code only: whether the program is installed, and whether the Sign in button can open its sign-in */
+  /** Claude only: whether the program it runs is on this computer */
   installed?: boolean;
-  can_sign_in?: boolean;
-  /** the command that signs in, to copy when the button cannot be used */
+  /** Claude on your own sign-in only: the command that signs the installed Claude Code in, for you to run in a terminal (the app starts no sign-in) */
   sign_in_command?: string;
   /** how many models the endpoint lists right now (local and added endpoints); null when it does not answer */
   models_listed?: number | null;
@@ -53,7 +52,7 @@ export interface Connections {
 
 /** One model a connection offers for a use, with what it costs. Prices are US dollars per million tokens. */
 export interface ModelOffer {
-  /** the name a seat stores: "anthropic/claude-opus-5.5", "typesafe/jev-1.14", "qwen3:14b", "" (Claude Code's default) */
+  /** the name a seat stores: "anthropic/claude-opus-5.5", "typesafe/jev-1.14", "qwen3:14b", "" (Claude's default) */
   id: string;
   name: string;
   /** a heading the picker groups by: "Decision models", "Language models, answering as JSON", "" */
@@ -121,10 +120,8 @@ export const connectionsApi = {
   /** Write a pasted key to the connection's key file. The key is never sent back. */
   saveKey: (id: string, key: string, wiki: string, where: 'shared' | 'wiki' = 'shared') =>
     send<{ id: string; saved_to: string; in_use: boolean; note: string }>(`${one(id)}/key${q({ wiki })}`, 'PUT', { key, where }),
-  /** Ask the service whether it takes the key, a local server whether it answers, Claude Code whether it is signed in. */
+  /** Ask the service whether it takes the key, a local server whether it answers, the installed Claude Code whether it is signed in. */
   check: (id: string, wiki: string) => send<KeyCheck>(`${one(id)}/check${q({ wiki })}`, 'POST', {}),
-  /** Open a terminal window in which Claude Code runs its own sign-in. litwik takes no part in it. */
-  signIn: () => send<{ started: boolean; note: string; command: string }>(`${one('claude')}/sign-in`, 'POST', {}),
   /** The models a connection offers for a use, the most used or best ranked first, with prices and an estimate. */
   models: (id: string, use: Use, wiki: string, search = '') => send<Catalogue>(`${one(id)}/models${q({ use, wiki, q: search })}`),
 };

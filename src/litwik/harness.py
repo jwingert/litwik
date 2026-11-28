@@ -65,7 +65,7 @@ from .worktools import KB, READ, RUN, WRITE, Refused, WorkTools  # noqa: F401 - 
 SEAT = "reading"                 # the seat of wiki.toml the wiki builder is
 LABEL = "Wiki builder"
 TOOL = "builder"                 # what the wiki builder's calls are filed under in the ledger
-ROUTES = {"claude": "Claude Code on your own sign-in", "keyed": "a model reached with a key, billed by use",
+ROUTES = {"claude": "Claude, on your own sign-in or your own API key", "keyed": "a model reached with a key, billed by use",
           "local": "a model on this computer"}
 CLAUDE_DEFAULT = "sonnet"        # the model the ingest was measured with (2026-11-22); a seat or a piece may name another
 SERVER = "litwik-work"           # the in-process MCP server that gives Claude Code litwik's own tools
@@ -316,7 +316,8 @@ class Seat:
                 "label": self.label, "ready": self.ready, "why": self.why, "dollars": DOLLARS.get(self.route, "")}
 
 
-DOLLARS = {"claude": "On a Claude plan nothing is billed by the token; what the work would have cost at list prices is logged as an estimate.",
+DOLLARS = {"claude": "On a Claude plan nothing is billed by the token; what the work would have cost at list prices is logged as an estimate. "
+                     "On an API key it is billed by use, and counted against the month's limit for billed calls.",
            "keyed": "Billed by use, and counted against the month's limit for billed calls.",
            "local": "Nothing is billed: the model runs on this computer."}
 
@@ -346,10 +347,7 @@ def seat_of(wiki: Wiki, check: bool = True, agent: str = "", model: str = "") ->
     if route != "claude" and not chosen:
         why = f"Choose a model for the wiki builder ({label}) under Agents."
     elif check and route == "claude":
-        if agents.claude_cli() is None:
-            why = "Claude Code is not installed on this computer."
-        elif agents.claude_status().get("loggedIn") is False:
-            why = "Claude Code is not signed in. Sign in under Agents."
+        why = agents.claude_ready(spec)
     elif check and route == "keyed" and (spec.get("needs_key") or spec.get("key_file") or spec.get("key_env")) and not agents.api_key(spec):
         why = f"{label} has no key yet. Paste one in under Agents."
     elif check and route == "local" and not agents.served_models(name, spec):
@@ -382,7 +380,7 @@ class Harness:
         if self.paused:
             outcome.stopped, outcome.limit = "paused", dict(self.paused)
             until = f"; the limit resets at {self.paused['resets_at']}" if self.paused.get("resets_at") else ""
-            outcome.error = f"Not asked: the wiki builder is paused since Claude Code warned of the plan's limit ({self.paused.get('type') or 'limit'}){until}."
+            outcome.error = f"Not asked: the wiki builder is paused since Claude warned of the plan's limit ({self.paused.get('type') or 'limit'}){until}."
             return outcome
         began = time.perf_counter()
         tools = WorkTools(self.wiki, piece.tools, piece.write, piece.commands, label=piece.name)
@@ -601,7 +599,8 @@ class ClaudeHarness(Harness):
         self._live: set = set()
         status = agents.claude_status()
         # a Claude subscription is not billed by the token; a Claude Code signed in with a key is
-        self.on_plan = status.get("authMethod") in (None, "", "claude.ai") or bool(status.get("subscriptionType"))
+        # (a connection that runs on an API key is billed whatever sign-in the computer's Claude Code has)
+        self.on_plan = not agents.on_key(seat.spec) and (status.get("authMethod") in (None, "", "claude.ai") or bool(status.get("subscriptionType")))
 
     # -- what the session may do
     async def _guard(self, tools: WorkTools, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
@@ -673,7 +672,7 @@ class ClaudeHarness(Harness):
         guard.__name__ = "_guard"
         kb = self.wiki.kb_dir
         return ClaudeAgentOptions(
-            cwd=str(self.wiki.root), cli_path=agents.claude_cli(), model=model or None,
+            cwd=str(self.wiki.root), cli_path=agents.claude_program(self.seat.spec), model=model or None,
             system_prompt=self._system(piece, tools, named, PATHS["claude"].format(root=self.wiki.root, kb=kb)),
             # only the piece's own tools exist in the session, and only they are allowed outright
             tools=built_in, allowed_tools=named, disallowed_tools=list(CLAUDE_NEVER),
@@ -682,7 +681,8 @@ class ClaudeHarness(Harness):
             # and none of the user's skills listed to the model
             setting_sources=[], skills=[], add_dirs=[str(kb)] if kb.is_dir() else [],
             # nor what Claude Code remembers about this folder from the user's own sessions in it (its auto memory)
-            env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
+            # (and, for a connection that runs on the user's API key, the key)
+            env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", **agents.claude_env(self.seat.spec)},
             # nobody is there to ask: what is not allowed outright is refused
             permission_mode="dontAsk",
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[guard])]},
@@ -746,7 +746,7 @@ class ClaudeHarness(Harness):
     def _dollars(self, outcome: Outcome) -> None:
         outcome.dollars = "estimate" if self.on_plan else "billed"
         outcome.basis = ("an estimate at list prices of work done on your Claude plan; nothing is billed by the token" if self.on_plan
-                         else "billed by use: this Claude Code is signed in with a key (the SDK's figure, at list prices)")
+                         else "billed by use, on an API key (the agent program's figure, at list prices)")
 
     async def _work(self, piece: Piece, tools: WorkTools, outcome: Outcome) -> None:
         self._dollars(outcome)

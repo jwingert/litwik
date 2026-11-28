@@ -766,7 +766,34 @@ check(keyed_claude.ok and keyed_claude.dollars == "billed" and not keyed_claude.
       and spend.unbilled()["estimated_pieces"] == estimates_before and spend.recent(1, WIKI.name)[0]["provider"] == "claude",
       "a Claude Code that is signed in with a key is billed by use: its dollars are logged as billed and counted")
 agents._CLAUDE_STATUS[:] = [time.time() + 10 ** 9, {"loggedIn": False}]
-check(not harness.seat_of(WIKI).ready and "not signed in" in harness.seat_of(WIKI).why, "a Claude Code that is not signed in makes the seat not ready, with what to do")
+check(not harness.seat_of(WIKI).ready and "not signed in" in harness.seat_of(WIKI).why and "no sign-in for Claude" in harness.seat_of(WIKI).why,
+      "a Claude Code that is not signed in makes the seat not ready, with what to do (litwik itself signs nobody in)")
+
+# Claude on an API key of the user's: the same route and limits, the SDK's own program, the key in its environment, billed by use
+env_was = os.environ.pop("ANTHROPIC_API_KEY", None)
+agents.bundled_cli = lambda: "sdk-program-stand-in"
+no_key = harness.seat_of(WIKI, agent="claude-api")
+check(no_key.route == "claude" and not no_key.ready and "API key" in no_key.why and "Agents" in no_key.why,
+      "Claude with an API key is the same route; without a key the seat is not ready, whatever the computer's Claude Code says about its sign-in")
+key_file = config.home() / "keys" / "anthropic_key.txt"
+key_file.parent.mkdir(parents=True, exist_ok=True)
+key_file.write_text("sk-ant-harness-test\n", encoding="utf-8")
+with_key = harness.seat_of(WIKI, agent="claude-api")
+agents._CLAUDE_STATUS[:] = [time.time() + 10 ** 9, {"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "max"}]
+SAYS["source"] = None  # the session says nothing about a key: the connection itself decides
+h_key = harness.harness_for(WIKI, with_key)
+billed_before, estimates_before = spend.spent(), spend.unbilled()["estimated_pieces"]
+on_key = claude(summary_piece("summary:claude-api"), on=h_key)
+k = OPTIONS[-1]
+check(with_key.ready and isinstance(h_key, harness.ClaudeHarness) and not h_key.on_plan and on_key.ok and on_key.dollars == "billed"
+      and abs(spend.spent()["usd"] - billed_before["usd"] - 0.0421) < 1e-9 and spend.unbilled()["estimated_pieces"] == estimates_before
+      and k.env.get("ANTHROPIC_API_KEY") == "sk-ant-harness-test" and k.env.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB") == "1" and k.cli_path == "sdk-program-stand-in" and k.permission_mode == "dontAsk"
+      and "ANTHROPIC_API_KEY" not in o.env and o.cli_path == "claude-stand-in" and "sk-ant-harness-test" not in json.dumps(on_key.as_dict() if hasattr(on_key, "as_dict") else on_key.__dict__, default=str),
+      "with a key the piece runs on the SDK's own program with the key in its environment, is logged as billed and counted, though the computer's "
+      "Claude Code is signed in to a plan; the sign-in route gets no key")
+key_file.unlink()
+if env_was is not None:
+    os.environ["ANTHROPIC_API_KEY"] = env_was
 
 print("\nNothing else was touched")
 AFTER = snapshot()

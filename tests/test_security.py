@@ -569,6 +569,12 @@ check("disallowed_tools=[*(FULL_NEVER if full else CHAT_NEVER)" in src and "allo
 check('"append-system-prompt-file"' in src and '"append": append' not in src,
       "the chat's instructions (the wiki's CLAUDE.md among them) reach Claude Code in a file, not on a command line Windows would refuse")
 
+check("cli_path=claude_program(self.session.spec)" in src and "**claude_env(self.session.spec)}" in src
+      and agents.claude_env({"kind": "claude-code"}) == {} and agents.claude_env({"kind": "openai-compatible", "auth": "key", "key_env": "PATH"}) == {}
+      and '"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"' in src and "def sign_in(" not in (SRC / "litwik" / "connections.py").read_text(encoding="utf-8"),
+      "a chat with Claude on an API key gets the key in its program's environment only (kept out of the commands that program starts); on the "
+      "user's own sign-in nothing is added, and litwik starts no sign-in")
+
 from fnmatch import fnmatchcase  # noqa: E402
 
 from litwik import keyfiles, linked  # noqa: E402

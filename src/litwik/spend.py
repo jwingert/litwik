@@ -419,7 +419,9 @@ def agent_rate(name: str, spec: dict, model: str, decisions: bool = False) -> Ra
         return Rate(pin, pout, pin == 0 and pout == 0, f"the price set for '{name}' in agents.toml")
     url = str(spec.get("base_url", ""))
     if spec.get("kind") == "claude-code":
-        return Rate(free=True, basis="Claude Code runs on your Claude plan, not by the token")
+        if spec.get("auth") == "key":  # billed by use; each piece's cost is logged as the agent program reports it
+            return Rate(basis="Anthropic bills it by use at its list prices, which are not read here (a price can be set for it in agents.toml)")
+        return Rate(free=True, basis="Claude runs on your Claude plan, not by the token")
     basis = free_host(spec)
     if basis:
         return Rate(free=True, basis=basis)

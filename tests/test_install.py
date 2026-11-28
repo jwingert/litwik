@@ -1,5 +1,5 @@
-"""Tests for what an install has beside its code (install.py, programs.py), the device choice, the Linux sign-in
-terminal, and `litwik doctor`.
+"""Tests for what an install has beside its code (install.py, programs.py), the device choice, that no sign-in is
+started from the app, and `litwik doctor`.
 
 Run:  python tests/test_install.py
 Everything happens in a temp folder with no network: the model download is tried against a stand-in for Hugging Face.
@@ -124,25 +124,9 @@ os.environ["PATH"] = saved_path
 check(programs.poppler_dirs() == [] or os.name == "nt", "WinGet's Poppler folders are only looked for on Windows")
 check(callable(programs.pandoc), "Pandoc has its lookup here too (documents.pandoc uses it)")
 
-print("== 5. Sign in on a Linux desktop")
-if os.name != "nt" and sys.platform != "darwin":
-    saved = {k: os.environ.pop(k, None) for k in ("DISPLAY", "WAYLAND_DISPLAY")}
-    check(connections._linux_terminal() is None, "no desktop session: no terminal, so the app shows the command")
-    os.environ["DISPLAY"] = ":0"
-    xterm = bin_dir / "xterm"
-    xterm.write_text("#!/bin/sh\n")
-    xterm.chmod(0o755)
-    os.environ["PATH"] = str(bin_dir) + os.pathsep + saved_path
-    found = connections._linux_terminal()
-    os.environ["PATH"] = saved_path
-    check(found is not None and found[1:] == ["-hold", "-e"] or (found or [""])[0].endswith(("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal")),
-          f"with a desktop, the first terminal program found and its flags: {found}")
-    for k, v in saved.items():
-        os.environ.pop(k, None)
-        if v is not None:
-            os.environ[k] = v
-else:
-    check(connections._linux_terminal() is None, "Windows and macOS open their own terminal; the Linux search is not used")
+print("== 5. No sign-in is started from the app")
+check(not hasattr(connections, "sign_in") and not hasattr(connections, "_open_terminal") and "auth login" in connections.sign_in_command(None),
+      "litwik opens no terminal for a sign-in on any system: the app shows the command to run")
 
 print("== 6. The app and litwik doctor")
 check(install.app_dir() is None or (install.app_dir() / "index.html").is_file(), f"the built app, when there is one: {install.app_dir()}")

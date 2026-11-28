@@ -43,7 +43,7 @@ SEATS = {
     "rerank": "Reranker: reorders the first search hits by how well each passage answers the query.",
     "decision": "Decision model: answers the screening and tagging questions about each candidate's title and abstract.",
     "reading": "Wiki builder: reads papers in full, extracts claims, writes and maintains the wiki's pages, one piece of work at a time. "
-               "Claude Code on your own sign-in, a model reached with a key, or a model on this computer.",
+               "Claude (on your own sign-in or your own API key), another model reached with a key, or a model on this computer.",
     "chat": "Chat: the agent the chat pane opens with.",
 }
 SEAT_NAMES = {"decision": "Decision model", "reading": "Wiki builder", "chat": "Chat"}  # what the app calls each seat
@@ -593,13 +593,16 @@ def key_slots(wiki: Wiki) -> list[dict]:
         own = service in wiki.keys or default.is_file() or default.with_name(default.name + ".txt").is_file()
         out.append(state | {"id": service, "own_file": own, "can_be_shared": True, "check": CHECKS[service]})
     for name, spec in agents.agents().items():
-        if spec.get("kind") == "claude-code" or not (spec.get("needs_key") or spec.get("key_file")):
+        if not (spec.get("needs_key") or spec.get("key_file")):  # (Claude on the user's own sign-in takes no key)
             continue
         file = config.home() / spec.get("key_file", f"keys/{name}_key.txt")
         env = spec.get("key_env") or ""
-        out.append({"id": f"agent:{name}", "service": name, "label": spec.get("label", name), "used_for": f"the models reached through {spec.get('label', name)}",
+        claude = agents.on_key(spec)
+        out.append({"id": f"agent:{name}", "service": name, "label": spec.get("label", name),
+                    "used_for": "Claude, billed to your own Anthropic account by use" if claude else f"the models reached through {spec.get('label', name)}",
                     "file": str(file), "shared": str(file), "present": bool(read_key(file)), "in_environment": bool(env and os.environ.get(env)), "env": env,
-                    "own_file": False, "can_be_shared": False, "check": "It asks the endpoint for its list of models. Nothing is billed."})
+                    "own_file": False, "can_be_shared": False,
+                    "check": f"It asks {'Anthropic' if claude else 'the endpoint'} for its list of models. Nothing is billed."})
     return out
 
 
@@ -662,6 +665,13 @@ def check_key(wiki: Wiki, slot_id: str) -> dict:
             return {"id": slot_id, "ok": True, "detail": "The service accepts this key." + ("" if status == 200 else " It turned down the empty test request, as it should.")}
         return {"id": slot_id, "ok": None, "detail": f"The service answered HTTP {status}, which says nothing about the key. Try again in a minute."}
     spec = agents.agents().get(slot["service"], {})
+    if agents.on_key(spec):  # Anthropic's own API: the key in its own header, and the list of models, which costs nothing
+        status, body = HTTP[0](CHECK_URLS["anthropic"], headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=10)
+        if status == 200:
+            return {"id": slot_id, "ok": True, "detail": "Anthropic accepts this key."}
+        if status in (401, 403):
+            return {"id": slot_id, "ok": False, "detail": f"Anthropic refused this key (HTTP {status})."}
+        return {"id": slot_id, "ok": None, "detail": f"Anthropic answered HTTP {status}, which says nothing about the key. Try again in a minute."}
     base = str(spec.get("base_url", "")).rstrip("/")
     path = "/key" if "openrouter.ai" in base else "/models"  # OpenRouter lists models to anyone; /key answers only to a key
     status, body = HTTP[0](base + path, headers={"Authorization": f"Bearer {key}"}, timeout=10)
@@ -672,7 +682,8 @@ def check_key(wiki: Wiki, slot_id: str) -> dict:
     return {"id": slot_id, "ok": None, "detail": f"The endpoint answered HTTP {status}, which says nothing about the key."}
 
 
-CHECK_URLS = {"openalex": "https://api.openalex.org/works", "typesafe": "https://api.typesafe.ai/v1/systemone"}
+CHECK_URLS = {"openalex": "https://api.openalex.org/works", "typesafe": "https://api.typesafe.ai/v1/systemone",
+              "anthropic": "https://api.anthropic.com/v1/models?limit=1"}
 HTTP = [http]  # a list so a test can stand in for the network
 
 
@@ -742,12 +753,15 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
         seat = wiki.seat("decision")
         seat_needs_it = (slot["id"] == "typesafe" and (seat.get("provider") or "typesafe") == "typesafe"
                          or slot["id"] == f"agent:{seat.get('agent')}" and seat.get("provider") in ("decisions", "openai-compatible"))
+        works_here = [SEAT_NAMES[s].lower() for s in ("chat", "reading") if slot["id"] == f"agent:{wiki.seat(s).get('agent')}"
+                      and (s == "chat" or wiki.builds_wiki())]  # the chat or the wiki builder is given to this connection
         fix = {"openalex": "Paste it in above. Without it a discovery search stops at its first 200 hits. A key is free at openalex.org.",
                "typesafe": "Paste it in under Agents. Without it new papers cannot be screened or tagged. The decision seat can also be given to a "
                            "model reached through OpenRouter or another endpoint (Build)."}.get(
             slot["id"], "Paste it in under Agents." + (" The decision seat is given to a model of this service." if seat_needs_it else
+                                                       f" This wiki's {' and '.join(works_here)} is given to it." if works_here else
                                                        " It is only needed to use this service."))
-        add("Keys", f"key-{slot['id']}", f"Key: {slot['label']}", "ok" if have else ("missing" if seat_needs_it else "optional"),
+        add("Keys", f"key-{slot['id']}", f"Key: {slot['label']}", "ok" if have else ("missing" if seat_needs_it or works_here else "optional"),
             (f"Kept in {slot['file']}" if slot["present"] else f"Set in the environment ({slot['env']})") if have else "No key yet.",
             slot["used_for"], fix)
     # screening: a wiki needs a decision model (there is no prefilter to fall back on)

@@ -147,8 +147,8 @@ def check_programs() -> None:
     claude = next((str(c) for c in (Path.home() / ".local" / "bin" / "claude.exe", Path.home() / ".local" / "bin" / "claude") if c.is_file()), None)
     claude = claude or shutil.which("claude")
     add("claude", "ok" if claude else "optional", "Claude Code", claude or "not found",
-        "For the chat and the wiki builder through Claude Code: code.claude.com/docs/en/setup. Other agents (OpenRouter, a local "
-        "model) need no Claude Code.")
+        "Only for Claude on your own Claude plan: install it yourself (code.claude.com/docs/en/setup) and sign in to it. Claude with an "
+        "API key, OpenRouter and a local model need no Claude Code.")
 
 
 def check_home() -> None:

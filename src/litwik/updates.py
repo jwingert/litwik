@@ -1194,14 +1194,20 @@ def needs_you(name: str, wiki: Wiki, state: dict | None, loaded: dict | None = N
 
         seats = [wiki.seat("chat")] + ([wiki.seat("reading")] if wiki.builds_wiki() else [])
         specs = agents.agents()
-        if not any(specs.get(s.get("agent") or "", {}).get("kind") == "claude-code" for s in seats):
+        used = [spec for spec in (specs.get(s.get("agent") or "", {}) for s in seats) if spec.get("kind") == "claude-code"]
+        if not used:
+            return ""
+        if any(agents.on_key(spec) and not agents.api_key(spec) for spec in used):
+            return "Claude has no API key yet, and this wiki's chat or reading is given to it (Agents)."
+        if all(agents.on_key(spec) for spec in used):
             return ""
         if agents.claude_cli() is None:
-            return "Claude Code is not installed on this computer, and this wiki's chat or reading is given to it (Agents)."
+            return ("Claude Code, Anthropic's own program, is not installed on this computer, and this wiki's chat or reading works through it "
+                    "(Agents).")
         # Claude Code's own answer about its sign-in takes a moment to get: the page shows the last one, and asks again in the background
         if time.time() - agents._CLAUDE_STATUS[0] >= 60:
             threading.Thread(target=agents.claude_status, daemon=True).start()
-        return "Claude Code is not signed in (Agents)." if agents._CLAUDE_STATUS[1].get("loggedIn") is False else ""
+        return "The Claude Code on this computer is not signed in (Agents)." if agents._CLAUDE_STATUS[1].get("loggedIn") is False else ""
 
     sign = _slow("sign-in", wiki, 60, signed_in)
     if sign:

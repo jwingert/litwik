@@ -197,7 +197,9 @@ describe('what needs the person', () => {
     expect(needText({ id: 'openalex', kind: 'key', text: 'No OpenAlex key: each search stops at its first 200 hits. A key is free at openalex.org; paste it in under Setup.' })).toBe(
       'No OpenAlex key: searches stop at 200 hits',
     );
-    expect(needText({ id: 'sign-in', kind: 'sign-in', text: 'Claude Code is not signed in (Agents).' })).toBe('Claude Code is not signed in');
+    expect(needText({ id: 'sign-in', kind: 'sign-in', text: 'The Claude Code on this computer is not signed in (Agents).' })).toBe(
+      'The Claude Code on this computer is not signed in',
+    );
     expect(needText({ id: 'money', kind: 'money', text: "The month's limit for services billed by use ($10.00) is reached: $10.02 spent in 2026-11. Nothing billed is sent until it is raised." })).toBe(
       "The month's limit for services billed by use ($10.00) is reached: $10.02 spent in 2026-11",
     );

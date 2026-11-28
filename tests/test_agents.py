@@ -191,9 +191,14 @@ check(by_id["fake"]["available"] and by_id["fake"]["models"] == ["fake-1", "fake
 check(not by_id["openrouter"]["available"] and "openrouter_key.txt" in by_id["openrouter"]["note"] and by_id["openrouter"]["sends_to"] == "openrouter.ai",
       "OpenRouter without a key says where the key goes")
 check(not by_id["ollama"]["available"] and "Start the model server" in by_id["ollama"]["note"], "a local server that is not running says so")
-check(not by_id["claude"]["available"] and "claude auth login" in by_id["claude"]["note"], "Claude Code that is not signed in says how to sign in")
+check(not by_id["claude"]["available"] and "claude auth login" in by_id["claude"]["note"] and "no sign-in for Claude" in by_id["claude"]["note"]
+      and by_id["claude"]["label"] == "Claude (your own sign-in)" and "Claude Code" not in json.dumps([a["label"] for a in listed]),
+      "Claude on a Claude Code that is not signed in says how to sign in, and that litwik has no sign-in of its own; no agent is called Claude Code")
+check("claude-api" in by_id and by_id["claude-api"]["kind"] == "claude-code" and by_id["claude-api"]["full"]
+      and (by_id["claude-api"]["available"] or "API key" in by_id["claude-api"]["note"]) and by_id["claude-api"]["sends_to"] == "Anthropic, with your own API key",
+      "Claude with an API key is listed beside it, and says what it needs while it has no key")
 agents.claude_status = lambda: {"loggedIn": True, "authMethod": "claude.ai"}
-check({a["id"]: a for a in call("/api/agents")[1]}["claude"]["available"], "signed-in Claude Code is available")
+check({a["id"]: a for a in call("/api/agents")[1]}["claude"]["available"], "Claude on a signed-in Claude Code is available")
 check(SECRET not in json.dumps(listed), "no key appears in the listing")
 
 print("\n== 2. An OpenAI-compatible agent with the wiki's tools")

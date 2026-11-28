@@ -4,7 +4,9 @@ Two kinds of agent sit behind one interface, so the app's chat pane does not car
 
   claude-code        The Claude Code installed on this machine, driven through the Claude Agent SDK. It runs in the
                      wiki's folder with the wiki's CLAUDE.md and the wiki's knowledge-base tools, as it does in a
-                     terminal. litwik never sees a login: the `claude` program uses its own sign-in.
+                     terminal. litwik never sees a login: the `claude` program uses its own sign-in. A second
+                     connection of this kind ("claude-api") runs the SDK's own copy of the program on an
+                     Anthropic API key of the user's instead, billed by use.
   openai-compatible  Any Chat Completions endpoint: OpenRouter, Ollama, a llama-server such as the one Unsloth
                      starts, LM Studio. litwik runs the tool loop itself and offers the wiki's lookups as tools.
                      These agents read; they do not edit files.
@@ -51,7 +53,13 @@ from typing import Any, AsyncIterator, Callable
 from . import SET_HERE as LITWIK_SET_HERE, config, keyfiles, owntext, spend
 
 BUILT_IN: dict[str, dict] = {
-    "claude": {"kind": "claude-code", "label": "Claude Code (your own sign-in)", "models": ["", "opus", "sonnet", "haiku"]},
+    # Claude, two ways. Both run Anthropic's agent program through the Claude Agent SDK; they differ in whose credential
+    # it runs on. "claude": the Claude Code the user installed and signed in to themselves (litwik offers no sign-in and
+    # never sees one). "claude-api": the user's own Anthropic API key, given to the program the SDK brings with it, so
+    # nothing else has to be installed; billed by use.
+    "claude": {"kind": "claude-code", "label": "Claude (your own sign-in)", "models": ["", "opus", "sonnet", "haiku"]},
+    "claude-api": {"kind": "claude-code", "auth": "key", "label": "Claude (your own API key)", "models": ["", "opus", "sonnet", "haiku"],
+                   "key_env": "ANTHROPIC_API_KEY", "key_file": "keys/anthropic_key.txt", "needs_key": True},
     "openrouter": {"kind": "openai-compatible", "label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1",
                    "key_env": "OPENROUTER_API_KEY", "key_file": "keys/openrouter_key.txt", "needs_key": True,
                    # where its decision models are asked (typed questions, answered with probabilities); alpha at OpenRouter
@@ -430,6 +438,60 @@ def claude_status() -> dict:
     return _CLAUDE_STATUS[1]
 
 
+def on_key(spec: dict) -> bool:
+    """Whether a Claude connection runs on an API key of the user's (billed by use), not on their own sign-in."""
+    return spec.get("kind") == "claude-code" and spec.get("auth") == "key"
+
+
+def bundled_cli() -> str | None:
+    """The agent program the Claude Agent SDK brings with it (its wheel holds one for this system), or None."""
+    import importlib.util
+
+    try:
+        found = importlib.util.find_spec("claude_agent_sdk")
+    except (ImportError, ValueError):
+        found = None
+    if found is None or not found.origin:
+        return None
+    program = Path(found.origin).parent / "_bundled" / ("claude.exe" if os.name == "nt" else "claude")
+    return str(program) if program.is_file() else None
+
+
+def claude_program(spec: dict) -> str | None:
+    """The program a Claude connection runs. On the user's own sign-in: the Claude Code they installed, which is the one
+    their sign-in belongs to. On a key: the SDK's own program, the same for everyone, else an installed one."""
+    return (bundled_cli() or claude_cli()) if on_key(spec) else claude_cli()
+
+
+def claude_env(spec: dict) -> dict[str, str]:
+    """What a Claude connection adds to its program's environment: on a key, the key (which the program then uses
+    before any sign-in it may also have), and the switch that keeps credentials out of the environment of what the
+    program itself starts (a command a chat with full tools runs would otherwise inherit the key); on the user's own
+    sign-in, nothing."""
+    key = api_key(spec) if on_key(spec) else ""
+    return {"ANTHROPIC_API_KEY": key, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"} if key else {}
+
+
+def claude_ready(spec: dict, ask: bool = True) -> str:
+    """Why a Claude connection cannot be used right now; '' when it can. `ask` False leaves out the question that takes
+    a moment (the program's own answer about its sign-in) and goes by the last answer."""
+    if on_key(spec):
+        if claude_program(spec) is None:
+            return "The agent program is missing from this installation (the Claude Agent SDK brings it). Install litwik again."
+        if not api_key(spec):
+            where = config.home() / spec.get("key_file", "keys/anthropic_key.txt")
+            return f"Needs your Anthropic API key: paste it in under Agents (it is kept in {where}), or set {spec.get('key_env', 'ANTHROPIC_API_KEY')}."
+        return ""
+    if claude_cli() is None:
+        return ("This route uses Claude Code, Anthropic's own program, which is not installed on this computer (no `claude` "
+                "program found). Install it and sign in to it yourself, or use Claude with an API key instead (Agents).")
+    status = claude_status() if ask else _CLAUDE_STATUS[1]
+    if status.get("loggedIn") is False:
+        return ("The Claude Code on this computer is not signed in. litwik has no sign-in for Claude: open a terminal, run "
+                "`claude auth login` and sign in with your own Claude account. Or use Claude with an API key instead (Agents).")
+    return ""
+
+
 def api_key(spec: dict) -> str:
     """The agent's key from its environment variable or its file under ~/.litwik. '' when there is none."""
     key = os.environ.get(spec.get("key_env") or "", "")
@@ -474,6 +536,11 @@ def served_models(name: str, spec: dict) -> list[str]:
     return models
 
 
+def sends_to(spec: dict) -> str:
+    """Where what a Claude connection reads is sent, in the app's words."""
+    return "Anthropic, with your own API key" if on_key(spec) else "Anthropic, on your own sign-in"
+
+
 def describe() -> list[dict]:
     """Every agent with whether it can be used right now, and why not when it cannot. Never includes a key."""
     out = []
@@ -482,15 +549,8 @@ def describe() -> list[dict]:
                  "models": list(spec.get("models", [])), "edits": True, "full": spec["kind"] == "claude-code",
                  "edit_scope": "the wiki, its setup and your documents" if spec["kind"] == "claude-code" else "your documents and this wiki's setup"}
         if spec["kind"] == "claude-code":
-            cli = claude_cli()
-            if cli is None:
-                note = "Claude Code is not installed on this machine (no `claude` program found)."
-            elif claude_status().get("loggedIn") is False:
-                note = ("Claude Code is installed but not signed in. Open a terminal, run `claude auth login` and sign in "
-                        "with your own Claude account. litwik never handles the sign-in.")
-            else:
-                note = ""
-            entry |= {"available": not note, "local": False, "sends_to": "Anthropic, through your Claude Code", "note": note}
+            note = claude_ready(spec)
+            entry |= {"available": not note, "local": False, "sends_to": sends_to(spec), "note": note}
         else:
             host = spend.hostname(str(spec.get("base_url", "")))  # as a URL parser reads it (localhost@api... is api...)
             local = host in ("localhost", "127.0.0.1", "::1")
@@ -1369,7 +1429,7 @@ class ClaudeRuntime:
         offered = {} if full else {"tools": CHAT_TOOLS}
         options = ClaudeAgentOptions(
             **offered, **({"resume": self.conversation} if self.conversation else {}),
-            cwd=str(wiki.root), cli_path=claude_cli(), model=self.session.model or None,
+            cwd=str(wiki.root), cli_path=claude_program(self.session.spec), model=self.session.model or None,
             system_prompt={"type": "preset", "preset": "claude_code"},
             extra_args={"append-system-prompt-file": str(instructions)},
             # the wiki's own tools come from this service, so the chat shares the loaded models
@@ -1382,8 +1442,9 @@ class ClaudeRuntime:
             # keeps its own folder on its import path (empty is unset, for Python)
             # and never Claude Code's bare mode (CLAUDE_CODE_SIMPLE), which turns every hook off, this chat's guard too
             # and no auto memory: Claude Code would load and write notes of its own in its folder for this one
+            # and, for a connection that runs on the user's API key, the key
             env={"CLAUDE_CODE_SIMPLE": "", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
-                 **({"PYTHONSAFEPATH": ""} if "PYTHONSAFEPATH" in LITWIK_SET_HERE else {})},
+                 **({"PYTHONSAFEPATH": ""} if "PYTHONSAFEPATH" in LITWIK_SET_HERE else {}), **claude_env(self.session.spec)},
             # documents written in the app live outside the wiki folder: let Claude Code read (and, when the chat
             # may edit, change) them too
             add_dirs=[str(wiki.documents_dir)] if _resolved(Path(wiki.documents_dir)) in self._readable_roots(linked=False) else [],

@@ -213,9 +213,9 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
         {agent?.edits && agent.full ? (
           <label
             className="agent__may"
-            title="Off: the chat reads the wiki's folders and uses the wiki's tools. On: it works as a Claude Code session in the wiki's folder does, with commands, code, the web and agents of its own. It asks before a change to a file, reading outside the wiki's folders, and a command (a few harmless ones, such as a version check, run unasked, as in any Claude Code session), and never reads a key file. What a command you allow does is yours to judge. You can switch between two messages."
+            title="Off: the chat reads the wiki's folders and uses the wiki's tools. On: Claude also has its full set of tools in the wiki's folder, with commands, code, the web and agents of its own. It asks before a change to a file, reading outside the wiki's folders, and a command (a few harmless ones, such as a version check, run unasked), and never reads a key file. What a command you allow does is yours to judge. You can switch between two messages."
           >
-            <input type="checkbox" checked={choice.mode === 'full'} onChange={(e) => chat.choose({ mode: e.target.checked ? 'full' : 'edit' })} /> Full Claude Code{' '}
+            <input type="checkbox" checked={choice.mode === 'full'} onChange={(e) => chat.choose({ mode: e.target.checked ? 'full' : 'edit' })} /> Full tools{' '}
             <span className="muted">(commands, code, the web; it asks first)</span>
           </label>
         ) : null}
