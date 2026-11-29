@@ -16,6 +16,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -427,6 +428,8 @@ check(code == 1 and out.count("no out/") == 5, "without edited pages the check f
 done = script.edit_all(R, RS, NAME)
 code, out = run("check", NAME)
 check(code == 0 and "all pass" in out, f"the script's pages pass ({[x for x in out.splitlines() if 'problem' in x or x.startswith('  -')]})")
+check(f"blind checks: 0 of {len(done)} edited pages approved; no verdict on the page as it stands: {', '.join(sorted(done))} (`apply` refuses these)" in out,
+      "the check of the whole plan ends with what `apply` will ask of the blind checks: none has approved these pages yet")
 new = lf(HOME / "out" / "state-gain.md")
 check(not any(k in new.split("litwik:generated start")[0] for k in (VIS, OLF)) and "Model 2018" not in new, "the leaving papers are gone from the edited page")
 check(f"([[{A1}|Aud 2019]]) and raises gain in V1 ([[{TIED}|Tied 2016]])." in new and f"Pupil tracks the fall ([[{A2}|Pup 2020]])." in new,
@@ -471,15 +474,32 @@ def refused(label: str, expect: str, but: tuple[str, ...] = (), **how) -> None:
     check(code == 1 and expect in out and same and not list(HOME.glob("*/progress.json")), f"{label}: refused, nothing changed ({out.strip().splitlines()[-1][:110]})")
 
 
+UNSEEN = "no blind check has approved the edited pages as they stand: "
+refused("pages no blind check has ruled on", UNSEEN + ", ".join(sorted(done)) + " (")
+check(apply(dry_run=True)[0] == 1 and apply(dry_run=True, force=True)[0] == 0 and files(T) == BEFORE_APPLY, "a dry run refuses them too, and --force passes over it")
+check(script.approve_all(RS, NAME) == done, "(the script approves every page, in place of the blind checkers)")
+check(run("check", NAME)[1].rstrip().endswith(f"blind checks: {len(done)} of {len(done)} edited pages approved"), "(and the check says that every page is approved)")
+BEFORE_APPLY = files(T)
 code, out = apply(dry_run=True)
 check(code == 0 and "dry run" in out and files(T) == BEFORE_APPLY, "a dry run says what would happen and writes nothing")
-(HOME / "review").mkdir(exist_ok=True)
-(HOME / "review" / "visual-path.json").write_text('{"approve": false, "problems": []}', encoding="utf-8")
+verdict, edited_page = HOME / "review" / "visual-path.json", HOME / "out" / "visual-path.md"
+verdict.write_text('{"approve": false, "problems": []}', encoding="utf-8")
 refused("a page the blind checker did not approve", "did not approve")
-(HOME / "review" / "visual-path.json").write_text('{"approve": true, "problems": []}', encoding="utf-8")
+script.approve_all(RS, NAME, ["visual-path"])
+later = time.time() + 5
+os.utime(edited_page, (later, later))
+code, out = apply()
+check(code == 1 and UNSEEN + "visual-path (" in out and "did not approve" not in out, "a page edited again after its approval: the approval no longer counts")
+verdict.unlink()
+refused("a page whose verdict is gone", UNSEEN + "visual-path (")
+verdict.write_text('{"approve": tru', encoding="utf-8")
+os.utime(verdict, (later, later))
+refused("a page whose verdict can't be read", UNSEEN + "visual-path (")
+script.approve_all(RS, NAME, ["visual-path"])
 (HOME / "out" / "overview.md").unlink()
 refused("a page with no edited version", "no edited version in out/: overview", but=(f"kb/removal/sets/{NAME}/out/overview.md",))
 script.edit_all(R, RS, NAME, ["overview"])
+script.approve_all(RS, NAME, ["overview"])
 scope = ROOT / "config" / "scope.json"
 kept_scope = scope.read_bytes()
 scope.write_text(kept_scope.decode().replace(f'"keep": ["{KEPT}"]', f'"keep": ["{KEPT}", "{OLF}"]'), encoding="utf-8")
@@ -612,6 +632,8 @@ same_as_start("with the page put back by hand")
 quiet(R.cmd_plan, OLF, "one paper on its own")
 (R.WORK / OLF / "out" / "state-gain.md").write_bytes(script.edited(R, R.load(GAIN), RS.finder({OLF: {}}), {OLF}))
 (R.WORK / OLF / "out" / f"{A1}.md").write_bytes(script.edited(R, R.load(SOURCE[A1]), RS.finder({OLF: {}}), {OLF}))
+check(quiet(R.cmd_apply, OLF, "one paper on its own") == 1 and SOURCE[OLF].is_file(), "(litwik.removal refuses its pages too while no blind check has approved them)")
+script.approve_all(R, OLF)
 code = quiet(R.cmd_apply, OLF, "one paper on its own")
 check(code == 0 and not SOURCE[OLF].is_file(), "(one of the three is taken out on its own, by litwik.removal)")
 code, out = apply()
@@ -622,6 +644,9 @@ check(code == 0 and plan["keys"] == sorted((VIS, MODEL)) and "set aside" in out 
       "planned again, the set is the two that are left; the edited pages whose page or papers changed are set aside, the others kept")
 check(plan["evidence"]["state-gain"] == {"going": 3, "total": 6}, f"and the rows are counted again ({plan['evidence']})")
 script.edit_all(R, RS, NAME, ["state-gain"])
+code, out = apply()
+check(code == 1 and UNSEEN + "state-gain (" in out, "the page edited again has to be approved again; the pages the new plan kept keep their approvals")
+script.approve_all(RS, NAME, ["state-gain"])
 code, out = apply()
 check(code == 0 and "nothing found" in out and not SOURCE[VIS].is_file() and SOURCE[A1].is_file() and SOURCE[TIED].is_file() and SOURCE[KEPT].is_file(),
       "and the rest of the set is taken out")

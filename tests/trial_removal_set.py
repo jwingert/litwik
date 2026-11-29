@@ -7,7 +7,8 @@ discovery/facet-tags.jsonl (never raw/) and the database (with SQLite's backup A
 <folder>, and there:
   1. plans the set of papers out of focus, and looks that nothing changed;
   2. has the script (removal_set_script.py) edit every page, and runs the check. Pages the script cannot do (it does not
-     reword) are named; papers cited on them are left out of the set, which is planned again, until every page passes;
+     reword) are named; papers cited on them are left out of the set, which is planned again, until every page passes.
+     The script then approves each page, in place of the blind checkers: `apply` refuses a page without an approval;
   3. applies the removal, stopped after each step and among the papers and gone on with; looks for what is left, and
      has `litwik discover import` record the exclusions;
   4. undoes it, and compares every file and every content row with the start;
@@ -202,6 +203,8 @@ def main() -> int:
                    "left_out": left_out, "rounds": rounds}
     print(f"  the set the trial goes on with: {len(plan['keys'])} papers on {len(plan['pages'])} pages ({len(left_out)} papers left out, on pages the script "
           "cannot do)", flush=True)
+    said["set"]["approved_by_the_script"] = len(script.approve_all(RS, NAME))  # (it judges nothing: see removal_set_script.py)
+    print(f"  {said['set']['approved_by_the_script']} pages approved by the script, in place of the blind checkers", flush=True)
     keys = plan["keys"]
     start_rows_without = rows(keys)
     before = indexed(keys)

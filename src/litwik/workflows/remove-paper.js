@@ -17,7 +17,7 @@ export const meta = {
 //   (what on it cites the paper), out\<page>.md (the page without it), diff\<page>.txt (what changed, written by `check`)
 //   and review\<page>.json (the checker's verdict, which `apply` reads). A page may give other paths of its own.
 // The agents read the wiki and write only those files; `python -m litwik.removal apply` changes the wiki afterwards, when
-// every page passes its check and no checker has disapproved.
+// every page passes its check and a blind checker has approved it as it stands (review/<page>.json, not older than the page).
 const EFFORT = { edit: 'medium', check: 'medium', revise: 'medium', ...(args.effort || {}) }
 const MODEL = { ...(args.model || {}) }
 // reading: 'sections' (for pages too large to read whole, such as a 150 KB one): the agents read the parts of the page that

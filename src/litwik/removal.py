@@ -27,7 +27,8 @@ Files, under <kb dir>/removal/<citekey>/:
   plan.json, args.json   the plan, and the workflow's arguments
   in/<page>.md, .json    each page as it was planned, and what on it cites the paper
   out/<page>.md          the page without the paper, written by an editor agent
-  review/<page>.json     the blind checker's verdict ({"approve": false} stops `apply`)
+  review/<page>.json     the blind checker's verdict. `apply` needs {"approve": true} for every edited page, in a file
+                         that is not older than the page: a page without one is refused, as a disapproved one is
   diff/<page>.txt        what changed, sentence by sentence (written by `check`)
   <stamp>/               one per apply: files/ (every file it changes, as it was), new/ (the pages it writes), rows.json
                          (every database row it deletes), manifest.json, progress.json and the decisions file
@@ -934,6 +935,9 @@ def cmd_check(citekey: str, only: list[str] | None = None) -> int:
         failed += len(stale)
     print(f"check: {count(len(results), 'page')}, {'NOT passed' if failed else 'all pass'}"
           + (f"; what changed on each is in {WORK / citekey / 'diff'} (lines as on the page before, unless said otherwise)" if results else ""))
+    said = "" if only else blind_checks(plan, WORK / citekey, lambda page: review_of(citekey, page))
+    if said:
+        print(said)
     return 1 if failed else 0
 
 
@@ -999,8 +1003,9 @@ def unfinished(citekey: str) -> Run | None:
 
 # ---------------------------------------------------------------------------------------------------------------- apply
 def refusals(plan: dict, conn, force: bool) -> list[str]:
-    """Why the removal can't be carried out as planned. `force` lets a human-reviewed page, a checker's disapproval, an
-    integration not yet published and a work without a record pass; never a failed check or a stale plan."""
+    """Why the removal can't be carried out as planned. `force` lets a human-reviewed page, a page the blind checker did
+    not approve or never ruled on, an integration not yet published and a work without a record pass; never a failed
+    check or a stale plan."""
     citekey, root, out = plan["citekey"], WORK / plan["citekey"], []
     source = SOURCES / f"{citekey}.md"
     if not source.is_file():
@@ -1033,11 +1038,39 @@ def refusals(plan: dict, conn, force: bool) -> list[str]:
         out.append(f"a human has reviewed pages that would be edited: {', '.join(reviewed)} (--force edits them all the same)")
     out += [f"{e['page']}: the blind checker did not approve the edited page ({root / 'review' / e['page']}.json): fix it and have it checked again "
             "(--force passes over it)" for e in plan["pages"] if review_of(citekey, e["page"]) is False]
+    unseen = unchecked(plan, root, lambda page: review_of(citekey, page))
+    if unseen:
+        out.append(not_checked(", ".join(unseen), root, "remove-paper"))
     waiting = unpublished(sorted({e["page"] for e in plan["pages"] if e["kind"] == "topic"} | set(plan["tables"])))
     if waiting:
         out.append(f"an integration of {', '.join(waiting)} has not been published ({topics.WORK / 'out'}): publish it or set it aside, then plan "
                    "again (--force archives it)")
     return out
+
+
+def unchecked(plan: dict, root: Path, verdict) -> list[str]:
+    """The edited pages no blind check has ruled on as they stand: no verdict, one that can't be read, or one older than
+    the page (a page without its edited version is refused for that already). A checker that approved and could not
+    write its file has left no verdict: the AC wiki's set of 2026-11-27 went in with four such pages, on a note."""
+    return [e["page"] for e in plan["pages"] if (root / "out" / f"{e['page']}.md").is_file() and verdict(e["page"]) is None]
+
+
+def not_checked(named: str, root: Path, workflow: str) -> str:
+    return (f"no blind check has approved the edited pages as they stand: {named} (each needs a verdict in {root / 'review'} that approves "
+            f"it and is not older than the page): plan again and run the {workflow} workflow, which checks the pages still to be approved "
+            "(--force passes over this)")
+
+
+def blind_checks(plan: dict, root: Path, verdict, named=", ".join) -> str:
+    """A line for `check` on the blind checks that `apply` asks for: how many of the edited pages are approved as they
+    stand, and which are not. Nothing while no page is edited."""
+    edited = [e["page"] for e in plan["pages"] if (root / "out" / f"{e['page']}.md").is_file()]
+    no, unseen = [p for p in edited if verdict(p) is False], unchecked(plan, root, verdict)
+    if not edited:
+        return ""
+    return (f"blind checks: {len(edited) - len(no) - len(unseen)} of {count(len(edited), 'edited page')} approved"
+            + (f"; not approved: {named(no)}" if no else "") + (f"; no verdict on the page as it stands: {named(unseen)}" if unseen else "")
+            + (" (`apply` refuses these)" if no or unseen else ""))
 
 
 def unpublished(names: list[str]) -> list[str]:
@@ -1095,6 +1128,7 @@ def archive(plan: dict, conn, reason: str) -> Run:
         "source": {"path": plan["source"]["path"], "sha": sha((SOURCES / f"{citekey}.md").read_bytes())},
         "rows": {t: len(r) for t, r in rows.items()} | {"embeddings": vectors(conn, [r["id"] for r in rows.get("passages", [])])},
         "passage_ids": [r["id"] for r in rows.get("passages", [])],
+        "unapproved": [e["page"] for e in plan["pages"] if review_of(citekey, e["page"]) is not True],  # (only --force lets one through)
         "index_rows": f"made again from raw/ by `litwik build {citekey}` (undo runs it): passages, references, embeddings, full-text entries. "
                       "rows.json keeps their text for the record; embeddings are not kept",
         "other_findings": statements})
@@ -1319,9 +1353,9 @@ def cmd_apply(citekey: str, reason: str, dry_run: bool = False, force: bool = Fa
             if not run:
                 print_plan(plan)
             return 0
-        unseen = [e["page"] for e in plan["pages"] if review_of(citekey, e["page"]) is None] if not run else []
-        if unseen:
-            print(f"{citekey}: note: no blind check has approved {', '.join(unseen)}")
+        passed = [e["page"] for e in plan["pages"] if review_of(citekey, e["page"]) is not True] if not run else []
+        if passed:  # (refused above, unless forced)
+            print(f"{citekey}: note: --force: no blind check has approved {', '.join(passed)}")
         if run:
             print(f"{citekey}: going on with the run {run.folder.name}, which stopped after {run.last()}")
         else:
@@ -1600,7 +1634,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("citekey")
     p.add_argument("--reason", required=True, help="why it is out of scope: recorded with the exclusion")
     p.add_argument("--dry-run", action="store_true", help="say what would happen, and write nothing")
-    p.add_argument("--force", action="store_true", help="pass over a human-reviewed page, a checker's disapproval, an unpublished integration or a "
+    p.add_argument("--force", action="store_true", help="pass over a human-reviewed page, a page no blind check approved, an unpublished integration or a "
                                                         "work without a candidates record")
     p = sub.add_parser("undo", help="put the paper back from the latest archive")
     p.add_argument("citekey")
