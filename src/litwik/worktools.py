@@ -494,15 +494,17 @@ class WorkTools:
             return base, [base], ""
         if self.limits.read(base) or not base.is_dir():
             raise Refused(f"{given}: {why}")
-        roots = []
+        roots, mine = [], False
         for area in self.read_areas + self.areas:
             head = self.limits.place(_head(area))
-            if _inside(head, base) and head.exists():
-                roots.append(head)
+            if _inside(head, base):
+                mine = True  # an area of the piece's lies here, written yet or not (round two, 2026-11-29: kb:topics/out)
+                if head.exists():
+                    roots.append(head)
             elif _inside(base, head):
                 roots.append(base)
         roots = sorted({r for r in roots if not any(o != r and _inside(r, o) for o in roots)})
-        if not roots:
+        if not roots and not mine:
             raise Refused(f"{given}: {why}")
         return base, roots, f"{why}; shown is only what of {self.limits.shown(base) or 'the wiki folder'} lies there"
 

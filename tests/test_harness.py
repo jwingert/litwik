@@ -226,6 +226,18 @@ check(shallow == ["kb:claims/input"] and "kb:claims/input/made-up-2026.txt" in d
       "a listing above its own text shows the way to it, and a deep one the text itself and nothing beside it")
 ok, text = own_text.call("search_files", {"query": "sk-test", "folder": "kb:"})
 check(ok and json.loads(text)["hits"] == [] and SECRET not in text, "the key file is still never searched")
+# Round two of the harness check (2026-11-29): a topic rewriter listed kb:topics/out before it had written its page there,
+# and was refused, as if the folder were none of its business.
+(KBDIR / "topics" / "out").mkdir(parents=True, exist_ok=True)
+(KBDIR / "topics" / "out" / "other-page.md").write_text("# Another page\nWe recorded 41 neurons.\n", encoding="utf-8")
+not_yet = worktools.WorkTools(WIKI, READ, read=("kb:claims/input/made-up-2026.txt",), write=("kb:topics/out/my-page.md", "kb:topics/out/my-page.members.jsonl"))
+ok, text = not_yet.call("list_files", {"folder": "kb:topics/out"})
+check(ok and json.loads(text)["entries"] == [] and "other-page" not in text,
+      "a listing of the folder its own files are to go in, before they are there, is empty, not refused")
+ok, text = not_yet.call("search_files", {"query": "41 neurons", "folder": "kb:topics/out"})
+check(ok and json.loads(text)["hits"] == [], "and a search there finds nothing of the other page beside them")
+ok, text = own_text.call("list_files", {"folder": "kb:topics/out"})
+check(not ok, "a folder that holds nothing of the piece's is still refused")
 check(not own_text.call("list_files", {"folder": "wiki"})[0] and not own_text.call("search_files", {"query": "neurons", "folder": str(OUTSIDE)})[0],
       "a folder that holds none of its files, or one outside the wiki, is refused as before")
 OTHER.unlink()
