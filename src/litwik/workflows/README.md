@@ -249,7 +249,10 @@ The screening workflows (`screen.js`, `dual-screen.js`, `adjudicate.js`, `screen
 
 ## Weekly run (scheduled, since 2026-11-22)
 
-A Claude desktop scheduled task, `ac-wiki-weekly-run`, runs this every Sunday at 07:00 Pacific, after the weekly allowance resets, in a fresh session working in the vault. The human can also start it by hand ("Run now", or by asking for the weekly run). It follows the vault's `CLAUDE.md`, above all section 6:
+A Claude desktop scheduled task, `ac-wiki-weekly`, runs this every Sunday at 07:00 Pacific, after the weekly allowance resets, in a fresh session working in the vault. The human can also start it by hand ("Run now", or by asking for the weekly run).
+- It replaced `ac-wiki-weekly-run` on 2026-11-29, when the vault moved to another folder.
+- A desktop task runs in the folder of the session that created it, and no tool changes that folder. Moving the vault therefore means re-creating the task from a session in the new folder.
+- A task keeps its creator's permission mode only when it is created in a turn typed in the desktop app. Otherwise the human sets the mode by editing the task in the app. It follows the vault's `CLAUDE.md`, above all section 6:
 - Ingest;
 - Decisions agents make;
 - the spending limit.
