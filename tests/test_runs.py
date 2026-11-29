@@ -403,8 +403,13 @@ check(not paid["ok"] and "$310.00" in paid["why"] and "$300.00" in paid["why"],
       "a run still going counts what its steps cost against the dollar cap: $250 + $40 + $20 against $300")
 runs.save(g, {"runs": {"weekly_cost_cap_usd": 0, "weekly_cap_percent": 21}})
 env = os.environ | {"LITWIK_WIKI": str(g.config_path), "PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
-said = subprocess.run([sys.executable, "-m", "litwik.runs", "gate", "--json"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
-picked = subprocess.run([sys.executable, "-m", "litwik.batch", "select", "99", "--n", "10"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)
+# The two commands run as of the test's Wednesday, so that the week they count is the test's own: on the real clock
+# this check failed from the weekly reset of Sunday 2026-11-29 on, when the made-up runs fell into last week.
+PIN = "import datetime as dt, sys; import litwik.runs as r; when = dt.datetime.fromisoformat(sys.argv.pop(1)); r._now = lambda: when; "
+said = subprocess.run([sys.executable, "-c", PIN + "sys.exit(r.main(sys.argv[1:]))", WED.isoformat(), "gate", "--json"],
+                      env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+picked = subprocess.run([sys.executable, "-c", PIN + "import litwik.batch as b; sys.exit(b.main())", WED.isoformat(), "select", "99", "--n", "10"],
+                        env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)
 check(said.returncode == 3 and json.loads(said.stdout)["ok"] is False and picked.returncode == 3 and "No batch:" in picked.stdout
       and not (g.kb_dir / "ingest" / "99").exists(),
       "`litwik runs gate` says no (exit 3) once the cap is used, and `litwik batch select` then hands out no batch")
