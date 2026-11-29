@@ -125,6 +125,18 @@ def _glob(pattern: str) -> re.Pattern:
     return re.compile("^" + "".join(out) + "(?:/.*)?$", re.I if os.name == "nt" else 0)
 
 
+def _head(area: str) -> str:
+    """The part of a read or write area before its first wildcard: the file it names, or the folder its files are in."""
+    text = str(area).strip().replace("\\", "/").rstrip("/")
+    prefix = "kb:" if text.lower().startswith("kb:") else ""
+    fixed = []
+    for part in text[len(prefix):].split("/"):
+        if "*" in part or "?" in part:
+            break
+        fixed.append(part)
+    return prefix + "/".join(fixed)
+
+
 class Limits:
     """Where a piece of work may read and write, for one wiki. `read` and `write` give the reason a path is turned
     down, or "" when it is allowed; both take a path that `place` has resolved."""
@@ -470,6 +482,50 @@ class WorkTools:
             raise Refused(f"{given}: {why}")
         return path
 
+    def looks_in(self, given: Any) -> tuple[Path, list[Path], str]:
+        """Where a listing or a search of `given` looks: (the folder or file, where in it, a note for the model).
+        A folder the piece may read: the folder itself. A folder that holds some of what the piece may read among
+        other files: the parts of its read and write areas inside it, and a note that says so; a search of a paper's
+        own text asked by its folder (kb:claims/input) was refused before, 79 of 81 refused calls in the harness check
+        of 2026-11-28. Anything else is refused, as `readable` refuses it."""
+        base = self.limits.place(given)
+        why = self.why_not_read(base)
+        if not why:
+            return base, [base], ""
+        if self.limits.read(base) or not base.is_dir():
+            raise Refused(f"{given}: {why}")
+        roots = []
+        for area in self.read_areas + self.areas:
+            head = self.limits.place(_head(area))
+            if _inside(head, base) and head.exists():
+                roots.append(head)
+            elif _inside(base, head):
+                roots.append(base)
+        roots = sorted({r for r in roots if not any(o != r and _inside(r, o) for o in roots)})
+        if not roots:
+            raise Refused(f"{given}: {why}")
+        return base, roots, f"{why}; shown is only what of {self.limits.shown(base) or 'the wiki folder'} lies there"
+
+    @staticmethod
+    def _entries(base: Path, roots: list[Path], pattern: str, deep: bool) -> list[tuple[Path, bool]]:
+        """What a listing of the folder `base` holds when it may look only in `roots`: each entry, and True for a
+        folder on the way to a root, shown though the piece may read only some of what is in it."""
+        out: dict[Path, bool] = {}
+        for root in roots:
+            if root == base:
+                for entry in base.rglob(pattern) if deep else base.glob(pattern):
+                    out.setdefault(entry, False)
+                continue
+            parts = root.relative_to(base).parts
+            for i in range(1, len(parts) + 1 if deep else 2):
+                step = base.joinpath(*parts[:i])
+                if Path(*parts[:i]).match(pattern):
+                    out.setdefault(step, step.is_dir())
+            if deep and root.is_dir():
+                for entry in root.rglob(pattern):
+                    out.setdefault(entry, False)
+        return sorted(out.items())
+
     def keep(self, path: Path) -> None:
         """Before a file of the wiki's folder is replaced: keep it as it stood when this piece of work began."""
         if path in self._kept or not path.is_file() or self.limits.area(path) != "wiki":
@@ -516,23 +572,24 @@ class WorkTools:
 
     # -- read
     def _list_files(self, folder: str = "", pattern: str = "*", deep: bool = False) -> dict:
-        base = self.readable(folder)
+        base, roots, only = self.looks_in(folder)
         if not base.is_dir():
             return {"error": f"{folder or '.'} is not a folder"}
         pattern = (pattern or "*").strip()
         if Path(pattern).is_absolute() or ".." in Path(pattern).parts or pattern.startswith(("/", "\\")):
             raise Refused("a pattern names files inside the folder, such as *.md")
         found, more = [], False
-        for entry in sorted(base.rglob(pattern) if deep else base.glob(pattern)):
+        for entry, on_the_way in self._entries(base, roots, pattern, deep):
             real = _real(entry)
-            if self.why_not_read(real):
+            if self.limits.read(real) if on_the_way else self.why_not_read(real):
                 continue  # a key, the database, a link that leads outside, or a file this piece may not read
             if len(found) >= LISTED:
                 more = True
                 break
             found.append({"path": self.limits.shown(real), "kind": "folder"} if real.is_dir()
                          else {"path": self.limits.shown(real), "kind": "file", "bytes": real.stat().st_size})
-        return {"folder": self.limits.shown(base) or ".", "entries": found, **({"more": True, "note": f"the first {LISTED}; narrow the pattern"} if more else {})}
+        notes = [x for x in (only, f"the first {LISTED}; narrow the pattern" if more else "") if x]
+        return {"folder": self.limits.shown(base) or ".", "entries": found, **({"more": True} if more else {}), **({"note": "; ".join(notes)} if notes else {})}
 
     def _read_file(self, path: str, start: int = 1, lines: int = 0) -> dict:
         file = self.readable(path)
@@ -564,7 +621,7 @@ class WorkTools:
                 "text": "\n".join(out)}
 
     def _search_files(self, query: str, folder: str = "", pattern: str = "*", regex: bool = False) -> dict:
-        base = self.readable(folder)
+        base, roots, only = self.looks_in(folder)
         if not str(query or "").strip():
             return {"error": "give the words to find"}
         pattern = (pattern or "*").strip()
@@ -574,7 +631,11 @@ class WorkTools:
             find = re.compile(query if regex else re.escape(query), re.I)
         except re.error as exc:
             return {"error": f"not a regular expression: {exc}"}
-        files = [base] if base.is_file() else base.rglob(pattern)
+        if base.is_file():
+            files: Iterable[Path] = [base]
+        else:  # the folder, or the parts of it this piece may read
+            files = (entry for root in roots for entry in (root.rglob(pattern) if root.is_dir()
+                                                         else [root] if root.relative_to(base).match(pattern) else []))
         hits, scanned, began, cut = [], 0, time.monotonic(), ""
         for entry in files:
             if entry.suffix.lower() in NOT_TEXT or not entry.is_file():
@@ -600,7 +661,8 @@ class WorkTools:
             if len(hits) >= HITS:
                 cut = f"the first {HITS} lines found; narrow the search for the rest"
                 break
-        return {"query": query, "hits": hits, "files_searched": min(scanned, SCANNED), **({"note": cut} if cut else {})}
+        notes = [x for x in (only, cut) if x]
+        return {"query": query, "hits": hits, "files_searched": min(scanned, SCANNED), **({"note": "; ".join(notes)} if notes else {})}
 
     def _view_image(self, path: str) -> dict:
         file = self.readable(path)

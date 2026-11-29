@@ -34,7 +34,9 @@ paper's text not telling it otherwise.
 
 - *Read and search* (`list_files`, `read_file`, `search_files`, `view_image`): inside the wiki's folder and its
   knowledge-base folder (`<kb dir>`, named `kb:` in a path), where the papers' text is. With a knowledge base,
-  also its search over the papers' own text (`search_papers`, `get_passage`).
+  also its search over the papers' own text (`search_papers`, `get_passage`). A piece held to some files
+  (`read=("kb:claims/input/<citekey>.txt", ...)`) reads only those; a listing or search of a folder that holds
+  them among others answers from them alone and says so, and a folder that holds none of them is refused.
 - *Write* (`write_file`, `edit_file`): inside the wiki's folder and `<kb dir>`, and only where the piece says when
   it names areas (`write=("wiki/sources/*.md", "kb:claims/out/**")`). A file of the wiki's folder that is replaced
   is kept first, under `<kb dir>/builder/replaced/`.

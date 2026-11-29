@@ -197,10 +197,39 @@ check(paper_only.call("read_file", {"path": "raw/papers/made-up-2026.txt"})[0] a
       and paper_only.call("list_files", {"folder": "raw/assets/made-up-2026"})[0], "a piece held to its own paper reads its text and its figures")
 for what, args in {"another file of the knowledge-base folder": ("read_file", {"path": "kb:claims/input/made-up-2026.txt"}),
                    "another page of the wiki": ("read_file", {"path": "wiki/sources/unit.md"}),
-                   "a folder that holds its files and others": ("list_files", {"folder": "raw/papers"}),
-                   "a search of the whole wiki": ("search_files", {"query": "neurons"})}.items():
+                   "a folder that holds none of its files": ("list_files", {"folder": "wiki"})}.items():
     ok, text = paper_only.call(*args)
     check(not ok and "may read only" in text, f"a piece held to its own paper cannot read {what}")
+# A folder that holds its files and others: a listing or a search answers from its own files and says so (in the
+# harness check of 2026-11-28, 79 of 81 refused calls were reviewers searching their paper's text by its folder).
+OTHER = ROOT / "raw" / "papers" / "other-2020.txt"
+OTHER.write_text("We recorded 41 neurons in 7 rats.\n", encoding="utf-8")
+(KBDIR / "claims" / "input" / "other-2020.txt").write_text("p1 We recorded 41 neurons in 7 rats.\n", encoding="utf-8")
+ok, text = paper_only.call("list_files", {"folder": "raw/papers"})
+listed = json.loads(text) if ok else {}
+check(ok and [e["path"] for e in listed["entries"]] == ["raw/papers/made-up-2026.txt"] and "may read only" in listed.get("note", ""),
+      "a listing of a folder that holds its files and others shows only its own, and says why")
+ok, text = paper_only.call("search_files", {"query": "41 neurons"})
+check(ok and {h["path"] for h in json.loads(text)["hits"]} == {"raw/papers/made-up-2026.txt"} and "may read only" in json.loads(text).get("note", ""),
+      "a search of the whole wiki looks only in what the piece may read")
+own_text = worktools.WorkTools(WIKI, READ, read=("kb:claims/input/made-up-2026.txt",))
+ok, text = own_text.call("search_files", {"query": "41 neurons", "folder": "kb:claims/input"})
+check(ok and [h["path"] for h in json.loads(text)["hits"]] == ["kb:claims/input/made-up-2026.txt"],
+      "a search of its own text asked by the folder it is in answers from that text alone, not from the other paper's beside it")
+ok, text = own_text.call("search_files", {"query": "41 neurons", "folder": "kb:claims/input", "pattern": "other-*.txt"})
+check(ok and json.loads(text)["hits"] == [], "a pattern still narrows such a search")
+ok, text = own_text.call("list_files", {"folder": "kb:claims"})
+shallow = [e["path"] for e in json.loads(text)["entries"]] if ok else []
+ok, text = own_text.call("list_files", {"folder": "kb:", "deep": True})
+deep = [e["path"] for e in json.loads(text)["entries"]] if ok else []
+check(shallow == ["kb:claims/input"] and "kb:claims/input/made-up-2026.txt" in deep and not any("other-2020" in p or "openalex_key" in p for p in deep),
+      "a listing above its own text shows the way to it, and a deep one the text itself and nothing beside it")
+ok, text = own_text.call("search_files", {"query": "sk-test", "folder": "kb:"})
+check(ok and json.loads(text)["hits"] == [] and SECRET not in text, "the key file is still never searched")
+check(not own_text.call("list_files", {"folder": "wiki"})[0] and not own_text.call("search_files", {"query": "neurons", "folder": str(OUTSIDE)})[0],
+      "a folder that holds none of its files, or one outside the wiki, is refused as before")
+OTHER.unlink()
+(KBDIR / "claims" / "input" / "other-2020.txt").unlink()
 ok, text = paper_only.call("search_files", {"query": "41 neurons", "folder": "raw/papers/made-up-2026.txt"})
 check(ok and json.loads(text)["hits"][0]["line"] == 3 and "may read only" in paper_only.schemas()[0]["function"]["description"],
       "it can search its own file, and its tools say what it may read")
