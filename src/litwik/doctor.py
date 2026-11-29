@@ -146,9 +146,13 @@ def check_programs() -> None:
         "For citation styles in an export: pandoc.org/installing.html (`sudo apt install pandoc`).")
     claude = next((str(c) for c in (Path.home() / ".local" / "bin" / "claude.exe", Path.home() / ".local" / "bin" / "claude") if c.is_file()), None)
     claude = claude or shutil.which("claude")
-    add("claude", "ok" if claude else "optional", "Claude Code", claude or "not found",
-        "Only for Claude on your own Claude plan: install it yourself (code.claude.com/docs/en/setup) and sign in to it. Claude with an "
-        "API key, OpenRouter and a local model need no Claude Code.")
+    behind = programs.claude_behind(claude)
+    if behind:  # found, and older than the program litwik is built for: a newer model would be refused
+        add("claude", "optional", "Claude Code", f"{claude} ({programs.version_of(claude)})", behind)
+    else:
+        add("claude", "ok" if claude else "optional", "Claude Code", f"{claude} ({programs.version_of(claude) or 'version not read'})" if claude else "not found",
+            "Only for Claude on your own Claude plan: install it yourself (code.claude.com/docs/en/setup) and sign in to it. Claude with an "
+            "API key, OpenRouter and a local model need no Claude Code.")
 
 
 def check_home() -> None:

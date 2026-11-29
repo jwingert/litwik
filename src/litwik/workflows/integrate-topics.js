@@ -15,9 +15,12 @@ if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('inte
 
 // args (litwik topics route writes them to <kb dir>/topics/args.json):
 //   { pages: [{ page, input, wikiPage, outPage, outMembers, review, members, candidates }], claimsInput, topicsRoot,
-//     sources, index, date, effort?, maxTurns? }
+//     sources, index, date, effort?, maxTurns?, model? }
 const EFFORT = { rewrite: 'medium', review: 'medium', fix: 'medium', ...(args.effort || {}) }
 const TURNS = { rewrite: 120, review: 80, fix: 80, ...(args.maxTurns || {}) }
+// Named, so that the writers are the same whoever runs the script. Left out, these agents took the model of the session
+// that ran them: Opus for batches 1 to 3 (CLAUDE.md: topic integration runs on Opus).
+const MODEL = { rewrite: 'opus', review: 'opus', fix: 'opus', ...(args.model || {}) }
 const ONE_STEP = `This is one step of a larger run. The main session answers the user's questions; your part is this one page and this step only.`
 
 const REWRITTEN = {
@@ -104,7 +107,7 @@ const LIMITS = {
   review: (p) => ({ tools: ['read', 'write'], read: [p.wikiPage, p.outPage, p.input, p.outMembers, ...READS], write: [p.review] }),
   fix: (p) => ({ tools: ['read', 'write'], read: [p.review, p.wikiPage, p.input, ...READS], write: [p.outPage] }),
 }
-const stage = (name, p, schema, phase) => ({ label: `${name}:${p.page}`, phase, schema, effort: EFFORT[name], maxTurns: TURNS[name], ...LIMITS[name](p) })
+const stage = (name, p, schema, phase) => ({ label: `${name}:${p.page}`, phase, schema, model: MODEL[name], effort: EFFORT[name], maxTurns: TURNS[name], ...LIMITS[name](p) })
 log(`${PAGES.length} topic pages; effort ${JSON.stringify(EFFORT)}`)
 const results = await pipeline(
   PAGES,

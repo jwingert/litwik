@@ -10,7 +10,7 @@ export const meta = {
 if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('link-findings runs under litwik: litwik flows run link-findings <args.json>')
 
 // args (litwik findings candidates writes them to <kb dir>/findings/args.json):
-//   { claimsInput, findingsRoot, papers: [{ citekey, input, out, pairs }], effort?, maxTurns? }
+//   { claimsInput, findingsRoot, papers: [{ citekey, input, out, pairs }], effort?, maxTurns?, model? }
 const LINKED = {
   type: 'object',
   properties: {
@@ -21,6 +21,9 @@ const LINKED = {
 }
 const EFFORT = args.effort || 'medium'
 const TURNS = args.maxTurns || 60
+// Named, so that the judge is the same whoever runs the script. Left out, these agents took the model of the session
+// that ran them: Opus for batches 1 to 3 (CLAUDE.md: linking runs on Opus), and whatever a later session happened to be.
+const MODEL = args.model || 'opus'
 
 function linkPrompt(p) {
   return `You are linking one paper's results to results of other papers, for a research wiki on how behavioural state, movement, task engagement and context shape sensory processing. This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only.
@@ -58,7 +61,7 @@ const withPaths = (p) => ({ input: `${args.findingsRoot}/input/${p.citekey}.json
 const todo = args.papers.map(withPaths).filter((p) => p.pairs > 0)
 log(`${todo.length} papers with candidate pairs (${args.papers.length - todo.length} without)`)
 const results = await parallel(todo.map((p) => () =>
-  once(linkPrompt(p), { label: `link:${p.citekey}`, phase: 'Link', schema: LINKED, effort: EFFORT, maxTurns: TURNS,
+  once(linkPrompt(p), { label: `link:${p.citekey}`, phase: 'Link', schema: LINKED, model: MODEL, effort: EFFORT, maxTurns: TURNS,
     // its pairs, the papers' text (to read the passages a pair cites), the wiki's pages, and its own links file
     tools: ['read', 'write'], read: [p.input, `${args.claimsInput}/*.txt`, `${wiki.root}/wiki`], write: [p.out] },
     (r) => r.pairs > 0 && r.replicates + r.extends + r.qualifies + r.conflicts + r.unrelated === r.pairs)))

@@ -30,7 +30,8 @@ Files, under <kb dir>/removal/sets/<name>/ (nothing else is written before `appl
   plan.json, args.json   the plan, and the workflow's arguments
   in/<page>.md, .json    each page as it was planned, and what on it cites the papers
   out/<page>.md          the page without them, written by an editor agent
-  review/<page>.json     the blind checker's verdict ({"approve": false} stops `apply`)
+  review/<page>.json     the blind checker's verdict. `apply` needs {"approve": true} for every edited page, in a file
+                         that is not older than the page: a page without one is refused, as a disapproved one is
   diff/<page>.txt        what changed, sentence by sentence (written by `check`)
   <stamp>/               one per apply: files/ (every file it changes, as it was), new/ (the pages it writes), rows.json
                          (every database row it deletes, by paper), manifest.json, progress.json, decision-exclude.jsonl
@@ -519,6 +520,9 @@ def cmd_check(name: str, only: list[str] | None = None) -> int:
         failed += len(stale)
     print(f"check: {count(len(results), 'page')}, {'NOT passed' if failed else 'all pass'}"
           + (f"; what changed on each is in {WORK / name / 'diff'} (lines as on the page before, unless said otherwise)" if results else ""))
+    said = "" if only else R.blind_checks(plan, WORK / name, lambda page: review_of(name, page), lambda names: some(names, 40))
+    if said:
+        print(said)
     return 1 if failed else 0
 
 
@@ -563,8 +567,9 @@ def unfinished(name: str) -> Run | None:
 
 # ---------------------------------------------------------------------------------------------------------------- apply
 def refusals(plan: dict, conn, force: bool) -> list[str]:
-    """Why the removal can't be carried out as planned. `force` lets a human-reviewed page, a checker's disapproval, an
-    integration not yet published and a work without a record pass; never a failed check or a stale plan."""
+    """Why the removal can't be carried out as planned. `force` lets a human-reviewed page, a page the blind checker did
+    not approve or never ruled on, an integration not yet published and a work without a record pass; never a failed
+    check or a stale plan."""
     name, root, keys, out = plan["name"], WORK / plan["name"], plan["keys"], []
     gone = [k for k in keys if not (SOURCES / f"{k}.md").is_file()]
     if gone:
@@ -607,6 +612,9 @@ def refusals(plan: dict, conn, force: bool) -> list[str]:
         out.append(f"a human has reviewed pages that would be edited: {', '.join(reviewed)} (--force edits them all the same)")
     out += [f"{e['page']}: the blind checker did not approve the edited page ({root / 'review' / e['page']}.json): fix it and have it checked again "
             "(--force passes over it)" for e in plan["pages"] if review_of(name, e["page"]) is False]
+    unseen = R.unchecked(plan, root, lambda page: review_of(name, page))
+    if unseen:
+        out.append(R.not_checked(some(unseen, 40), root, "remove-papers-by-page"))
     waiting = R.unpublished(sorted({e["page"] for e in plan["pages"] if e["kind"] == "topic"} | set(plan["tables"])))
     if waiting:
         out.append(f"an integration of {', '.join(waiting)} has not been published ({topics.WORK / 'out'}): publish it or set it aside, then plan "
@@ -660,6 +668,7 @@ def archive(plan: dict, conn) -> Run:
         "tables": plan["tables"], "sources": {k: {"path": plan["papers"][k]["source"]["path"], "sha": sha((SOURCES / f"{k}.md").read_bytes())} for k in keys},
         "rows": {k: {t: len(r) for t, r in rows[k].items()} for k in keys},
         "passage_ids": {k: [r["id"] for r in rows[k].get("passages", [])] for k in keys},
+        "unapproved": [e["page"] for e in plan["pages"] if review_of(name, e["page"]) is not True],  # (only --force lets one through)
         "index_rows": "made again from raw/ by `litwik build <citekey>` (undo runs it for each paper): passages, references, embeddings, full-text "
                       "entries. rows.json keeps their text for the record; embeddings are not kept",
         "other_findings": statements})
@@ -868,9 +877,9 @@ def cmd_apply(name: str, dry_run: bool = False, force: bool = False, stop_after:
             if not run:
                 print_plan(plan)
             return 0
-        unseen = [e["page"] for e in plan["pages"] if review_of(name, e["page"]) is None] if not run else []
-        if unseen:
-            print(f"{name}: note: no blind check has approved {some(unseen, 40)}")
+        passed = [e["page"] for e in plan["pages"] if review_of(name, e["page"]) is not True] if not run else []
+        if passed:  # (refused above, unless forced)
+            print(f"{name}: note: --force: no blind check has approved {some(passed, 40)}")
         if run:
             print(f"{name}: going on with the run {run.folder.name}, which stopped after {run.last()}")
         else:
@@ -1089,7 +1098,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("apply", help="archive everything, then take the papers out of the wiki (goes on with a run that stopped)")
     p.add_argument("name")
     p.add_argument("--dry-run", action="store_true", help="say what would happen, and write nothing")
-    p.add_argument("--force", action="store_true", help="pass over a human-reviewed page, a checker's disapproval, an unpublished integration or a "
+    p.add_argument("--force", action="store_true", help="pass over a human-reviewed page, a page no blind check approved, an unpublished integration or a "
                                                         "work without a candidates record")
     p = sub.add_parser("undo", help="put the papers back from the latest archive")
     p.add_argument("name")

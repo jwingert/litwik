@@ -5,9 +5,14 @@ that cites only leaving papers goes; one that cites other papers too keeps them 
 (with a figure panel that follows a link); a callout goes when none of its lines is left; a heading goes when nothing
 is left under it. It does not reword, so what it leaves can say more than the remaining papers support: it stands in
 for the editors only where the question is what the tool does with an edited page.
+
+`approve_all` stands in for the blind checkers in the same way: it approves every edited page and judges nothing, so
+that `apply`, which refuses a page without an approval, can be tried.
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 
 TAIL = re.compile(r",?\s*(?:Extended Data |Supplementary )?Figs?\.[^;)\]|]*")  # a figure panel after a link
@@ -127,5 +132,21 @@ def edit_all(R, RS, name: str, only: list[str] | None = None) -> list[str]:
             continue
         page = R.load(RS.WORK / name / "in" / f"{e['page']}.md")
         (RS.WORK / name / "out" / f"{e['page']}.md").write_bytes(edited(R, page, everyone.within(page.text), leaving))
+        done.append(e["page"])
+    return done
+
+
+def approve_all(tool, name: str, only: list[str] | None = None) -> list[str]:
+    """Write review/<page>.json, approving, for every edited page of a plan (or for some), as the page stands: the verdict
+    is not older than the page. `tool` is removal_set (a set's name) or removal (a citekey). Returns the pages."""
+    done = []
+    for e in tool.read_plan(name)["pages"]:
+        review, page = tool.WORK / name / "review" / f"{e['page']}.json", tool.WORK / name / "out" / f"{e['page']}.md"
+        if (only and e["page"] not in only) or not page.is_file():
+            continue
+        review.parent.mkdir(parents=True, exist_ok=True)
+        review.write_text(json.dumps({"approve": True, "problems": []}), encoding="utf-8")
+        at = max(review.stat().st_mtime_ns, page.stat().st_mtime_ns)
+        os.utime(review, ns=(at, at))
         done.append(e["page"])
     return done

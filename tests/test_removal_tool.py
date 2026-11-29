@@ -385,6 +385,7 @@ def apply(stop_after: str = "", force: bool = False) -> tuple[int, str]:
 
 
 HOME = KB / "removal" / GONE
+FOUR = ("test-circuit", "tone-suppression", "overview", THIRD)  # the pages that cite GONE, in the plan's order
 REASON = "a rebound in a model animal, out of scope"
 
 
@@ -412,13 +413,27 @@ def lf(path: Path) -> str:
     return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
-def edit_all() -> None:
-    """Every edited page, as the workflow's editors would leave it (LF line endings, as an agent's Write tool makes them)."""
+def approve(*pages: str) -> None:
+    """The blind checker's approval of each edited page as it stands: a verdict that is not older than its page."""
+    for name in pages:
+        review, edited = HOME / "review" / f"{name}.json", HOME / "out" / f"{name}.md"
+        review.write_text(json.dumps({"approve": True, "problems": []}), encoding="utf-8")
+        at = max(review.stat().st_mtime_ns, edited.stat().st_mtime_ns)
+        os.utime(review, ns=(at, at))
+
+
+def edit_all(approved: bool = True) -> None:
+    """Every edited page as the workflow would leave it: written by its editors (LF line endings, as an agent's Write tool
+    makes them) and approved by its blind checkers, unless the test is about pages that no checker has seen."""
     out = HOME / "out"
     (out / "tone-suppression.md").write_bytes(tones_without(lf(TONES)).encode())
     (out / "test-circuit.md").write_bytes(lf(CIRCUIT).replace(f"; [[{GONE}|Gone 2021]])", ")").replace(f"[{GONE}, {KEEP}]", f"[{KEEP}]").encode())
     (out / "overview.md").write_bytes(lf(OVERVIEW).replace(f"; [[{GONE}|Gone 2021]])", ")").replace(f"[{GONE}, {KEEP}]", f"[{KEEP}]").encode())
     (out / f"{THIRD}.md").write_bytes(lf(WIKI / "sources" / f"{THIRD}.md").replace(f"- Conflicts with: [[{GONE}]] (rebound)\n", "").encode())
+    for name in FOUR:
+        (HOME / "review" / f"{name}.json").unlink(missing_ok=True)
+    if approved:
+        approve(*FOUR)
 
 
 START, START_ROWS, START_TEXT = files(), rows(*CONTENT), text_rows()
@@ -477,9 +492,12 @@ check(run("plan", "nobody-1999-x")[0] == 1 and run("plan", "../x")[0] == 2 and n
 print("\n== 2. The check")
 code, out = run("check", GONE)
 check(code == 1 and out.count("no out/") == 4, "without edited pages the check fails, and names each page that is missing")
-edit_all()
+edit_all(approved=False)
 code, out = run("check", GONE)
 check(code == 0 and "4 pages, all pass" in out, f"pages edited with care pass, LF or CRLF ({out.strip()[-200:]})")
+check(f"blind checks: 0 of 4 edited pages approved; no verdict on the page as it stands: test-circuit, tone-suppression, overview, {THIRD} (`apply` refuses these)" in out
+      and "blind checks" not in run("check", GONE, "--pages", "tone-suppression")[1],
+      "the check of the whole plan ends with what `apply` will ask of the blind checks: none has approved these pages yet")
 diff = (HOME / "diff" / "tone-suppression.txt").read_text(encoding="utf-8")
 check("@@ frontmatter\n- sources:" in diff and f"- Only one study shows a rebound ([[{GONE}|Gone 2021]])." in diff and "- ### The rebound" in diff
       and f"+ Running lowers A1 responses ([[{KEEP}|Keep 2020]], Fig. 1a)." in diff and "Deep neurons did not change" not in diff,
@@ -537,13 +555,13 @@ check(code == 0 and "note: added (L" in out and "of the edited page): - Response
 check(run("check", GONE, "--pages", "nowhere")[0] == 1, "a page that is not in the plan is refused")
 (HOME / "out" / f"{THIRD}.md").write_bytes(lf(WIKI / "sources" / f"{THIRD}.md").replace("- Conflicts with: ", "- Once in conflict with ").encode())
 check("still links to it" in run("check", GONE, "--pages", THIRD)[1], "another kind of page is held to the same check: no broken link is left")
-edit_all()
+edit_all(approved=False)
 (HOME / "out" / "overview.md").write_bytes(lf(OVERVIEW).replace(f"[[{GONE}|Gone 2021]]", "Gone 2021").replace(f"[{GONE}, {KEEP}]", f"[{KEEP}]").encode())
 check("overview: 1 problem" in run("check", GONE)[1] and "still names it" in run("check", GONE)[1], "the overview holds claims: the paper's name must go too")
 (HOME / "out" / f"{THIRD}.md").write_bytes(lf(WIKI / "sources" / f"{THIRD}.md").replace(f"[[{GONE}]]", "Gone et al. 2021").encode())
 code, out = run("check", GONE, "--pages", THIRD)
 check(code == 0 and "still names it: - Conflicts with: Gone et al. 2021" in out, "a source page may name it in plain text: no link is left, and it is noted")
-edit_all()
+edit_all(approved=False)
 
 print("\n== 2b. A plan made again hands the workflow what is left to do")
 review = HOME / "review" / "test-circuit.json"
@@ -627,11 +645,28 @@ edit_all()
 review = HOME / "review" / "tone-suppression.json"
 review.write_text(json.dumps({"approve": False, "problems": ["x"]}), encoding="utf-8")
 refused("the blind checker did not approve a page", "the blind checker did not approve the edited page")
+check("blind checks: 3 of 4 edited pages approved; not approved: tone-suppression (`apply` refuses these)" in run("check", GONE)[1], "(the check names the page too)")
 later = time.time() + 5
 os.utime(HOME / "out" / "tone-suppression.md", (later, later))
+UNSEEN = "no blind check has approved the edited pages as they stand: "
 code, out = run("apply", GONE, "--reason", REASON, "--dry-run")
-check(code == 0, "a disapproval older than the edited page no longer counts")
-review.write_text(json.dumps({"approve": True, "problems": []}), encoding="utf-8")
+check(code == 1 and UNSEEN + "tone-suppression (" in out and "did not approve" not in out,
+      "a verdict older than the edited page is no verdict: not a disapproval, and not an approval either (a dry run says so too)")
+refused("a page whose verdict is older than its edited version", UNSEEN + "tone-suppression (")
+review.unlink()
+refused("a page no blind check has ruled on", UNSEEN + "tone-suppression (")
+for unreadable in ('{"approve": tru', json.dumps({"approved": True}), json.dumps({"approve": "yes"}), json.dumps([True])):
+    review.write_text(unreadable, encoding="utf-8")
+    os.utime(review, (later, later))
+    refused(f"a page whose verdict does not say that it is approved: {unreadable}", UNSEEN + "tone-suppression (")
+for f in (HOME / "review").glob("*.json"):
+    f.unlink()
+refused("pages no blind check has ruled on are named together", UNSEEN + f"test-circuit, tone-suppression, overview, {THIRD} (")
+check(run("apply", GONE, "--reason", REASON, "--dry-run", "--force")[0] == 0, "(--force passes over it)")
+approve(*FOUR)
+code, out = run("apply", GONE, "--reason", REASON, "--dry-run")
+check(code == 0, "approved as they stand, the pages pass")
+check(run("check", GONE)[1].rstrip().endswith("blind checks: 4 of 4 edited pages approved"), "(and the check says that all four are approved)")
 waiting = OUT / "tone-suppression.md"
 was = waiting.read_bytes()
 waiting.write_bytes(was.replace(b"Deep layers differ", b"Integrated: deep layers differ"))
@@ -701,7 +736,8 @@ def has(table: str, col: str = "citekey") -> int:
 
 
 code, out = apply(stop_after="archive")
-check("note: no blind check has approved test-circuit, tone-suppression, overview, third-2022-null" in out, f"apply says which pages no blind check has approved ({out.strip()[:200]})")
+check("no blind check" not in out and removal.runs(GONE)[-1].manifest["unapproved"] == [],
+      f"every page approved: apply has no note about the blind checks, and the archive records none unapproved ({out.strip()[:200]})")
 s = stands()
 check(code == 2 and included(s) and files() == START and rows(*CONTENT) == START_ROWS and s["steps"] == ["archive"], "the archive comes first: nothing has changed yet")
 check(s["said"][0] == 1 and "HALF DONE: stopped after the archive, before pages" in s["said"][1], f"`status` shows the half-done run ({s['said'][1].strip()[:120]})")
@@ -1013,9 +1049,16 @@ src.write_bytes(START[f"wiki/sources/{GONE}.md"].replace(b"human_reviewed: false
 run("plan", GONE)
 edit_all()
 (HOME / "review" / "tone-suppression.json").write_text(json.dumps({"approve": False}), encoding="utf-8")
-check(apply()[0] == 1 and src.exists(), "a human-reviewed source page is refused without --force")
+(HOME / "review" / "test-circuit.json").unlink()
+code, out = apply()
+check(code == 1 and src.exists() and "a human has reviewed its source page" in out and "did not approve the edited page" in out
+      and "no blind check has approved the edited pages as they stand: test-circuit (" in out,
+      "a human-reviewed source page, a disapproved page and a page no checker has seen are refused without --force")
 code, out = apply(force=True)
 check(code == 0 and not src.exists() and not status.read(W)["out_of_step"], "--force takes it out")
+check("note: --force: no blind check has approved test-circuit, tone-suppression" in out
+      and removal.runs(GONE)[-1].manifest["unapproved"] == ["test-circuit", "tone-suppression"],
+      f"and says which pages went in without an approval, in what it prints and in the archive ({out.strip()[:120]})")
 run("undo", GONE)
 for k, v in START.items():  # (index.md counts the human-reviewed pages)
     (ROOT / k).write_bytes(v)
@@ -1033,6 +1076,7 @@ check([e["page"] for e in json.loads((HOME / "plan.json").read_text(encoding="ut
       "a hub's scope and a line of index.md that link to it are pages to edit too")
 (HOME / "out" / "index.md").write_bytes(lf(idx_path).replace(f", from [[{GONE}]]", "").encode())
 (HOME / "out" / "hub-other.md").write_bytes(lf(hub_path).replace(f", with [[{GONE}]]", "").encode())
+approve("index", "hub-other")
 code, out = apply(stop_after="source")
 code, out = apply()
 check(code == 0 and "- [[test-circuit]]: written by hand\n" in lf(idx_path) and "**Scope:** The rest." in lf(hub_path) and GONE + "\\|" not in lf(hub_path),

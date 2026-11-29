@@ -28,7 +28,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import agents, builder, config, spend, tomlfile
+from . import agents, builder, config, programs, spend, tomlfile
 from .builder import BuilderError
 from .config import Wiki
 
@@ -92,6 +92,8 @@ def _claude(status: dict, cli: str | None) -> dict:
                "sign in to it; litwik then works through it. Or use Claude with an API key, below.")
     elif status.get("loggedIn") is True:
         state, detail, fix = "ok", f"The Claude Code on this computer is signed in ({status.get('authMethod') or 'your own account'}).", ""
+        behind = programs.claude_behind(cli)  # signed in, but older than the program litwik is built for
+        detail += f" {behind}" if behind else ""
     elif status.get("loggedIn") is False:
         state, detail = "missing", "The Claude Code on this computer is not signed in."
         fix = "Sign in to it yourself: run the command below in a terminal, then press Check again. litwik has no sign-in for Claude."
