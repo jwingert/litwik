@@ -595,15 +595,15 @@ def second_reading(b: Path) -> dict[str, dict]:
 
 
 def borderline_verdict(r: dict, v: dict | None, queued: bool) -> str:
-    """What becomes of a paper the first reader put in scope but called borderline (the human's wish, 2026-11-23: nothing
-    too borderline): '' ingest it, 'wait' no second reading yet, 'out' two judges put it out, 'hold' for the human."""
+    """What becomes of a paper the first reader put in scope but called borderline: '' ingest it, 'wait' no second reading
+    yet, 'out' two blind judges put it out. Nothing is held for a person (the human, 2026-11-30: the process decides, so a
+    user never has to): the majority of the three readings stands. The first reader said in, so a split second reading
+    (one in, one out) keeps the paper, and a lone judge's 'in' at low confidence keeps it too."""
     if not r.get("borderline") or queued:  # a paper the human queued is the human's decision already
         return ""
     if not v or v.get("verdict") in (None, "unjudged", "out-once"):
         return "wait"
-    if v["verdict"] == "out":
-        return "out"
-    return "hold" if v["verdict"] == "split" or (v.get("first") or {}).get("confidence") == "low" else ""
+    return "out" if v["verdict"] == "out" else ""
 
 
 NOT_READ = ("review", "commentary")  # kinds that are listed and searchable, and not read into the wiki (the human, 2026-11-25)
@@ -612,9 +612,10 @@ NOT_READ = ("review", "commentary")  # kinds that are listed and searchable, and
 def cmd_drafts(batch: str, results: str, date: str) -> int:
     """Frontmatter for each paper the readers judged in scope (never overwrites a page); keys-in.txt lists them. The
     papers judged out are recorded as exclusions (decisions file, then `litwik discover import`). A borderline paper is
-    drafted only after a second, blind reading keeps it with more than low confidence."""
+    drafted only after a second, blind reading, and goes the way the majority of the readings goes (borderline_verdict)."""
     b = bdir(batch)
-    res = {r["citekey"]: r for r in load(Path(results))}
+    data = load(Path(results))  # the workflow's return value ({results, missing}, as `flows run --out` writes it) or its list
+    res = {r["citekey"]: r for r in (data.get("results", []) if isinstance(data, dict) else data)}
     meta = load(b / "meta.json")
     conn = connect()
     ins, excl, wait, hold, other = [], [], [], [], []

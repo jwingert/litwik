@@ -407,20 +407,19 @@ batch.save(D / "rejudge-results.json", {"results": [{"citekey": NAMES["B3"], **j
 said = io.StringIO()
 with contextlib.redirect_stdout(said):
     batch.cmd_drafts("t8", str(D / "read.json"), "2026-11-29")
-check(batch.keys_in(D) == ["clear-2021-tones", "firm-2021-tones", "wanted-2021-tones"], f"one the second reading keeps is drafted ({batch.keys_in(D)})")
+check(batch.keys_in(D) == ["clear-2021-tones", "weak-2021-tones", "firm-2021-tones", "wanted-2021-tones", "split-2021-tones"],
+      f"the second reading's majority decides: kept at low confidence or by a split vote, a paper is drafted ({batch.keys_in(D)})")
 dec = [json.loads(x) for x in (T / "kb" / "decisions" / "fulltext-t8.jsonl").read_text(encoding="utf-8").splitlines()]
 check([(d["openalex"], d["decision"], d["screened_by"]) for d in dec] == [("B3", "exclude", "fulltext")] and "second reason (borderline; two blind judges)" in dec[0]["reason"],
       "one that two judges put out is excluded, with the second judge's reason")
-check(batch.held() == {"B4", "B7"} and not (SOURCES / f"{NAMES['B4']}.md").exists(), f"low confidence and a split vote are held for the human, not drafted ({batch.held()})")
+check(batch.held() == set() and (SOURCES / f"{NAMES['B4']}.md").exists(), f"nothing is held for a person ({batch.held()})")
 check(batch.load(D / "rejudge-args.json")["papers"] == [NAMES["B2"]], "one the judges gave no verdict on still waits")
-quiet(batch.cmd_drafts, "t8", str(D / "read.json"), "2026-11-29")
-check(len(batch.HELD.read_text(encoding="utf-8").splitlines()) == 2, "drafting again does not list a held paper twice")
 (VAULT / "discovery" / "facet-tags.jsonl").write_text("".join(json.dumps({"openalex": w, "facets": facets}) + "\n" for w in NAMES), encoding="utf-8")
 for k in NAMES.values():
     (SOURCES / f"{k}.md").unlink(missing_ok=True)
 quiet(batch.cmd_select, "t9", 20, ["primary"])
 picked = {p["openalex"] for p in batch.load(T / "kb" / "ingest" / "t9" / "selected.json")}
-check("B5" in picked and not picked & {"B4", "B7"}, f"select passes over held papers ({sorted(picked)})")
+check("B5" in picked, f"select picks the papers whose pages are gone again ({sorted(picked)})")
 (T / "kb" / "runs" / "queue.jsonl").write_text(json.dumps({"op": "add", "openalex": "B4", "when": "2026-11-23"}) + "\n", encoding="utf-8")
 quiet(batch.cmd_select, "t10", 20, ["primary"])
 check(batch.load(T / "kb" / "ingest" / "t10" / "selected.json")[0]["openalex"] == "B4", "unless the human queues one")
