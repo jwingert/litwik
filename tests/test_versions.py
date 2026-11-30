@@ -135,6 +135,7 @@ def fake_request(url, method="GET"):
 fetch_paper.openalex_work = lambda doi: WORKS.get(doi.lower(), {})
 fetch_paper.pmc_files = lambda pmcid: LISTINGS.get(pmcid, {})
 fetch_paper.request = fake_request
+fetch_paper.publisher_pdf = lambda doi: (None, "publisher page: not asked in tests")
 discover.by_doi = lambda dois: [w for d in dois for w in BYDOI.get(d, [])]
 dedupe.get = lambda path, params: {}  # OpenAlex lookups in dedupe answer 'unknown' unless a section fakes them
 dedupe.SOURCES = SOURCES

@@ -11,6 +11,10 @@ Sources, in order (all routes meant for programmatic access):
      raw/assets/<citekey>/<citekey>-fig2.jpg.
   2. Open-access PDF locations listed by OpenAlex. Only genuine PDFs are kept;
      a preprint-only copy is saved as <citekey>-preprint.pdf.
+  3. The PDF link the publisher's article page declares for indexers (its
+     citation_pdf_url meta tag), for the version of record only, when 1 and 2
+     gave no PDF. The page and the PDF are asked for under litwik's own name;
+     a site that refuses is left alone (the PDF goes on the checklist).
 
 Versions (CLAUDE.md section 3). Without --preprint the DOI is the version of
 record and files take the plain names above. With --preprint every file carries
@@ -180,6 +184,35 @@ def plan_openalex(citekey: str, work: dict, preprint_mode: bool = False,
     return items, skipped
 
 
+META_PDF = re.compile(r"<meta\b[^>]*>", re.I)
+
+
+def publisher_pdf(doi: str) -> tuple[str | None, str]:
+    """The PDF link the publisher's own article page declares (the `citation_pdf_url` meta tag most publishers set for
+    indexers), and a note on how it went. The page is the one the DOI resolves to, fetched with litwik's own honest
+    User-Agent; a site that refuses it is left alone."""
+    req = urllib.request.Request("https://doi.org/" + urllib.parse.quote(doi, safe="/"), headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            final, html = resp.geturl(), resp.read(2_000_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return None, f"publisher page refused (HTTP {exc.code})"
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, "publisher page: no response"
+    url = pdf_link(html, final)
+    return (url, f"declared on {final}") if url else (None, f"publisher page names no PDF ({final})")
+
+
+def pdf_link(html: str, base: str) -> str | None:
+    """The citation_pdf_url a page's meta tags declare, made absolute against the page's URL; None without one."""
+    for tag in META_PDF.findall(html):
+        if re.search(r"""name\s*=\s*["']citation_pdf_url["']""", tag, re.I):
+            m = re.search(r"""content\s*=\s*["']([^"']+)["']""", tag, re.I)
+            if m:
+                return urllib.parse.urljoin(base, m.group(1).replace("&amp;", "&"))
+    return None
+
+
 def version_problem(work: dict, doi: str, preprint: bool) -> str:
     """Why the requested version can't be confirmed from OpenAlex, or '' when it can. doi is normalised (norm_doi)."""
     if not work:
@@ -347,6 +380,14 @@ def main() -> int:
                 print(f"  would try    {describe(item)}  -> {verdict}")
             if not oa_items:
                 print("  no open-access PDF location listed")
+            if not args.preprint and not merged:
+                url, note = publisher_pdf(doi)
+                if url:
+                    status, _ = request(url, method="HEAD")
+                    verdict = "reachable" if status == 200 else f"blocked (HTTP {status or 'no response'})"
+                    print(f"  would try    {url}  [publisher page's PDF link, {note}]  -> {verdict}")
+                else:
+                    print(f"  {note}")
         return 1 if problems and not args.force else 0
 
     # Fetch the XML before the images, so the images can be saved under their figure labels.
@@ -379,6 +420,15 @@ def main() -> int:
                 have_pdf = True
                 break
             preprint_copy |= ok and not args.preprint and item["dest"].name == f"{args.citekey}-preprint.pdf"
+    if not have_pdf and not args.preprint and not merged:  # the DOI's own page is the version of record
+        url, note = publisher_pdf(doi)
+        if url:
+            result = fetch({"kind": "pdf", "url": url, "dest": PAPERS / f"{stem}.pdf", "size": None,
+                            "source": "publisher page's PDF link"})
+            print(f"  pdf    {url}  [publisher page's PDF link, {note}]  -> {result}")
+            have_pdf = result.startswith(("saved", "already"))
+        else:
+            print(f"  pdf    {note}")
     if have_pdf:
         print(f"  result: PDF in raw/papers/ ({stem}.pdf)")
         return 0
