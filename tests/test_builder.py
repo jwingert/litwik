@@ -37,7 +37,7 @@ os.environ["LITWIK_HOME"] = str(T / "home")
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ["PYTHONPATH"] = str(SRC) + os.pathsep + os.environ.get("PYTHONPATH", "")  # the steps run this checkout's tools
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
-from litwik import builder, config, jobs, service, sources, tomlfile  # noqa: E402
+from litwik import builder, config, jobs, service, servicetoken, sources, tomlfile  # noqa: E402
 
 RESULTS: list[tuple[bool, str]] = []
 
@@ -122,7 +122,7 @@ threading.Thread(target=server.run, daemon=True).start()
 
 def call(path: str, body: dict | None = None, method: str | None = None, headers: dict | None = None):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"} | (headers or {}))
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()} | (headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, json.loads(r.read() or b"{}")
@@ -758,7 +758,7 @@ after = call(f"{C}/claude/check?wiki=sleep", {}, "POST")[1]
 
 def answers_with(path: str) -> int:
     """The status a POST gets, whatever its body is (a route that is not there answers in plain text)."""
-    req = urllib.request.Request(BASE + path, data=b"{}", method="POST", headers={"Content-Type": "application/json", "X-Litwik": "1"})
+    req = urllib.request.Request(BASE + path, data=b"{}", method="POST", headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             return r.status

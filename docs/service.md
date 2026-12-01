@@ -4,6 +4,7 @@ Part of litwik's documentation; the short introduction is the [README](../README
 
 ```
 litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES]
+litwik open [--print] [--port 8765]
 ```
 
 One process holds the embedding and reranking models and serves every wiki registered on this machine, on this
@@ -20,15 +21,42 @@ computer only (127.0.0.1):
 
 - `/`: the app ([The app](app.md)), when it has been built.
 
-**What it answers.** Only requests addressed to this computer (127.0.0.1, localhost, ::1). A request that changes
+**Only its owner.** Every account on the computer can reach 127.0.0.1, so every request must show the service's
+token: a random secret made at its first start in `~/.litwik/service_token` (`LITWIK_HOME` moves it), readable by
+its owner only (0600, in a folder made 0700, on Linux and macOS). Without it, or with a wrong one, the answer is
+401 and nothing else; this holds for `/api/`, `/mcp/`, figures, PDFs, documents and the app's own pages.
+
+- The browser: `litwik open` opens `http://127.0.0.1:8765/?token=...` (on Windows; on Linux and macOS it prints the
+  address to paste, since other accounts can read a browser's command line). That one address answers with a cookie
+  named after the service's port and a fingerprint of the token (`litwik_8765_1a2b3c4d`; HttpOnly, SameSite=Strict,
+  kept 400 days) and sends the browser on to the same address without the token, so it leaves the address bar. Use
+  the address with 127.0.0.1 as given: a browser keeps the cookie for that name, not for localhost. `litwik service
+  --open` does the same on Windows. For a browser on another computer, through an SSH tunnel
+  (`ssh -L 8766:127.0.0.1:8765 server`), run `litwik open --print` where the service runs, change the port in the
+  address to the tunnel's local one, and open it: the browser sends the cookie back on any port, and the service looks
+  for the one it gave. The fingerprint keeps that cookie apart from the one of a service on your own computer on the
+  same port number.
+- Programs send `Authorization: Bearer <token>`: `litwik server` (a session's MCP server) and the app's chat read it
+  from the file, so a wiki's `.mcp.json` needs nothing new. `litwik server` and `litwik open` first ask
+  `/api/proof?nonce=<random>`, which the service answers without the token with an HMAC of the nonce and its port made
+  with the token, and send the token over that same connection only when it is right: another account that took the
+  port while the service was down is never given it. A script on your own account may simply send it:
+  `curl -H "Authorization: Bearer $(cat ~/.litwik/service_token)" http://127.0.0.1:8765/api/wikis`. The chat's
+  Claude Code is given it in a file it reads as it starts (deleted once it has), never on its command line, and
+  never sees the token file: its name is one the chat's guard refuses.
+- To change the token, delete the file: the service makes a new one at once, and the browser needs `litwik open`
+  again. A token file that is a link, another account's, or readable by others is replaced in the same way.
+
+**What it answers.** Only requests addressed to this computer (127.0.0.1, localhost, ::1), with the token. A request that changes
 something (POST, PUT, DELETE: the `citations` and `check-draft` routes, `tools/<name>`, the PDF routes) must carry
 the header `X-Litwik` with any value, or post JSON (`Content-Type: application/json`), as the app, `litwik server`
-and the app's chat do; a script that calls the service does the same (`curl -H "X-Litwik: 1" ...`). A browser page
+and the app's chat do; a script that calls the service does the same (`curl -H "X-Litwik: 1" -H "Authorization: Bearer ..." ...`). A browser page
 on another site can send neither without asking the service first, which it never allows, so it cannot make the
 service act; the routes under `/api/` and `/mcp/` also refuse what a browser marks as coming from
 another site, and files served from them that a browser could run (HTML, SVG, XML, scripts) are sandboxed and
-offered as downloads. MCP clients that post JSON to `/mcp/<wiki>/` need no header. Litwik's browser extension
-hands over PDFs on its two routes without it, by its own origin.
+offered as downloads. MCP clients that post JSON to `/mcp/<wiki>/` need no `X-Litwik` header (the token, yes).
+Litwik's browser extension hands over PDFs on its two routes without it, by its own origin, and with the browser's
+cookie.
 
 **Models are held only while they are used.** A process loads the two models at its first search (the service at
 its start, so the app's first search is quick) and lets them go after ten minutes without one: their memory on the

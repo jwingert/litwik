@@ -17,8 +17,10 @@ are let go (measured 2026-11-23). Every open Claude session has a server of its 
   the first search loads the models (some seconds), and they are let go again after ten idle minutes (search.py).
 
 The service is looked for at LITWIK_SERVICE (default http://127.0.0.1:8765, the port `litwik service` uses; "off"
-turns the passing off). It is asked again at most every half minute, so a service started or stopped while a session
-is open is noticed. Everything else (passages, papers, figures, the Library's lists) is read from the database by the
+turns the passing off), with the service's token from litwik's folder (servicetoken.py: every request to the service
+must show it), read again at each request and sent only to a program on this computer that has first shown, on the same
+connection, that it holds the token (another account could be listening on the port while the service is down). It is asked again at most every half minute, so a service started or
+stopped while a session is open is noticed. Everything else (passages, papers, figures, the Library's lists) is read from the database by the
 session's own server, which needs no model for it.
 """
 
@@ -31,11 +33,12 @@ import re
 import sys
 import time
 import urllib.error
-import urllib.request
+import urllib.parse
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
+from . import servicetoken
 from .config import Wiki
 from .kb import Kb
 from .works import LibraryTools, Works
@@ -65,9 +68,34 @@ class Service:
         self.looked = 0.0
         self.passed = 0  # calls the service answered
 
+    def _where(self) -> tuple[str, int, str] | None:
+        """(host, port, path prefix) of the service when it is on this computer; None otherwise. The token is sent only
+        there (LITWIK_SERVICE could name another computer, where it would let whoever runs that use the owner's service),
+        and even there only to a program that shows it holds the token (servicetoken.request)."""
+        split = urllib.parse.urlsplit(self.address)
+        host = (split.hostname or "").lower()
+        if split.scheme != "http" or host not in ("127.0.0.1", "localhost", "::1"):
+            return None
+        try:
+            return host, split.port or 80, split.path.rstrip("/")
+        except ValueError:
+            return None
+
+    def _send(self, method: str, path: str, timeout: float, body: bytes | None = None, headers: dict | None = None):
+        """One request to the service with the token: its JSON answer. urllib.error.HTTPError for an answer that is not
+        200, servicetoken.NotOwner when what answers is not the owner's service, OSError when nothing does."""
+        where = self._where()
+        if where is None:
+            raise servicetoken.NotOwner(f"{self.address} is not on this computer: the service's token is not sent there")
+        host, port, prefix = where
+        status, data = servicetoken.request(port, method, prefix + path, body=body, timeout=timeout, host=host,
+                                            headers={"Accept": "application/json", **(headers or {})})
+        if status != 200:
+            raise urllib.error.HTTPError(self.address + path, status, data[:200].decode("utf-8", "replace"), None, None)
+        return json.loads(data)
+
     def _get(self, path: str, timeout: float):
-        with urllib.request.urlopen(urllib.request.Request(self.address + path, headers={"Accept": "application/json"}), timeout=timeout) as r:
-            return json.load(r)
+        return self._send("GET", path, timeout)
 
     def serves(self) -> bool:
         """Whether a service is up that serves this very wiki (the same folder, not only the same name) and takes
@@ -76,15 +104,21 @@ class Service:
             return False
         if self.found is not None and time.monotonic() - self.looked < LOOK_EVERY:
             return self.found
-        self.looked, was = time.monotonic(), self.found
+        self.looked, was, why = time.monotonic(), self.found, "no litwik service for this wiki"
         try:  # (the health route alone: it answers at once, where /api/wikis counts every wiki's works first)
             health = self._get("/api/health", LOOK_TIMEOUT)
             folder = (health.get("folders") or {}).get(self.wiki.name)
             self.found = bool(health.get("tools")) and bool(folder) and Path(folder).resolve() == self.wiki.root.resolve()
+        except servicetoken.NotOwner as exc:  # (its token was not sent)
+            self.found, why = False, f"not passing searches to {self.address}: {exc} (another account's program, or a service with another LITWIK_HOME)"
+        except urllib.error.HTTPError as exc:
+            self.found = False
+            if exc.code == 401:
+                why = f"the litwik service at {self.address} refused this session's token (its token changed just now?)"
         except Exception:  # noqa: BLE001 - no service, an older one, or something else on that port
             self.found = False
         if self.found != was:  # to the session's log, never to stdout: that is the protocol's
-            print(f"litwik server: {'passing searches to the litwik service at ' + self.address if self.found else 'no litwik service for this wiki; searching here'}",
+            print(f"litwik server: {'passing searches to the litwik service at ' + self.address if self.found else why + '; searching here'}",
                   file=sys.stderr, flush=True)
         return self.found
 
@@ -93,11 +127,9 @@ class Service:
         if not self.serves():
             return False, None
         body = json.dumps(arguments, ensure_ascii=False).encode("utf-8")
-        request = urllib.request.Request(f"{self.address}/api/wikis/{self.wiki.name}/tools/{name}", data=body,
-                                         headers={"Content-Type": "application/json", "X-Litwik": "1"}, method="POST")
-        try:
-            with urllib.request.urlopen(request, timeout=CALL_TIMEOUT) as r:
-                result = json.load(r)["result"]
+        try:  # (the program on the port shows again that it is the service, on the connection the call then goes over)
+            result = self._send("POST", f"/api/wikis/{urllib.parse.quote(self.wiki.name, safe='')}/tools/{name}", CALL_TIMEOUT, body,
+                                {"Content-Type": "application/json", "X-Litwik": "1"})["result"]
         except Exception:  # noqa: BLE001 - gone, busy past the wait, or it refused the call: done here instead
             self.found, self.looked = False, time.monotonic()
             return False, None

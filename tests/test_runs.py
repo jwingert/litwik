@@ -438,7 +438,7 @@ print("\n== 6. The routes, in the app's own service")
 for name in ("LITWIK_WIKI",):
     os.environ.pop(name, None)
 served = make_wiki("served")
-from litwik import service  # noqa: E402
+from litwik import service, servicetoken  # noqa: E402
 
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
@@ -453,7 +453,7 @@ threading.Thread(target=server.run, daemon=True).start()
 
 def call(path: str, body=None, method: str | None = None, headers: dict | None = None, raw: bytes | None = None):
     data = raw if raw is not None else None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"} | (headers or {}))
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()} | (headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             code, body = resp.status, resp.read()

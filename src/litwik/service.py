@@ -2,6 +2,7 @@
 
 Usage:
   litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES]
+  litwik open [--print] [--port 8765]     (the app in the browser, which is given the service's token: servicetoken.py)
 
 It serves, on this computer only (127.0.0.1):
   /api/...          JSON for the app: wikis, search, papers, passages, figures, wiki pages, citation checks,
@@ -14,8 +15,10 @@ The wikis are the ones registered in ~/.litwik/wikis.toml, plus the one the comm
 loaded once and shared by the wikis that use them; a search then costs the query alone, not a 13 s start.
 Batch tools (build, discover, dedupe, facets) stay separate commands: they change one wiki and run to an end.
 
-Requests are refused unless they are addressed to this computer by a local name (127.0.0.1, localhost) and, when a
-browser sends an Origin, that origin is local too. The service sends no cross-origin permission, so a web page
+Every request must show the service's token (servicetoken.py): other accounts on the same computer can reach
+127.0.0.1 too. litwik's own clients send it as `Authorization: Bearer ...`; the browser is given it as a cookie by the
+address `litwik open` opens. Requests are also refused unless they are addressed to this computer by a local name
+(127.0.0.1, localhost) and, when a browser sends an Origin, that origin is local too. The service sends no cross-origin permission, so a web page
 from elsewhere cannot read the corpus through the browser. A search model that is not in the cache yet is downloaded
 when the service starts, with its progress in the app; once every model is there the model libraries make no outside
 requests. `--online` keeps them asking (a model that is not pinned to a commit then gets its newest files).
@@ -32,9 +35,10 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
-from . import __version__, config, install, lookup, owntext, pdfs, runs
+from . import __version__, config, install, lookup, owntext, pdfs, runs, servicetoken
 
 LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
 DEFAULT_PORT = 8765
@@ -350,17 +354,84 @@ def secured(send, path: str):
     return wrapped
 
 
+UNAUTHORIZED = ("this litwik service answers its owner only. Open the app with `litwik open` on the computer the service "
+                "runs on (for a browser on another computer, through an SSH tunnel: `litwik open --print`, then change the "
+                "port in the address to your end of the tunnel), at the 127.0.0.1 address it gives: a browser keeps the "
+                "cookie for that name only, not for localhost. A program sends the token kept in litwik's folder "
+                f"({servicetoken.FILE_NAME}) as the header Authorization: Bearer <token>.")
+
+
+def entry(scope: dict, port: int, token: str) -> tuple[int, list, bytes] | None:
+    """The browser's way in: a GET of one of the app's addresses carrying ?token=. With the right token the answer sets
+    the cookie named after the service's port and sends the browser on (303) to the same address without the token, so
+    that it leaves the address bar and the history; with a wrong one, 401. None for any other request. Only the app's
+    own addresses take it: nothing under /api/ or /mcp/ is ever let through by a token in its address."""
+    path = scope.get("path", "")
+    if scope["type"] != "http" or scope.get("method", "GET").upper() not in ("GET", "HEAD") or path.startswith(("/api/", "/mcp/")):
+        return None
+    query = scope.get("query_string", b"").decode("latin-1")
+    given = [v for k, v in urllib.parse.parse_qsl(query, keep_blank_values=True) if k == servicetoken.ENTRY_PARAM]
+    if not given:
+        return None
+    if not any(servicetoken.matches(v, token) for v in given):
+        return 401, [(b"content-type", b"text/plain; charset=utf-8")], ("Wrong or old token. " + UNAUTHORIZED + "\n").encode()
+    raw = (scope.get("raw_path") or path.encode("utf-8")).decode("latin-1").split("?", 1)[0]
+    where = servicetoken.without_token(raw, query)
+    return 303, [(b"location", where.encode("latin-1")), (b"set-cookie", servicetoken.set_cookie(port, token).encode("latin-1")),
+                 (b"cache-control", b"no-store"), (b"referrer-policy", b"no-referrer"),
+                 (b"content-type", b"text/plain; charset=utf-8")], b"Opening litwik.\n"
+
+
+def shown(scope: dict, port: int, token: str) -> tuple[int, list, bytes] | None:
+    """The service's proof that it holds the token (servicetoken.proof), answered to a GET of PROOF_PATH?nonce= without
+    the token: litwik's own clients ask for it before they send the token, so that a program of another account that
+    took the port never receives it. The answer tells nothing of the token. None for any other request."""
+    if (scope["type"] != "http" or scope.get("path") != servicetoken.PROOF_PATH
+            or scope.get("method", "GET").upper() not in ("GET", "HEAD")):
+        return None
+    query = scope.get("query_string", b"").decode("latin-1")
+    nonce = next((v for k, v in urllib.parse.parse_qsl(query) if k == "nonce"), "")
+    if not 16 <= len(nonce) <= 128:
+        return 400, [(b"content-type", b"application/json")], json.dumps({"error": "send ?nonce= (16 to 128 characters)"}).encode()
+    body = json.dumps({"proof": servicetoken.proof(token, port, nonce)}).encode()
+    return 200, [(b"content-type", b"application/json"), (b"cache-control", b"no-store")], body
+
+
 class LocalOnly:
     """Refuse requests not addressed to this computer, browser requests from another site, and requests that change
-    something without the app's header (`refusal`); add the security headers to every answer (`secured`)."""
+    something without the app's header (`refusal`); then refuse every request that does not show the service's token
+    (servicetoken.py), as an Authorization: Bearer header or as the cookie this service gave (named by the port it
+    listens on and the token's fingerprint), but for the browser's way in (`entry`) and the service's proof that it
+    holds the token (`shown`). Add the security headers to every answer (`secured`).
 
-    def __init__(self, app):
-        self.app = app
+    `port`: the one the service was started on. The port a request came in on (the server's own, in the request) is
+    used when there is one, so a cookie is looked for by the name the service gave it."""
+
+    def __init__(self, app, port: int = DEFAULT_PORT):
+        self.app, self.port = app, port
+        servicetoken.ensure()  # made at the start, so `litwik open` and the MCP servers find it before the first request
+
+    def _port(self, scope: dict) -> int:
+        server = scope.get("server") or ()
+        return server[1] if len(server) > 1 and isinstance(server[1], int) else self.port
 
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket"):
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
             status, why = refusal(scope, headers)
+            answer = None
+            if not status:
+                port, token = self._port(scope), servicetoken.current()
+                answer = shown(scope, port, token) or entry(scope, port, token)
+                if answer is None and not any(servicetoken.matches(v, token) for v in servicetoken.presented(headers, port, token)):
+                    status, why = 401, UNAUTHORIZED
+            if answer is not None:  # the browser's way in, or the proof (a GET: no body to take in)
+                code, extra, body = answer
+                await send({"type": "http.response.start", "status": code,
+                            "headers": [*extra, (b"content-length", str(len(body)).encode()), (b"x-content-type-options", b"nosniff"),
+                                        (b"x-frame-options", b"DENY")]})
+                await send({"type": "http.response.body", "body": b"" if scope.get("method") == "HEAD" else body})
+                return
             if status:
                 # take in what was sent before answering, as `drained` does: closing with the body unread resets the
                 # connection on Windows. A body over the size limit or of unknown length is not read, nor one a client
@@ -369,10 +440,15 @@ class LocalOnly:
                 closing = status in (411, 413) or "expect" in headers
                 if scope["type"] == "http" and not closing:
                     await _drain(receive, asyncio.get_running_loop().time() + DRAIN_S)
-                body = json.dumps({"error": why}).encode()
                 extra = [(b"connection", b"close")] if closing else []
+                # (a page of the app, opened in a browser that has no cookie yet, says how to get one in plain words)
+                api = scope.get("path", "").startswith(("/api/", "/mcp/"))
+                body = json.dumps({"error": why}).encode() if api or status != 401 else (why + "\n").encode()
+                kind = b"application/json" if api or status != 401 else b"text/plain; charset=utf-8"
+                if status == 401:
+                    extra.append((b"www-authenticate", b'Bearer realm="litwik"'))
                 await send({"type": "http.response.start", "status": status,
-                            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+                            "headers": [(b"content-type", kind), (b"content-length", str(len(body)).encode()),
                                         (b"x-content-type-options", b"nosniff"), *extra]})
                 await send({"type": "http.response.body", "body": body})
                 return
@@ -1426,7 +1502,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     routes += lookup.routes(wikis)  # a work found by its PMID, DOI, PMC id or OpenAlex id, as typed in a search (lookup.py)
     routes += [Route("/api/{rest:path}", lambda request: fail(404, "no such route")),
                Route("/{path:path}", app_file)]
-    return LocalOnly(Starlette(routes=routes, lifespan=lifespan))
+    return LocalOnly(Starlette(routes=routes, lifespan=lifespan), port)
 
 
 def main() -> int:
@@ -1454,7 +1530,7 @@ def main() -> int:
     import uvicorn
 
     # with no wiki yet, the app opens on making the first one, and the rest of the service starts when it exists
-    app = create_app(wikis, args.port, file_inbox=not args.no_filing) if wikis else LocalOnly(FirstRun(args.port, not args.no_filing))
+    app = create_app(wikis, args.port, file_inbox=not args.no_filing) if wikis else LocalOnly(FirstRun(args.port, not args.no_filing), args.port)
     if args.idle is not None:
         from . import search as search_mod
 
@@ -1463,10 +1539,19 @@ def main() -> int:
           f"(wikis: {', '.join(wikis) or 'none yet: the app opens on making the first one'})", flush=True)
     for name in wikis:
         print(f"  MCP for {name}: http://127.0.0.1:{args.port}/mcp/{name}/", flush=True)
-    if args.open:
+    # (the token itself is never printed here: this output may go to a log that others can read)
+    print(f"  every request needs the token in {servicetoken.path()}: open the app with `litwik open`"
+          + ("" if args.port == DEFAULT_PORT else f" --port {args.port}")
+          + " (`litwik open --print` for a browser on another computer, through an SSH tunnel)", flush=True)
+    if args.open and os.name == "posix":
+        # (not handed to the browser here: on Linux and macOS its command line, with the token in it, can be read by
+        # every account on the computer; nor printed: this output may go to a log)
+        print("  --open: on Linux and macOS run `litwik open` in another terminal, which prints the address to paste "
+              "into your browser", flush=True)
+    elif args.open:
         import webbrowser
 
-        threading.Timer(1.5, webbrowser.open, args=(f"http://127.0.0.1:{args.port}/",)).start()
+        threading.Timer(1.5, webbrowser.open, args=(servicetoken.entry_url(args.port, servicetoken.ensure()),)).start()
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
     return 0
 

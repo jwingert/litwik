@@ -5,10 +5,12 @@ import { BrowserRouter } from 'react-router-dom';
 
 import { ApiError } from './api';
 import { App } from './App';
+import { watchAccess } from './lib/access';
 import { startTheme } from './lib/theme';
 import './styles.css';
 
 startTheme();
+watchAccess();
 
 const client = new QueryClient({
   defaultOptions: {

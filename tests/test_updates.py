@@ -52,7 +52,7 @@ os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ["PYTHONPATH"] = os.pathsep.join([str(SRC), str(TOOLS), os.environ.get("PYTHONPATH", "")])  # the steps run this checkout's tools
 os.environ["STANDIN_DIR"] = str(TOOLS)
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
-from litwik import builder, config, jobs, service, spend, updates  # noqa: E402
+from litwik import builder, config, jobs, service, servicetoken, spend, updates  # noqa: E402
 
 RESULTS: list[tuple[bool, str]] = []
 PY = sys.executable
@@ -178,7 +178,7 @@ from litwik import common, screen  # noqa: E402  (bound to the wiki the service 
 
 def call(path: str, body: dict | None = None, method: str | None = None):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"})
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, json.loads(r.read() or b"{}")
@@ -939,7 +939,7 @@ status, chat = call(f"{R}/agent/sessions", {"agent": "priced", "model": "fake-mo
 
 
 def turn(session_id: str, text: str) -> list[dict]:
-    req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn", data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json", "X-Litwik": "1"})
+    req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn", data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
     events = []
     with urllib.request.urlopen(req, timeout=120) as r:
         for raw in r:

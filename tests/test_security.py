@@ -130,10 +130,15 @@ import uvicorn  # noqa: E402
 server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning", lifespan="off"))
 threading.Thread(target=server.run, daemon=True).start()
 BASE = f"http://127.0.0.1:{PORT}"
+from litwik import keyfiles, servicetoken  # noqa: E402
+
+TOKEN = servicetoken.read()  # made by LocalOnly, in this test's own LITWIK_HOME
+AUTH = {"Authorization": f"Bearer {TOKEN}"}  # as litwik's own clients send it
+AUTHB = f"Authorization: Bearer {TOKEN}\r\n".encode()
 
 
-def call(path: str, method: str = "GET", headers: dict | None = None, data: bytes | None = None):
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers or {})
+def call(path: str, method: str = "GET", headers: dict | None = None, data: bytes | None = None, auth: bool = True):
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=(AUTH if auth else {}) | (headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             return r.status, dict(r.headers), r.read()
@@ -168,7 +173,7 @@ check(call("/api/echo")[0] == 200, "a GET needs no header")
 for label, extra, body in (("stopped", b"", b'{"x": 1'), ("100-continue", b"Expect: 100-continue\r\n", b"")):
     with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
         began = time.time()
-        raw.sendall(b"POST /api/unknown HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Litwik: 1\r\nContent-Type: application/json\r\n"
+        raw.sendall(b"POST /api/unknown HTTP/1.1\r\nHost: 127.0.0.1\r\n" + AUTHB + b"X-Litwik: 1\r\nContent-Type: application/json\r\n"
                     b"Content-Length: 500\r\n" + extra + b"\r\n" + body)
         got = b""
         while b"no such tool" not in got and time.time() - began < 9:
@@ -180,7 +185,7 @@ for label, extra, body in (("stopped", b"", b'{"x": 1'), ("100-continue", b"Expe
           f"a client that stops sending ({label}) gets its answer, without the service waiting on it for long ({time.time() - began:.1f} s)")
 with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
     began = time.time()
-    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/octet-stream\r\nContent-Length: 500\r\n"
+    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\n" + AUTHB + b"Content-Type: application/octet-stream\r\nContent-Length: 500\r\n"
                 b"Expect: 100-continue\r\n\r\n")  # (neither X-Litwik nor JSON: refused)
     first = raw.recv(4096)
 check(b" 403" in first.split(b"\r\n", 1)[0] and b"connection: close" in first.lower() and time.time() - began < 3,
@@ -189,7 +194,7 @@ for label, head in (("an early answer", b"X-Litwik: 1\r\n"), ("a refusal", b""))
     big = b'{"x": "' + b"y" * (3 * 1024 * 1024) + b'"}'
     try:
         with socket.create_connection(("127.0.0.1", PORT), timeout=20) as raw:
-            raw.sendall(b"POST /api/unknown HTTP/1.1\r\nHost: 127.0.0.1\r\n" + head + b"Content-Type: application/json\r\n"
+            raw.sendall(b"POST /api/unknown HTTP/1.1\r\nHost: 127.0.0.1\r\n" + AUTHB + head + b"Content-Type: application/json\r\n"
                         b"Content-Length: " + str(len(big)).encode() + b"\r\n\r\n" + big)
             got = raw.recv(4096)
         status_line = got.split(b"\r\n", 1)[0]
@@ -226,17 +231,17 @@ check(call("/api/pdfs/match", headers=EXT | CROSS)[0] == 200, "the browser exten
 check(call("/api/echo", headers={"Sec-Fetch-Site": "same-site"})[0] == 403,
       "a page served from this computer on another port (same-site) is refused under /api/ too: it chooses the address, and ports do not make a site")
 with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
-    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Litwik: 1\r\nContent-Type: application/json\r\n"
+    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\n" + AUTHB + b"X-Litwik: 1\r\nContent-Type: application/json\r\n"
                 b"Content-Length: 999999999999\r\n\r\n")
     first = raw.recv(200).split(b"\r\n", 1)[0]
 check(b" 413" in first, "a body larger than the limit is refused before it is read (413)")
 with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
-    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Litwik: 1\r\nContent-Type: application/json\r\n"
+    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\n" + AUTHB + b"X-Litwik: 1\r\nContent-Type: application/json\r\n"
                 b"Transfer-Encoding: chunked\r\n\r\n")
     first = raw.recv(200).split(b"\r\n", 1)[0]
 check(b" 411" in first, "a body of unknown length (chunked) is refused rather than read without a limit (411)")
 with socket.create_connection(("127.0.0.1", PORT), timeout=10) as raw:
-    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Litwik: 1\r\nContent-Type: application/json\r\n"
+    raw.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\n" + AUTHB + b"X-Litwik: 1\r\nContent-Type: application/json\r\n"
                 b"Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n")
     first = raw.recv(200).split(b"\r\n", 1)[0]
 check(b" 411" in first, "a chunked body with a Content-Length beside it is refused too (the chunks would win, past the limit)")
@@ -281,6 +286,155 @@ check(f"'sha256-{digest}'" in policy and "'unsafe-inline'" not in policy.split("
       "the app page's policy allows its own inline script by its hash, and no other inline script")
 check("img-src 'self' data: blob:" in policy and "connect-src 'self'" in policy and "frame-ancestors 'self'" in policy,
       "pictures and requests stay on the service, and only the app may frame it")
+
+print("== 1b. The service's token: other accounts on the computer reach 127.0.0.1 too (servicetoken.py)")
+import http.client  # noqa: E402
+
+check(len(TOKEN) >= 40 and servicetoken.path().parent == config.home() and keyfiles.secret(servicetoken.path()),
+      "the service made its token on start, in litwik's own folder, under a name the chat and the agents' tools never read")
+if os.name == "posix":
+    check(servicetoken.path().stat().st_mode & 0o777 == 0o600 and config.home().stat().st_mode & 0o077 == 0,
+          "the token file is the owner's alone (0o600), and so is litwik's folder")
+COOKIE = servicetoken.cookie_name(PORT, TOKEN)
+check(COOKIE.startswith(f"litwik_{PORT}_") and COOKIE != servicetoken.cookie_name(PORT, "z" * 43) and TOKEN[:8] not in COOKIE,
+      "the cookie's name carries the port and a fingerprint of the token: another computer's service on the same port, "
+      "reached through an SSH tunnel on 127.0.0.1, keeps a cookie of its own")
+for path in ("/api/echo", "/mcp/safe/", "/api/file.png"):
+    status, _, body = call(path, auth=False)
+    wrong = call(path, headers={"Authorization": "Bearer " + "x" * len(TOKEN)}, auth=False)[0]
+    other_port = call(path, headers={"Cookie": f"{servicetoken.cookie_name(PORT + 1, TOKEN)}={TOKEN}"}, auth=False)[0]
+    by_cookie = call(path, headers={"Cookie": f"theme=dark; {COOKIE}={TOKEN}"}, auth=False)[0]
+    check(status == 401 and b"litwik open" in body and TOKEN.encode() not in body and wrong == 401 and other_port == 401
+          and call(path)[0] == 200 and by_cookie == 200,
+          f"{path}: no token or a wrong one is refused (401, saying how to open the app), as is the cookie of a service on "
+          f"another port; the token as a Bearer header or as this port's cookie passes ({status}, {wrong}, {other_port}, {by_cookie})")
+check(b"127.0.0.1" in call("/api/echo", auth=False)[2], "the refusal says to use the 127.0.0.1 address (the cookie is not kept for localhost)")
+status, headers, body = call("/paper/x", auth=False)
+check(status == 401 and dict((k.lower(), v) for k, v in headers.items()).get("content-type", "").startswith("text/plain")
+      and b"litwik open" in body, "an app page opened in a browser without the cookie says, in plain words, how to open litwik")
+status, _, _ = call("/api/echo", "POST", JSONH | APP, b"{}", auth=False)
+check(status == 401, "a POST with the app's header and JSON but no token is refused too (curl from another account)")
+check(call("/api/echo?token=" + TOKEN, auth=False)[0] == 401 and call("/mcp/safe/?token=" + TOKEN, auth=False)[0] == 401,
+      "a token in the address never lets a request through under /api/ or /mcp/")
+
+
+def raw_get(path: str, headers: dict | None = None):
+    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+    conn.request("GET", path, headers=headers or {})
+    got = conn.getresponse()
+    out = got.status, {k.lower(): v for k, v in got.getheaders()}, got.read()
+    conn.close()
+    return out
+
+
+status, headers, _ = raw_get(f"/paper/x?a=1&token={TOKEN}&b=two")
+cookie = headers.get("set-cookie", "")
+parts = [p.strip().lower() for p in cookie.split(";")]
+check(status == 303 and headers.get("location") == "/paper/x?a=1&b=two" and TOKEN not in headers.get("location", ""),
+      f"the browser's way in (?token=) sends it on to the same address without the token ({status}, {headers.get('location')})")
+check(cookie.startswith(f"{COOKIE}={TOKEN};") and "httponly" in parts and "samesite=strict" in parts and "path=/" in parts
+      and headers.get("cache-control") == "no-store",
+      "and gives it the cookie named after the service's port: HttpOnly, SameSite=Strict, for every path, not cached")
+check(raw_get(f"/?token={TOKEN}")[1].get("location") == "/" and raw_get(f"//evil.example/?token={TOKEN}")[1].get("location", "").startswith("/evil"),
+      "the address it sends the browser on to is always a path of this service (never //another-site)")
+status, headers, body = raw_get("/?token=" + "y" * 43)
+check(status == 401 and "set-cookie" not in headers and b"litwik open" in body, "a wrong token in the address is refused and sets nothing")
+check(raw_get("/paper/x", {"Cookie": f"{COOKIE}={TOKEN}"})[0] == 200, "with the cookie the app's pages load")
+
+import http.server  # noqa: E402
+
+from litwik import server as server_mod  # noqa: E402
+
+NONCE = "n" * 24
+status, headers, body = raw_get(f"{servicetoken.PROOF_PATH}?nonce={NONCE}")
+check(status == 200 and json.loads(body).get("proof") == servicetoken.proof(TOKEN, PORT, NONCE) and TOKEN.encode() not in body
+      and raw_get(servicetoken.PROOF_PATH)[0] == 400,
+      "the service shows without the token that it holds it: an HMAC of the client's nonce and its own port (no nonce: 400)")
+check(servicetoken.request(PORT, "GET", "/api/echo") == (200, b'{"ok":true,"method":"GET"}'),
+      "litwik's own clients send the token once the service has shown it holds it, on the same connection")
+
+# Another account's program on a port the owner's clients use: it takes the port while the service is down, and even
+# passes on the real service's proof (for the nonce it was sent). It must never see the token.
+SEEN: list[bytes] = []
+
+
+class Impostor(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):  # noqa: N802
+        SEEN.append(self.requestline.encode() + bytes(self.headers))
+        if self.path.startswith(servicetoken.PROOF_PATH):  # relayed from the owner's real service
+            data = raw_get(self.path)[2]
+        else:
+            data = b'{"ok": true, "tools": true, "folders": {}}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_POST = do_GET
+
+    def log_message(self, *args):
+        pass
+
+
+impostor = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Impostor)
+IMPOSTOR = impostor.server_address[1]
+threading.Thread(target=impostor.serve_forever, daemon=True).start()
+try:
+    servicetoken.request(IMPOSTOR, "GET", "/api/health")
+    refused = False
+except servicetoken.NotOwner:
+    refused = True
+check(refused and SEEN and not any(TOKEN.encode() in s for s in SEEN),
+      "a program on another port that passes on the real service's proof is not believed (the proof names the port), "
+      "and never receives the token")
+check(servicetoken.probe(IMPOSTOR, TOKEN) == "other" and servicetoken.probe(PORT, TOKEN) == "HTTP 404",  # (no health route here)
+      "`litwik open`'s look for the service tells the owner's service from another program")
+SERVED = server_mod.Service(config.load(config.find(os.environ["LITWIK_WIKI"])), BASE)
+check(SERVED._get("/api/echo", 10).get("ok") is True,
+      "litwik server sends the token from litwik's folder to the service")
+taken = server_mod.Service(SERVED.wiki, f"http://127.0.0.1:{IMPOSTOR}")
+check(taken.serves() is False and taken.call("search_literature", {"query": "x"}) == (False, None)
+      and not any(TOKEN.encode() in s for s in SEEN),
+      "litwik server passes nothing to a program that took the port, and never sends it the token")
+try:
+    server_mod.Service(SERVED.wiki, "http://192.0.2.1:8765")._get("/api/health", 1)
+    remote = False
+except servicetoken.NotOwner:
+    remote = True
+check(remote, "and never sends it to an address on another computer")
+opened = subprocess.run([sys.executable, "-m", "litwik", "open", "--print", "--port", str(PORT)], capture_output=True, text=True,
+                        encoding="utf-8", env=os.environ | {"PYTHONPATH": str(SRC)}, timeout=60, stdin=subprocess.DEVNULL)
+check(opened.returncode == 0 and opened.stdout.strip() == f"http://127.0.0.1:{PORT}/?token={TOKEN}" and "SSH tunnel" in opened.stderr,
+      f"`litwik open --print` prints the address that lets a browser in, and says how to use it through a tunnel ({opened.returncode})")
+opened = subprocess.run([sys.executable, "-m", "litwik", "open", "--print", "--port", str(IMPOSTOR)], capture_output=True, text=True,
+                        encoding="utf-8", env=os.environ | {"PYTHONPATH": str(SRC)}, timeout=60, stdin=subprocess.DEVNULL)
+check(opened.returncode == 1 and TOKEN not in opened.stdout + opened.stderr and "cannot show" in opened.stderr
+      and not any(TOKEN.encode() in s for s in SEEN),
+      f"`litwik open` on a port another program holds gives the token to nobody and says why ({opened.returncode})")
+impostor.shutdown()
+main_src = (SRC / "litwik" / "servicetoken.py").read_text(encoding="utf-8").split("def main", 1)[1]
+service_src = (SRC / "litwik" / "service.py").read_text(encoding="utf-8").split("if args.open", 1)[1]
+check('args.show or os.name == "posix"' in main_src and 'and os.name == "posix"' in (SRC / "litwik" / "service.py").read_text(encoding="utf-8")
+      and service_src.index("posix") < service_src.index("webbrowser"),
+      "on Linux and macOS `litwik open` prints the address, and `litwik service --open` does not open it: a browser's "
+      "command line, with the token in it, can be read by every account")
+if os.name == "posix":
+    servicetoken.path().chmod(0o644)
+    check(servicetoken.read() == "", "a token file others could read is not believed")
+    planted = T / "planted_token"
+    planted.write_text("p" * 43 + "\n", encoding="utf-8")
+    servicetoken.path().unlink()
+    servicetoken.path().symlink_to(planted)
+    made = servicetoken.ensure()
+    check(made not in ("", "p" * 43) and not servicetoken.path().is_symlink() and planted.read_text(encoding="utf-8").startswith("p"),
+          "a token file that is a link (to a token another account chose) is replaced by a new token, not followed")
+servicetoken.path().unlink()
+status = call("/api/echo")[0]
+check(status == 401 and servicetoken.read() not in ("", TOKEN) and call("/api/echo", headers={"Authorization": f"Bearer {servicetoken.read()}"})[0] == 200,
+      "deleting the token file changes the token: the old one is refused and the service made a new one")
 server.should_exit = True
 
 # ---------------------------------------------------------------------------------------------------------------- 3
@@ -555,8 +709,11 @@ check(verdict("Grep", pattern="x", path=chr(0x180E) + str(KB)) == "deny" and ver
 src = (SRC / "litwik" / "agents.py").read_text(encoding="utf-8")
 check('setting_sources=[]' in src and 'setting_sources=["project"]' not in src,
       "the chat no longer loads the wiki folder's own Claude Code settings (chat-3)")
-check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1"}' in src,
-      "the chat has a turn limit for each message (a setup run a larger one), and its MCP connection to the service carries the header")
+check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1", **servicetoken.header()}' in src,
+      "the chat has a turn limit for each message (a setup run a larger one), and its MCP connection to the service carries the header and the token")
+check('"mcp-config": str(served)' in src and 'served = folder / "service_token.json"' in src and "keyfiles.write_private(served," in src
+      and "mcp_servers={DOCS_SERVER:" in src and keyfiles.secret("litwik-chat-x/service_token.json"),
+      "the token reaches Claude Code in a private file named as a secret (deleted once it has started), not on its command line")
 check("self.client = client  # only once it has started" in src, "a start that failed is tried again with the next message")
 check('"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"' in src and "Edit(~/.ssh/**)" in rules
       and any(r.startswith("Edit(") and r.endswith("/.claude/**)") for r in rules) and f"Edit({agents._resolved(config.home()).as_posix()}/**)" in rules,

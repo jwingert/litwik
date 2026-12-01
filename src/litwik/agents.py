@@ -50,7 +50,7 @@ import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
-from . import SET_HERE as LITWIK_SET_HERE, config, keyfiles, owntext, spend
+from . import SET_HERE as LITWIK_SET_HERE, config, keyfiles, owntext, servicetoken, spend
 
 BUILT_IN: dict[str, dict] = {
     # Claude, two ways. Both run Anthropic's agent program through the Claude Agent SDK; they differ in whose credential
@@ -199,9 +199,10 @@ def _named_keys(wiki: config.Wiki) -> set[Path]:
 
 def _secret_path(path: Path, wiki: config.Wiki) -> bool:
     """Whether `path` is a key or a credential (keyfiles.py), one the wiki's settings or a connection name, or one in
-    litwik's own folder of keys: never read by the chat, wherever it is."""
+    litwik's own folder of keys, or the local service's token (servicetoken.py): never read by the chat, wherever it is."""
     home_keys = _resolved(config.home() / "keys")
-    return path in _named_keys(wiki) or path == home_keys or home_keys in path.parents or keyfiles.secret(path)
+    return (path in _named_keys(wiki) or path == home_keys or home_keys in path.parents or keyfiles.secret(path)
+            or path == _resolved(servicetoken.path()))
 
 
 def _deny_rules(wiki: config.Wiki) -> list[str]:
@@ -215,6 +216,7 @@ def _deny_rules(wiki: config.Wiki) -> list[str]:
                                        ".npmrc", ".pypirc", ".pgpass")]
     placed = [p.as_posix() for p in sorted(_named_keys(wiki)) if not _network(str(p))]
     placed.append(_resolved(config.home() / "keys").as_posix() + "/**")
+    placed.append(_resolved(servicetoken.path()).as_posix())
     reads = rules + [f"Read({p})" for p in homed + placed if not any(c in p for c in "()")]
     # and the same for Edit and Write, with the folders the chat never writes in (Claude Code's own, where it would
     # write its memory notes unasked; litwik's; the knowledge base's): Claude Code checks these before it looks at a file
@@ -1461,6 +1463,7 @@ class ClaudeRuntime:
         folder = Path(tempfile.mkdtemp(prefix="litwik-chat-"))
         instructions = folder / "instructions.md"
         instructions.write_bytes(append.encode("utf-8"))  # as it is: no byte-order mark, no line ends made \r\n
+        served = folder / "service_token.json"  # the wiki's own tools: written below, just before Claude Code starts
         mode = mode_of(self.session.mode)
         full = mode == "full"
         # Its own tools by a list, all others taken away. With its full tools (the user's choice) no list is given, so
@@ -1470,11 +1473,9 @@ class ClaudeRuntime:
             **offered, **({"resume": self.conversation} if self.conversation else {}),
             cwd=str(wiki.root), cli_path=claude_program(self.session.spec), model=self.session.model or None,
             system_prompt={"type": "preset", "preset": "claude_code"},
-            extra_args={"append-system-prompt-file": str(instructions)},
-            # the wiki's own tools come from this service, so the chat shares the loaded models
-            mcp_servers={name: {"type": "http", "url": f"{self.session.service_url}/mcp/{self.session.wiki_name}/",
-                                "headers": {"X-Litwik": "1"}},
-                         DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()},
+            # the wiki's own tools come from this service, so the chat shares the loaded models (`served`, below)
+            extra_args={"append-system-prompt-file": str(instructions), "mcp-config": str(served)},
+            mcp_servers={DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()},
             strict_mcp_config=True, setting_sources=[], include_partial_messages=True,
             max_turns=CLAUDE_SETUP_TURNS if mode == "setup" else CLAUDE_FULL_TURNS if full else CLAUDE_TURNS,
             # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
@@ -1502,6 +1503,14 @@ class ClaudeRuntime:
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[self._guard])]})
         client = ClaudeSDKClient(options)
         try:
+            # The service lets in only requests that show its token (servicetoken.py). Given in mcp_servers, the header
+            # would go on Claude Code's command line, which on Linux every account can read in the process list; so it
+            # goes in a file of this private folder (0o700), deleted once Claude Code has started, and named so that the
+            # chat's guard and deny rules never let it be read (keyfiles.secret). Claude Code takes --mcp-config more
+            # than once and loads them all.
+            keyfiles.write_private(served, json.dumps({"mcpServers": {name: {
+                "type": "http", "url": f"{self.session.service_url}/mcp/{self.session.wiki_name}/",
+                "headers": {"X-Litwik": "1", **servicetoken.header()}}}}))
             await client.connect()
         finally:
             shutil.rmtree(folder, ignore_errors=True)

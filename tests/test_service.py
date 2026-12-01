@@ -27,7 +27,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
-from litwik import config, service  # noqa: E402
+from litwik import config, service, servicetoken  # noqa: E402
 
 T = Path(tempfile.mkdtemp(prefix="litwik_service_test_"))
 RESULTS: list[tuple[bool, str]] = []
@@ -148,7 +148,7 @@ threading.Thread(target=server.run, daemon=True).start()
 
 def call(path: str, body: dict | None = None, headers: dict | None = None, raw: bool = False):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/json", "X-Litwik": "1"} | (headers or {}))
+    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()} | (headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=300) as r:
             payload, status, got = r.read(), r.status, r.headers
@@ -399,7 +399,7 @@ NOT_PDF = b"<html><body>a sign-in page</body></html>"  # the inbox refuses it as
 
 
 def post_bytes(path: str, data: bytes, headers: dict) -> int:
-    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/pdf", "X-Litwik": "1"} | headers, method="POST")
+    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/pdf", "X-Litwik": "1", **servicetoken.header()} | headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status
@@ -436,10 +436,11 @@ print("\n== 7. MCP over HTTP, one server per wiki")
 from mcp import ClientSession  # noqa: E402
 from litwik.works import LibraryTools  # noqa: E402
 from mcp.client.streamable_http import streamable_http_client  # noqa: E402
+from mcp.shared._httpx_utils import create_mcp_http_client  # noqa: E402  (with the service's token: servicetoken.py)
 
 
 async def mcp_probe(name: str) -> dict:
-    async with streamable_http_client(f"{BASE}/mcp/{name}/") as streams:
+    async with create_mcp_http_client(headers=servicetoken.header()) as client, streamable_http_client(f"{BASE}/mcp/{name}/", http_client=client) as streams:
         async with ClientSession(streams[0], streams[1]) as session:
             init = await session.initialize()
             tools = [t.name for t in (await session.list_tools()).tools]
@@ -465,7 +466,7 @@ print("\n== 7b. Wiki pages through MCP, and indexing again after pages change")
 
 
 async def mcp_wiki() -> dict:
-    async with streamable_http_client(f"{BASE}/mcp/mini/") as streams:
+    async with create_mcp_http_client(headers=servicetoken.header()) as client, streamable_http_client(f"{BASE}/mcp/mini/", http_client=client) as streams:
         async with ClientSession(streams[0], streams[1]) as session:
             await session.initialize()
             tools = {t.name: t for t in (await session.list_tools()).tools}

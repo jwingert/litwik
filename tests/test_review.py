@@ -30,7 +30,7 @@ sys.path.insert(0, str(SRC))
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 T = Path(tempfile.mkdtemp(prefix="litwik_review_test_"))
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
-from litwik import config, review, richdoc, service  # noqa: E402
+from litwik import config, review, richdoc, service, servicetoken  # noqa: E402
 
 AC = config.active()
 RESULTS: list[tuple[bool, str]] = []
@@ -111,7 +111,7 @@ documents.csl_by_doi = lambda doi: {"type": "article-journal", "title": "A synap
 
 def call(path: str, body: dict | None = None, method: str | None = None):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"})
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
     try:
         with urllib.request.urlopen(req, timeout=300) as r:
             return r.status, json.loads(r.read() or b"{}")
@@ -157,7 +157,7 @@ check("(Schneider et al. 2014)" in plain and "#p7" not in plain and '<w:jc w:val
 check((sent_docx.parent / "sent.html").read_text(encoding="utf-8") == DRAFT and draft() == DRAFT, "what was sent is kept beside it, and the draft is untouched")
 status, rounds = call(f"{D}/reviews")
 check(status == 200 and [(r["n"], r["note"], r["returned"]) for r in rounds] == [(1, "first full draft", [])], "the round is listed")
-with urllib.request.urlopen(BASE + sent["url"], timeout=60) as got:
+with urllib.request.urlopen(urllib.request.Request(BASE + sent["url"], headers=servicetoken.header()), timeout=60) as got:
     named, body = got.headers.get("Content-Disposition", ""), got.read()
 check(f"{doc['id']}-round-1.docx" in named and body[:2] == b"PK", f"the download is named after the document and the round: {named}")
 

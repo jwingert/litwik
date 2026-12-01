@@ -95,7 +95,7 @@ db.executemany("INSERT INTO candidates (openalex, doi, oa_pdf, decision, duplica
 db.commit()
 db.close()
 
-from litwik import pdfs, service  # noqa: E402
+from litwik import pdfs, service, servicetoken  # noqa: E402
 
 
 def make_pdf(*lines: str, pages: int = 2) -> bytes:
@@ -280,7 +280,7 @@ threading.Thread(target=server.run, daemon=True).start()
 
 
 def call(path: str, data: bytes | None = None, headers: dict | None = None) -> tuple[int, dict]:
-    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/pdf", "X-Litwik": "1"} | (headers or {}),
+    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/pdf", "X-Litwik": "1", **servicetoken.header()} | (headers or {}),
                                  method="POST" if data is not None else "GET")
     try:
         with urllib.request.urlopen(req, timeout=60) as r:

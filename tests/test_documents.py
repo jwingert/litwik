@@ -34,7 +34,7 @@ sys.path.insert(0, str(SRC))
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 T = Path(tempfile.mkdtemp(prefix="litwik_documents_test_"))
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
-from litwik import config, richdoc, service  # noqa: E402
+from litwik import config, richdoc, service, servicetoken  # noqa: E402
 
 AC = config.active()
 RESULTS: list[tuple[bool, str]] = []
@@ -136,7 +136,7 @@ documents.csl_by_doi = stand_in
 
 def call(path: str, body: dict | None = None, method: str | None = None, raw: bool = False):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"})
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
     try:
         with urllib.request.urlopen(req, timeout=300) as r:
             payload, status, headers = r.read(), r.status, r.headers

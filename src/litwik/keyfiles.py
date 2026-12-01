@@ -12,12 +12,13 @@ import re
 import tempfile
 from pathlib import Path
 
-# A key or a credential by its file name: litwik's own key files (<service>_key.txt), certificates and private keys,
-# environment files, and the sign-in files of common tools (git, npm, PyPI, PostgreSQL, netrc, Claude Code).
+# A key or a credential by its file name: litwik's own key files (<service>_key.txt) and the local service's token
+# (service_token, servicetoken.py), certificates and private keys, environment files, and the sign-in files of common
+# tools (git, npm, PyPI, PostgreSQL, netrc, Claude Code).
 KEY_NAME = re.compile(
     r"_key(\.txt)*$|\.key$|\.pem$|\.p12$|\.pfx$|^\.env(\..*)?$|^\.?credentials(\.json)?$"
     r"|^id_(rsa|dsa|ecdsa|ed25519)|^\.git-credentials$|^[._]netrc$|^\.npmrc$|^\.pypirc$|^\.pgpass$|^\.claude\.json$"
-    r"|(^|[_.-])token\.json$|^secrets?\.(json|ya?ml|toml)$", re.I)
+    r"|(^|[_.-])token\.json$|^secrets?\.(json|ya?ml|toml)$|^service_token(\..*)?$", re.I)
 # A name that says it holds an API key, unless it is code (api_keys.py: code that handles keys). A note or a text
 # file so named may hold one, so it counts.
 API_KEY = re.compile(r"api[_-]?key", re.I)
@@ -44,7 +45,7 @@ GLOBS = tuple(_anycase(g) for g in (
     "*apikey*", "credentials", ".credentials", "credentials.json", ".credentials.json", "id_rsa*", "id_dsa*", "id_ecdsa*",
     "id_ed25519*", ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".claude.json", "*token.json",
     "secret.json", "secrets.json", "secret.yaml", "secrets.yaml", "secret.yml", "secrets.yml", "secret.toml",
-    "secrets.toml", *(part + ("**" if part.endswith("/") else "") for part in SECRET_PARTS)))
+    "secrets.toml", "service_token", "service_token.*", *(part + ("**" if part.endswith("/") else "") for part in SECRET_PARTS)))
 
 
 def secret(path: Path | str) -> bool:

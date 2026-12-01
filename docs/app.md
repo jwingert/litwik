@@ -3,7 +3,15 @@
 Part of litwik's documentation; the short introduction is the [README](../README.md).
 
 `web/` is the app: React, Vite and TypeScript. The service serves the built app at its root address, so
-`litwik service --open` starts everything and opens it in the browser.
+`litwik service --open` starts everything and opens it in the browser (on Windows; on Linux and macOS run
+`litwik open`, which prints the address to paste). A browser that has not been given the
+service's token is turned away: `litwik open` gives it ([The local service](service.md#only-its-owner)). If the
+token changes while the app is open, the app shows one line saying to open it again with `litwik open`.
+
+`npm run dev` passes the browser's own cookie on to the service and adds no token of its own, since anyone logged in
+to the same computer can reach port 5173: run `litwik open` once in that browser first. On a computer others log in
+to, run the dev server on your own computer instead (with the service reached through an SSH tunnel): the browser
+sends the litwik cookie to any `127.0.0.1` port, and while your Vite is stopped another account could be serving 5173.
 
 ```
 cd web

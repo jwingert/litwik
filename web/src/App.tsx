@@ -6,6 +6,7 @@ import { api, type WikiInfo } from './api';
 import { WikiChat } from './components/ChatProvider';
 import { ErrorNote, Spinner } from './components/common';
 import { NEW_WIKI, Shell } from './components/Shell';
+import { useRefused } from './lib/access';
 import { homeOf } from './lib/layout';
 import { AgentsView } from './views/AgentsView';
 import { BuildView } from './views/BuildView';
@@ -24,6 +25,16 @@ import { WriteView } from './views/WriteView';
  * navigation. /<wiki> alone opens the Library, or Build while nothing is built. /_new makes a wiki.
  */
 export function App(): JSX.Element {
+  // the service refused this browser (no token cookie, or the token changed): one line instead of broken views
+  if (useRefused())
+    return (
+      <div className="page">
+        <h1>litwik</h1>
+        <p className="muted">
+          Open litwik with <code>litwik open</code>.
+        </p>
+      </div>
+    );
   return (
     <Routes>
       <Route path="/" element={<Landing />} />

@@ -38,7 +38,7 @@ os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ["PYTHONPATH"] = str(SRC) + os.pathsep + os.environ.get("PYTHONPATH", "")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.chdir(T)  # not inside any wiki: a service started here has none to serve
-from litwik import builder, config, service  # noqa: E402
+from litwik import builder, config, service, servicetoken  # noqa: E402
 
 RESULTS: list[tuple[bool, str]] = []
 
@@ -138,7 +138,7 @@ threading.Thread(target=server.run, daemon=True).start()
 
 def call(path: str, body: dict | None = None, method: str | None = None):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"})
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
     try:
         with urllib.request.urlopen(req, timeout=180) as r:
             raw = r.read()
@@ -149,7 +149,7 @@ def call(path: str, body: dict | None = None, method: str | None = None):
 
 def turn(session_id: str, text: str, on_event=None, mode: str | None = None) -> list[dict]:
     req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn", data=json.dumps({"text": text} | ({"mode": mode} if mode else {})).encode(),
-                                 headers={"Content-Type": "application/json", "X-Litwik": "1"})
+                                 headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
     events = []
     with urllib.request.urlopen(req, timeout=300) as r:
         for raw in r:

@@ -128,7 +128,7 @@ check(lookup.lookup(wiki, "pupil-linked arousal in 2019") == {"identifiers": [],
 check((wiki.db_path.read_bytes(), wiki.db_path.stat().st_mtime_ns) == before, "the database is only read")
 
 print("\n== 3. The route, in the app's own service")
-from litwik import service  # noqa: E402
+from litwik import service, servicetoken  # noqa: E402
 
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
@@ -140,7 +140,7 @@ threading.Thread(target=server.run, daemon=True).start()
 
 
 def call(path: str, headers: dict | None = None):
-    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", headers=headers or {})
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", headers=servicetoken.header() | (headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             return resp.status, json.loads(resp.read() or b"{}")
@@ -160,6 +160,29 @@ check(code == 200 and got["results"][0]["work"]["id"] == "W1", "GET .../lookup?q
 check(call("/api/wikis/found/lookup?q=locomotion")[1] == {"identifiers": [], "results": []}, "and answers empty for a plain query")
 check(call("/api/wikis/elsewhere/lookup?q=PMC1")[0] == 404, "a wiki not served is not found")
 check(call("/api/wikis/found/lookup?q=PMC1", headers={"Origin": "https://evil.example"})[0] == 403, "a page from another site is refused")
+
+
+def bare(path: str, headers: dict | None = None, data: bytes | None = None) -> int:
+    """A request without the service's token, as another account on the computer could send it with curl."""
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=data, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+mcp_post = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "X-Litwik": "1"}
+initialize = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}).encode()
+cookie = {"Cookie": f"{servicetoken.cookie_name(PORT, servicetoken.read())}={servicetoken.read()}"}
+check([bare("/api/wikis/found/lookup?q=PMC1", {"X-Litwik": "1"}), bare("/api/wikis/found/asset?name=x-fig1.jpg"),
+       bare("/mcp/found/", mcp_post, initialize), bare("/api/wikis")] == [401] * 4,
+      "the real service refuses the JSON routes, a figure asset and the MCP endpoint without its token (401)")
+check(bare("/api/wikis/found/asset?name=x-fig1.jpg", cookie) == 404 and bare("/api/wikis", cookie) == 200,
+      "and lets them through with the browser's cookie (the asset is not there: 404, not 401)")
+check(bare("/mcp/found/", mcp_post | {"Authorization": "Bearer " + "z" * 43}, initialize) == 401,
+      "a wrong Bearer token on the MCP endpoint is refused too (the right one: test_security, and test_service's MCP client)")
 server.should_exit = True
 
 failed = [m for ok, m in RESULTS if not ok]

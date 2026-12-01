@@ -56,7 +56,8 @@ def usage() -> str:
     lines = ["usage: litwik [--wiki NAME_OR_PATH] <tool> [arguments]", "",
              "  new".ljust(width + 4) + "make a new wiki from a title and what it is about (`litwik new --help`)",
              "  wiki".ljust(width + 4) + "show the active wiki's settings",
-             "  wikis".ljust(width + 4) + "list the wikis registered on this machine", ""]
+             "  wikis".ljust(width + 4) + "list the wikis registered on this machine",
+             "  open".ljust(width + 4) + "open the running service's app in the browser, which is given its token (--print: the address)", ""]
     return "\n".join(lines + [f"  {name.ljust(width)}  {what}" for name, what in TOOLS.items()])
 
 
@@ -158,6 +159,10 @@ def main() -> int:
         return show()
     if name == "wikis":
         return wikis()
+    if name == "open":  # (not a module of its own: a module named open would hide the built-in inside the package)
+        from . import servicetoken
+
+        return servicetoken.main(rest)
     if name == "self":  # what other programs built like litwik's download call their own upkeep; litwik's has none
         print("litwik does not update or remove itself. A newer release is a newer file to download and run; an installation is "
               "taken away by deleting its folder (`litwik doctor` shows where its Python is).", file=sys.stderr)

@@ -29,7 +29,7 @@ sys.path.insert(0, str(SRC))
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 T = Path(tempfile.mkdtemp(prefix="litwik_agents_test_"))
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")  # set before the wiki is read: the document an agent changes lives here
-from litwik import config, service  # noqa: E402
+from litwik import config, service, servicetoken  # noqa: E402
 
 AC = config.active()
 os.environ["LITWIK_WIKI"] = str(AC.config_path)  # by path from here on: the test moves ~/.litwik, where names are looked up
@@ -147,7 +147,7 @@ from litwik import agents, keyfiles  # noqa: E402  (after create_app settled the
 
 def call(path: str, body: dict | None = None, method: str | None = None, headers: dict | None = None):
     data = None if body is None else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1"} | (headers or {}))
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()} | (headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, json.loads(r.read())
@@ -159,7 +159,7 @@ def turn(session_id: str, text: str, on_event=None, knowledge: str | None = None
     """Send a message and read the event stream to its end."""
     req = urllib.request.Request(f"{BASE}/api/agent/sessions/{session_id}/turn",
                                  data=json.dumps({"text": text} | ({"knowledge": knowledge} if knowledge else {}) | ({"mode": mode} if mode else {})).encode(),
-                                 headers={"Content-Type": "application/json", "X-Litwik": "1"})
+                                 headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
     events = []
     with urllib.request.urlopen(req, timeout=300) as r:
         assert r.headers["content-type"].startswith("text/event-stream")
@@ -293,7 +293,7 @@ at = len(SEEN)
 events = turn(chat_k["id"], "and now you choose")
 sent = SEEN[at]["body"]
 bad = urllib.request.Request(f"{BASE}/api/agent/sessions/{chat_k['id']}/turn", data=json.dumps({"text": "x", "knowledge": "everything"}).encode(),
-                             headers={"Content-Type": "application/json", "X-Litwik": "1"})
+                             headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
 try:
     urllib.request.urlopen(bad, timeout=30)
     bad_status = 200
@@ -507,6 +507,7 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextB
 OPTIONS: list = []
 PROMPTS: list[str] = []
 TOLD: list[str] = []  # the instructions file as Claude Code would read it, when it starts
+SERVED: list[tuple[str, dict]] = []  # the MCP config file with the service's token, as Claude Code would read it
 
 
 class StandIn:
@@ -519,6 +520,8 @@ class StandIn:
     async def connect(self, prompt=None) -> None:
         self.connected = True
         TOLD.append(Path(self.options.extra_args["append-system-prompt-file"]).read_bytes().decode("utf-8"))
+        served = Path(self.options.extra_args["mcp-config"])
+        SERVED.append((str(served), json.loads(served.read_text(encoding="utf-8"))))
 
     async def query(self, prompt, session_id="default") -> None:
         self.prompt = prompt
@@ -571,11 +574,18 @@ try:
     told_file.unlink()
     told_file.parent.rmdir()
     line = subprocess.list2cmdline(command)
+    check(servicetoken.read() not in line and command.count("--mcp-config") == 2,
+          "the service's token is not on the command that starts Claude Code, which is given two MCP configs (the token's in a file)")
     check(len(line) < 20_000 and "--append-system-prompt-file" in command and "--append-system-prompt" not in command,
           f"the command that starts Claude Code stays well inside Windows' limit of 32,767 characters ({len(line):,}), with the wiki's CLAUDE.md of {len(TOLD[-1]):,} characters in its instructions")
 except ImportError as exc:
     print(f"  (the command's length is not measured: {exc})")
-check(o.mcp_servers["ac-kb"] == {"type": "http", "url": f"{BASE}/mcp/ac/", "headers": {"X-Litwik": "1"}} and set(o.mcp_servers) == {"ac-kb", "litwik-docs", "litwik-setup"} and o.strict_mcp_config
+served_at, served = SERVED[-1]
+check(served == {"mcpServers": {"ac-kb": {"type": "http", "url": f"{BASE}/mcp/ac/", "headers": {"X-Litwik": "1", **servicetoken.header()}}}}
+      and servicetoken.read() and not Path(served_at).exists() and keyfiles.secret(served_at),
+      "the chat reaches the wiki's tools on the service with its token, from a file Claude Code reads as it starts (named as a "
+      "secret and gone once it has), so the token is not on Claude Code's command line")
+check(set(o.mcp_servers) == {"litwik-docs", "litwik-setup"} and o.strict_mcp_config
       and o.allowed_tools == ["Read", "Grep", "Glob", "ToolSearch", "mcp__ac-kb", "mcp__litwik-docs__document_outline", "mcp__litwik-docs__list_linked_files",
                               "mcp__litwik-docs__read_linked_file", "mcp__litwik-docs__search_linked_files", "mcp__litwik-docs__view_linked_image",
                               "mcp__litwik-setup__setup_status", "mcp__litwik-setup__read_scope", "mcp__litwik-setup__read_questions",
