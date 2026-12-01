@@ -225,7 +225,7 @@ FILES = dict([sup(1, ONE), sup(2, TWO), sup(3, THREE), sup(4, FOUR), sup(5, LETT
 for p in FILES:
     p.write_bytes(b"%PDF")
 real_text = parse.supplement_text
-parse.supplement_text = lambda path, strict=False: FILES.get(path) or real_text(path)
+parse.supplement_text = lambda path, strict=False, reader=None: FILES.get(path) or real_text(path, strict, reader)
 left: list = []
 got = {p.pid.split("#")[1]: p for p in parse.parse_supplements(KEY2, [], False, left)}
 check({n: p.kind for n, p in got.items()} == {"s1": "supplement", "s2": "supplement", "figS1": "figure", "s9": "supplement", "figS2": "figure", "s10": "supplement", "s11": "supplement",

@@ -289,6 +289,8 @@ check(status == 200 and len(ctx) == 3 and [c["target"] for c in ctx] == [False, 
 c = sqlite3.connect(f"file:{AC.db_path.as_posix()}?mode=ro", uri=True)
 fig_id, fig_path = c.execute("SELECT pid, image FROM passages WHERE kind = 'figure' AND image != '' LIMIT 1").fetchone()
 c.close()
+from litwik.common import figure_path  # noqa: E402
+fig_path = figure_path(fig_path, AC.root / "raw" / "assets")  # stored relative to raw/assets, or an older absolute path
 fid = fig_id.replace("#", "%23")
 status, fig, _ = call(f"/api/wikis/ac/figure?id={fid}")
 check(status == 200 and fig["pid"] == fig_id and fig["has_image"] and fig["text"], "a figure's legend")

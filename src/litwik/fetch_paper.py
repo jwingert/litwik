@@ -82,6 +82,12 @@ ADVICE = ("Check which version this DOI is (CLAUDE.md, Ingest step 3), then reru
 
 
 def request(url: str, method: str = "GET") -> tuple[int, bytes]:
+    """(status, body) for an http(s) URL; (0, b'') for any other. urllib opens file: and ftp: URLs too, and an OpenAlex
+    record (or whatever answers in its place) that named file:///dev/zero would hang a Linux builder reading it, or
+    copy a local file into raw/. Every fetch goes through here, so the check sits here as well as in pdf_link."""
+    parts = urllib.parse.urlsplit(url or "")
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return 0, b""
     req = urllib.request.Request(url, headers={"User-Agent": UA}, method=method)
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
@@ -204,12 +210,16 @@ def publisher_pdf(doi: str) -> tuple[str | None, str]:
 
 
 def pdf_link(html: str, base: str) -> str | None:
-    """The citation_pdf_url a page's meta tags declare, made absolute against the page's URL; None without one."""
+    """The citation_pdf_url a page's meta tags declare, made absolute against the page's URL; None without one, or when
+    the link is not http(s): a hostile page could declare file:///dev/zero (which would hang a Linux builder reading
+    it), a local file, data:, ftp: or javascript:, and urllib would open the first few."""
     for tag in META_PDF.findall(html):
         if re.search(r"""name\s*=\s*["']citation_pdf_url["']""", tag, re.I):
             m = re.search(r"""content\s*=\s*["']([^"']+)["']""", tag, re.I)
             if m:
-                return urllib.parse.urljoin(base, m.group(1).replace("&amp;", "&"))
+                url = urllib.parse.urljoin(base, m.group(1).replace("&amp;", "&").strip())
+                parts = urllib.parse.urlsplit(url)
+                return url if parts.scheme.lower() in ("http", "https") and parts.netloc else None
     return None
 
 

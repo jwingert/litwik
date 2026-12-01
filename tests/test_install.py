@@ -139,7 +139,11 @@ try:
 except ValueError:
     report = {"results": []}
 by_id = {r["id"]: r for r in report["results"]}
-check({"python", "sqlite", "torch", "app", "home", "smoke", "pdftotext", "claude"} <= set(by_id), f"doctor reports every piece: {sorted(by_id)}")
+check({"python", "sqlite", "torch", "app", "home", "smoke", "pdftotext", "xpdf", "claude"} <= set(by_id), f"doctor reports every piece: {sorted(by_id)}")
+check("contentless_delete" in by_id.get("sqlite", {}).get("detail", ""), "SQLite can make the contentless, deletable search tables (3.43+)")
+check(by_id.get("xpdf", {}).get("state") in ("ok", "optional"), f"which pdftotext reads supplements never fails the doctor: {by_id.get('xpdf')}")
+if Path("C:/Program Files/Git/mingw64/bin/pdftotext.exe").is_file():
+    check(by_id.get("xpdf", {}).get("state") == "ok", f"Git for Windows' Xpdf is found: {by_id.get('xpdf', {}).get('detail')}")
 check(by_id.get("sqlite", {}).get("state") == "ok", f"SQLite loads extensions and sqlite-vec: {by_id.get('sqlite', {}).get('detail')}")
 check(by_id.get("smoke", {}).get("state") == "ok", f"a small wiki is built and searched with no model: {by_id.get('smoke', {}).get('detail')}")
 check(done.returncode == (0 if report.get("ok") else 1), "the exit code says whether everything needed is there")

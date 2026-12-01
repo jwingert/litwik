@@ -738,7 +738,7 @@ def slow(*a, **k):
     raise subprocess.TimeoutExpired(cmd="pdftotext", timeout=k.get("timeout"))
 
 
-parse.subprocess.run, parse.pdftotext = slow, (lambda: "pdftotext")
+parse.subprocess.run, parse.pdftotext = slow, (lambda strict=False: "pdftotext")
 try:
     try:
         parse.supplement_text(T / "s.pdf", strict=True)
@@ -750,6 +750,100 @@ try:
     check(parse.supplement_text(T / "s.pdf") == "", "a paper not indexed yet is read without it (nothing cites its IDs yet)")
 finally:
     parse.subprocess.run, parse.pdftotext = held_run, held_tool
+
+# An indexed paper's PDF supplements are read again only with the pdftotext that read them first (the other one's
+# layout would change its passages' words); a new paper takes Xpdf's, or Poppler's where there is no Xpdf, and keeps it.
+from litwik import pdftext, programs  # noqa: E402
+
+
+def reader_with(have_xpdf: bool, have_poppler: bool, strict: bool, was: str = "xpdf") -> str:
+    held = parse.xpdf, pdftext.poppler
+    parse.xpdf = lambda: ("xpdf.exe", "4.06") if have_xpdf else None
+    pdftext.poppler = lambda: ("poppler.exe", "25.07") if have_poppler else None
+    try:
+        found = parse.supplement_reader(strict, was)
+        return found[0] if found else "none"
+    except parse.SupplementUnread as exc:
+        return f"unread: {exc}"
+    finally:
+        parse.xpdf, pdftext.poppler = held
+
+
+check(reader_with(True, True, strict=True) == "xpdf", "an indexed paper on a builder with Xpdf: read with Xpdf, as before")
+check("LITWIK_XPDF" in reader_with(False, True, strict=True), "with no Xpdf, a paper first read with Xpdf is not read again with Poppler")
+check(reader_with(False, True, strict=False) == "poppler", "a paper not indexed yet is read with Poppler's where there is no Xpdf")
+check(reader_with(True, True, strict=False) == "xpdf", "a paper not indexed yet is read with Xpdf's where there is one")
+check(reader_with(True, True, strict=True, was="poppler") == "poppler",
+      "a paper first read with Poppler stays read with Poppler after Xpdf is installed (its claims' words stay)")
+check(reader_with(False, True, strict=True, was="poppler") == "poppler", "a paper first read with Poppler is not frozen where there is no Xpdf")
+check("Poppler" in reader_with(True, False, strict=True, was="poppler"), "a Poppler-read paper with no Poppler here is kept as it was")
+
+# The reader is recorded per paper only when it is Poppler's; a builder with Xpdf never gets the table.
+import sqlite3  # noqa: E402
+
+from litwik import build  # noqa: E402
+
+db = sqlite3.connect(":memory:")
+db.execute("CREATE TABLE papers (citekey TEXT)")
+check(build.supplement_reader(db, "a") == "xpdf" and not build.has_readers(db), "papers indexed before 2026-12-01 read as Xpdf-read")
+build.record_reader(db, "a", "xpdf")
+check(not build.has_readers(db), "an Xpdf read leaves the database as it was")
+build.record_reader(db, "b", "poppler")
+check(build.supplement_reader(db, "b") == "poppler" and build.supplement_reader(db, "a") == "xpdf", "a Poppler read is recorded per paper")
+held_take, build.take_out = build.take_out, (lambda conn, ids: None)  # (the search tables are not made here)
+try:
+    for table in ("passages", "refs", "passage_refs", "passage_figs"):
+        db.execute(f"CREATE TABLE {table} (id INTEGER, citekey TEXT)")
+    build.delete_paper(db, "b")
+finally:
+    build.take_out = held_take
+check(build.supplement_reader(db, "b") == "xpdf", "removing a paper forgets its reader")
+db.close()
+
+# A failed probe is not cached as "no Xpdf", and Git's copy that exists but does not answer is still taken.
+held_xpdf, held_version = dict(programs._XPDF), programs.xpdf_version
+held_env = os.environ.get("LITWIK_XPDF")
+try:
+    os.environ.pop("LITWIK_XPDF", None)
+    programs._XPDF.clear()
+    programs.xpdf_version = lambda exe: None  # every probe fails (a slow start under load)
+    got = programs.xpdf()
+    check(bool(got) == any((folder / "pdftotext.exe").is_file() for folder in programs.GIT_BINS),
+          f"Git for Windows' pdftotext is used when it exists, even if it does not answer -v (as before): {got}")
+    programs._XPDF.clear()
+    programs.xpdf_version = lambda exe: ""  # nothing here is Xpdf
+    first = programs.xpdf()
+    programs.xpdf_version = held_version
+    check(first is None and "found" not in programs._XPDF, "a 'no Xpdf' answer is not kept for the rest of the process")
+finally:
+    programs.xpdf_version = held_version
+    programs._XPDF.clear()
+    programs._XPDF.update(held_xpdf)
+    if held_env is not None:
+        os.environ["LITWIK_XPDF"] = held_env
+
+# Which pdftotext is Xpdf's: by its banner (both name Glyph & Cog; Poppler's names Poppler). Real programs where present.
+git_xpdf = Path("C:/Program Files/Git/mingw64/bin/pdftotext.exe")
+winget = sorted(Path(os.environ.get("LOCALAPPDATA", "-")).glob(programs.POPPLER_GLOB + "/pdftotext.exe"), reverse=True)
+if git_xpdf.is_file():
+    check(programs.xpdf_version(git_xpdf).startswith("4."), f"Git for Windows' pdftotext is Xpdf 4: {programs.xpdf_version(git_xpdf)!r}")
+if winget:
+    check(programs.xpdf_version(winget[0]) == "", "Poppler's pdftotext is not taken for Xpdf's")
+check(not programs.xpdf_version(T / "none.exe"), "no program, no Xpdf")
+held_env = os.environ.get("LITWIK_XPDF")  # restored afterwards, not dropped: a builder may have it set
+for named, want in ((str(T / "none.exe"), git_xpdf.is_file()), (str(git_xpdf.parent), git_xpdf.is_file())):
+    os.environ["LITWIK_XPDF"] = named
+    programs._XPDF.clear()
+    try:
+        got = programs.xpdf()
+    finally:
+        if held_env is None:
+            os.environ.pop("LITWIK_XPDF", None)
+        else:
+            os.environ["LITWIK_XPDF"] = held_env
+        programs._XPDF.clear()
+        programs._XPDF.update(held_xpdf)
+    check(bool(got) == want, f"LITWIK_XPDF={named} (a missing program falls back; a folder names its pdftotext): {got}")
 
 from litwik import discover  # noqa: E402
 

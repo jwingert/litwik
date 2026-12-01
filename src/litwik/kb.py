@@ -11,13 +11,12 @@ from __future__ import annotations
 
 import io
 import re
-from pathlib import Path
 
 from mcp.server.mcpserver import Image
 from PIL import Image as PILImage  # at import, not in a tool thread: see search.py
 
 from . import owntext, paperindex, vectors
-from .common import connect
+from .common import connect, figure_path
 from .config import Wiki
 from .search import RERANK_BATCH, coverage, has_wiki_layer, hydrate, rerank_scores, search, wiki_hydrate
 
@@ -163,7 +162,7 @@ class Kb:
         ids = [r[0] for r in conn.execute(
             "SELECT id FROM passages WHERE citekey = ? AND ord BETWEEN ? AND ? ORDER BY ord",
             (row["citekey"], row["ord"] - context, row["ord"] + context))]
-        return [_brief(h) | {"target": h["pid"] == pid} for h in hydrate(conn, ids)]
+        return [_brief(h) | {"target": h["pid"] == pid} for h in hydrate(conn, ids, self.wiki.root / "raw" / "assets")]
 
     def get_paper(self, citekey: str) -> dict:
         """Bibliographic data, abstract, figure list, wiki page and in-corpus citation links for one paper.
@@ -197,10 +196,11 @@ class Kb:
                            (figure_id,)).fetchone()
         if row is None:
             return [f"No figure {figure_id}. Use get_paper(citekey) to list figure IDs."]
-        head = f"{row['cite']}, {row['label'] or row['pid']} ({row['pid']})\nImage file: {row['image'] or 'none'}\n\n{row['text']}"
-        if not row["image"] or not Path(row["image"]).exists():
+        path = figure_path(row["image"], self.wiki.root / "raw" / "assets")  # stored relative, or an older absolute path
+        head = f"{row['cite']}, {row['label'] or row['pid']} ({row['pid']})\nImage file: {path or 'none'}\n\n{row['text']}"
+        if path is None or not path.is_file():
             return [head]
-        im = PILImage.open(row["image"]).convert("RGB")
+        im = PILImage.open(path).convert("RGB")
         im.thumbnail((1600, 1600))
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=85)

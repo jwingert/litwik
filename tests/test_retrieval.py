@@ -144,13 +144,19 @@ check(len(passagetext.embed_text({"section": "", "label": "", "text": "x" * 50_0
 
 from litwik import parse as reader  # noqa: E402
 
-kept_xpdf, kept_tool = reader.XPDF, reader.tool
-reader.tool = lambda name: "poppler"
-reader.XPDF = Path(__file__)
-check(reader.pdftotext() == str(Path(__file__)), "supplements are read with the same pdftotext wherever a build is started")
-reader.XPDF = T / "nothing.exe"
-check(reader.pdftotext() == "poppler", "or with the one on PATH where that one is not installed")
-reader.XPDF, reader.tool = kept_xpdf, kept_tool
+from litwik import pdftext  # noqa: E402
+
+kept_xpdf, kept_poppler = reader.xpdf, pdftext.poppler
+reader.xpdf, pdftext.poppler = (lambda: (str(Path(__file__)), "4.06")), (lambda: ("poppler", "25.07"))
+check(reader.pdftotext() == str(Path(__file__)), "supplements are read with Xpdf's pdftotext wherever a build is started")
+reader.xpdf = lambda: None
+check(reader.pdftotext() == "poppler", "a new paper is read with Poppler's where there is no Xpdf")
+try:
+    reader.pdftotext(strict=True)
+    check(False, "an indexed paper read with Xpdf is not re-read with Poppler")
+except reader.SupplementUnread:
+    check(True, "an indexed paper read with Xpdf is not re-read with Poppler")
+reader.xpdf, pdftext.poppler = kept_xpdf, kept_poppler
 
 print("\n== 2. Vectors: signs in memory, exact scores from disk")
 conn = common.connect()
@@ -350,7 +356,7 @@ with conn:
     conn.execute("ALTER TABLE paper_docs_away RENAME TO paper_docs")
 real_relevance, real_candidates, real_hydrate = search.relevance, search.paper_candidates, search.hydrate
 search.paper_candidates = lambda *a, **k: (list(range(8)), {i: 1 - i / 100 for i in range(8)})
-search.hydrate = lambda c, ids: [{"layer": "paper", "pid": f"{'one' if i < 6 else 'two'}#p{i}", "citekey": "one" if i < 6 else "two", "text": "t"} for i in ids]
+search.hydrate = lambda c, ids, assets=None: [{"layer": "paper", "pid": f"{'one' if i < 6 else 'two'}#p{i}", "citekey": "one" if i < 6 else "two", "text": "t"} for i in ids]
 search.relevance = lambda q, hits, model=None: [0.9] * 6 + [0.85] * 2
 broad = [h["citekey"] for h in search.search("a topic", k=8, conn=conn)]
 check(broad.index("two") <= 3 and set(broad) == {"one", "two"} and [h["relevance"] for h in search.search("a topic", k=1, conn=conn)] == [0.9],

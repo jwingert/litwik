@@ -106,3 +106,68 @@ def claude_behind(installed: str | None) -> str:
         return ""
     return (f"It is version {have}, older than the {built} litwik is built for, so newer models may be refused. "
             "Update it with `claude update`.")
+
+
+# ---------------------------------------------------------------------------------------------- Xpdf
+# Supplements are read with Xpdf 4's pdftotext; Poppler's program has the same name and lays text out otherwise
+# (parse.pdftotext says why that matters). Git for Windows brings Xpdf's; on Linux PATH's pdftotext is Poppler's.
+# xpdf()'s answer once it found one: asking a program its version takes a moment. Only a found Xpdf is kept: a probe that
+# failed once (a slow start under load, a scanner holding the file) must not turn Xpdf off for the rest of a long run.
+_XPDF: dict[str, tuple[str, str] | None] = {}
+_SAID: set[str] = set()  # the LITWIK_XPDF notes xpdf() printed this process, each once
+
+
+def xpdf_version(exe: Path | str) -> str | None:
+    """Xpdf's version ("4.06") when `exe` is Xpdf's pdftotext, "" when it is another program, None when it could not
+    be asked (no such program, or no answer in time). Both banners name Glyph & Cog; Poppler's also names Poppler,
+    Xpdf's names xpdfreader.com."""
+    import re
+    import subprocess
+
+    try:
+        said = subprocess.run([str(exe), "-v"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                              stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    banner = (said.stderr + said.stdout).lower()
+    version = re.search(r"pdftotext version (\d+\.\d+(?:\.\d+)?)", banner)
+    return version.group(1) if version and "poppler" not in banner and ("xpdfreader" in banner or "glyph & cog" in banner) else ""
+
+
+def xpdf() -> tuple[str, str] | None:
+    """(program, version) of the Xpdf 4 pdftotext that supplements are read with, or None. Looked for in this order:
+    LITWIK_XPDF (the program, or the folder holding it), Git for Windows' copy, then a pdftotext on PATH that is Xpdf's.
+    Only Xpdf 4 counts: it made every supplement passage there is. litwik keeps no machine-wide settings file (wikis.toml
+    lists wikis, agents.toml connections), so the environment is where another place is named. The program LITWIK_XPDF
+    names, or Git for Windows' copy, is taken when it is there but does not answer `-v` (as before 2026-12-01, when Git's
+    copy was used whenever it existed): a failed probe is no sign of Poppler."""
+    if _XPDF.get("found"):
+        return _XPDF["found"]
+    import sys
+
+    named = os.environ.get("LITWIK_XPDF", "").strip().strip('"')
+    places = []
+    if named:
+        given = Path(named).expanduser()
+        places.append(given / ("pdftotext.exe" if os.name == "nt" else "pdftotext") if given.is_dir() else given)
+    trusted = len(places) + len(GIT_BINS)  # the places taken when they exist, even if their probe fails
+    places += [folder / "pdftotext.exe" for folder in GIT_BINS]
+    on_path = shutil.which("pdftotext")
+    if on_path:
+        places.append(Path(on_path))
+    found = None
+    for n, exe in enumerate(places):
+        version = xpdf_version(exe) if exe.is_file() else ""
+        if version and version.startswith("4."):
+            found = (str(exe), version)
+            break
+        if version is None and n < trusted:
+            found = (str(exe), "4 (it did not say its version)")
+            break
+        if named and n == 0 and named not in _SAID:
+            _SAID.add(named)
+            said = "not the pdftotext of Xpdf 4" if exe.is_file() else "no such program"
+            print(f"  LITWIK_XPDF={named}: {said}; looking elsewhere", file=sys.stderr, flush=True)
+    if found:
+        _XPDF["found"] = found
+    return found

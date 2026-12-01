@@ -22,6 +22,7 @@ TOOLS = {
     "workmap": "the map of the works in scope: lay them out by closeness of title and abstract (the Library's Map)",
     "removal": "take a paper out of the wiki after a full-text exclusion: plan, check, apply, undo, status",
     "figures": "name a paper's figure images by their labels; --list prints a Figures section",
+    "figures_paths": "store figure image paths relative to raw/assets (once, for an older database; --apply writes)",
     "jats_text": "readable text from a paper's JATS XML",
     "parse": "show how a paper splits into passages",
     "build": "build or rebuild the knowledge base from the wiki",

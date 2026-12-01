@@ -56,7 +56,14 @@ def check_sqlite() -> None:
         conn.enable_load_extension(False)
         vec = conn.execute("SELECT vec_version()").fetchone()[0]
         conn.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
-        add("sqlite", "ok", "SQLite", f"{sqlite3.sqlite_version}, extensions load, sqlite-vec {vec}, full-text search (FTS5)")
+        try:  # the knowledge base's search tables are contentless and deletable (build.py, paperindex.py): SQLite 3.43 or later
+            conn.execute("CREATE VIRTUAL TABLE t2 USING fts5(x, content='', contentless_delete=1)")
+        except sqlite3.Error as exc:
+            add("sqlite", "missing", "SQLite", f"{sqlite3.sqlite_version} ({exc}): SQLite older than 3.43 can't open this database's search "
+                "tables (FTS5 contentless_delete)", "Run litwik with a Python 3.12 that uv manages (`uv python install 3.12`; litwik's "
+                "download and `uv sync` use one): its SQLite is current. An older distribution's Python is not enough.")
+            return
+        add("sqlite", "ok", "SQLite", f"{sqlite3.sqlite_version}, extensions load, sqlite-vec {vec}, full-text search (FTS5, contentless_delete)")
     except Exception as exc:  # noqa: BLE001 - every failure here is one line of the report
         add("sqlite", "missing", "SQLite", f"{type(exc).__name__}: {exc}",
             "Use a Python whose SQLite can load extensions and has FTS5: uv's Pythons (python-build-standalone), python.org's, or the "
@@ -137,6 +144,11 @@ def check_programs() -> None:
     add("pdftotext", "ok" if found else "optional", "Poppler (pdftotext)", f"{found[0]} (Poppler {found[1]})" if found else "not found",
         "For papers read from a PDF and for PDF supplements: `winget install oschwartz10612.Poppler` on Windows, "
         "`sudo apt install poppler-utils` on Debian or Ubuntu.")
+    xpdf = programs.xpdf()  # what reads PDF supplements: their passages, which claims cite, were made with Xpdf 4 (parse.pdftotext)
+    add("xpdf", "ok" if xpdf else "optional", "Xpdf (pdftotext, supplements)",
+        f"Xpdf {xpdf[1]} reads PDF supplements: {xpdf[0]}" if xpdf else
+        "Poppler only: already-indexed papers' supplements will not be re-read (new papers' are read with Poppler)",
+        "Install Xpdf 4's command-line tools (xpdfreader.com) and set LITWIK_XPDF to its pdftotext.")
     for name, what, fix in (("pdfimages", "Poppler (pdfimages)", "Comes with Poppler, as above."),
                             ("antiword", "antiword", "For .doc supplements: `sudo apt install antiword` on Debian or Ubuntu.")):
         where = programs.tool(name)

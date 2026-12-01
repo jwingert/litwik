@@ -490,7 +490,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     from starlette.routing import Mount, Route
 
     os.environ.setdefault("LITWIK_WIKI", str(next(iter(wikis.values())).config_path))
-    from .common import frontmatter
+    from .common import figure_path, frontmatter
     from .kb import Kb, _brief
     from .paperindex import FilterError
     from . import search as search_mod
@@ -755,9 +755,11 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
     def image_file(kb, row) -> Path | None:
         """The figure's image, only when it is a real file inside this wiki's raw/assets folder."""
-        if row is None or not row["image"]:
+        assets = kb.wiki.root / "raw" / "assets"
+        path = figure_path(row["image"], assets) if row is not None else None  # stored relative, or an older absolute path
+        if path is None:
             return None
-        path, assets = Path(row["image"]).resolve(), (kb.wiki.root / "raw" / "assets").resolve()
+        path, assets = path.resolve(), assets.resolve()
         return path if path.is_file() and assets in path.parents else None
 
     @with_kb

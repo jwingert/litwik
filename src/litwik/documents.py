@@ -46,7 +46,7 @@ import urllib.request
 from pathlib import Path
 
 from . import docxread, docxwrite, linked, review, richdoc
-from .common import connect
+from .common import connect, figure_path
 from .config import Wiki, home
 from .kb import Kb, _brief, _sentences
 from .search import coverage  # a statement against a passage's own text: what the calibrated cutoff is set on
@@ -525,9 +525,9 @@ class Documents:
         if figure_id:
             row = self.kb.conn().execute("SELECT p.pid, p.label, p.text, p.image, pa.cite FROM passages p JOIN papers pa ON pa.citekey = "
                                          "p.citekey WHERE p.pid = ? AND p.kind IN ('figure', 'table')", (figure_id,)).fetchone()
-            if row is None or not row["image"] or not Path(row["image"]).is_file():
+            source = figure_path(row["image"], self.kb.wiki.root / "raw" / "assets") if row is not None else None
+            if source is None or not source.is_file():
                 raise DocumentError(f"no image on disk for {figure_id}", 404)
-            source = Path(row["image"])
             target = folder / "figures" / source.name
             if not target.exists():
                 shutil.copyfile(source, target)

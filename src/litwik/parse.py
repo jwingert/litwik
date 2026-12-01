@@ -64,7 +64,7 @@ class Passage:
     section: str
     text: str
     label: str = ""
-    image: str = ""
+    image: str = ""  # "<citekey>/<file>", relative to raw/assets so a copied database still finds it (common.figure_path)
     refs: list[str] = field(default_factory=list)  # reference IDs cited in this passage
     figs: list[str] = field(default_factory=list)  # figure IDs mentioned in this passage
     was: str = ""  # the passage this text stood in until 2026-11-24, when it was another one
@@ -101,6 +101,7 @@ class Paper:
     version: str = "published"  # or "preprint": which version's files were parsed
     xml: str = ""  # the main file parsed, relative to the vault (raw/papers/...)
     left_out: list[LeftOut] = field(default_factory=list)  # what of its files is not the paper's own text, and not searched
+    supp_reader: str = ""  # "xpdf" or "poppler": the pdftotext its PDF supplements were read with ("" when it has none)
 
 
 def windows(text: str) -> list[str]:
@@ -189,7 +190,7 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
             if not fid and href in by_file:
                 fid = figure_id(by_file[href], stem)
             fid = fid or (figure_names.slug(label) if label else el.get("id", "fig"))
-            image = str(ASSETS / citekey / by_file[href]) if href in by_file else ""
+            image = f"{citekey}/{by_file[href]}" if href in by_file else ""  # relative to raw/assets (common.figure_path)
             kind = "figure"
         else:
             fid = figure_names.slug(label) if label else el.get("id", "table")
@@ -199,7 +200,7 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
         if fid in seen or not (caption or image):
             continue
         seen.add(fid)
-        if image and not Path(image).exists():
+        if image and not (ASSETS / image).exists():
             image = ""
         theirs += el in other
         passages.append(Passage(f"{citekey}#{fid}", owntext.THEIRS if el in other else kind, "Figures" if kind == "figure" else "Tables",
@@ -219,30 +220,76 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
     return Paper(citekey, passages, references, left_out=left_out)
 
 
-XPDF = Path("C:/Program Files/Git/mingw64/bin/pdftotext.exe")  # Xpdf 4, which Git for Windows brings
+XPDF = Path("C:/Program Files/Git/mingw64/bin/pdftotext.exe")  # Xpdf 4, which Git for Windows brings (programs.xpdf() looks there)
 SUPPLEMENT_S = 180  # seconds pdftotext or antiword may take over one supplement
+NO_XPDF = ("no Xpdf 4 pdftotext here, and its PDF supplements were read with Xpdf's: Poppler's lays the text out otherwise and "
+           "the claims citing those passages would lose their words. Install Xpdf 4's command-line tools (xpdfreader.com) and set "
+           "LITWIK_XPDF to its pdftotext")
+NO_POPPLER = ("its PDF supplements were read with Poppler's pdftotext (no Xpdf was there when it was first indexed), and there is "
+              "no Poppler here: Xpdf's lays the text out otherwise and the claims citing those passages would lose their words. "
+              "Install Poppler (poppler-utils)")
+_TOLD: set[str] = set()  # the notes supplement_reader printed this process, each once
 
 
 class SupplementUnread(RuntimeError):
-    """A supplement's reader did not finish in time, for a paper already indexed (`strict`). The paper is then not
-    parsed at all: leaving the supplement out would number the supplements after it differently, and their passage
-    IDs, which claims cite, would move. A paper not yet indexed is parsed without it (nothing cites its IDs yet)."""
+    """A supplement could not be read as it was before, for a paper already indexed (`strict`): its reader did not
+    finish in time, or the pdftotext its PDF supplements were read with (Xpdf's, or Poppler's where there was no Xpdf:
+    build.supplement_reader records which) is not on this machine. The paper is then not parsed at all: leaving the
+    supplement out, or reading it with the other program, would number or word the supplement passages differently,
+    and their passage IDs and words, which claims cite, would move. A paper not yet indexed is parsed without it, or
+    with Poppler when there is no Xpdf (nothing cites its IDs yet)."""
 
 
-def pdftotext() -> str | None:
-    """The pdftotext that supplements are read with: Xpdf's, wherever a build is started from. Under Git Bash it is the
-    first on PATH and made every supplement passage there is; a build started by the app or from PowerShell would find
-    Poppler's, which lays text out differently: a third of those passages would come out otherwise (measured 2026-11-24 on
-    24 files), and the claims that rest on them would no longer find their words."""
-    return str(XPDF) if XPDF.exists() else tool("pdftotext")
+def xpdf() -> tuple[str, str] | None:
+    """(program, version) of the Xpdf 4 pdftotext on this machine, or None (programs.xpdf, which needs no wiki)."""
+    from .programs import xpdf as found
+
+    return found()
 
 
-def supplement_text(path: Path, strict: bool = False) -> str:
+def supplement_reader(strict: bool = False, was: str = "xpdf") -> tuple[str, str] | None:
+    """("xpdf" or "poppler", program): the pdftotext a paper's PDF supplements are read with. Xpdf's, wherever a build
+    is started from: under Git Bash it is the first on PATH and made every supplement passage indexed before 2026-12-01;
+    a build started by the app or from PowerShell would find Poppler's, which lays text out differently: a third of those
+    passages would come out otherwise (measured 2026-11-24 on 24 files), and the claims that rest on them would no longer
+    find their words. So a paper already indexed (`strict`) is read with the program that read it first (`was`, which
+    build.supplement_reader recorded), or not at all (SupplementUnread). A new one is read with Xpdf's, or with Poppler's
+    where there is no Xpdf (nothing cites its IDs yet), and keeps that reader from then on."""
+    from .pdftext import poppler
+
+    if strict and was == "poppler":
+        other = poppler()
+        if other:
+            return "poppler", other[0]
+        raise SupplementUnread(NO_POPPLER)
+    found = xpdf()
+    if found:
+        return "xpdf", found[0]
+    if strict:
+        raise SupplementUnread(NO_XPDF)
+    other = poppler()
+    if other and "poppler" not in _TOLD:
+        _TOLD.add("poppler")
+        print(f"  no Xpdf 4 pdftotext here: new papers' PDF supplements are read with Poppler's ({other[0]}) and stay read with "
+              "it. Install Xpdf 4's command-line tools (xpdfreader.com) and set LITWIK_XPDF to read them as on the other "
+              "builders", file=sys.stderr, flush=True)
+    return ("poppler", other[0]) if other else None
+
+
+def pdftotext(strict: bool = False, was: str = "xpdf") -> str | None:
+    """The program of supplement_reader (which says why it matters), or None when there is no pdftotext at all."""
+    found = supplement_reader(strict, was)
+    return found[1] if found else None
+
+
+def supplement_text(path: Path, strict: bool = False, reader: str | None = None) -> str:
     """Plain text of a supplement: PDF via pdftotext, .doc via antiword, .docx as zipped XML. In a .docx the instructions
     of Word's fields (a reference manager's data, the page numbers of a contents list) stand between owntext.FIELD's
-    marks: without_fields leaves them out, with_fields gives the text as it was read until 2026-11-24."""
+    marks: without_fields leaves them out, with_fields gives the text as it was read until 2026-11-24. `reader`: the
+    pdftotext parse chose for this paper (supplement_reader); else the one for a paper read the first time."""
     suffix = path.suffix.lower()
-    command = ([pdftotext(), "-layout", str(path), "-"] if suffix == ".pdf" and pdftotext() else
+    reader = (reader or pdftotext(strict)) if suffix == ".pdf" else None  # (strict, with no Xpdf: SupplementUnread)
+    command = ([reader, "-layout", str(path), "-"] if reader else
                [tool("antiword"), "-w", "0", str(path)] if suffix == ".doc" and tool("antiword") else None)
     if command:
         try:  # a malformed file can keep these tools busy for ever: a build would wait on it
@@ -396,7 +443,7 @@ def _segments(paragraphs: list[str]) -> list[str]:
 
 
 def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False, left_out: list[LeftOut] | None = None,
-                      strict: bool = False) -> list[Passage]:
+                      strict: bool = False, reader: str | None = None) -> list[Passage]:
     """Supplementary figure legends (matched to figS images) and other supplement paragraphs, of one version. What is
     not the paper's own (owntext.supplement_is) is marked by its kind; that, and a copy of the article, is noted in
     `left_out`.
@@ -408,7 +455,7 @@ def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False,
     n = 0
     items: list[dict] = []    # in the files' order: numbered text, legends, and text still to be numbered
     for path in sorted(PAPERS.glob(f"{stem}-supp-*")):
-        marked = supplement_text(path, strict)
+        marked = supplement_text(path, strict, reader)
         text = owntext.with_fields(marked)
         if not text.strip():
             continue
@@ -490,7 +537,7 @@ def parse_supplements(citekey: str, abstract: list[str], preprint: bool = False,
             image = next(iter(sorted((ASSETS / citekey).glob(f"{stem}-figS{figure}.*"))), None)
             pid = f"{citekey}#figS{figure}"
             passages.append(Passage(pid, "figure", section, " ".join(paragraphs), label=f"Supplementary Fig. {figure}",
-                                    image=str(image) if image else "", was=item["was"] if item["was"] != pid else ""))
+                                    image=f"{citekey}/{image.name}" if image else "", was=item["was"] if item["was"] != pid else ""))
             continue
         if figure and squash(" ".join(paragraphs)).rstrip("0123456789") in squash(" ".join(best[figure]["paragraphs"])):
             continue  # a line of a contents list: the legend says it
@@ -527,9 +574,10 @@ def main_xml(citekey: str) -> tuple[Path, str] | None:
     return None
 
 
-def parse(citekey: str, strict: bool = False) -> Paper | None:
+def parse(citekey: str, strict: bool = False, was: str = "xpdf") -> Paper | None:
     """A paper's text from its XML and supplements. `strict`: the paper is indexed already, so a supplement that cannot
-    be read in time stops the parse (SupplementUnread) rather than move the passage IDs of those after it."""
+    be read in time, or not with the pdftotext that read it first (`was`, see supplement_reader), stops the parse
+    (SupplementUnread) rather than move the passage IDs of those after it or change their words."""
     found = main_xml(citekey)
     if found is None:
         return None
@@ -539,7 +587,12 @@ def parse(citekey: str, strict: bool = False) -> Paper | None:
     paper.version, paper.xml = version, xml.relative_to(PAPERS.parent.parent).as_posix()
     have = {p.pid for p in paper.passages}
     abstract = [p.text for p in paper.passages if p.kind == "abstract"]
-    paper.passages += [p for p in parse_supplements(citekey, abstract, preprint, paper.left_out, strict) if p.pid not in have]
+    reader = None  # one pdftotext for all of a paper's PDF supplements, decided before any is read
+    if any(p.suffix.lower() == ".pdf" for p in PAPERS.glob(f"{figure_names.stem(citekey, preprint)}-supp-*")):
+        chosen = supplement_reader(strict, was)
+        if chosen:
+            paper.supp_reader, reader = chosen
+    paper.passages += [p for p in parse_supplements(citekey, abstract, preprint, paper.left_out, strict, reader) if p.pid not in have]
     return paper
 
 

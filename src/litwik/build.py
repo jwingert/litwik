@@ -207,8 +207,31 @@ def settle(conn) -> tuple[int, int]:
 
 def delete_paper(conn, citekey: str) -> None:
     take_out(conn, [r[0] for r in conn.execute("SELECT id FROM passages WHERE citekey = ?", (citekey,))])
-    for table in ("passages", "refs", "passage_refs", "passage_figs", "papers"):
+    for table in ("passages", "refs", "passage_refs", "passage_figs", "papers") + (("supp_readers",) if has_readers(conn) else ()):
         conn.execute(f"DELETE FROM {table} WHERE citekey = ?", (citekey,))
+
+
+def has_readers(conn) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'supp_readers'").fetchone() is not None
+
+
+def supplement_reader(conn, citekey: str) -> str:
+    """The pdftotext a paper's PDF supplements were read with: "poppler" where recorded, else "xpdf" (every paper indexed
+    before 2026-12-01, and every one indexed where Xpdf was found). parse.supplement_reader reads it with the same one
+    again, or not at all: the other lays the text out otherwise, and the claims citing those passages would lose their
+    words. The table is made only when a paper is first read with Poppler, so a builder with Xpdf never has it."""
+    if not has_readers(conn):
+        return "xpdf"
+    row = conn.execute("SELECT reader FROM supp_readers WHERE citekey = ?", (citekey,)).fetchone()
+    return row[0] if row else "xpdf"
+
+
+def record_reader(conn, citekey: str, reader: str) -> None:
+    """Note a paper's supplement reader after put_paper (which cleared it): only Poppler's needs a row. The caller holds
+    the transaction."""
+    if reader == "poppler":
+        conn.execute("CREATE TABLE IF NOT EXISTS supp_readers (citekey TEXT PRIMARY KEY, reader TEXT)")
+        conn.execute("INSERT OR REPLACE INTO supp_readers VALUES (?, ?)", (citekey, reader))
 
 
 def missing_vectors(conn) -> dict[str, int]:
@@ -330,7 +353,7 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
                 skipped.append(key)
             continue
         try:
-            paper = parse(key, strict=old is not None)
+            paper = parse(key, strict=old is not None, was=supplement_reader(conn, key))
         except SupplementUnread as exc:  # its passages stay as they were, under the IDs its claims cite
             print(f"  {key}: not built again, kept as it was ({exc}); a later build tries it again")
             kept.append(key)
@@ -347,6 +370,7 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
                 n = drop_claims(conn, key)
                 print(f"  {key}: version changed ({old_version} -> {paper.version}); {n} claims dropped")
             put_paper(conn, key, paper_row(key, paper), paper)
+            record_reader(conn, key, paper.supp_reader)
         # Same version, re-indexed: its claims' spans must still be in their passages (a parser change can move text).
         n_claims, failing = claim_checks.recheck(conn, key, claim_cfg)
         if failing:
@@ -360,7 +384,8 @@ def build(citekeys: list[str], embed: bool, full: bool = False, encode=None) -> 
         print(f"  not indexed ({len(skipped)}): no source page, or no XML for the version its page was read from: "
               f"{', '.join(skipped)}")
     if kept:
-        print(f"  not built again ({len(kept)}), kept as they were: a supplement's reader took too long: {', '.join(kept)}")
+        print(f"  not built again ({len(kept)}), kept as they were: a supplement could not be read as before "
+              f"(too slow, or not the pdftotext that read it first; see the lines above): {', '.join(kept)}")
     resolve_refs(conn)
     with conn:
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('built', ?)", (time.strftime("%Y-%m-%d %H:%M"),))
@@ -390,7 +415,7 @@ def mark(citekeys: list[str] | None = None) -> dict[str, int]:
     unread, kept = [], []
     for key in sorted(known) if not citekeys else [k for k in citekeys if k in known]:
         try:
-            paper = parse(key, strict=True) if known[key]["source_page"] else ahead.parsed(conn, key)
+            paper = parse(key, strict=True, was=supplement_reader(conn, key)) if known[key]["source_page"] else ahead.parsed(conn, key)
         except SupplementUnread as exc:
             print(f"  {key}: left as it is ({exc})")
             kept.append(key)

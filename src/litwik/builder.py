@@ -30,7 +30,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import config, tomlfile
+from . import config, keyfiles, tomlfile
 from .config import Wiki
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
@@ -629,12 +629,7 @@ def save_key(wiki: Wiki, slot_id: str, key: str, where: str = "shared") -> dict:
     if len(key) > KEY_MAX or any(ch.isspace() or not ch.isprintable() for ch in key):
         raise BuilderError("that does not look like a key: it has spaces, line breaks or is too long. Paste only the key itself.")
     path = _key_file(wiki, slot_id, where)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(key + "\n", encoding="utf-8", newline="\n")
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+    keyfiles.write_private(path, key + "\n")  # 0o600 from the first byte, its folder made as needed
     used = Path(next(k for k in key_slots(wiki) if k["id"] == slot_id)["file"])
     return {"id": slot_id, "saved_to": str(path), "in_use": used == path,
             "note": "" if used == path else f"Saved, but this wiki reads its own key file instead: {used}"}

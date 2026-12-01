@@ -8,7 +8,7 @@ a `wiki.toml`, normally at the top of that folder:
     # root = "~/Wikis/ac"             # only when this file is kept outside the wiki folder
 
     [kb]                              # derived data, kept outside any synced folder
-    dir = "~/.litwik/kb/ac"
+    dir = "~/.litwik/kb/ac"           # a relative dir (and hf_home) is relative to the wiki folder, not the current one
     db = "ac.sqlite"                  # relative to dir
     # hf_home = "~/.litwik/kb/ac/hf"  # model cache (default: <dir>/hf)
 
@@ -61,6 +61,7 @@ LITWIK_HOME moves ~/.litwik.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -186,6 +187,20 @@ def _expand(value: str, base: Path | None = None) -> Path:
     return path if path.is_absolute() or base is None else base / path
 
 
+POSIX = os.name != "nt"
+WINDOWS_PATH = re.compile(r"^([A-Za-z]:[\\/]|\\\\)")
+
+
+def _place(value: str, base: Path, setting: str, config_path: Path) -> Path:
+    """_expand for a wiki.toml setting, refusing a Windows drive or UNC path on Linux and macOS. There such a path is
+    not absolute, so it would be joined under the wiki folder: a wiki made on Windows and copied to a Linux builder
+    would put its database, model cache and key files inside the (synced, shared) wiki folder without a word."""
+    if POSIX and WINDOWS_PATH.match(os.path.expandvars(value)):
+        raise ConfigError(f"{config_path}: {setting} = {value!r} is a Windows path, and this computer is not Windows. "
+                          f"Change it to a ~ path (such as \"~/.litwik/kb/<name>\") or a full path on this computer.")
+    return _expand(value, base)
+
+
 def _config_file(path: Path) -> Path | None:
     if path.is_file():
         return path
@@ -221,21 +236,23 @@ def load(config_path: Path) -> Wiki:
             cfg = tomllib.load(f)
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{config_path}: not valid TOML ({exc})")
-    root = _expand(cfg["root"], config_path.parent) if "root" in cfg else config_path.parent
+    root = _place(cfg["root"], config_path.parent, "root", config_path) if "root" in cfg else config_path.parent
     name = cfg.get("name") or root.name.lower().replace(" ", "-")
     kb, models = cfg.get("kb", {}), cfg.get("models", {})
     env = os.environ.get
-    kb_dir = Path(env("LITWIK_KB_DIR") or _expand(kb.get("dir") or str(home() / "kb" / name)))
-    db_path = Path(env("LITWIK_DB") or _expand(kb.get("db") or f"{name}.sqlite", kb_dir))
-    hf_home = _expand(kb["hf_home"]) if kb.get("hf_home") else kb_dir / "hf"
-    files = {kind: _expand(value, root) for kind, value in (DEFAULT_FILES | cfg.get("files", {})).items()}
-    keys = {service: _expand(value, kb_dir) for service, value in cfg.get("keys", {}).items()}
+    # A relative [kb] dir or hf_home is relative to the wiki folder (root), like [files] and [writer] dir: relative to
+    # the current folder it would name a different database for every folder litwik is started from.
+    kb_dir = Path(env("LITWIK_KB_DIR") or (_place(kb["dir"], root, "[kb] dir", config_path) if kb.get("dir") else home() / "kb" / name))
+    db_path = Path(env("LITWIK_DB") or _place(kb.get("db") or f"{name}.sqlite", kb_dir, "[kb] db", config_path))
+    hf_home = _place(kb["hf_home"], root, "[kb] hf_home", config_path) if kb.get("hf_home") else kb_dir / "hf"
+    files = {kind: _place(value, root, f"[files] {kind}", config_path) for kind, value in (DEFAULT_FILES | cfg.get("files", {})).items()}
+    keys = {service: _place(value, kb_dir, f"[keys] {service}", config_path) for service, value in cfg.get("keys", {}).items()}
     search = cfg["search"] if isinstance(cfg.get("search"), dict) else {}
     left_out = search.get("leave_out", list(MARKED))
     if not isinstance(left_out, list) or any(k not in MARKED for k in left_out):
         raise ConfigError(f"{config_path}: [search] leave_out is a list that may hold {' and '.join(MARKED)}, not {left_out!r}")
     writer = cfg.get("writer", {})
-    documents_dir = Path(env("LITWIK_DOCUMENTS") or (_expand(writer["dir"], root) if writer.get("dir")
+    documents_dir = Path(env("LITWIK_DOCUMENTS") or (_place(writer["dir"], root, "[writer] dir", config_path) if writer.get("dir")
                                                       else documents_folder() / "litwik" / name))
     return Wiki(name=name, title=cfg.get("title") or name, root=root, config_path=config_path, kb_dir=kb_dir,
                 db_path=db_path, hf_home=hf_home, embed_model=env("LITWIK_EMBED") or models.get("embed") or DEFAULT_EMBED,

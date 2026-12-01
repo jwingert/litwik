@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 
 from .config import active
+from .keyfiles import write_private
 
 
 def main() -> int:
@@ -29,8 +30,7 @@ def main() -> int:
     key = resp.get("api_key")
     if not key:
         raise SystemExit(f"OpenAlex returned no key: {resp.get('message', resp)}")
-    key_file.parent.mkdir(parents=True, exist_ok=True)
-    key_file.write_text(key, encoding="utf-8")
+    write_private(key_file, key)  # readable by you alone from the first byte
     print(f"Saved the key to {key_file}.")
     print(resp.get("message", "Check your inbox for the activation link."))
     return 0

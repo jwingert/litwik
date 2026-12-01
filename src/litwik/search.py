@@ -41,7 +41,7 @@ import numpy as np
 import sqlite_vec  # noqa: F401
 
 from . import paperindex, vectors
-from .common import EMBED_MODEL, EMBED_MODELS, RERANK_MODEL, connect
+from .common import EMBED_MODEL, EMBED_MODELS, RERANK_MODEL, connect, figure_path
 from .config import MODEL_REVISIONS
 from .install import device
 from .passagetext import paper_context, rerank_texts
@@ -138,8 +138,13 @@ def embedder(model: str | None = None):
     with _LOADING:
         _use()
         if ("embed", model) not in _MODELS:
+            import torch
             from sentence_transformers import SentenceTransformer
-            _MODELS["embed", model] = SentenceTransformer(model, device=device(), revision=MODEL_REVISIONS.get(model))
+            # Full precision on the processor: transformers 5 otherwise loads Qwen3-Embedding in bf16 there, several
+            # times slower. A graphics card keeps what the model's config asks for.
+            on = device()
+            _MODELS["embed", model] = SentenceTransformer(model, device=on, revision=MODEL_REVISIONS.get(model),
+                                                          model_kwargs={"dtype": torch.float32} if on.lower() == "cpu" else {})
             _RESTING["embed", model] = sys.getrefcount(_MODELS["embed", model])
         return _MODELS["embed", model]
 
@@ -369,7 +374,9 @@ def dense(conn, query: str, n: int, papers: set[str] | None = None, kind: list[s
     return [r[0] for r in rows if allowed is None or r[0] in allowed][:n]
 
 
-def hydrate(conn, ids: list[int]) -> list[dict]:
+def hydrate(conn, ids: list[int], assets=None) -> list[dict]:
+    """The passages' hits. `assets` is the raw/assets folder of the wiki the database belongs to (default: this
+    process's wiki): a figure's "image" is the file there, as a full path, whatever form the database stores it in."""
     out = []
     for rid in ids:
         r = conn.execute(
@@ -384,7 +391,7 @@ def hydrate(conn, ids: list[int]) -> list[dict]:
             "layer": "paper",
             "pid": r["pid"], "citekey": r["citekey"], "cite": r["cite"], "journal": r["journal"],
             "year": r["year"], "doi": r["doi"], "kind": r["kind"], "section": r["section"],
-            "label": r["label"], "text": r["text"], "image": r["image"] or None,
+            "label": r["label"], "text": r["text"], "image": str(figure_path(r["image"], assets) or "") or None,
             "context": paper_context(r["title"], r["cite"], r["species"], r["areas"]),
             # False: indexed ahead of the wiki (ahead.py). The paper has no source page, so the wiki's pages cannot cite it
             "in_wiki": bool(r["source_page"]),
@@ -541,7 +548,7 @@ def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[st
     hits: list[dict] = []
     if want_paper:
         fused, scores = paper_candidates(conn, query, max(pool, k), papers, kind, share, embed_model, vec)
-        found = hydrate(conn, fused)
+        found = hydrate(conn, fused, wiki.root / "raw" / "assets" if wiki else None)
         for h, rid in zip(found, fused):
             h["score"] = scores[rid]
         hits += found

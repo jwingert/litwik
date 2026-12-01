@@ -7,7 +7,9 @@ Tested in tests/test_security.py."""
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 from pathlib import Path
 
 # A key or a credential by its file name: litwik's own key files (<service>_key.txt), certificates and private keys,
@@ -55,3 +57,50 @@ def secret(path: Path | str) -> bool:
     if TEMPLATE.match(name):
         return False
     return bool(KEY_NAME.search(name)) or (bool(API_KEY.search(name)) and path.suffix.lower() not in CODE)
+
+
+def write_private(path: Path | str, text: str) -> Path:
+    """Write a key (or another secret) to its file so that only its owner can read it, from the first byte.
+
+    Writing the file and then chmod-ing it leaves a moment in which, on Linux, anyone on the machine may read the key,
+    and a file that already exists keeps its loose permissions until the chmod. So the text goes to a new file in the
+    same folder, made with mode 0o600 (mkstemp), which then replaces the old one in one step: a reader sees the old key
+    or the new one, never half of either. litwik's own keys folder (~/.litwik/keys) is made 0o700 when it is made. On
+    Windows the modes are mostly ignored and the file takes its folder's permissions, as any file there does; when
+    Windows refuses the replace (another program holds the old file open), the old file is overwritten in place."""
+    from . import config  # here, not at the top: keyfiles stays importable without a wiki's settings
+
+    path = Path(path)
+    folder = path.parent
+    if not folder.is_dir():
+        keys = config.home() / "keys"
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.resolve() == keys.resolve():
+            try:
+                folder.chmod(0o700)
+            except OSError:
+                pass
+    data = text.encode("utf-8")
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=folder)  # 0o600, binary on Windows
+    try:
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.replace(tmp, path)
+            return path
+        except PermissionError:
+            if os.name != "nt":
+                raise
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    # Windows only: another program holds the old file open, so write over it in place.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    return path

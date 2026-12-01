@@ -214,8 +214,8 @@ p = parse.parse(CK)
 check(p and p.version == "preprint" and p.xml == f"raw/papers/{CK}-preprint.xml", f"parsed {p and p.version}, {p and p.xml}")
 check(not any("preprint" in x.pid for x in p.passages), "no passage ID mentions 'preprint' (IDs are version-independent)")
 figs_ = [x for x in p.passages if x.kind == "figure"]
-check(figs_ and all(x.image and Path(x.image).name.startswith(f"{CK}-preprint-") and Path(x.image).exists() for x in figs_),
-      f"{len(figs_)} figure passages, each with its -preprint image")
+check(figs_ and all(x.image and x.image.startswith(f"{CK}/{CK}-preprint-") and (ASSETS / x.image).exists() for x in figs_),
+      f"{len(figs_)} figure passages, each with its -preprint image, stored relative to raw/assets")
 TWIN = "twin-2021-motor"  # the same document filed as a version of record must parse the same
 (PAPERS / f"{TWIN}.xml").write_bytes((PAPERS / f"{CK}-preprint.xml").read_bytes())
 (ASSETS / TWIN).mkdir()

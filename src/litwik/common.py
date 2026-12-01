@@ -85,6 +85,52 @@ def migrate_candidates(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS candidates_duplicate_of ON candidates(duplicate_of)")
     conn.commit()
 
+
+# passages.image names a figure's file. Since 2026-12-01 it is stored relative to the wiki's raw/assets with forward
+# slashes ("<citekey>/<citekey>-fig2.jpg"), so a database copied to another machine or system still finds its figures.
+# Older rows hold the absolute path of the machine that built them (C:\Users\...\raw\assets\...); figure_path reads both.
+_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|[\\/])")  # a Windows or POSIX absolute path, on either system
+_IN_ASSETS = re.compile(r"^.*[\\/]raw[\\/]assets[\\/](.+)$", re.I)
+
+
+def figure_path(stored: str | None, assets: Path | None = None) -> Path | None:
+    """The file a stored passages.image value names, for the wiki whose raw/assets is `assets` (default: this process's
+    wiki; a service serving several wikis passes the right one). A relative value is under raw/assets. An absolute
+    value with a raw/assets segment (either kind of slash) is first moved onto this wiki's raw/assets, and that file
+    wins when it is there: a stale copy left in the old folder (the G: vault after the move, or the original of a
+    local clone) must not be read in place of the active wiki's own file. The stored path itself is used only when the
+    moved one is missing and the stored one exists. None for an empty value or a path that climbs out with '..'. The
+    file may still be missing: callers check."""
+    if not stored:
+        return None
+    assets = ASSETS if assets is None else assets
+    text = str(stored)
+    if _ABSOLUTE.match(text):
+        m = _IN_ASSETS.match(text)
+        if not m:
+            return Path(text)
+        mapped = _under_assets(m.group(1), assets)
+        if mapped is not None and mapped.exists():
+            return mapped
+        if Path(text).is_absolute() and Path(text).exists():
+            return Path(text)
+        return mapped
+    return _under_assets(text, assets)
+
+
+def _under_assets(text: str, assets: Path) -> Path | None:
+    """`text`, a path relative to raw/assets with either kind of slash, under `assets`; None if empty or it climbs out."""
+    parts = [p for p in re.split(r"[\\/]", text) if p and p != "."]
+    if not parts or ".." in parts:
+        return None
+    return assets.joinpath(*parts)
+
+
+def figure_value(path: Path, assets: Path | None = None) -> str:
+    """What passages.image stores for a figure file under raw/assets: its path relative to raw/assets, with forward
+    slashes."""
+    return Path(path).relative_to(ASSETS if assets is None else assets).as_posix()
+
 from .programs import POPPLER_GLOB, tool  # noqa: E402,F401 - where outside programs are found (programs.py)
 
 
