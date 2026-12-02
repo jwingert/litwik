@@ -222,7 +222,7 @@ _SETTINGS_LOCK = threading.Lock()
 def set_documents_root(folder: str) -> Path:
     """Set the documents folder in ~/.litwik/settings.toml (an empty `folder` goes back to the default) and return the
     folder litwik now uses. The file is replaced whole, through a temp file beside it; a file that cannot be read is
-    left as it is and the change is refused."""
+    left as it is and the change is refused, and so is one whose [documents] documents_root would refuse."""
     from . import tomlfile
 
     folder = folder.strip()
@@ -233,7 +233,8 @@ def set_documents_root(folder: str) -> Path:
     except RuntimeError:  # "~someone" for a user this computer does not know
         raise refusal from None
     with _SETTINGS_LOCK:
-        text, _ = _read_settings()
+        text, data = _read_settings()
+        _documents_setting(data)  # settings that do not read as step 2 reads them are refused and left as they are
         new = tomlfile.set_values(text, [("documents", "dir", folder or None)])
         home().mkdir(parents=True, exist_ok=True)
         fd, temp = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=home())

@@ -203,8 +203,9 @@ def check_home() -> None:
 
 
 def check_documents() -> None:
-    """Where the documents written in the app are kept (one folder for every wiki), and each registered wiki whose
-    wiki.toml still sets the old [writer] dir, which litwik no longer reads."""
+    """Where the documents written in the app are kept (one folder for every wiki), each registered wiki whose
+    wiki.toml still sets the old [writer] dir, which litwik no longer reads, and, by name, each registered wiki that
+    cannot be read on this computer."""
     try:
         root = config.documents_root()
     except config.ConfigError as exc:
@@ -216,8 +217,10 @@ def check_documents() -> None:
             path = config.find(str(spec))
             with path.open("rb") as f:
                 writer = tomllib.load(f).get("writer")
-        except (config.ConfigError, OSError, tomllib.TOMLDecodeError):
-            continue  # a wiki that cannot be read is not this check's to report
+        except (config.ConfigError, OSError, tomllib.TOMLDecodeError) as exc:
+            add(f"wiki-{name}", "optional", "Registered wiki", f"wiki '{name}' is registered at {spec}, but it cannot be read here: {exc}",
+                f"connect the folder that holds it, or remove '{name}' from {config.home() / 'wikis.toml'}")
+            continue
         if isinstance(writer, dict) and "dir" in writer:
             add(f"writer-{name}", "optional", "Old documents setting", f"wiki '{name}' sets [writer] dir, which litwik no longer reads",
                 f"remove [writer] from {path}; documents are in {root}")

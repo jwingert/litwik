@@ -160,6 +160,15 @@ def test_bad_settings_kept() -> None:
             except config.ConfigError as exc:
                 check("full path" in str(exc), f"set_documents_root refuses an unknown user's home ({exc})")
             check(config.settings_file().read_text(encoding="utf-8") == "", "the refused change leaves the file as it was")
+        for bad, fault in (('documents = 3\n', "[documents] is a table"), ('[documents]\ndir = 3\n', "[documents] dir is a full path"),
+                           ('[documents]\ndir = "relative"\n', "[documents] dir is a full path")):
+            config.settings_file().write_text(bad, encoding="utf-8")
+            try:
+                config.set_documents_root(str(T / "x"))
+                check(False, f"set_documents_root refuses settings {bad!r}")
+            except config.ConfigError as exc:
+                check(fault in str(exc), f"set_documents_root refuses settings {bad!r} ({exc})")
+            check(config.settings_file().read_text(encoding="utf-8") == bad, f"settings {bad!r} are left as they were")
         left = list(home.iterdir())
         check(sorted(p.name for p in left) == ["settings.toml"], f"no temp file is left ({[p.name for p in left]})")
 
@@ -172,6 +181,26 @@ def test_two_wikis_one_folder() -> None:
     with fresh_home("two"):
         config.set_documents_root(str(T / "shared"))
         check(config.load(WIKI_B).documents_dir == T / "shared", "a wiki with [writer] dir follows settings.toml")
+
+
+def test_doctor_documents() -> None:
+    print("test_doctor_documents")
+    from litwik import doctor
+
+    with fresh_home("doctor") as home:
+        home.mkdir(parents=True)
+        gone = T / "wikis" / "gone"
+        (home / "wikis.toml").write_text(f'[wikis]\nalpha = "{WIKI_A.as_posix()}"\nbeta = "{WIKI_B.as_posix()}"\n'
+                                         f'gone = "{gone.as_posix()}"\n', encoding="utf-8")
+        doctor.RESULTS.clear()
+        doctor.check_documents()
+        got = {r["id"]: r for r in doctor.RESULTS}
+        check(got.get("documents", {}).get("state") == "ok", f"the documents folder is reported ({got.get('documents')})")
+        check("writer-beta" in got and "writer-alpha" not in got, f"the wiki with [writer] dir is noted ({sorted(got)})")
+        missing = got.get("wiki-gone", {})
+        check(missing.get("state") == "optional" and "gone" in missing.get("detail", "") and str(gone) in missing.get("detail", ""),
+              f"a registered wiki not on this computer is reported by name ({missing})")
+        doctor.RESULTS.clear()
 
 
 def test_document_seen_from_both() -> None:
@@ -187,6 +216,7 @@ if __name__ == "__main__":
     test_root_env_wins()
     test_bad_settings_kept()
     test_two_wikis_one_folder()
+    test_doctor_documents()
     test_document_seen_from_both()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
