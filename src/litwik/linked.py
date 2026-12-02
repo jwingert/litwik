@@ -103,6 +103,9 @@ def refused(path: Path) -> str:
     text = str(path)
     if text[:2].replace("\\", "/") == "//":
         return "a folder on a network share, or named by a device path, cannot be linked: link it by its drive letter"
+    given = Path(os.path.abspath(path))
+    if _hidden_in_home(given, Path(os.path.abspath(Path.home()))):  # by the name it is given, before links are followed
+        return "a hidden folder in the home folder holds a program's settings or keys, and cannot be linked"
     try:
         path = Path(path).resolve()
         home = Path.home().resolve()
@@ -114,8 +117,13 @@ def refused(path: Path) -> str:
         return "a whole drive cannot be linked: choose a folder on it"
     if path == home or path in home.parents:
         return "the home folder cannot be linked as a whole: choose a folder in it"
-    if home in path.parents and path.relative_to(home).parts[0].startswith("."):
+    if _hidden_in_home(path, home):
         return "a hidden folder in the home folder holds a program's settings or keys, and cannot be linked"
+    for target in _hidden_elsewhere(home):
+        # A hidden folder of the home folder that is a link to another disk (~/.litwik -> /mnt/data/.../.litwik):
+        # its real folder, anything in it, and any folder that holds it are refused as the hidden folder is.
+        if path == target or target in path.parents or path in target.parents:
+            return f"{target} is where a hidden folder of the home folder is kept (a program's settings or keys), and cannot be linked"
     temp = Path(tempfile.gettempdir()).resolve()
     for place in _program_places(home):
         if (path == place or place in path.parents) and not (path == temp or temp in path.parents):
@@ -123,6 +131,27 @@ def refused(path: Path) -> str:
     if keyfiles.secret(path / "x"):
         return "a folder of keys cannot be linked"
     return ""
+
+
+def _hidden_in_home(path: Path, home: Path) -> bool:
+    return home in path.parents and path.relative_to(home).parts[0].startswith(".")
+
+
+def _hidden_elsewhere(home: Path) -> list[Path]:
+    """The real folders of the home folder's hidden entries that are links to somewhere outside it."""
+    out = []
+    try:
+        entries = [e for e in os.scandir(home) if e.name.startswith(".") and e.is_symlink()]
+    except OSError:
+        return out
+    for entry in entries:
+        try:
+            target = Path(entry.path).resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if target != home and home not in target.parents and target.parent != target:
+            out.append(target)
+    return out
 
 
 def _program_places(home: Path) -> list[Path]:

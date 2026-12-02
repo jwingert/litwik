@@ -805,6 +805,30 @@ check(linked.stored([]) == [] and linked.stored({"folders": 5}) == [] and linked
       and linked.stored({"folders": [{"name": "kb", "path": str(home / ".ac_kb")}]})[0]["refused"],
       "a document.json of the wrong shape lists nothing, and a stored link to a refused folder is listed as refused")
 
+if os.name != "nt":  # a home folder whose hidden folders are links to another disk (hyena: ~/.litwik -> /mnt/data/...)
+    fake_home, disk = T / "linkhome", T / "otherdisk"
+    (disk / "store" / ".litwik" / "keys").mkdir(parents=True)
+    (disk / "store" / "Wikis").mkdir()
+    fake_home.mkdir()
+    (fake_home / ".litwik").symlink_to(disk / "store" / ".litwik", target_is_directory=True)
+    (fake_home / "Wikis").symlink_to(disk / "store" / "Wikis", target_is_directory=True)
+    real_home = os.environ.get("HOME")
+    os.environ["HOME"] = str(fake_home)
+    try:
+        why = {name: linked.refused(path) for name, path in (
+            ("~/.litwik", fake_home / ".litwik"), ("its real folder", disk / "store" / ".litwik"),
+            ("a folder in it", disk / "store" / ".litwik" / "keys"), ("the folder that holds it", disk / "store"),
+            ("~/Wikis", fake_home / "Wikis"), ("its real folder too", disk / "store" / "Wikis"))}
+    finally:
+        if real_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = real_home
+    check(all(why[n] for n in ("~/.litwik", "its real folder", "a folder in it", "the folder that holds it"))
+          and not why["~/Wikis"] and not why["its real folder too"],
+          f"a hidden folder of the home folder that is a link elsewhere is refused by its name, its real folder, what is in it and what holds it; "
+          f"an ordinary linked folder is not: {why}")
+
 # ---------------------------------------------------------------------------------------------------------------- 4
 print("\n== 4. A model billed at a price nobody knows is not used (spend-1)")
 from litwik import spend  # noqa: E402
