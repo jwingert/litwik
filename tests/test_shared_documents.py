@@ -196,6 +196,25 @@ def test_bad_settings_kept() -> None:
                 check(config.settings_file().read_text(encoding="utf-8") == tricky, "setting the folder it already has writes nothing")
         left = list(home.iterdir())
         check(sorted(p.name for p in left) == ["settings.toml"], f"no temp file is left ({[p.name for p in left]})")
+        # A settings link whose file cannot be reached (a mount that is away) is not "no settings": it is refused, and
+        # the link is kept.
+        config.settings_file().unlink()
+        gone = T / "away" / "settings.toml"
+        try:
+            os.symlink(gone, config.settings_file())
+            linked = True
+        except (OSError, NotImplementedError):  # Windows without the right to make links
+            linked = False
+        if linked:
+            for call in (config.documents_root, lambda: config.set_documents_root(str(T / "x"))):
+                try:
+                    call()
+                    check(False, "a settings link to a file that cannot be reached is refused")
+                except config.ConfigError as exc:
+                    check(str(config.settings_file()) in str(exc), f"a settings link to a file that cannot be reached is refused ({exc})")
+            check(config.settings_file().is_symlink() and Path(os.readlink(config.settings_file())) == gone,
+                  "the settings link is kept")
+            config.settings_file().unlink()
 
 
 def test_two_wikis_one_folder() -> None:

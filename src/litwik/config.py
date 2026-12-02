@@ -181,7 +181,9 @@ def _read_settings() -> tuple[str, dict]:
     path = settings_file()
     try:
         text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if os.path.lexists(path):  # a link to a file that cannot be reached (a mount that is away) is not "no settings"
+            raise ConfigError(f"{path}: not readable ({exc})")
         return "", {}
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"{path}: not readable ({exc})")
