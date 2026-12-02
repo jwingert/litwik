@@ -29,12 +29,12 @@ is published yet, so for now it is installed from a checkout.
 
 ## Install
 
-With [uv](https://docs.astral.sh/uv/) and Node.js 20.19 or later:
+With [uv](https://docs.astral.sh/uv/) and Node.js 20.19 or later (22 or later to run the app's tests, `npm test`):
 
 ```
 git clone https://github.com/jwingert/litwik.git
 cd litwik
-uv sync --extra cu128          # an NVIDIA graphics card; otherwise --extra cpu
+uv sync --extra cu128          # an NVIDIA graphics card; --extra cu126 for a GTX 9xx or 10xx; otherwise --extra cpu
 cd web && npm ci && npm run build && cd ..
 uv run litwik doctor           # says what is there and what is missing
 ```

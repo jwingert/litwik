@@ -1,13 +1,13 @@
 """Build a litwik launcher with PyApp: one program that installs litwik on its first run.
 
-Usage:  python packaging/pyapp.py --wheel dist/litwik-<version>-py3-none-any.whl --variant cpu|cu128 [--out dist]
+Usage:  python packaging/pyapp.py --wheel dist/litwik-<version>-py3-none-any.whl --variant cpu|cu128|cu126 [--out dist]
                                   [--self-update [--index URL]] [--pyapp 0.31.0] [--uv 0.13.5]
 
 What the launcher does (PyApp, ofek.dev/pyapp): on its first run it downloads a Python 3.12 build and uv, makes an
 environment of its own, and installs the release wheel it carries (packaging/locked_wheel.py), with every package at
 the version it was tested with and PyTorch for the variant: `cpu` for any computer, `cu128` for an NVIDIA graphics
-card (CUDA 12.8). Later runs start litwik at once. Run with no arguments it opens the app (cli.py); with arguments it is
-the `litwik` command. Nobody needs Python, pip, Node or a PyTorch index of their own.
+card (CUDA 12.8; RTX 20xx and newer), `cu126` for an older one (GTX 9xx and 10xx). Later runs start litwik at once. Run
+with no arguments it opens the app (cli.py); with arguments it is the `litwik` command. Nobody needs Python, pip, Node or a PyTorch index of their own.
 
 The launcher does not update itself: a newer release is a newer file, which installs beside the old one. PyApp's own
 `self` commands are left out (PYAPP_SELF_COMMAND=none), because its `self update` asks the package index for a project
@@ -43,7 +43,7 @@ def target() -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--wheel", required=True, help="the release wheel (packaging/locked_wheel.py)")
-    parser.add_argument("--variant", required=True, choices=("cpu", "cu128"), help="which PyTorch the launcher installs")
+    parser.add_argument("--variant", required=True, choices=("cpu", "cu128", "cu126"), help="which PyTorch the launcher installs")
     parser.add_argument("--out", default=str(ROOT / "dist"))
     parser.add_argument("--self-update", action="store_true",
                         help="keep PyApp's `self` commands, `self update` among them: only once litwik is published on the index by its maintainer")

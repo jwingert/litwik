@@ -4,7 +4,7 @@ Usage:  python packaging/locked_wheel.py [--out dist]
 
 The repository's pyproject.toml gives lower bounds, so that a checkout can be developed with newer packages; uv.lock
 holds the environment litwik is tested with. A release wheel carries that environment in its own metadata: each
-package `==` the locked version (torch without its +cpu or +cu128 label, so that the installer's PyTorch backend picks
+package `==` the locked version (torch without its +cpu, +cu128 or +cu126 label, so that the installer's PyTorch backend picks
 the build). The launcher (packaging/pyapp.py) installs this wheel, with exactly the packages it was tested with.
 
 Needs uv and the built app (`npm ci && npm run build` in web/). Writes dist/litwik-<version>-py3-none-any.whl.
@@ -71,7 +71,7 @@ def main() -> int:
         listed = "dependencies = [\n" + "".join(f'    "{p}",\n' for p in locked) + "]\n"
         project, n = re.subn(r"(?ms)^dependencies = \[\n.*?^\]\n", lambda m: listed, project, count=1)
         assert n == 1, "pyproject.toml has no dependencies list"
-        project = re.sub(r'(?m)^(cpu|cu128) = \["torch[^"]*"\]$', lambda m: f'{m.group(1)} = ["{torch}"]', project)
+        project = re.sub(r'(?m)^(cpu|cu128|cu126) = \["torch[^"]*"\]$', lambda m: f'{m.group(1)} = ["{torch}"]', project)
         (copy / "pyproject.toml").write_text(project, encoding="utf-8")
         subprocess.run(["uv", "build", "--wheel", "--out-dir", str(out)], cwd=copy, check=True)
     wheels = sorted(out.glob("litwik-*.whl"), key=lambda p: p.stat().st_mtime)

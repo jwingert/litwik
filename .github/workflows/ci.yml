@@ -68,7 +68,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        variant: [cpu, cu128]
+        variant: [cpu, cu128, cu126]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

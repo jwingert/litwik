@@ -6,18 +6,21 @@ Part of litwik's documentation; the short introduction is the [README](../README
 
 No release is published yet. Until one is, install from a checkout (below); this is what the download will be.
 
-One file, in two kinds: `cu128` for a computer with an NVIDIA graphics card (CUDA 12.8: a driver that `nvidia-smi`
-shows as CUDA 12.8 or later), `cpu` for any other. The search then runs on the processor, which is slower (a reranked
-search takes seconds rather than a fraction of one).
+One file, in three kinds: `cu128` for a computer with an NVIDIA graphics card of the RTX 20xx generation or newer
+(capability 7.5 or newer; CUDA 12.8: a driver that `nvidia-smi` shows as CUDA 12.8 or later), `cu126` for an older
+NVIDIA card (GTX 9xx and 10xx, capability 5.0 to 6.1, whose kernels the cu128 builds no longer carry; PyTorch keeps
+them in cu126 up to 2.14), `cpu` for any other. The search then runs on the processor, which is slower (a reranked
+search takes seconds rather than a fraction of one). `nvidia-smi --query-gpu=name,compute_cap --format=csv` shows a
+card's capability, and `litwik doctor` names the kind that fits it.
 
 | System | File |
 |---|---|
-| Windows | `litwik-<version>-x86_64-pc-windows-msvc-cu128.exe` or `...-cpu.exe` |
-| Linux | `litwik-<version>-x86_64-unknown-linux-gnu-cu128` or `...-cpu` (`chmod +x` it; `~/.local/bin/litwik` is a good place) |
+| Windows | `litwik-<version>-x86_64-pc-windows-msvc-cu128.exe`, `...-cu126.exe` or `...-cpu.exe` |
+| Linux | `litwik-<version>-x86_64-unknown-linux-gnu-cu128`, `...-cu126` or `...-cpu` (`chmod +x` it; `~/.local/bin/litwik` is a good place) |
 
 - **First run.** It installs Python 3.12, litwik and every package it needs, at the versions litwik was tested with,
   into a folder of its own under your user's data folder (`PYAPP_INSTALL_DIR_LITWIK` moves it): about 1 GB with
-  `cpu`, about 5 GB with `cu128`. Started with nothing after it (a double click), it opens the app;
+  `cpu`, about 5 GB with `cu128` or `cu126`. Started with nothing after it (a double click), it opens the app;
   with arguments it is the `litwik` command (`litwik doctor`, `litwik new ...`).
 - **The search models** (3.4 GB) are downloaded when the app first starts with a wiki, with the progress at the foot
   of its rail. From then on nothing is asked of Hugging Face.
@@ -52,8 +55,9 @@ under Actions on GitHub or a tag `v*` is pushed; it does not run on every push t
 With [uv](https://docs.astral.sh/uv/), which brings Python 3.12 and the locked packages:
 
 ```
-uv sync --extra cu128          # or --extra cpu
+uv sync --extra cu128          # or --extra cu126 (GTX 9xx, 10xx), or --extra cpu
 cd web && npm ci && npm run build && cd ..    # Node.js 20.19 or later; the app goes into src/litwik/web
+# (cd web && npm test)         # the app's tests: Node.js 22 or later (vitest and jsdom need it)
 uv run litwik doctor
 python tests/run_portable.py   # with the environment's Python: the tests that need no private wiki
 ```
@@ -71,7 +75,9 @@ installed first from pytorch.org's index for a CUDA build. The models are loaded
 - **Programs.** `sudo apt install poppler-utils antiword pandoc` (Fedora: `sudo dnf install poppler-utils antiword pandoc`).
   Supplements are read with Poppler's `pdftotext` on Linux and with Git for Windows' Xpdf on Windows (`parse.py`); a
   wiki built on one and rebuilt on the other may number some supplement passages differently.
-- **Graphics card.** NVIDIA's driver; the `cu128` download brings CUDA itself.
+- **Graphics card.** NVIDIA's driver; the `cu128` and `cu126` downloads bring CUDA themselves. A GTX 9xx or 10xx
+  needs `cu126`: with `cu128` PyTorch sees the card but has no kernels for it, and litwik runs the models on the
+  processor (it says so once, and `litwik doctor` names the fix).
 - **Claude Code**, only for Claude on your own Claude plan. `curl -fsSL https://claude.ai/install.sh | bash`, or the
   apt, dnf or apk packages (code.claude.com/docs/en/setup). Sign in once with `claude auth login`, in a terminal of
   your own: the app shows the command and starts no sign-in. Claude with an API key needs no Claude Code.
