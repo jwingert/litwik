@@ -25,9 +25,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Which PyTorch: `uv sync --extra cu128` for an NVIDIA graphics card, `uv sync --extra cpu` for the processor only.
+# Which PyTorch: `uv sync --extra cu128` for an NVIDIA graphics card (RTX 20xx and newer, capability 7.5 or newer),
+# `uv sync --extra cu126` for an older one (GTX 9xx and 10xx: the cu128 wheels have no kernels for them, and PyTorch
+# 2.15 drops them from cu126 too), `uv sync --extra cpu` for the processor only.
 cpu = ["torch>=2.11"]
 cu128 = ["torch>=2.11"]
+cu126 = ["torch>=2.11,<2.15"]
 
 [project.scripts]
 litwik = "litwik.cli:main"
@@ -50,12 +53,13 @@ environments = [
     "sys_platform == 'win32' and platform_machine == 'AMD64' and python_version == '3.12'",
     "sys_platform == 'linux' and platform_machine == 'x86_64' and python_version == '3.12'",
 ]
-conflicts = [[{ extra = "cpu" }, { extra = "cu128" }]]
+conflicts = [[{ extra = "cpu" }, { extra = "cu128" }, { extra = "cu126" }]]
 
 [tool.uv.sources]
 torch = [
     { index = "pytorch-cpu", extra = "cpu" },
     { index = "pytorch-cu128", extra = "cu128" },
+    { index = "pytorch-cu126", extra = "cu126" },
 ]
 
 [[tool.uv.index]]
@@ -66,4 +70,9 @@ explicit = true
 [[tool.uv.index]]
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
 explicit = true
