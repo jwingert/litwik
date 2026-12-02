@@ -1526,7 +1526,8 @@ def main() -> int:
         first = config.load(config.find(os.environ["LITWIK_WIKI"])) if os.environ.get("LITWIK_WIKI") else first
     hf = os.environ.get("HF_HOME") or (first.hf_home if first else None)
     if not args.online and wikis and all(install.cached(m, hf) for w in wikis.values() for m in (w.embed_model, w.rerank_model)):
-        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        if "HF_HUB_OFFLINE" not in os.environ:  # (marked as litwik's own, for the models only: get_xpdf.downloads_off)
+            os.environ |= {"HF_HUB_OFFLINE": "1", "LITWIK_HF_OFFLINE_SELF": "1"}
     import uvicorn
 
     # with no wiki yet, the app opens on making the first one, and the rest of the service starts when it exists

@@ -163,11 +163,17 @@ def check_programs() -> None:
     add("pdftotext", "ok" if found else "optional", "Poppler (pdftotext)", f"{found[0]} (Poppler {found[1]})" if found else "not found",
         "For papers read from a PDF and for PDF supplements: `winget install oschwartz10612.Poppler` on Windows, "
         "`sudo apt install poppler-utils` on Debian or Ubuntu.")
-    xpdf = programs.xpdf()  # what reads PDF supplements: their passages, which claims cite, were made with Xpdf 4 (parse.pdftotext)
+    from . import get_xpdf
+
+    # What reads PDF supplements: their passages, which claims cite, were made with Xpdf 4 (parse.pdftotext). Downloaded
+    # here when missing, unless downloads are off (get_xpdf.downloads_off).
+    xpdf = get_xpdf.ensure()
     add("xpdf", "ok" if xpdf else "optional", "Xpdf (pdftotext, supplements)",
         f"Xpdf {xpdf[1]} reads PDF supplements: {xpdf[0]}" if xpdf else
         "Poppler only: already-indexed papers' supplements will not be re-read (new papers' are read with Poppler)",
-        "Install Xpdf 4's command-line tools (xpdfreader.com) and set LITWIK_XPDF to its pdftotext.")
+        "Xpdf 4 reads PDF supplements as every builder has (Poppler's pdftotext lays them out otherwise, and the "
+        f"claims citing their passages would lose their words): `litwik get-xpdf` installs it into {programs.xpdf_home()}"
+        + (f" ({get_xpdf.downloads_off()}, so litwik did not download it by itself)." if get_xpdf.downloads_off() else "."))
     for name, what, fix in (("pdfimages", "Poppler (pdfimages)", "Comes with Poppler, as above."),
                             ("antiword", "antiword", "For .doc supplements: `sudo apt install antiword` on Debian or Ubuntu.")):
         where = programs.tool(name)

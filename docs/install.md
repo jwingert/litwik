@@ -43,12 +43,34 @@ under Actions on GitHub or a tag `v*` is pushed; it does not run on every push t
 | Program | For | Windows | Debian, Ubuntu |
 |---|---|---|---|
 | Poppler (`pdftotext`, `pdfimages`) | papers read from a PDF, figures out of a PDF, PDF supplements | `winget install oschwartz10612.Poppler` | `sudo apt install poppler-utils` |
+| Xpdf 4 (`pdftotext`) | PDF supplements, read as every builder has read them | fetched by litwik on first need (or `litwik get-xpdf`; Git for Windows' copy also counts) | fetched by litwik on first need (or `litwik get-xpdf`) |
 | antiword | `.doc` supplements | (none packaged) | `sudo apt install antiword` |
 | Pandoc | citation styles in an export | pandoc.org | `sudo apt install pandoc` |
 | Claude Code | only for Claude on your own Claude plan (Claude with an API key needs none) | code.claude.com/docs/en/setup | `curl -fsSL https://claude.ai/install.sh \| bash` |
 | Microsoft Word | PDF export and tracked-change revisions | Office | not available: both stay greyed out |
 
 `litwik doctor` and the app's setup list (Build) show which are found.
+
+**Xpdf 4.** PDF supplements are read with Xpdf 4's `pdftotext`: it made every supplement passage indexed so far, and
+Poppler's program of the same name lays the text out otherwise, so the claims citing those passages would lose their
+words. litwik fetches it by itself, as it fetches the search models: the first time it needs Xpdf (`litwik doctor`,
+or a build that reads a PDF supplement) and finds none, it downloads Xpdf 4.06's command-line tools for this computer
+from xpdfreader.com, checks the archive against the SHA-256 pinned in litwik (`get_xpdf.py`, taken from copies whose
+GPG signature by Xpdf's key was checked), and installs them, with Xpdf's GPL license files, into
+`~/.litwik/programs/xpdf` (`LITWIK_HOME` moves it). One line says it did and from where. A download that fails (no
+network, a file that does not match the pin, no build for this computer) installs nothing and leaves nothing
+behind; a build then goes on as without Xpdf: an indexed paper whose supplements Xpdf read is kept as it was, with
+the reason.
+
+- `LITWIK_NO_DOWNLOADS=1` turns this off (offline or locked-down machines), and so does `HF_HUB_OFFLINE=1`, as for
+  the models. `litwik doctor` then names the command.
+- `litwik get-xpdf` does the same by hand, for scripted installs; running it again does nothing, `--force` installs
+  again. `LITWIK_XPDF` (a `pdftotext`, or its folder) names another copy and comes first.
+- Xpdf is GPL and is not part of litwik's repository: litwik carries only where to fetch it and its hash.
+- Xpdf has no build for Linux or Windows on ARM: there new papers' supplements are read with Poppler's.
+- Do not install Xpdf system-wide (`sudo`, `/usr/local/bin`, a distribution's `xpdf` package): its programs have
+  Poppler's names, and the first `pdftotext`, `pdfimages` and `pdfinfo` on PATH must stay Poppler's, which litwik
+  uses for papers (`-bbox-layout`) and figures.
 
 ## From a checkout (development)
 
@@ -73,8 +95,8 @@ installed first from pytorch.org's index for a CUDA build. The models are loaded
   the distribution's on Debian and Ubuntu, or python.org's. pyenv's default build cannot, and every database open
   fails (`litwik doctor` says so).
 - **Programs.** `sudo apt install poppler-utils antiword pandoc` (Fedora: `sudo dnf install poppler-utils antiword pandoc`).
-  Supplements are read with Poppler's `pdftotext` on Linux and with Git for Windows' Xpdf on Windows (`parse.py`); a
-  wiki built on one and rebuilt on the other may number some supplement passages differently.
+  Xpdf 4, which reads PDF supplements, is fetched by litwik into its own folder (above); a system-wide Xpdf would
+  hide Poppler's programs. Without Xpdf, new papers' supplements are read with Poppler's `pdftotext` and stay read with it.
 - **Graphics card.** NVIDIA's driver; the `cu128` and `cu126` downloads bring CUDA themselves. A GTX 9xx or 10xx
   needs `cu126`: with `cu128` PyTorch sees the card but has no kernels for it, and litwik runs the models on the
   processor (it says so once, and `litwik doctor` names the fix).

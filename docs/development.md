@@ -56,6 +56,13 @@ not, a PDF added from disk, its index rows from the work's record, the kept read
 index run that stops half way, which leaves the papers it had done whole; a site that refuses programs being
 left alone; and a PDF the browser extension handed over being taken in by the index step.
 
+`tests/test_get_xpdf.py` covers Xpdf 4 (59 checks) with no network, in a temp `LITWIK_HOME`: where `programs.xpdf()`
+looks (LITWIK_XPDF, then litwik's own folder, then Git for Windows' and PATH), `litwik get-xpdf` on a stand-in archive
+(the pinned hash, a second run that does nothing, `--force`), what is refused and leaves nothing behind (a hash
+mismatch, `../`, absolute, drive and link members, a program that is not Xpdf 4.06, no network), mirrors tried in
+order, and the download litwik makes by itself when a build needs Xpdf, with `LITWIK_NO_DOWNLOADS` and a person's
+`HF_HUB_OFFLINE` turning it off.
+
 `tests/test_pdftext.py` covers reading a paper from its PDF (25 checks), on a three-page paper made on the spot:
 what each block is taken for (abstract, paragraphs, headings, legends, references; running heads, page numbers, a
 download stamp and print inside a figure left out), a paragraph and a word broken by the page's end, a reference

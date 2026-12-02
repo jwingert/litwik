@@ -26,6 +26,7 @@ import zipfile
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
+os.environ["LITWIK_NO_DOWNLOADS"] = "1"  # no network in the tests: litwik must not fetch Xpdf by itself here
 sys.path.insert(0, str(SRC))
 T = Path(tempfile.mkdtemp(prefix="litwik_security_test_"))
 os.environ["LITWIK_HOME"] = str(T / "home")
@@ -943,8 +944,9 @@ from litwik import pdftext, programs  # noqa: E402
 
 
 def reader_with(have_xpdf: bool, have_poppler: bool, strict: bool, was: str = "xpdf") -> str:
-    held = parse.xpdf, pdftext.poppler
+    held = parse.xpdf, parse._download_xpdf, pdftext.poppler
     parse.xpdf = lambda: ("xpdf.exe", "4.06") if have_xpdf else None
+    parse._download_xpdf = lambda: None  # (a download that could not be made: test_get_xpdf covers one that is)
     pdftext.poppler = lambda: ("poppler.exe", "25.07") if have_poppler else None
     try:
         found = parse.supplement_reader(strict, was)
@@ -952,11 +954,11 @@ def reader_with(have_xpdf: bool, have_poppler: bool, strict: bool, was: str = "x
     except parse.SupplementUnread as exc:
         return f"unread: {exc}"
     finally:
-        parse.xpdf, pdftext.poppler = held
+        parse.xpdf, parse._download_xpdf, pdftext.poppler = held
 
 
 check(reader_with(True, True, strict=True) == "xpdf", "an indexed paper on a builder with Xpdf: read with Xpdf, as before")
-check("LITWIK_XPDF" in reader_with(False, True, strict=True), "with no Xpdf, a paper first read with Xpdf is not read again with Poppler")
+check("litwik get-xpdf" in reader_with(False, True, strict=True), "with no Xpdf, a paper first read with Xpdf is not read again with Poppler")
 check(reader_with(False, True, strict=False) == "poppler", "a paper not indexed yet is read with Poppler's where there is no Xpdf")
 check(reader_with(True, True, strict=False) == "xpdf", "a paper not indexed yet is read with Xpdf's where there is one")
 check(reader_with(True, True, strict=True, was="poppler") == "poppler",
@@ -987,8 +989,10 @@ check(build.supplement_reader(db, "b") == "xpdf", "removing a paper forgets its 
 db.close()
 
 # A failed probe is not cached as "no Xpdf", and Git's copy that exists but does not answer is still taken.
+# LITWIK_HOME points at an empty folder here: a copy `litwik get-xpdf` installed on this machine must not answer for Git's.
 held_xpdf, held_version = dict(programs._XPDF), programs.xpdf_version
-held_env = os.environ.get("LITWIK_XPDF")
+held_env, held_home = os.environ.get("LITWIK_XPDF"), os.environ.get("LITWIK_HOME")
+os.environ["LITWIK_HOME"] = str(T / "empty-home")
 try:
     os.environ.pop("LITWIK_XPDF", None)
     programs._XPDF.clear()
@@ -1030,6 +1034,10 @@ for named, want in ((str(T / "none.exe"), git_xpdf.is_file()), (str(git_xpdf.par
         programs._XPDF.clear()
         programs._XPDF.update(held_xpdf)
     check(bool(got) == want, f"LITWIK_XPDF={named} (a missing program falls back; a folder names its pdftotext): {got}")
+if held_home is None:
+    os.environ.pop("LITWIK_HOME", None)
+else:
+    os.environ["LITWIK_HOME"] = held_home
 
 from litwik import discover  # noqa: E402
 

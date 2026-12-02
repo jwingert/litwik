@@ -263,7 +263,11 @@ def gigabytes(n: int) -> str:
 
 
 def go_offline() -> None:
-    """From now on the model libraries ask Hugging Face nothing: in this process, and in the steps it starts."""
+    """From now on the model libraries ask Hugging Face nothing: in this process, and in the steps it starts.
+    LITWIK_HF_OFFLINE_SELF marks that litwik set it (only for the models), not the person: get_xpdf.downloads_off then
+    still lets litwik fetch Xpdf."""
+    if os.environ.get("HF_HUB_OFFLINE") != "1":
+        os.environ["LITWIK_HF_OFFLINE_SELF"] = "1"
     os.environ["HF_HUB_OFFLINE"] = "1"
     try:
         from huggingface_hub import constants

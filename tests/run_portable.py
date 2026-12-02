@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parent / "src"
 # Scripts that build their own small wiki in a temp folder (or need none) and load no model.
 PORTABLE = [
-    "test_authors.py", "test_batch.py", "test_builder.py", "test_docxread.py", "test_flows.py", "test_harness.py", "test_install.py",
+    "test_authors.py", "test_batch.py", "test_builder.py", "test_docxread.py", "test_flows.py", "test_get_xpdf.py", "test_harness.py", "test_install.py",
     "test_kb_keys_links.py", "test_lookup.py", "test_portable_paths.py", "test_owntext.py", "test_pdfs.py", "test_pdftext.py", "test_removal.py", "test_removal_set.py",
     "test_removal_tool.py", "test_retrieval.py", "test_runs.py", "test_screen.py", "test_security.py", "test_setup.py", "test_status.py",
     "test_ties.py", "test_topics.py", "test_updates.py", "test_workmap.py",
@@ -70,7 +70,12 @@ def run(script: str, timeout: float) -> tuple[str, int, float, str]:
         # LITWIK_XPDF is kept: it names a program of this machine (Xpdf 4's pdftotext), not a wiki
         env = {k: v for k, v in os.environ.items() if (k == "LITWIK_XPDF" or not k.startswith(("LITWIK_", "CLAUDE", "ANTHROPIC_")))
                and k != "PYTHONSAFEPATH"}
-        env |= {"LITWIK_HOME": str(home), "HF_HUB_OFFLINE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
+        # the Xpdf `litwik get-xpdf` installed in this account's litwik home, which the temp LITWIK_HOME would hide
+        own = (Path(os.environ.get("LITWIK_HOME") or Path.home() / ".litwik") / "programs" / "xpdf" / "bin"
+               / ("pdftotext.exe" if os.name == "nt" else "pdftotext"))
+        if not env.get("LITWIK_XPDF") and own.is_file():
+            env["LITWIK_XPDF"] = str(own)
+        env |= {"LITWIK_HOME": str(home), "HF_HUB_OFFLINE": "1", "LITWIK_NO_DOWNLOADS": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
                 "TMP": temp, "TEMP": temp, "TMPDIR": temp,
                 "PYTHONPATH": os.pathsep.join(filter(None, [str(SRC), env.get("PYTHONPATH", "")]))}
         fixture = Path(tmp) / "fixture"

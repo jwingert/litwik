@@ -1,10 +1,13 @@
-"""Where the outside programs litwik calls are found: Poppler (pdftotext, pdfinfo, pdfimages, pdftoppm), antiword.
-Standard library only, and nothing happens at import, so any module and `litwik doctor` can use it before a wiki
-is chosen.
+"""Where the outside programs litwik calls are found: Poppler (pdftotext, pdfinfo, pdfimages, pdftoppm), antiword,
+and Xpdf 4's pdftotext. Standard library only, and nothing happens at import, so any module and `litwik doctor` can use
+it before a wiki is chosen.
 
 A program is looked for on PATH first. On Windows, where PATH often lacks them, two install folders follow: the one
 WinGet unpacks Poppler into (newest version first), and Git for Windows' own bin folder. On Linux and macOS the
 distribution's packages put them on PATH (poppler-utils, antiword).
+
+Xpdf 4 (xpdf()) is the exception: `litwik get-xpdf` puts it in litwik's own folder (xpdf_home()), which is never on
+PATH, because its programs have Poppler's names and would hide them.
 """
 
 from __future__ import annotations
@@ -110,7 +113,10 @@ def claude_behind(installed: str | None) -> str:
 
 # ---------------------------------------------------------------------------------------------- Xpdf
 # Supplements are read with Xpdf 4's pdftotext; Poppler's program has the same name and lays text out otherwise
-# (parse.pdftotext says why that matters). Git for Windows brings Xpdf's; on Linux PATH's pdftotext is Poppler's.
+# (parse.pdftotext says why that matters). Git for Windows brings Xpdf's; on Linux and macOS PATH's pdftotext is
+# Poppler's, and must stay so: pdftext.poppler() and tool() take the first on PATH (Poppler's -bbox-layout for papers,
+# its pdfimages and pdfinfo), so an Xpdf installed system-wide (/usr/local/bin) would hide them. `litwik get-xpdf`
+# installs Xpdf 4.06 into xpdf_home() instead, a folder only xpdf() looks in.
 # xpdf()'s answer once it found one: asking a program its version takes a moment. Only a found Xpdf is kept: a probe that
 # failed once (a slow start under load, a scanner holding the file) must not turn Xpdf off for the rest of a long run.
 _XPDF: dict[str, tuple[str, str] | None] = {}
@@ -134,13 +140,24 @@ def xpdf_version(exe: Path | str) -> str | None:
     return version.group(1) if version and "poppler" not in banner and ("xpdfreader" in banner or "glyph & cog" in banner) else ""
 
 
+def xpdf_home() -> Path:
+    """The folder `litwik get-xpdf` installs Xpdf 4 into: <litwik home>/programs/xpdf (LITWIK_HOME, else ~/.litwik, as
+    config.home()), its programs in bin/ and Xpdf's license files beside them."""
+    return Path(os.environ.get("LITWIK_HOME") or Path.home() / ".litwik") / "programs" / "xpdf"
+
+
+def xpdf_installed() -> Path:
+    """Where `litwik get-xpdf` puts Xpdf's pdftotext (whether or not it is there)."""
+    return xpdf_home() / "bin" / ("pdftotext.exe" if os.name == "nt" else "pdftotext")
+
+
 def xpdf() -> tuple[str, str] | None:
     """(program, version) of the Xpdf 4 pdftotext that supplements are read with, or None. Looked for in this order:
-    LITWIK_XPDF (the program, or the folder holding it), Git for Windows' copy, then a pdftotext on PATH that is Xpdf's.
-    Only Xpdf 4 counts: it made every supplement passage there is. litwik keeps no machine-wide settings file (wikis.toml
-    lists wikis, agents.toml connections), so the environment is where another place is named. The program LITWIK_XPDF
-    names, or Git for Windows' copy, is taken when it is there but does not answer `-v` (as before 2026-12-01, when Git's
-    copy was used whenever it existed): a failed probe is no sign of Poppler."""
+    LITWIK_XPDF (the program, or the folder holding it), litwik's own folder (xpdf_installed(), filled by `litwik
+    get-xpdf`), Git for Windows' copy, then a pdftotext on PATH that is Xpdf's. Only Xpdf 4 counts: it made every
+    supplement passage there is. The program LITWIK_XPDF names, litwik's own copy, or Git for Windows' copy, is taken
+    when it is there but does not answer `-v` (as before 2026-12-01, when Git's copy was used whenever it existed): a
+    failed probe is no sign of Poppler."""
     if _XPDF.get("found"):
         return _XPDF["found"]
     import sys
@@ -150,6 +167,7 @@ def xpdf() -> tuple[str, str] | None:
     if named:
         given = Path(named).expanduser()
         places.append(given / ("pdftotext.exe" if os.name == "nt" else "pdftotext") if given.is_dir() else given)
+    places.append(xpdf_installed())
     trusted = len(places) + len(GIT_BINS)  # the places taken when they exist, even if their probe fails
     places += [folder / "pdftotext.exe" for folder in GIT_BINS]
     on_path = shutil.which("pdftotext")

@@ -40,7 +40,9 @@ uv run litwik doctor           # says what is there and what is missing
 ```
 
 The search models (3.4 GB) are downloaded the first time the app starts with a wiki. Poppler, Pandoc and a few
-other programs are each needed for one feature only. [Install](docs/install.md) has the details, Linux notes and
+other programs are each needed for one feature only. Xpdf 4, which reads PDF supplements, is fetched by litwik
+into its own folder the first time it is needed (`LITWIK_NO_DOWNLOADS=1` turns that off; `litwik get-xpdf` does it by
+hand). Not system-wide: it would hide Poppler's programs of the same names. [Install](docs/install.md) has the details, Linux notes and
 the one-file download that is planned.
 
 ## Start
@@ -85,4 +87,5 @@ that seat to; finding and fetching papers asks OpenAlex, PubMed and the publishe
 ## License
 
 MIT: see [LICENSE](LICENSE). The search models, PyTorch and the other packages litwik installs, and the programs it
-calls (Poppler, antiword, Pandoc, Claude Code), keep their own licenses and terms; litwik ships none of them.
+calls (Poppler, Xpdf, antiword, Pandoc, Claude Code), keep their own licenses and terms; litwik ships none of them
+(litwik downloads Xpdf from xpdfreader.com when it needs it, with its GPL license files).

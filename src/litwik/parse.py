@@ -223,8 +223,8 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
 XPDF = Path("C:/Program Files/Git/mingw64/bin/pdftotext.exe")  # Xpdf 4, which Git for Windows brings (programs.xpdf() looks there)
 SUPPLEMENT_S = 180  # seconds pdftotext or antiword may take over one supplement
 NO_XPDF = ("no Xpdf 4 pdftotext here, and its PDF supplements were read with Xpdf's: Poppler's lays the text out otherwise and "
-           "the claims citing those passages would lose their words. Install Xpdf 4's command-line tools (xpdfreader.com) and set "
-           "LITWIK_XPDF to its pdftotext")
+           "the claims citing those passages would lose their words. `litwik get-xpdf` installs Xpdf 4 (litwik downloads it "
+           "by itself unless LITWIK_NO_DOWNLOADS or HF_HUB_OFFLINE is set)")
 NO_POPPLER = ("its PDF supplements were read with Poppler's pdftotext (no Xpdf was there when it was first indexed), and there is "
               "no Poppler here: Xpdf's lays the text out otherwise and the claims citing those passages would lose their words. "
               "Install Poppler (poppler-utils)")
@@ -247,6 +247,14 @@ def xpdf() -> tuple[str, str] | None:
     return found()
 
 
+def _download_xpdf() -> tuple[str, str] | None:
+    """Xpdf 4 downloaded into litwik's folder when there is none and downloads are allowed (get_xpdf.ensure, which says
+    in one line what it did); None otherwise, and the caller goes on as with no Xpdf."""
+    from .get_xpdf import ensure
+
+    return ensure()
+
+
 def supplement_reader(strict: bool = False, was: str = "xpdf") -> tuple[str, str] | None:
     """("xpdf" or "poppler", program): the pdftotext a paper's PDF supplements are read with. Xpdf's, wherever a build
     is started from: under Git Bash it is the first on PATH and made every supplement passage indexed before 2026-12-01;
@@ -262,7 +270,7 @@ def supplement_reader(strict: bool = False, was: str = "xpdf") -> tuple[str, str
         if other:
             return "poppler", other[0]
         raise SupplementUnread(NO_POPPLER)
-    found = xpdf()
+    found = xpdf() or _download_xpdf()
     if found:
         return "xpdf", found[0]
     if strict:
@@ -271,7 +279,7 @@ def supplement_reader(strict: bool = False, was: str = "xpdf") -> tuple[str, str
     if other and "poppler" not in _TOLD:
         _TOLD.add("poppler")
         print(f"  no Xpdf 4 pdftotext here: new papers' PDF supplements are read with Poppler's ({other[0]}) and stay read with "
-              "it. Install Xpdf 4's command-line tools (xpdfreader.com) and set LITWIK_XPDF to read them as on the other "
+              "it. `litwik get-xpdf` installs Xpdf 4 to read them as on the other "
               "builders", file=sys.stderr, flush=True)
     return ("poppler", other[0]) if other else None
 

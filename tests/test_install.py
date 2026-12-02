@@ -20,6 +20,7 @@ T = Path(tempfile.mkdtemp(prefix="litwik_install_test_"))
 for name in [k for k in os.environ if k.startswith("LITWIK_")]:
     del os.environ[name]
 os.environ["LITWIK_HOME"] = str(T / "home")
+os.environ["LITWIK_NO_DOWNLOADS"] = "1"  # no network in the tests: litwik must not fetch Xpdf by itself here
 sys.path.insert(0, str(SRC))
 from litwik import config, connections, install, programs  # noqa: E402
 

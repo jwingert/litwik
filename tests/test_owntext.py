@@ -24,9 +24,15 @@ ROOT = T / "wiki"
 for sub in ("raw/papers", "raw/assets", "wiki/sources", "config", "kb", "home"):
     (ROOT / sub).mkdir(parents=True)
 (ROOT / "wiki.toml").write_text(f'name = "tiny"\ntitle = "Tiny wiki"\n[kb]\ndir = "{(ROOT / "kb").as_posix()}"\n', encoding="utf-8")
+# The Xpdf `litwik get-xpdf` installed in this account's litwik home is a program of this machine, like LITWIK_XPDF's:
+# the temp LITWIK_HOME below would hide it, so it is named.
+_own = Path(os.environ.get("LITWIK_HOME") or Path.home() / ".litwik") / "programs" / "xpdf" / "bin" / ("pdftotext.exe" if os.name == "nt" else "pdftotext")
+if not os.environ.get("LITWIK_XPDF") and _own.is_file():
+    os.environ["LITWIK_XPDF"] = str(_own)
 for name in [k for k in os.environ if k.startswith("LITWIK_") and k != "LITWIK_XPDF"]:  # LITWIK_XPDF names a program, not a wiki
     del os.environ[name]
 os.environ |= {"LITWIK_WIKI": str(ROOT), "LITWIK_HOME": str(ROOT / "home"), "LITWIK_NO_WIKIINDEX": "1"}
+os.environ["LITWIK_NO_DOWNLOADS"] = "1"  # no network in the tests: litwik must not fetch Xpdf by itself here
 sys.path.insert(0, str(SRC))
 import numpy as np  # noqa: E402
 
@@ -301,7 +307,7 @@ if parse.xpdf() is None:
     # KEY2's passages above were read with Poppler's pdftotext, the one here: say so, as a build here would have, or its
     # rebuild (strict: it is indexed already) waits for the Xpdf that never read it and keeps the paper as it was
     print("  note  no Xpdf 4 pdftotext here: the paper's supplements are read with Poppler's, as above "
-          "(Xpdf 4's command-line tools from xpdfreader.com, with LITWIK_XPDF set to its pdftotext, read them as on Opal)")
+          "(`litwik get-xpdf` installs Xpdf 4, which reads them as on Opal)")
     with conn:
         build.record_reader(conn, KEY2, "poppler")
 _, said = quiet(build.build, [KEY2], False)
