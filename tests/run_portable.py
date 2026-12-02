@@ -67,7 +67,9 @@ def run(script: str, timeout: float) -> tuple[str, int, float, str]:
         home = Path(tmp) / "home"
         home.mkdir()
         # (PYTHONSAFEPATH too: litwik sets it for the processes it starts, and some scripts import a helper beside them)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("LITWIK_", "CLAUDE", "ANTHROPIC_")) and k != "PYTHONSAFEPATH"}
+        # LITWIK_XPDF is kept: it names a program of this machine (Xpdf 4's pdftotext), not a wiki
+        env = {k: v for k, v in os.environ.items() if (k == "LITWIK_XPDF" or not k.startswith(("LITWIK_", "CLAUDE", "ANTHROPIC_")))
+               and k != "PYTHONSAFEPATH"}
         env |= {"LITWIK_HOME": str(home), "HF_HUB_OFFLINE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
                 "TMP": temp, "TEMP": temp, "TMPDIR": temp,
                 "PYTHONPATH": os.pathsep.join(filter(None, [str(SRC), env.get("PYTHONPATH", "")]))}

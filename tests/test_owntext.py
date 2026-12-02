@@ -24,7 +24,7 @@ ROOT = T / "wiki"
 for sub in ("raw/papers", "raw/assets", "wiki/sources", "config", "kb", "home"):
     (ROOT / sub).mkdir(parents=True)
 (ROOT / "wiki.toml").write_text(f'name = "tiny"\ntitle = "Tiny wiki"\n[kb]\ndir = "{(ROOT / "kb").as_posix()}"\n', encoding="utf-8")
-for name in [k for k in os.environ if k.startswith("LITWIK_")]:
+for name in [k for k in os.environ if k.startswith("LITWIK_") and k != "LITWIK_XPDF"]:  # LITWIK_XPDF names a program, not a wiki
     del os.environ[name]
 os.environ |= {"LITWIK_WIKI": str(ROOT), "LITWIK_HOME": str(ROOT / "home"), "LITWIK_NO_WIKIINDEX": "1"}
 sys.path.insert(0, str(SRC))
@@ -297,6 +297,13 @@ with conn:
                                   ("c6", "figS7", f"We thank the reviewer. {words(8, 's')}", "A reply, with a figure.")):
         conn.execute("INSERT INTO claims (citekey, cid, kind, claim, span, pid, context_pids, figure, verified_span, verified_support, support_verdict, version) "
                      "VALUES (?, ?, 'finding', ?, ?, ?, '', ?, 1, 1, 'supported', 'published')", (KEY2, cid, claim, span, f"{KEY2}#{pid}", "Supplementary Fig. 7" if cid == "c6" else ""))
+if parse.xpdf() is None:
+    # KEY2's passages above were read with Poppler's pdftotext, the one here: say so, as a build here would have, or its
+    # rebuild (strict: it is indexed already) waits for the Xpdf that never read it and keeps the paper as it was
+    print("  note  no Xpdf 4 pdftotext here: the paper's supplements are read with Poppler's, as above "
+          "(Xpdf 4's command-line tools from xpdfreader.com, with LITWIK_XPDF set to its pdftotext, read them as on Opal)")
+    with conn:
+        build.record_reader(conn, KEY2, "poppler")
 _, said = quiet(build.build, [KEY2], False)
 check(f"{KEY2}: not searched, not the paper's own text: {KEY2}-supp-2.pdf (peer review, 3 passages); {KEY2}-supp-3.pdf (reporting form, 1 passage); {KEY2}-supp-5.pdf (reply" in said,
       "the build's output names the files that are not searched")
