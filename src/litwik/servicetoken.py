@@ -19,8 +19,11 @@ is made 0o700). LITWIK_HOME moves it, so each account and each install has its o
   cookie's name carries the service's port and a short fingerprint of the token (`cookie_name`): the app of the
   service on this computer and that of another computer's, reached through a tunnel on 127.0.0.1 as well, each keep
   their own. The service looks for the name it gave, whatever port the browser used.
-- On Linux and macOS `litwik open` prints that address to paste instead of handing it to the browser: a program's
-  command line can be read by every account on the computer.
+- On Linux and macOS the address is never handed to the browser on its command line, which every account on the
+  computer can read. `litwik open` writes it instead into a page only the owner can read (`handoff`), in a folder
+  the default browser can open, and opens that file: the command line shows the file's name, not the token. The page
+  sends the browser on to the address at once and is deleted after HANDOFF_SECONDS. Where no such folder is found,
+  `litwik open` prints the address to paste, as `--print` always does.
 - To change the token, delete the file: the service makes a new one at the next request, and the browser and clients
   are let in again after `litwik open` (litwik server reads the file at each call). A token file that is a link, that
   belongs to another account, or that others could read is not trusted: the service makes a new one in its place.
@@ -35,12 +38,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import html
 import http.client
 import json
 import os
 import secrets
 import stat as stat_mod
+import subprocess
 import sys
+import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -55,6 +62,9 @@ COOKIE_AGE = 400 * 24 * 3600  # seconds: as long as browsers keep a cookie, so `
 DEFAULT_PORT = 8765          # service.DEFAULT_PORT (service.py imports the web server's modules; this stays light)
 _CACHE: dict = {}            # the token as last read, by its file's (path, mtime, size)
 _TOLD: set[str] = set()      # folders whose permissions were narrowed, said once per process
+HANDOFF_PREFIX = "litwik-open-"  # the browser's way-in pages (`handoff`): litwik-open-<random>.html
+HANDOFF_SECONDS = 60         # how long such a page is kept: the browser reads it within a second or two
+SNAP_APPS = Path("/var/lib/snapd/desktop/applications")  # where the menu entries of snap programs are
 
 
 def path() -> Path:
@@ -282,23 +292,122 @@ def main(argv: list[str] | None = None) -> int:
     if state == "other" or (state != "ok" and not args.show):
         print(describe(state, args.port), file=sys.stderr)
         return 1
-    # On Linux and macOS the address is not handed to the browser: it would be on the browser's command line, which
-    # every account on the computer can read while that program starts.
-    if args.show or os.name == "posix":
-        print(url)
-        print(("" if args.show else "Paste this address into your browser (on Linux and macOS it is not handed to the "
-               "browser: other accounts on the computer could read it on the browser's command line). ")
-              + f"Use 127.0.0.1 as it is, not localhost: the browser keeps the cookie for that name. Through an SSH tunnel "
-              f"(ssh -L <local port>:127.0.0.1:{args.port} ...), change {args.port} in it to the tunnel's local port. Keep "
-              "it to yourself: it lets anyone who has it use this service as you.", file=sys.stderr)
-        if state != "ok":
-            print(f"(note: {describe(state, args.port)})", file=sys.stderr)
+    if not args.show and open_in_browser(url):
+        print(f"opened http://127.0.0.1:{args.port}/ in your browser")
         return 0
+    # --print, or Linux and macOS with no folder for the page: the address to paste
+    print(url)
+    print(("" if args.show else "No private folder the browser can read was found, so the address was not handed to the "
+           "browser (other accounts on the computer could read it on the browser's command line): paste it into your "
+           "browser. ")
+          + f"Use 127.0.0.1 as it is, not localhost: the browser keeps the cookie for that name. Through an SSH tunnel "
+          f"(ssh -L <local port>:127.0.0.1:{args.port} ...), change {args.port} in it to the tunnel's local port. Keep "
+          "it to yourself: it lets anyone who has it use this service as you.", file=sys.stderr)
+    if state != "ok":
+        print(f"(note: {describe(state, args.port)})", file=sys.stderr)
+    return 0
+
+
+def open_in_browser(url: str, opener=None) -> bool:
+    """Open the address that carries the token in the default browser without putting it on a command line: on Windows
+    as it is (another account cannot read this account's command lines there), on Linux and macOS through a private
+    page (`handoff`). False when it was not opened (no folder for the page, or no browser)."""
     import webbrowser
 
-    webbrowser.open(url)
-    print(f"opened http://127.0.0.1:{args.port}/ in your browser")
-    return 0
+    opener = opener or webbrowser.open
+    if os.name != "posix":
+        return bool(opener(url))
+    return handoff(url, opener) is not None
+
+
+def handoff(url: str, opener, folder: Path | None = None) -> Path | None:
+    """Write `url` into a page only this account can read, in a folder the default browser can open, and open the page:
+    the browser's command line shows the page's file name, not the token. The page sends the browser on at once and
+    is deleted HANDOFF_SECONDS later (by a small process of its own, and by the next handoff if that one did not run).
+    Returns the page, or None when there is no folder for it or the opener failed (then the page is deleted now)."""
+    folder = folder or handoff_folder()
+    if folder is None:
+        return None
+    sweep(folder)
+    page = folder / f"{HANDOFF_PREFIX}{secrets.token_hex(12)}.html"
+    target = html.escape(url, quote=True)
+    body = ('<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>litwik</title>'
+            f'<meta http-equiv="refresh" content="0;url={target}">'
+            f"<script>location.replace({json.dumps(url)})</script>"
+            f'<p>Opening litwik&hellip; <a href="{target}">continue</a></p>\n')
+    fd = os.open(page, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        os.write(fd, body.encode("utf-8"))
+    finally:
+        os.close(fd)
+    try:
+        opened = bool(opener(page.as_uri()))
+    except Exception:  # noqa: BLE001 - a browser that cannot be started is a failed opening, said by the caller
+        opened = False
+    if not opened:
+        page.unlink(missing_ok=True)
+        return None
+    delete_later(page, HANDOFF_SECONDS)
+    return page
+
+
+def delete_later(page: Path, seconds: float) -> None:
+    """Delete `page` after `seconds`, in a process of its own: `litwik open` itself returns at once."""
+    code = "import os, sys, time\ntime.sleep(float(sys.argv[2]))\ntry:\n    os.unlink(sys.argv[1])\nexcept OSError:\n    pass\n"
+    subprocess.Popen([sys.executable, "-I", "-c", code, str(page), str(seconds)], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+
+
+def sweep(folder: Path) -> None:
+    """Delete this account's way-in pages in `folder` older than HANDOFF_SECONDS (a deleting process that did not run)."""
+    now = time.time()
+    for old in folder.glob(f"{HANDOFF_PREFIX}*.html"):
+        try:
+            st = old.lstat()
+            if st.st_uid == os.getuid() and now - st.st_mtime > HANDOFF_SECONDS:
+                old.unlink()
+        except OSError:
+            pass
+
+
+def handoff_folder() -> Path | None:
+    """A folder for the way-in page: one this account owns that no other account can write to, and that the default
+    browser can read. A snap browser (Ubuntu's Chromium and Firefox) can read its own ~/snap/<name>/common but no
+    hidden folder of the home folder, nor /run/user; macOS gives each account a private temp folder; elsewhere the
+    session's XDG_RUNTIME_DIR (0700), then litwik's own folder."""
+    if os.name != "posix":
+        return None
+    if sys.platform == "darwin":
+        tried = [Path(tempfile.gettempdir())]
+    else:
+        snap = snap_browser()
+        tried = [Path.home() / "snap" / snap / "common"] if snap else []
+        if os.environ.get("XDG_RUNTIME_DIR"):
+            tried.append(Path(os.environ["XDG_RUNTIME_DIR"]))
+        tried.append(config.home())
+    return next((folder for folder in tried if private_folder(folder)), None)
+
+
+def snap_browser(entry: str | None = None, apps: Path | None = None) -> str:
+    """The snap's name when the default browser is a snap program ("chromium" for chromium_chromium.desktop), else ""."""
+    if entry is None:
+        try:
+            entry = subprocess.run(["xdg-settings", "get", "default-web-browser"], capture_output=True, text=True,
+                                   timeout=5, stdin=subprocess.DEVNULL).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    if not entry.endswith(".desktop") or "_" not in entry or "/" in entry:
+        return ""
+    return entry.split("_", 1)[0] if ((apps or SNAP_APPS) / entry).is_file() else ""
+
+
+def private_folder(folder: Path) -> bool:
+    """A real folder (not a link) of this account that no other account can write to."""
+    try:
+        st = folder.lstat()
+    except OSError:
+        return False
+    return stat_mod.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022
 
 
 def describe(state: str, port: int) -> str:

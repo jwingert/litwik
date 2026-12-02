@@ -38,6 +38,7 @@ TOOLS = {
     "calibrate": "set the cutoff for 'no close passage in the corpus'",
     "server": "MCP server (stdio) for agents",
     "service": "local HTTP service for the app and agents: every wiki, models kept loaded",
+    "desktop": "put litwik in the desktop menu (Linux): one click starts the service if needed and opens the app",
     "discover": "harvest, prefilter, batch and import literature candidates",
     "snowball": "rank and sample the citation-snowball pool",
     "facets": "decision-model questions about each candidate: verdict and tags",

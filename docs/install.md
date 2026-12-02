@@ -103,6 +103,13 @@ installed first from pytorch.org's index for a CUDA build. The models are loaded
 - **Claude Code**, only for Claude on your own Claude plan. `curl -fsSL https://claude.ai/install.sh | bash`, or the
   apt, dnf or apk packages (code.claude.com/docs/en/setup). Sign in once with `claude auth login`, in a terminal of
   your own: the app shows the command and starts no sign-in. Claude with an API key needs no Claude Code.
+- **A launcher in the menu.** `litwik desktop` puts litwik in the desktop's menu and on the Desktop (KDE, GNOME and
+  others that follow the freedesktop menu). A click starts the service in the background when it is not running
+  (its output goes to `~/.litwik/service.log`) and opens the app; there is nothing to type, and the token never
+  shows on a command line ([The local service](service.md#only-its-owner)). The launcher runs the Python that ran
+  `litwik desktop`, so run it with the litwik it should use, for instance the `cu126` one on a GTX 9xx or 10xx.
+  It also links `~/.local/bin/litwik` to that environment's `litwik`, so a terminal finds the command (a program
+  already there, such as the download, is left alone; `--no-command` skips it). `litwik desktop --remove` takes both away.
 - **The service at login.** `examples/linux/litwik.service` is a systemd user unit for `litwik service`:
   `cp examples/linux/litwik.service ~/.config/systemd/user/ && systemctl --user enable --now litwik.service`.
 
