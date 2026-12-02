@@ -128,7 +128,7 @@ with contextlib.redirect_stdout(out):
     code = figures_paths.main()
 check(code == 0 and "to rewrite 0" in out.getvalue(), f"the command counts the active wiki's database: {out.getvalue().strip()}")
 
-print("\n== 5. The embedder keeps full precision on the processor")
+print("\n== 5. The embedder keeps full precision on the processor and on cards without bf16")
 made: list[dict] = []
 
 
@@ -143,15 +143,28 @@ real_device = search.device
 try:
     import torch
 
-    for on in ("cpu", "cuda"):
+    real_cuda = torch.cuda
+
+    def card(cap):
+        """torch.cuda for a card of this capability (bf16 from 8.0), so that no card is needed."""
+        return types.SimpleNamespace(get_device_capability=lambda *_: cap, device=lambda _: contextlib.nullcontext(),
+                                     is_bf16_supported=lambda including_emulation=True: cap >= (8, 0))
+
+    for on, cap in (("cpu", None), ("cuda", (12, 0)), ("cuda:0", (5, 2))):
         search._MODELS.pop(("embed", f"standin-{on}"), None)
         search.device = lambda on=on: on
-        search.embedder(f"standin-{on}")
+        torch.cuda = card(cap) if cap else real_cuda
+        try:
+            search.embedder(f"standin-{on}")
+        finally:
+            torch.cuda = real_cuda
     check(made[0].get("model_kwargs") == {"dtype": torch.float32} and made[0]["device"] == "cpu", f"on the processor, fp32: {made[0]}")
-    check(not made[1].get("model_kwargs") and made[1]["device"] == "cuda", f"on a graphics card, what the model asks for: {made[1]}")
+    check(not made[1].get("model_kwargs") and made[1]["device"] == "cuda", f"on a graphics card with bf16, what the model asks for: {made[1]}")
+    check(made[2].get("model_kwargs") == {"dtype": torch.float32} and made[2]["device"] == "cuda:0",
+          f"on a card without bf16 (a GTX 980 Ti, 5.2), fp32: {made[2]}")
 finally:
     search.device = real_device
-    for on in ("cpu", "cuda"):
+    for on in ("cpu", "cuda", "cuda:0"):
         search._MODELS.pop(("embed", f"standin-{on}"), None)
         search._RESTING.pop(("embed", f"standin-{on}"), None)
     if real is None:

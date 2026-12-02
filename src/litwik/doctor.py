@@ -78,8 +78,11 @@ def check_torch() -> None:
         name = torch.cuda.get_device_name(0) if on.startswith("cuda") and torch.cuda.is_available() else ""
         add("torch", "ok", "PyTorch", f"{torch.__version__}; the models run on {on}{f' ({name})' if name else ''}")
         if not on.startswith("cuda"):
-            add("gpu", "optional", "Graphics card", "PyTorch sees no CUDA graphics card: the models run on the processor, slower.",
-                "With an NVIDIA card, use litwik's CUDA download (or `uv sync --extra cu128` in a checkout).")
+            unusable = torch.cuda.is_available() and not os.environ.get("LITWIK_DEVICE", "").strip() and install.card_unusable(torch)
+            add("gpu", "optional", "Graphics card",
+                f"PyTorch {torch.__version__} is a CUDA build that cannot use this card ({torch.cuda.get_device_name(0)}): the models run "
+                "on the processor, slower." if unusable else
+                "PyTorch sees no CUDA graphics card: the models run on the processor, slower.", install.gpu_fix(torch))
     except Exception as exc:  # noqa: BLE001
         add("torch", "missing", "PyTorch", f"{type(exc).__name__}: {exc}", "Install PyTorch in litwik's Python (litwik's download brings it).")
 
@@ -87,7 +90,8 @@ def check_torch() -> None:
 def check_app() -> None:
     built = install.app_dir()
     add("app", "ok" if built else "missing", "The app", f"built, in {built}" if built else "not built",
-        "In a checkout: `npm ci` and `npm run build` in web/ (needs Node.js 20.19 or later). A downloaded litwik has it.")
+        "In a checkout: `npm ci` and `npm run build` in web/ (Node.js 20.19 or later builds it; `npm test` needs Node.js 22). "
+        "A downloaded litwik has it.")
 
 
 def check_models() -> None:
@@ -123,18 +127,33 @@ def load_models() -> None:
 
         on, start = install.device(), time.monotonic()
         rev = config.MODEL_REVISIONS
-        embedder = SentenceTransformer(config.DEFAULT_EMBED, device=on, revision=rev.get(config.DEFAULT_EMBED))
+        # in the precision the search loads them in (install.dtype)
+        embed_dtype, rerank_dtype = install.dtype(on, "embed"), install.dtype(on, "rerank")
+        embedder = SentenceTransformer(config.DEFAULT_EMBED, device=on, revision=rev.get(config.DEFAULT_EMBED),
+                                       model_kwargs={"dtype": embed_dtype} if embed_dtype is not None else {})
         vector = embedder.encode(["Locomotion suppresses sound-evoked responses."], normalize_embeddings=True)[0]
-        reranker = CrossEncoder(config.DEFAULT_RERANK, device=on, revision=rev.get(config.DEFAULT_RERANK))
+        reranker = CrossEncoder(config.DEFAULT_RERANK, device=on, revision=rev.get(config.DEFAULT_RERANK),
+                                model_kwargs={"torch_dtype": rerank_dtype} if rerank_dtype is not None else {})
         near, far = reranker.predict([("running and hearing", "Running suppresses sound responses in auditory cortex."),
                                       ("running and hearing", "The recipe needs two eggs.")])
         good = len(vector) > 0 and float(near) > float(far)
         add("models-run", "ok" if good else "missing", "Search models, used",
             f"embedding of {len(vector)} numbers; the reranker puts the related sentence first ({float(near):.2f} > {float(far):.2f}); "
-            f"{time.monotonic() - start:.0f} s on {on}", "The models load but do not answer as they should: tell the litwik maintainer.")
+            f"{time.monotonic() - start:.0f} s on {on} ({_precision(embedder)} and {_precision(reranker)})", "The models load but do not answer as they should: tell the litwik maintainer.")
     except Exception as exc:  # noqa: BLE001
         add("models-run", "missing", "Search models, used", f"{type(exc).__name__}: {str(exc)[:300]}",
             "Check the network on the first run (Hugging Face), and the free disk space (about 3.4 GB).")
+
+
+def _precision(model) -> str:
+    """The dtype a loaded sentence-transformers model's weights are in, e.g. float32."""
+    try:
+        import torch
+
+        found = model.model if hasattr(model, "model") and isinstance(getattr(model, "model"), torch.nn.Module) else model
+        return str(next(found.parameters()).dtype).replace("torch.", "")
+    except Exception:  # noqa: BLE001
+        return "?"
 
 
 def check_programs() -> None:
@@ -229,10 +248,12 @@ def main() -> int:
     parser.add_argument("--no-smoke", action="store_true", help="skip building and searching a small wiki")
     parser.add_argument("--json", action="store_true", help="print the results as JSON")
     args = parser.parse_args()
-    for step in (check_python, check_sqlite, check_torch, check_app, check_models, check_programs, check_home):
+    # check_models after load_models: it downloads the models that are missing, which are then in the cache
+    for step in (check_python, check_sqlite, check_torch, check_app, check_programs, check_home):
         step()
     if args.models:
         load_models()
+    check_models()
     if not args.no_smoke:
         smoke()
     failed = any(r["state"] == "missing" for r in RESULTS)

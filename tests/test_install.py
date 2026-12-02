@@ -111,6 +111,86 @@ import torch  # noqa: E402
 
 check(install.device() == ("cuda" if torch.cuda.is_available() else "cpu"), f"otherwise the graphics card when PyTorch sees one: {install.device()}")
 
+
+class FakeCuda:
+    """torch.cuda for a card of capability `cap` and a build with kernels `arches`; no card needed."""
+
+    def __init__(self, cap, arches, bf16=None, available=True):
+        self.cap, self.arches, self.available = cap, arches, available
+        self.bf16 = cap >= (8, 0) if bf16 is None else bf16
+
+    def is_available(self):
+        return self.available
+
+    def get_device_capability(self, _=0):
+        return self.cap
+
+    def get_arch_list(self):
+        return list(self.arches)
+
+    def get_device_name(self, _=0):
+        return f"card {self.cap[0]}.{self.cap[1]}"
+
+    def is_bf16_supported(self, including_emulation=True):
+        return self.bf16 or including_emulation  # PyTorch's default counts emulation: litwik must ask without it
+
+    def device(self, _):
+        import contextlib
+
+        return contextlib.nullcontext()
+
+
+def with_fake(cuda, work):
+    """What work() returns with torch.cuda replaced by `cuda` (the real torch module, the rest of it untouched)."""
+    real = torch.cuda
+    torch.cuda = cuda
+    try:
+        return work()
+    finally:
+        torch.cuda = real
+
+
+CU128 = ["sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120", "compute_120"]
+CU126 = ["sm_50", "sm_60", "sm_70", "sm_75", "sm_80", "sm_86", "sm_90"]
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+said = io.StringIO()
+with contextlib.redirect_stderr(said):
+    on = with_fake(FakeCuda((5, 2), CU128), install.device)
+    again = with_fake(FakeCuda((5, 2), CU128), install.device)
+check(on == "cpu" and again == "cpu", f"a GTX 980 Ti (5.2) with a cu128 build runs the models on the processor: {on}")
+check(said.getvalue().count("no kernels for this card") == 1 and "cu126" in said.getvalue(),
+      f"and says why once on stderr, naming cu126: {said.getvalue().strip()[:160]}")
+check(with_fake(FakeCuda((5, 2), CU126), install.device) == "cuda", "the same card with a cu126 build uses the card (sm_50 runs on 5.2)")
+check(with_fake(FakeCuda((6, 1), CU126), install.device) == "cuda", "a GTX 1080 (6.1) with cu126 uses the card (sm_60)")
+check(with_fake(FakeCuda((12, 0), CU128), install.device) == "cuda", "an RTX 5060 Ti (12.0) with cu128 uses the card")
+with contextlib.redirect_stderr(io.StringIO()):
+    check(with_fake(FakeCuda((12, 0), CU126), install.device) == "cpu", "an RTX 5060 Ti with cu126 (no sm_120, no PTX) does not")
+check(with_fake(FakeCuda((8, 9), ["sm_80", "compute_80"]), install.device) == "cuda", "portable code (compute_80) counts for a newer card")
+check(with_fake(FakeCuda((7, 5), []), install.device) == "cuda", "a build that lists no kernels is trusted")
+check(with_fake(FakeCuda((5, 2), CU128, available=False), install.device) == "cpu", "no card seen: the processor")
+os.environ["LITWIK_DEVICE"] = "cuda"
+check(with_fake(FakeCuda((5, 2), CU128), install.device) == "cuda", "LITWIK_DEVICE still overrides the fallback")
+del os.environ["LITWIK_DEVICE"]
+
+print("== 3b. The precision for each card")
+f16, f32 = torch.float16, torch.float32
+opal, pascal, maxwell, volta, turing = FakeCuda((12, 0), CU128), FakeCuda((6, 1), CU126), FakeCuda((5, 2), CU126), FakeCuda((7, 0), CU126), FakeCuda((7, 5), CU128)
+check(with_fake(opal, lambda: (install.dtype("cuda", "rerank"), install.dtype("cuda", "embed"))) == (f16, None),
+      "Opal's card (12.0) as before: the reranker in fp16, the embedder in its configuration's bf16")
+check(with_fake(maxwell, lambda: (install.dtype("cuda", "rerank"), install.dtype("cuda", "embed"))) == (f32, f32),
+      "a GTX 980 Ti (5.2): both in fp32 (no fast fp16, no bf16)")
+check(with_fake(pascal, lambda: (install.dtype("cuda:0", "rerank"), install.dtype("cuda:0", "embed"))) == (f32, f32),
+      "a GTX 1080 (6.1): both in fp32")
+check(with_fake(volta, lambda: (install.dtype("cuda", "rerank"), install.dtype("cuda", "embed"))) == (f16, f32),
+      "a V100 (7.0): reranker fp16; embedder fp32, not fp16 (no bf16)")
+check(with_fake(turing, lambda: install.dtype("cuda", "embed")) == f32, "a 7.5 card with emulated bf16 only: embedder fp32")
+check((install.dtype("cpu", "embed"), install.dtype("cpu", "rerank"), install.dtype("mps", "embed")) == (f32, None, None),
+      "the processor as before: the embedder in fp32, the reranker in its own (fp32); mps keeps the model's own")
+check([install.extra_for(c) for c in ((5, 2), (6, 1), (7, 0), (7, 5), (12, 0))] == ["cu126", "cu126", "cu126", "cu128", "cu128"],
+      "the extra named for a card: cu126 below 7.5, cu128 from 7.5")
+
 print("== 4. Outside programs")
 bin_dir = T / "bin"
 bin_dir.mkdir()

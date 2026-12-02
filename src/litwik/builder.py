@@ -696,7 +696,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     import importlib.util
     import shutil
 
-    from . import agents, documents
+    from . import agents, documents, install
 
     items: list[dict] = []
 
@@ -709,9 +709,12 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
         import torch
 
         gpu = torch.cuda.is_available()
-        add("Search", "gpu", "Graphics card for the search models", "ok" if gpu else "optional",
-            torch.cuda.get_device_name(0) if gpu else "PyTorch does not see a CUDA graphics card; the models run on the processor, slowly.",
-            "embedding and reranking passages", "With an NVIDIA card, use litwik's CUDA download (or `uv sync --extra cu128` in a checkout).")
+        unusable = gpu and install.card_unusable(torch)
+        add("Search", "gpu", "Graphics card for the search models", "ok" if gpu and not unusable else "optional",
+            f"{torch.cuda.get_device_name(0)}: PyTorch {torch.__version__} is a CUDA build that cannot use it; the models run on the "
+            "processor, slowly." if unusable else torch.cuda.get_device_name(0) if gpu else
+            "PyTorch does not see a CUDA graphics card; the models run on the processor, slowly.",
+            "embedding and reranking passages", "" if gpu and not unusable else install.gpu_fix(torch))
     except Exception as exc:  # noqa: BLE001  (a broken install must show as a line, not take the page down)
         add("Search", "gpu", "PyTorch", "missing", f"PyTorch could not be loaded ({type(exc).__name__}).", "the search models",
             "Install PyTorch in litwik's Python (pytorch.org, Get Started).")

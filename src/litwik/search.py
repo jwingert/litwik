@@ -40,7 +40,7 @@ import time
 import numpy as np
 import sqlite_vec  # noqa: F401
 
-from . import paperindex, vectors
+from . import install, paperindex, vectors
 from .common import EMBED_MODEL, EMBED_MODELS, RERANK_MODEL, connect, figure_path
 from .config import MODEL_REVISIONS
 from .install import device
@@ -138,13 +138,13 @@ def embedder(model: str | None = None):
     with _LOADING:
         _use()
         if ("embed", model) not in _MODELS:
-            import torch
             from sentence_transformers import SentenceTransformer
-            # Full precision on the processor: transformers 5 otherwise loads Qwen3-Embedding in bf16 there, several
-            # times slower. A graphics card keeps what the model's config asks for.
+            # The precision for this device (install.dtype): fp32 on the processor and on cards without bf16; a card
+            # with bf16 keeps what the model's config asks for.
             on = device()
+            precision = install.dtype(on, "embed")
             _MODELS["embed", model] = SentenceTransformer(model, device=on, revision=MODEL_REVISIONS.get(model),
-                                                          model_kwargs={"dtype": torch.float32} if on.lower() == "cpu" else {})
+                                                          model_kwargs={"dtype": precision} if precision is not None else {})
             _RESTING["embed", model] = sys.getrefcount(_MODELS["embed", model])
         return _MODELS["embed", model]
 
@@ -154,13 +154,14 @@ def reranker(model: str | None = None):
     with _LOADING:
         _use()
         if ("rerank", model) not in _MODELS:
-            import torch
             from sentence_transformers import CrossEncoder
-            # Half precision on a graphics card: 3.4x faster than fp32 on the gold set (2.3 s -> 0.67 s for 50
-            # passages) with the same hit@1/5/10 (measured 2026-11-21). The processor keeps full precision.
+            # Half precision on a card of capability 7.0 or newer: 3.4x faster than fp32 on the gold set (2.3 s -> 0.67 s
+            # for 50 passages) with the same hit@1/5/10 (measured 2026-11-21). Older cards and the processor: full
+            # precision (install.dtype).
             on = device()
+            precision = install.dtype(on, "rerank")
             _MODELS["rerank", model] = CrossEncoder(model, device=on, max_length=MAX_TOKENS, revision=MODEL_REVISIONS.get(model),
-                                                    model_kwargs={"torch_dtype": torch.float16} if on.startswith("cuda") else {})
+                                                    model_kwargs={"torch_dtype": precision} if precision is not None else {})
             _RESTING["rerank", model] = sys.getrefcount(_MODELS["rerank", model])
         return _MODELS["rerank", model]
 
