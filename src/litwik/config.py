@@ -27,8 +27,8 @@ a `wiki.toml`, normally at the top of that folder:
     openalex = "openalex_key.txt"     # a wiki with no key file of its own uses ~/.litwik/keys/<service>_key.txt
     typesafe = "typesafe_key.txt"
 
-    [writer]                          # documents you write in the app
-    dir = "D:/Manuscripts"            # default: <your Documents folder>/litwik/<name>
+    # documents you write in the app: one folder for every wiki, ~/.litwik/settings.toml [documents] dir
+    # (default: <your Documents folder>/litwik); a [writer] table here is no longer read
 
     [search]
     leave_out = ["review", "back"]    # passages that are read by their IDs and not searched (owntext.py): reviews,
@@ -60,8 +60,11 @@ LITWIK_HOME moves ~/.litwik.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import tempfile
+import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -168,6 +171,76 @@ def home() -> Path:
     return Path(os.environ.get("LITWIK_HOME") or Path.home() / ".litwik")
 
 
+def settings_file() -> Path:
+    """litwik's own settings, shared by every wiki on this computer: ~/.litwik/settings.toml."""
+    return home() / "settings.toml"
+
+
+def _read_settings() -> tuple[str, dict]:
+    """The settings file's text and what it reads as ("" and {} when there is none). A file that is not TOML raises."""
+    path = settings_file()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "", {}
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{path}: not readable ({exc})")
+    try:
+        return text, tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}: not valid TOML: {exc}")
+
+
+def _documents_setting(data: dict) -> Path | None:
+    """`[documents] dir` of the settings, expanded; None when it is not set. A setting that is not a full path raises."""
+    table = data.get("documents", {})
+    if not isinstance(table, dict):
+        raise ConfigError(f"{settings_file()}: [documents] is a table, not {table!r}")
+    if "dir" not in table:
+        return None
+    value = table["dir"]
+    folder = _expand(value) if isinstance(value, str) else None
+    if folder is None or not folder.is_absolute():
+        raise ConfigError(f"{settings_file()}: [documents] dir is a full path, not {value!r}")
+    return folder
+
+
+def documents_root() -> Path:
+    """The one folder that holds the documents written in the app, for every wiki: LITWIK_DOCUMENTS when it is set;
+    else `[documents] dir` of ~/.litwik/settings.toml; else <Documents>/litwik."""
+    if os.environ.get("LITWIK_DOCUMENTS"):
+        return Path(os.environ["LITWIK_DOCUMENTS"])
+    return _documents_setting(_read_settings()[1]) or documents_folder() / "litwik"
+
+
+_SETTINGS_LOCK = threading.Lock()
+
+
+def set_documents_root(folder: str) -> Path:
+    """Set the documents folder in ~/.litwik/settings.toml (an empty `folder` goes back to the default) and return the
+    folder litwik now uses. The file is replaced whole, through a temp file beside it; a file that cannot be read is
+    left as it is and the change is refused."""
+    from . import tomlfile
+
+    folder = folder.strip()
+    if folder and not Path(folder).expanduser().is_absolute():
+        raise ConfigError("give the documents folder's full path, or leave it empty for the default")
+    with _SETTINGS_LOCK:
+        text, _ = _read_settings()
+        new = tomlfile.set_values(text, [("documents", "dir", folder or None)])
+        home().mkdir(parents=True, exist_ok=True)
+        fd, temp = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=home())
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                f.write(new)
+            os.replace(temp, settings_file())
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
+            raise
+    return documents_root()
+
+
 def shared_key_file(service: str) -> Path:
     """Where a key that every wiki on this machine may use is kept: one file per service, one line."""
     return home() / "keys" / f"{service}_key.txt"
@@ -240,7 +313,7 @@ def load(config_path: Path) -> Wiki:
     name = cfg.get("name") or root.name.lower().replace(" ", "-")
     kb, models = cfg.get("kb", {}), cfg.get("models", {})
     env = os.environ.get
-    # A relative [kb] dir or hf_home is relative to the wiki folder (root), like [files] and [writer] dir: relative to
+    # A relative [kb] dir or hf_home is relative to the wiki folder (root), like [files]: relative to
     # the current folder it would name a different database for every folder litwik is started from.
     kb_dir = Path(env("LITWIK_KB_DIR") or (_place(kb["dir"], root, "[kb] dir", config_path) if kb.get("dir") else home() / "kb" / name))
     db_path = Path(env("LITWIK_DB") or _place(kb.get("db") or f"{name}.sqlite", kb_dir, "[kb] db", config_path))
@@ -251,9 +324,7 @@ def load(config_path: Path) -> Wiki:
     left_out = search.get("leave_out", list(MARKED))
     if not isinstance(left_out, list) or any(k not in MARKED for k in left_out):
         raise ConfigError(f"{config_path}: [search] leave_out is a list that may hold {' and '.join(MARKED)}, not {left_out!r}")
-    writer = cfg.get("writer", {})
-    documents_dir = Path(env("LITWIK_DOCUMENTS") or (_place(writer["dir"], root, "[writer] dir", config_path) if writer.get("dir")
-                                                      else documents_folder() / "litwik" / name))
+    documents_dir = documents_root()  # one folder for every wiki (settings.toml); wiki.toml's old [writer] dir is not read
     return Wiki(name=name, title=cfg.get("title") or name, root=root, config_path=config_path, kb_dir=kb_dir,
                 db_path=db_path, hf_home=hf_home, embed_model=env("LITWIK_EMBED") or models.get("embed") or DEFAULT_EMBED,
                 rerank_model=env("LITWIK_RERANK") or models.get("rerank") or DEFAULT_RERANK, documents_dir=documents_dir,

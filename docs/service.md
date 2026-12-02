@@ -194,8 +194,8 @@ your own sign-in the list carries the command (`claude auth login`) for you to r
 litwik sees no account, password or token. (Until 2026-11-27 a Sign in button opened a terminal for it; Anthropic's
 terms let a person sign in to their own unmodified Claude Code, and do not let another product offer that sign-in.)
 
-`/api/wikis/<wiki>/documents` serves the writer (`documents.py`). A document is a folder under the wiki's documents
-folder (`[writer] dir` in wiki.toml; by default `<Documents>/litwik/<wiki>`): `draft.html`, `document.json` (title,
+`/api/wikis/<wiki>/documents` serves the writer (`documents.py`). A document is a folder under litwik's documents
+folder (`~/.litwik/settings.toml` `[documents] dir`; by default `<Documents>/litwik`), shared by every wiki: `draft.html`, `document.json` (title,
 citation style, page setup with header, footer and page numbers), `refs.json` (the bibliography in CSL-JSON, each
 entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
 

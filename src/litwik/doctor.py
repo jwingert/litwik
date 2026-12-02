@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 from . import __version__, config, install, programs
@@ -201,6 +202,27 @@ def check_home() -> None:
         "litwik keeps its settings here; set LITWIK_HOME to a folder you can write to.")
 
 
+def check_documents() -> None:
+    """Where the documents written in the app are kept (one folder for every wiki), and each registered wiki whose
+    wiki.toml still sets the old [writer] dir, which litwik no longer reads."""
+    try:
+        root = config.documents_root()
+    except config.ConfigError as exc:
+        add("documents", "missing", "Documents folder", str(exc))
+        return
+    add("documents", "ok", "Documents folder", str(root))
+    for name, spec in sorted(config.registry().items()):
+        try:
+            path = config.find(str(spec))
+            with path.open("rb") as f:
+                writer = tomllib.load(f).get("writer")
+        except (config.ConfigError, OSError, tomllib.TOMLDecodeError):
+            continue  # a wiki that cannot be read is not this check's to report
+        if isinstance(writer, dict) and "dir" in writer:
+            add(f"writer-{name}", "optional", "Old documents setting", f"wiki '{name}' sets [writer] dir, which litwik no longer reads",
+                f"remove [writer] from {path}; documents are in {root}")
+
+
 JATS = ('<article><front><article-meta><title-group><article-title>Running and hearing in the doctor\'s test</article-title>'
         '</title-group><abstract><p>A paper made by litwik doctor.</p></abstract></article-meta></front><body>'
         f'<sec><title>Results</title><p>Firing fell by a fifth while the {WORD} ran on the treadmill, and rose again at rest.</p></sec>'
@@ -255,7 +277,7 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="print the results as JSON")
     args = parser.parse_args()
     # check_models after load_models: it downloads the models that are missing, which are then in the cache
-    for step in (check_python, check_sqlite, check_torch, check_app, check_programs, check_home):
+    for step in (check_python, check_sqlite, check_torch, check_app, check_programs, check_home, check_documents):
         step()
     if args.models:
         load_models()

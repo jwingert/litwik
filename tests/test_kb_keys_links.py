@@ -60,10 +60,11 @@ check(wiki.kb_dir.resolve() == (T / "kb" / "demo").resolve(), f"a relative [kb] 
 check(wiki.hf_home.resolve() == (ROOT / "models").resolve(), f"a relative hf_home is relative to the wiki folder ({wiki.hf_home})")
 check(wiki.db_path.resolve() == (T / "kb" / "demo" / "demo.sqlite").resolve(), "db stays relative to the kb dir")
 check(wiki.keys["openalex"].resolve() == (T / "kb" / "demo" / "oa_key.txt").resolve(), "[keys] stay relative to the kb dir")
-check(wiki.documents_dir == Path(os.environ["LITWIK_DOCUMENTS"]), "LITWIK_DOCUMENTS still overrides [writer] dir")
+check(wiki.documents_dir == Path(os.environ["LITWIK_DOCUMENTS"]), "LITWIK_DOCUMENTS still sets the documents folder")
 held = os.environ.pop("LITWIK_DOCUMENTS")
 try:
-    check(config.load(ROOT / "wiki.toml").documents_dir == ROOT / "docs", "a relative [writer] dir is relative to the wiki folder")
+    check(config.load(ROOT / "wiki.toml").documents_dir == config.documents_root(),
+          "a wiki with [writer] dir = \"docs\" uses litwik's one documents folder ([writer] is not read)")
 finally:
     os.environ["LITWIK_DOCUMENTS"] = held
 ABS = T / "abs_kb"
@@ -85,12 +86,11 @@ finally:
 print("\n== A Windows path in wiki.toml stops a Linux builder instead of landing inside the wiki folder")
 WIN = T / "wikis" / "win"
 WIN.mkdir(parents=True)
-was, held = config.POSIX, os.environ.pop("LITWIK_DOCUMENTS")  # LITWIK_DOCUMENTS would hide [writer] dir
+was = config.POSIX
 config.POSIX = True  # as on Linux, whatever this computer is
 try:
     for table, line in (("kb", 'dir = "C:/Users/x/.litwik/kb/win"'), ("kb", 'hf_home = "D:\\\\models"'),
-                        ("files", 'scope = "C:/wiki/config/scope.json"'), ("writer", 'dir = "\\\\\\\\server\\\\share\\\\docs"'),
-                        ("keys", 'openalex = "C:/keys/oa_key.txt"')):
+                        ("files", 'scope = "C:/wiki/config/scope.json"'), ("keys", 'openalex = "C:/keys/oa_key.txt"')):
         (WIN / "wiki.toml").write_text(f'name = "win"\n\n[{table}]\n{line}\n', encoding="utf-8")
         setting = f"[{table}] {line.split(' =')[0]}"
         try:
@@ -98,11 +98,10 @@ try:
             check(False, f"{setting} as a Windows path is refused")
         except config.ConfigError as exc:
             check(setting in str(exc) and "Windows path" in str(exc), f"{setting} as a Windows path is refused, by name")
-    (WIN / "wiki.toml").write_text('name = "win"\n\n[kb]\ndir = "~/kb_win"\n\n[writer]\ndir = "docs"\n', encoding="utf-8")
+    (WIN / "wiki.toml").write_text('name = "win"\n\n[kb]\ndir = "~/kb_win"\n', encoding="utf-8")
     check(config.load(WIN / "wiki.toml").kb_dir == Path.home() / "kb_win", "~ and relative paths still load")
 finally:
     config.POSIX = was
-    os.environ["LITWIK_DOCUMENTS"] = held
 if not POSIX:
     (WIN / "wiki.toml").write_text('name = "win"\n\n[kb]\ndir = "C:/Users/x/kb_win"\n', encoding="utf-8")
     check(config.load(WIN / "wiki.toml").kb_dir == Path("C:/Users/x/kb_win"), "on Windows a drive-letter [kb] dir is kept as it is")

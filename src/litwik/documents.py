@@ -1,7 +1,7 @@
 """Documents written in the app: drafts that cite the wiki's corpus, exported to Word and PDF.
 
-A document is a folder under the wiki's documents root (wiki.toml `[writer] dir`; by default
-<Documents>/litwik/<wiki name>, outside the wiki so that a manuscript is yours and the wiki stays the agent's):
+A document is a folder under litwik's documents folder (`~/.litwik/settings.toml` `[documents] dir`; by default
+<Documents>/litwik), shared by every wiki, outside any wiki so that a manuscript is yours and the wiki stays the agent's:
 
     <slug>/
       draft.html      the document as the editor writes it: text and formatting (richdoc.py describes the format)
