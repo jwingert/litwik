@@ -169,6 +169,15 @@ def test_bad_settings_kept() -> None:
             except config.ConfigError as exc:
                 check(fault in str(exc), f"set_documents_root refuses settings {bad!r} ({exc})")
             check(config.settings_file().read_text(encoding="utf-8") == bad, f"settings {bad!r} are left as they were")
+        for form in (f'documents.dir = "{(T / "prev").as_posix()}"\n', f'documents = {{ dir = "{(T / "prev").as_posix()}" }}\n'):
+            for asked in ("", str(T / "y")):
+                config.settings_file().write_text(form, encoding="utf-8")
+                try:
+                    config.set_documents_root(asked)
+                    check(False, f"set_documents_root({asked!r}) refuses settings {form!r} it cannot change")
+                except config.ConfigError as exc:
+                    check("as a table" in str(exc), f"set_documents_root({asked!r}) refuses settings {form!r} ({exc})")
+                check(config.settings_file().read_text(encoding="utf-8") == form, f"settings {form!r} are left as they were")
         left = list(home.iterdir())
         check(sorted(p.name for p in left) == ["settings.toml"], f"no temp file is left ({[p.name for p in left]})")
 

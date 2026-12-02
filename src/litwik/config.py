@@ -235,7 +235,16 @@ def set_documents_root(folder: str) -> Path:
     with _SETTINGS_LOCK:
         text, data = _read_settings()
         _documents_setting(data)  # settings that do not read as step 2 reads them are refused and left as they are
-        new = tomlfile.set_values(text, [("documents", "dir", folder or None)])
+        # set_values edits a [documents] table only: a dotted key or an inline table stays as it was, or would be
+        # declared twice. The result must read back as asked; otherwise the change is refused, the file left as it is.
+        try:
+            new = tomlfile.set_values(text, [("documents", "dir", folder or None)])
+            after = tomllib.loads(new).get("documents", {})
+        except (tomlfile.TomlEditError, tomllib.TOMLDecodeError):
+            after = None
+        if not isinstance(after, dict) or after.get("dir") != (folder or None):
+            raise ConfigError(f"{settings_file()}: write [documents] as a table (a [documents] line, then dir = ...) "
+                              "to change it here, or edit the file by hand")
         home().mkdir(parents=True, exist_ok=True)
         fd, temp = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=home())
         try:
