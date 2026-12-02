@@ -420,6 +420,7 @@ def main() -> int:
     n_images = sum(item["kind"] == "image" and item["dest"].exists() for item in pmc_items)
     if n_images:
         print(f"  image  {n_images} figures in raw/assets/{args.citekey}/")
+        figures.link_after(args.citekey)
     preprint_copy = False  # version-of-record mode: a preprint server's copy, filed as <citekey>-preprint.pdf
     if not have_pdf:
         for item in oa_items:

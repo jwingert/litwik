@@ -1325,6 +1325,8 @@ def _figures_and_page(wiki: config.Wiki, page: dict, out: dict, pdf: Path, write
         else:
             entry["made"] = fig["image"]
         out["figures"].append(entry)
+    if write and any("made" in f for f in out["figures"]):
+        _link_figures(wiki, key, out)
     if not the_page:
         out["figures_value"] = "figures: unchanged (a preprint PDF beside a page read from the published version)"
         return
@@ -1347,6 +1349,21 @@ def _figures_and_page(wiki: config.Wiki, page: dict, out: dict, pdf: Path, write
     out["checklist"] = update_checklist(wiki, key, line, today)
 
 
+def _link_figures(wiki: config.Wiki, key: str, out: dict) -> None:
+    """Images drawn after the paper's last build: fill its empty images in the knowledge base (figures_link.py), so they
+    show before the next build. A paper not built yet takes them at its build."""
+    from . import figures_link
+
+    try:
+        done = figures_link.after_filing(wiki, key)
+    except sqlite3.Error as exc:
+        out["linked"] = f"not linked in the knowledge base ({exc}): `litwik figures-link {key} --apply`"
+        return
+    if done is not None:
+        out["linked"] = f"{done.get('linked', 0)} linked in the knowledge base" + (
+            f"; {len(done['missing'])} figures still without an image" if done["missing"] else "")
+
+
 def _run_report(wiki: config.Wiki, result: dict) -> str:
     """<kb dir>/pdfs/file-<time>.json: what one run filed and left, for the agent that re-reads each paper."""
     folder = wiki.kb_dir / "pdfs"
@@ -1365,6 +1382,7 @@ def _run_report(wiki: config.Wiki, result: dict) -> str:
                 "figures_kept": [{"label": f["label"], "image": f["kept"]} for f in r["figures"] if "kept" in f],
                 "figures_skipped": [{"label": f["label"], "why": f["missing"]} for f in r["figures"] if "missing" in f],
                 "figures_value": r.get("figures_value"), "checklist_row_removed": bool(r.get("checklist")),
+                **({"figures_linked": r["linked"]} if r.get("linked") else {}),
                 **({"identified_by": r["identified"]} if r.get("identified") else {}),
                 **({"note": r["note"]} if r.get("note") else {}), **({"error": r["error"]} if r.get("error") else {})}
 

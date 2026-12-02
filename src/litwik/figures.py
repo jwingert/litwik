@@ -65,9 +65,10 @@ def stem(citekey: str, preprint: bool = False) -> str:
     return f"{citekey}-preprint" if preprint else citekey
 
 
-def figures(citekey: str, preprint: bool = False) -> list[dict]:
-    """One entry per image the XML references: original file, new name, label, title."""
-    xml = PAPERS / f"{stem(citekey, preprint)}.xml"
+def figures(citekey: str, preprint: bool = False, papers: Path | None = None) -> list[dict]:
+    """One entry per image the XML references: original file, new name, label, title. `papers`: the raw/papers folder
+    (default: the active wiki's)."""
+    xml = (PAPERS if papers is None else papers) / f"{stem(citekey, preprint)}.xml"
     if not xml.exists():
         return []
     root = ET.parse(xml).getroot()
@@ -150,9 +151,29 @@ def main() -> int:
             print(f"- **{label}**: {title} `{fig['name']}`{have}")
         return 0
     print(args.citekey)
-    for line in rename(args.citekey, args.dry_run, args.preprint) or ["  nothing to rename"]:
+    lines = rename(args.citekey, args.dry_run, args.preprint)
+    for line in lines or ["  nothing to rename"]:
         print(line)
+    if lines and not args.dry_run:
+        link_after(args.citekey)
     return 0
+
+
+def link_after(citekey: str) -> None:
+    """Images named or filed after the paper's last build: fill its empty images in the knowledge base
+    (figures_link.py). Silent when the paper is not built yet."""
+    import sqlite3
+
+    from . import figures_link
+    from .config import active
+
+    try:
+        done = figures_link.after_filing(active(), citekey)
+    except sqlite3.Error as exc:
+        print(f"  not linked in the knowledge base ({exc}): `litwik figures-link {citekey} --apply`")
+        return
+    if done is not None and done.get("linked"):
+        print(f"  {done['linked']} image{'' if done['linked'] == 1 else 's'} linked in the knowledge base")
 
 
 if __name__ == "__main__":

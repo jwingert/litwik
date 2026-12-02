@@ -117,14 +117,10 @@ def figure_id(name: str, stem: str) -> str:
     return Path(name).stem.removeprefix(f"{stem}-")
 
 
-def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
-    stem = figure_names.stem(citekey, preprint)
-    root = ET.parse(xml).getroot()
+def _xml_fig_ids(root: ET.Element, by_file: dict[str, str], stem: str) -> dict[str, str]:
+    """XML id (F1, fig1s1) -> our figure ID (fig1, fig1-supp1), for the figures and tables whose graphic has a name."""
     parent = {child: p for p in root.iter() for child in p}
-    other = owntext.outside(root)  # sub-articles and review sections: not this article's text
-    left_out: list[LeftOut] = []
-    by_file = {fig["file"]: fig["name"] for fig in figure_names.figures(citekey, preprint)}
-    xml_fig_ids: dict[str, str] = {}  # XML id (F1, fig1s1) -> our figure ID (fig1, fig1-supp1)
+    ids: dict[str, str] = {}
     for el in root.iter():
         href = el.get(XLINK) or ""
         if el.tag == "graphic" and href in by_file:
@@ -132,7 +128,51 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
             while owner in parent and owner.tag not in ("fig", "table-wrap"):
                 owner = parent[owner]
             if owner.get("id"):
-                xml_fig_ids[owner.get("id")] = figure_id(by_file[href], stem)
+                ids[owner.get("id")] = figure_id(by_file[href], stem)
+    return ids
+
+
+def jats_floats(citekey: str, root: ET.Element, other: set, preprint: bool = False, papers: Path | None = None):
+    """The figures and tables of a JATS article as parse_jats indexes them, in its order, one per ID: (element, ID,
+    kind, label, caption, image, href). `image` is "<citekey>/<standard name>" whether or not the file is there (the
+    caller checks); "" for a table or a figure whose graphic has no name. figures-link reads the same, so a figure filed
+    after the build gets the image the build would have given it."""
+    stem = figure_names.stem(citekey, preprint)
+    by_file = {fig["file"]: fig["name"] for fig in figure_names.figures(citekey, preprint, papers)}
+    xml_fig_ids = _xml_fig_ids(root, by_file, stem)
+    seen: set[str] = set()
+    floats = [*root.iter("fig"), *root.iter("table-wrap")]
+    # the paper's own first: a reply's "Author response table 1" never takes the place of the paper's Table 1
+    for el in [*(el for el in floats if el not in other), *(el for el in floats if el in other)]:
+        label = text_of(el.find("label")).rstrip(".")
+        caption = text_of(el.find("caption"))
+        graphic = el.find(".//graphic")
+        href = graphic.get(XLINK) if graphic is not None else ""
+        if el.tag == "fig":
+            fid = xml_fig_ids.get(el.get("id", ""), "")
+            if not fid and href in by_file:
+                fid = figure_id(by_file[href], stem)
+            fid = fid or (figure_names.slug(label) if label else el.get("id", "fig"))
+            image = f"{citekey}/{by_file[href]}" if href in by_file else ""  # relative to raw/assets (common.figure_path)
+            kind = "figure"
+        else:
+            fid = figure_names.slug(label) if label else el.get("id", "table")
+            cells = " ".join(" | ".join(text_of(c) for c in row) for row in el.iter("tr"))
+            caption = f"{caption} {cells}".strip()
+            image, kind = "", "table"
+        if fid in seen or not (caption or image):
+            continue
+        seen.add(fid)
+        yield el, fid, kind, label, caption, image, href or ""
+
+
+def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
+    stem = figure_names.stem(citekey, preprint)
+    root = ET.parse(xml).getroot()
+    other = owntext.outside(root)  # sub-articles and review sections: not this article's text
+    left_out: list[LeftOut] = []
+    by_file = {fig["file"]: fig["name"] for fig in figure_names.figures(citekey, preprint)}
+    xml_fig_ids = _xml_fig_ids(root, by_file, stem)
 
     passages: list[Passage] = []
 
@@ -176,30 +216,8 @@ def parse_jats(citekey: str, xml: Path, preprint: bool = False) -> Paper:
         if part is not None:
             walk(part, [])
 
-    seen: set[str] = set()
     theirs = 0
-    floats = [*root.iter("fig"), *root.iter("table-wrap")]
-    # the paper's own first: a reply's "Author response table 1" never takes the place of the paper's Table 1
-    for el in [*(el for el in floats if el not in other), *(el for el in floats if el in other)]:
-        label = text_of(el.find("label")).rstrip(".")
-        caption = text_of(el.find("caption"))
-        graphic = el.find(".//graphic")
-        href = graphic.get(XLINK) if graphic is not None else ""
-        if el.tag == "fig":
-            fid = xml_fig_ids.get(el.get("id", ""), "")
-            if not fid and href in by_file:
-                fid = figure_id(by_file[href], stem)
-            fid = fid or (figure_names.slug(label) if label else el.get("id", "fig"))
-            image = f"{citekey}/{by_file[href]}" if href in by_file else ""  # relative to raw/assets (common.figure_path)
-            kind = "figure"
-        else:
-            fid = figure_names.slug(label) if label else el.get("id", "table")
-            cells = " ".join(" | ".join(text_of(c) for c in row) for row in el.iter("tr"))
-            caption = f"{caption} {cells}".strip()
-            image, kind = "", "table"
-        if fid in seen or not (caption or image):
-            continue
-        seen.add(fid)
+    for el, fid, kind, label, caption, image, _href in jats_floats(citekey, root, other, preprint):
         if image and not (ASSETS / image).exists():
             image = ""
         theirs += el in other
