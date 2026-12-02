@@ -122,8 +122,10 @@ def refused(path: Path) -> str:
     for target in _hidden_elsewhere(home):
         # A hidden folder of the home folder that is a link to another disk (~/.litwik -> /mnt/data/.../.litwik):
         # its real folder, anything in it, and any folder that holds it are refused as the hidden folder is.
-        if path == target or target in path.parents or path in target.parents:
-            return f"{target} is where a hidden folder of the home folder is kept (a program's settings or keys), and cannot be linked"
+        # A hidden file kept elsewhere (~/.bashrc -> /auto/users/me/.bashrc) is refused itself; the folder it is in is
+        # not, or a home folder on a network disk could not be linked at all.
+        if path == target or target.is_dir() and (target in path.parents or path in target.parents):
+            return f"{target} is where a hidden folder or file of the home folder is kept (a program's settings or keys), and cannot be linked"
     temp = Path(tempfile.gettempdir()).resolve()
     for place in _program_places(home):
         if (path == place or place in path.parents) and not (path == temp or temp in path.parents):

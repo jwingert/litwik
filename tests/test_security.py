@@ -812,22 +812,27 @@ if os.name != "nt":  # a home folder whose hidden folders are links to another d
     fake_home.mkdir()
     (fake_home / ".litwik").symlink_to(disk / "store" / ".litwik", target_is_directory=True)
     (fake_home / "Wikis").symlink_to(disk / "store" / "Wikis", target_is_directory=True)
+    (disk / "profile").mkdir()
+    (disk / "profile" / ".bashrc").write_text("# settings\n", encoding="utf-8")
+    (fake_home / ".bashrc").symlink_to(disk / "profile" / ".bashrc")  # hyena: ~/.bashrc -> /auto/users/me/.bashrc
     real_home = os.environ.get("HOME")
     os.environ["HOME"] = str(fake_home)
     try:
         why = {name: linked.refused(path) for name, path in (
             ("~/.litwik", fake_home / ".litwik"), ("its real folder", disk / "store" / ".litwik"),
             ("a folder in it", disk / "store" / ".litwik" / "keys"), ("the folder that holds it", disk / "store"),
-            ("~/Wikis", fake_home / "Wikis"), ("its real folder too", disk / "store" / "Wikis"))}
+            ("~/Wikis", fake_home / "Wikis"), ("its real folder too", disk / "store" / "Wikis"),
+            ("a hidden file's real file", disk / "profile" / ".bashrc"), ("the folder that holds a hidden file", disk / "profile"))}
     finally:
         if real_home is None:
             os.environ.pop("HOME", None)
         else:
             os.environ["HOME"] = real_home
     check(all(why[n] for n in ("~/.litwik", "its real folder", "a folder in it", "the folder that holds it"))
-          and not why["~/Wikis"] and not why["its real folder too"],
+          and why["a hidden file's real file"]
+          and not why["~/Wikis"] and not why["its real folder too"] and not why["the folder that holds a hidden file"],
           f"a hidden folder of the home folder that is a link elsewhere is refused by its name, its real folder, what is in it and what holds it; "
-          f"an ordinary linked folder is not: {why}")
+          f"a hidden file kept elsewhere is refused itself, but not the folder it is in; an ordinary linked folder is not: {why}")
 
 # ---------------------------------------------------------------------------------------------------------------- 4
 print("\n== 4. A model billed at a price nobody knows is not used (spend-1)")
