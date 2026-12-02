@@ -109,6 +109,18 @@ def dtype(on: str, kind: str):
     return None if bf16 else torch.float32
 
 
+def rerank_batch(on: str, default: int = 8) -> int:
+    """Passages the reranker reads at a time on `on`. A card older than capability 7.0 runs it in fp32, which holds
+    twice the activations: 2 there (on a 6 GB GTX 980 Ti the eval's peak went from 6030 to 5032 MiB, with the same
+    scores and a faster median, 3.8 s against 4.8 s; measured 2026-12-01). `default` everywhere else."""
+    on = on.lower()
+    if not on.startswith("cuda"):
+        return default
+    import torch
+
+    return default if _capability(torch, on) >= (7, 0) else 2
+
+
 def extra_for(cap: tuple[int, int]) -> str:
     """The PyTorch extra (and download) for a card of this capability: cu128 from 7.5 (Turing) on; cu126 below that,
     whose wheels still have Maxwell and Pascal kernels, up to PyTorch 2.14."""

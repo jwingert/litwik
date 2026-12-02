@@ -18,7 +18,7 @@ from PIL import Image as PILImage  # at import, not in a tool thread: see search
 from . import owntext, paperindex, vectors
 from .common import connect, figure_path
 from .config import Wiki
-from .search import RERANK_BATCH, coverage, has_wiki_layer, hydrate, rerank_scores, search, wiki_hydrate
+from .search import coverage, has_wiki_layer, hydrate, rerank_scores, search, wiki_hydrate
 
 # A claim that passed both checks. Anything that serves claim rows filters on this (or reads the verified_claims
 # view, which has the same condition): flagged claims never reach the wiki or an answer.
@@ -60,7 +60,7 @@ class _Reranker:
     def __init__(self, model: str):
         self.model = model
 
-    def predict(self, pairs, batch_size: int = RERANK_BATCH):
+    def predict(self, pairs, batch_size: int | None = None):
         return rerank_scores(pairs, self.model, batch_size)
 
 

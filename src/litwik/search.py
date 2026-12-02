@@ -222,11 +222,14 @@ def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
     return out
 
 
-def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch_size: int = RERANK_BATCH):
-    """Cross-encoder relevance (0-1) of each (query, text) pair. When the GPU runs out of memory (several litwik
-    processes share it), the pairs are done again a few at a time."""
+def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch_size: int | None = None):
+    """Cross-encoder relevance (0-1) of each (query, text) pair, `batch_size` at a time (by default RERANK_BATCH, or
+    fewer on an old card: install.rerank_batch). When the GPU runs out of memory (several litwik processes share it),
+    the pairs are done again a few at a time, never more than `batch_size`."""
+    if batch_size is None:
+        batch_size = install.rerank_batch(device(), RERANK_BATCH)
     with _GPU:
-        for size in sorted({batch_size, RERANK_BATCH, 2}, reverse=True):
+        for size in sorted({s for s in (batch_size, RERANK_BATCH, 2) if s <= batch_size}, reverse=True):
             try:
                 return reranker(model).predict(pairs, batch_size=size, show_progress_bar=False)
             except RuntimeError as exc:

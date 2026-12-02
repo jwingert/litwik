@@ -109,7 +109,8 @@ check(install.device() == "cpu", "LITWIK_DEVICE decides")
 del os.environ["LITWIK_DEVICE"]
 import torch  # noqa: E402
 
-check(install.device() == ("cuda" if torch.cuda.is_available() else "cpu"), f"otherwise the graphics card when PyTorch sees one: {install.device()}")
+usable = torch.cuda.is_available() and not install.card_unusable(torch)
+check(install.device() == ("cuda" if usable else "cpu"), f"otherwise the graphics card when PyTorch sees one it has kernels for: {install.device()}")
 
 
 class FakeCuda:
@@ -190,6 +191,10 @@ check((install.dtype("cpu", "embed"), install.dtype("cpu", "rerank"), install.dt
       "the processor as before: the embedder in fp32, the reranker in its own (fp32); mps keeps the model's own")
 check([install.extra_for(c) for c in ((5, 2), (6, 1), (7, 0), (7, 5), (12, 0))] == ["cu126", "cu126", "cu126", "cu128", "cu128"],
       "the extra named for a card: cu126 below 7.5, cu128 from 7.5")
+check([with_fake(c, lambda: install.rerank_batch("cuda")) for c in (opal, turing, volta, pascal, maxwell)] == [8, 8, 8, 2, 2],
+      "the reranker reads 8 passages at a time on a 7.0+ card (fp16), 2 on an older one (fp32)")
+check((install.rerank_batch("cpu"), install.rerank_batch("mps"), install.rerank_batch("cpu", 5)) == (8, 8, 5),
+      "the processor and mps keep the default batch")
 
 print("== 4. Outside programs")
 bin_dir = T / "bin"
