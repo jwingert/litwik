@@ -64,12 +64,18 @@ def check(cond, msg: str) -> None:
 
 @contextlib.contextmanager
 def fresh_home(name: str):
-    """A litwik folder of its own, and LITWIK_DOCUMENTS unset: the settings file decides. Both are restored after."""
+    """A litwik folder of its own, and LITWIK_DOCUMENTS unset: the settings file decides. Both are restored after.
+    On Windows the Documents folder comes from the shell (it may be redirected, as to OneDrive), not from HOME or
+    USERPROFILE, so there config.documents_folder names the temp user's Documents folder while this runs."""
     held_home, held_docs = os.environ["LITWIK_HOME"], os.environ.pop("LITWIK_DOCUMENTS", None)
+    held_folder = config.documents_folder
     os.environ["LITWIK_HOME"] = str(T / "homes" / name)
+    if os.name == "nt":
+        config.documents_folder = lambda: T / "user" / "Documents"
     try:
         yield T / "homes" / name
     finally:
+        config.documents_folder = held_folder
         os.environ["LITWIK_HOME"] = held_home
         if held_docs is not None:
             os.environ["LITWIK_DOCUMENTS"] = held_docs
@@ -138,7 +144,22 @@ def test_bad_settings_kept() -> None:
             config.documents_root()
             check(False, "a [documents] that is not a table is refused")
         except config.ConfigError as exc:
-            check("[documents] is a table" in str(exc), f"a [documents] that is not a table is refused ({exc})")
+            check(str(exc) == f"{config.settings_file()}: [documents] is a table", f"a [documents] that is not a table is refused ({exc})")
+        if os.name != "nt":  # on Windows "~name" names a folder beside the home folder and does not fail
+            config.settings_file().write_text('[documents]\ndir = "~litwik_nonexistent_user/docs"\n', encoding="utf-8")
+            try:
+                config.documents_root()
+                check(False, "a dir naming an unknown user's home is refused")
+            except config.ConfigError as exc:
+                want = f"{config.settings_file()}: [documents] dir is a full path, not '~litwik_nonexistent_user/docs'"
+                check(str(exc) == want, f"a dir naming an unknown user's home is refused ({exc})")
+            config.settings_file().write_text("", encoding="utf-8")
+            try:
+                config.set_documents_root("~litwik_nonexistent_user/docs")
+                check(False, "set_documents_root refuses an unknown user's home")
+            except config.ConfigError as exc:
+                check("full path" in str(exc), f"set_documents_root refuses an unknown user's home ({exc})")
+            check(config.settings_file().read_text(encoding="utf-8") == "", "the refused change leaves the file as it was")
         left = list(home.iterdir())
         check(sorted(p.name for p in left) == ["settings.toml"], f"no temp file is left ({[p.name for p in left]})")
 

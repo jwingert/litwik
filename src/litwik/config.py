@@ -195,11 +195,14 @@ def _documents_setting(data: dict) -> Path | None:
     """`[documents] dir` of the settings, expanded; None when it is not set. A setting that is not a full path raises."""
     table = data.get("documents", {})
     if not isinstance(table, dict):
-        raise ConfigError(f"{settings_file()}: [documents] is a table, not {table!r}")
+        raise ConfigError(f"{settings_file()}: [documents] is a table")
     if "dir" not in table:
         return None
     value = table["dir"]
-    folder = _expand(value) if isinstance(value, str) else None
+    try:
+        folder = _expand(value) if isinstance(value, str) else None
+    except RuntimeError:  # "~someone" for a user this computer does not know
+        folder = None
     if folder is None or not folder.is_absolute():
         raise ConfigError(f"{settings_file()}: [documents] dir is a full path, not {value!r}")
     return folder
@@ -223,8 +226,12 @@ def set_documents_root(folder: str) -> Path:
     from . import tomlfile
 
     folder = folder.strip()
-    if folder and not Path(folder).expanduser().is_absolute():
-        raise ConfigError("give the documents folder's full path, or leave it empty for the default")
+    refusal = ConfigError("give the documents folder's full path, or leave it empty for the default")
+    try:
+        if folder and not Path(folder).expanduser().is_absolute():
+            raise refusal
+    except RuntimeError:  # "~someone" for a user this computer does not know
+        raise refusal from None
     with _SETTINGS_LOCK:
         text, _ = _read_settings()
         new = tomlfile.set_values(text, [("documents", "dir", folder or None)])
