@@ -146,8 +146,9 @@ from litwik import parse as reader  # noqa: E402
 
 from litwik import pdftext  # noqa: E402
 
-kept_xpdf, kept_poppler = reader.xpdf, pdftext.poppler
+kept_xpdf, kept_download, kept_poppler = reader.xpdf, reader._download_xpdf, pdftext.poppler
 reader.xpdf, pdftext.poppler = (lambda: (str(Path(__file__)), "4.06")), (lambda: ("poppler", "25.07"))
+reader._download_xpdf = lambda: None  # no Xpdf to be had: not downloaded, and not Git for Windows' copy (test_get_xpdf covers those)
 check(reader.pdftotext() == str(Path(__file__)), "supplements are read with Xpdf's pdftotext wherever a build is started")
 reader.xpdf = lambda: None
 check(reader.pdftotext() == "poppler", "a new paper is read with Poppler's where there is no Xpdf")
@@ -156,7 +157,7 @@ try:
     check(False, "an indexed paper read with Xpdf is not re-read with Poppler")
 except reader.SupplementUnread:
     check(True, "an indexed paper read with Xpdf is not re-read with Poppler")
-reader.xpdf, pdftext.poppler = kept_xpdf, kept_poppler
+reader.xpdf, reader._download_xpdf, pdftext.poppler = kept_xpdf, kept_download, kept_poppler
 
 print("\n== 2. Vectors: signs in memory, exact scores from disk")
 conn = common.connect()

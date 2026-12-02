@@ -27,6 +27,11 @@ from litwik import cli, get_xpdf, programs  # noqa: E402
 
 RESULTS: list[tuple[bool, str]] = []
 WINDOWS = os.name == "nt"
+# No Xpdf of this machine may answer for the ones made here: Git for Windows' copy (always there on Windows) and a
+# pdftotext on PATH are hidden, so only LITWIK_XPDF and litwik's own folder can be found.
+programs.GIT_BINS = (T / "no-git",)
+_which = shutil.which
+shutil.which = lambda name, *a, **kw: None if name == "pdftotext" else _which(name, *a, **kw)
 EXE = "pdftotext.exe" if WINDOWS else "pdftotext"
 
 
@@ -178,11 +183,11 @@ del os.environ["LITWIK_XPDF"]
 place(installed, banner("24.02.0", poppler=True))
 reset()
 found = programs.xpdf()
-check(not found or found[0] != str(installed), "a Poppler pdftotext in litwik's folder is not taken for Xpdf")
+check(found is None, "a Poppler pdftotext in litwik's folder is not taken for Xpdf")
 place(installed, banner("3.04"))
 reset()
 found = programs.xpdf()
-check(not found or found[0] != str(installed), "an Xpdf 3 in litwik's folder is not taken")
+check(found is None, "an Xpdf 3 in litwik's folder is not taken")
 if not WINDOWS:
     installed.write_text("#!/bin/sh\nexit 1\n")  # answers nothing: the probe fails, as for a program that would not start
     held = programs.xpdf_version
@@ -191,10 +196,17 @@ if not WINDOWS:
     check(programs.xpdf() == (str(installed), "4 (it did not say its version)"),
           "litwik's own copy is taken when it is there but its probe fails (as Git for Windows' is)")
     programs.xpdf_version = held
-shutil.rmtree(programs.xpdf_home())
+git = place(T / "git" / "pdftotext.exe", banner("4.04"))  # Git for Windows' copy (its name is the same off Windows here)
+programs.GIT_BINS = (git.parent,)
+place(installed, banner("4.06"))
 reset()
-found = programs.xpdf()
-check(not found or found[0] != str(installed), "with nothing installed, the other places are looked in")
+check(programs.xpdf() == (str(installed), "4.06"), "litwik's own Xpdf comes before Git for Windows' copy")
+shutil.rmtree(programs.xpdf_home(), ignore_errors=True)
+reset()
+check(programs.xpdf() == (str(git), "4.04"), "with nothing in litwik's folder, Git for Windows' copy is found")
+programs.GIT_BINS = (T / "no-git",)
+reset()
+check(programs.xpdf() is None, "with neither (and nothing on PATH), there is no Xpdf")
 
 print("== 3. Installing")
 archive = make_archive(spot("good"), good_files())
@@ -225,7 +237,7 @@ print("== 4. What is refused leaves nothing behind")
 
 def refused(why: str, fresh: bool = True, **kw) -> str:
     if fresh and home.exists():
-        shutil.rmtree(home)
+        shutil.rmtree(home, ignore_errors=True)
     try:
         install(**kw)
         check(False, f"{why}: refused")
@@ -295,12 +307,12 @@ def two_places(first: Path | None):
 pin(archive)
 for label, first in (("a first place that serves another file", wrong), ("a first place that is down", None)):
     if home.exists():
-        shutil.rmtree(home)
+        shutil.rmtree(home, ignore_errors=True)
     FETCHED.clear()
     said = install(fetch=two_places(first))
     check(FETCHED == ["https://first.example/" + ARCHIVE, "https://second.example/" + ARCHIVE] and "second.example" in said
           and "second.example" in (home / "SOURCE.txt").read_text() and not leftovers(), f"{label}: the next place is tried, and named")
-shutil.rmtree(home)
+shutil.rmtree(home, ignore_errors=True)
 msg = refused("every place serves another file", fetch=lambda url, dest, size: shutil.copyfile(wrong, dest))
 check(msg.count("not the file pinned") == 2 and not home.exists() and not leftovers(), "when no place serves the pinned file, nothing is installed")
 get_xpdf.MIRRORS = held_mirrors
@@ -324,13 +336,13 @@ def ensure_quiet():
 
 for var in ("LITWIK_NO_DOWNLOADS", "HF_HUB_OFFLINE"):
     if home.exists():
-        shutil.rmtree(home)
+        shutil.rmtree(home, ignore_errors=True)
     os.environ[var] = "1"
     FETCHED.clear()
     get_xpdf._TRIED.clear()
     reset()
     got = ensure_quiet()
-    check(not FETCHED and not home.exists() and (not got or got[0] != str(installed)), f"{var}=1: nothing is downloaded")
+    check(not FETCHED and not home.exists() and got is None, f"{var}=1: nothing is downloaded")
     del os.environ[var]
 os.environ["HF_HUB_OFFLINE"] = "0"
 check(get_xpdf.downloads_off() == "", "HF_HUB_OFFLINE=0 does not turn downloads off")
@@ -353,14 +365,14 @@ check("downloaded from" in err.getvalue() and "LITWIK_NO_DOWNLOADS" in err.getva
 FETCHED.clear()
 reset()
 check(ensure_quiet() == (str(installed), "4.06") and not FETCHED, "once there, nothing more is downloaded")
-shutil.rmtree(home)
+shutil.rmtree(home, ignore_errors=True)
 pin(archive, "0" * 64)
 get_xpdf._TRIED.clear()
 reset()
 err.truncate(0)
 FETCHED.clear()
 got = ensure_quiet()
-check((not got or got[0] != str(installed)) and not home.exists() and not leftovers() and "not downloaded" in err.getvalue(),
+check(got is None and not home.exists() and not leftovers() and "not downloaded" in err.getvalue(),
       "a failed download: no Xpdf, nothing left behind, and the reason said")
 FETCHED.clear()
 ensure_quiet()
@@ -384,7 +396,7 @@ finally:
     sys.stderr = held_err
 check(reader == ("xpdf", str(installed)) and len(FETCHED) == 1,
       f"a build that must read a supplement with Xpdf downloads it first, and does not refuse the paper: {reader}")
-shutil.rmtree(home)
+shutil.rmtree(home, ignore_errors=True)
 os.environ["LITWIK_NO_DOWNLOADS"] = "1"
 get_xpdf._TRIED.clear()
 reset()
@@ -393,8 +405,7 @@ try:
     unread = ""
 except parse.SupplementUnread as exc:
     unread = str(exc)
-found = programs.xpdf()
-check(found or ("litwik get-xpdf" in unread and not home.exists()), "with downloads off, the paper is kept as it was, and the command is named")
+check("litwik get-xpdf" in unread and not home.exists(), "with downloads off, the paper is kept as it was, and the command is named")
 del os.environ["LITWIK_NO_DOWNLOADS"]
 get_xpdf.download, get_xpdf.target = held_download, held_target
 
