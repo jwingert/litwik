@@ -37,6 +37,32 @@ def check(cond, msg: str) -> None:
     print(("  ok    " if cond else "  FAIL  ") + msg)
 
 
+print("== Node's permission flags")
+if os.name != "nt":
+    stand_ins = {}
+    for kind, says in (("list", ""), ("repeated", "Warning: The --allow-fs-read CLI flag has changed. Passing a comma-separated list of paths is no longer valid.")):
+        stand_in = T / f"node-{kind}"
+        stand_in.write_text(f"#!/bin/sh\necho '{says}' >&2\n", encoding="utf-8")
+        stand_in.chmod(0o755)
+        stand_ins[kind] = str(stand_in)
+    paths = [Path("/a/host.mjs"), Path("/b/script.js")]
+    check(flows.node_flags((20, 20), paths, stand_ins["repeated"]) == ["--experimental-permission", "--allow-fs-read=/a/host.mjs", "--allow-fs-read=/b/script.js"],
+          "a Node 20 that refuses a list of paths (20.20) is given one --allow-fs-read per path")
+    check(flows.node_flags((20, 11), paths, stand_ins["list"]) == ["--experimental-permission", "--allow-fs-read=/a/host.mjs,/b/script.js"],
+          "an earlier Node 20, which takes only the list, is given the list")
+    check(flows.node_flags((22, 13), paths, stand_ins["list"])[0] == "--permission", "Node 22.13 and later: --permission, one flag per path")
+real_node = shutil.which("node")
+if real_node:
+    import subprocess  # noqa: E402
+
+    made = T / "readable.txt"
+    made.write_text("x", encoding="utf-8")
+    found, version = flows.node()
+    probe = subprocess.run([found, *flows.node_flags(version, [made], found), "-e",
+                            f"require('fs').readFileSync({json.dumps(str(made))}); console.log('read')"],
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    check(probe.stdout.strip() == "read", f"this computer's Node (v{version[0]}.{version[1]}) reads a file it is given: {probe.stderr.strip()[-200:]}")
+
 WIKI = builder.create("flow-test", "Flow test wiki", str(T / "wiki"), "A made-up topic for trying workflow scripts.", str(T / "kb"))
 ROOT, KBDIR = WIKI.root, WIKI.kb_dir
 (ROOT / "CLAUDE.md").write_text("# Contract\n\nThe made-up wiki's own rules.\n", encoding="utf-8")

@@ -149,11 +149,32 @@ def node() -> tuple[str, tuple[int, int]]:
                     + (f" (only {', '.join(tried)})" if tried else "") + ". Install it from nodejs.org, or name it in LITWIK_NODE.")
 
 
-def node_flags(version: tuple[int, int], readable: list[Path]) -> list[str]:
-    """Node's permission model, so that the host reads only the files it is given and starts nothing."""
+_REPEATED: dict[str, bool] = {}
+
+
+def _repeats_allow_flag(node: str) -> bool:
+    """Whether this Node takes one --allow-fs-read per path. Node 22 and later releases of Node 20 (20.20 does) do,
+    and refuse a comma-separated list with a warning, then deny every read; earlier Node 20 releases take only the
+    list. Node is asked once: given a list, a Node of the new kind says that lists are "no longer valid"."""
+    if node not in _REPEATED:
+        try:
+            done = subprocess.run([node, "--experimental-permission", "--allow-fs-read=/a,/b", "-e", ""], capture_output=True,
+                                  text=True, timeout=30, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            _REPEATED[node] = "comma-separated list" in (done.stderr or "")
+        except (OSError, subprocess.SubprocessError):
+            _REPEATED[node] = False
+    return _REPEATED[node]
+
+
+def node_flags(version: tuple[int, int], readable: list[Path], node: str | None = None) -> list[str]:
+    """Node's permission model, so that the host reads only the files it is given and starts nothing. From 22.13 the
+    model is --permission; before, --experimental-permission, with the paths as one list or one flag each, as that
+    Node takes them (`node`, the program, is asked; without it, the list)."""
     major, minor = version
     if major > 22 or (major == 22 and minor >= 13):
         return ["--permission", *(f"--allow-fs-read={path}" for path in readable)]
+    if node and _repeats_allow_flag(node):
+        return ["--experimental-permission", *(f"--allow-fs-read={path}" for path in readable)]
     return ["--experimental-permission", "--allow-fs-read=" + ",".join(str(path) for path in readable)]
 
 
@@ -415,7 +436,7 @@ class Run:
             context = Path(empty) / "context.json"
             context.write_text(json.dumps({"args": self.args, "wiki": {"name": self.wiki.name, "root": str(self.wiki.root),
                                                                         "kb": str(self.wiki.kb_dir)}}, ensure_ascii=False), encoding="utf-8")
-            command = [path, *node_flags(version, [HOST, self.script, context]), str(HOST), str(self.script), str(context)]
+            command = [path, *node_flags(version, [HOST, self.script, context], path), str(HOST), str(self.script), str(context)]
             env = {k: v for k, v in os.environ.items() if not k.startswith("NODE_")} | {"NoDefaultCurrentDirectoryInExePath": "1"}
             proc = await asyncio.create_subprocess_exec(*command, cwd=empty, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                         stderr=asyncio.subprocess.PIPE, limit=LINE_LIMIT,
