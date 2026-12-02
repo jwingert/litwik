@@ -178,6 +178,22 @@ def test_bad_settings_kept() -> None:
                 except config.ConfigError as exc:
                     check("as a table" in str(exc), f"set_documents_root({asked!r}) refuses settings {form!r} ({exc})")
                 check(config.settings_file().read_text(encoding="utf-8") == form, f"settings {form!r} are left as they were")
+        # A "[documents]" line inside a multiline string is not the table: no other setting may change.
+        real = (T / "real").as_posix()
+        tricky = f'note = """\n[documents]\ndir = "{(T / "old").as_posix()}"\n"""\n\n[documents]\ndir = "{real}"\n'
+        for asked in (real, (T / "other").as_posix()):
+            config.settings_file().write_text(tricky, encoding="utf-8")
+            try:
+                config.set_documents_root(asked)
+                done = True
+            except config.ConfigError:
+                done = False
+            with config.settings_file().open("rb") as f:
+                data = tomllib.load(f)
+            check(data["note"] == f'[documents]\ndir = "{(T / "old").as_posix()}"\n',
+                  f"set_documents_root({asked!r}) leaves a string that holds [documents] as it was (done: {done})")
+            if asked == real:
+                check(config.settings_file().read_text(encoding="utf-8") == tricky, "setting the folder it already has writes nothing")
         left = list(home.iterdir())
         check(sorted(p.name for p in left) == ["settings.toml"], f"no temp file is left ({[p.name for p in left]})")
 
