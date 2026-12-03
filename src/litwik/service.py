@@ -34,10 +34,12 @@ import argparse
 import asyncio
 import contextlib
 import html
+import io
 import json
 import os
 import re
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -621,7 +623,9 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         """The knowledge base and works of the wiki a chat is on now; None for a chat not held here, or one whose wiki
         is no longer served."""
         session = chats.sessions.get(chat_id)
-        if session is None or session.wiki_name not in wikis or session.wiki_name not in kbs or session.wiki_name not in works:
+        if session is None or session.remote is not None:  # a chat on a lab server wiki never uses /mcp/_chat/
+            return None
+        if session.wiki_name not in wikis or session.wiki_name not in kbs or session.wiki_name not in works:
             return None
         return kbs[session.wiki_name], works[session.wiki_name]
 
@@ -1257,10 +1261,15 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         return JSONResponse(await run_in_threadpool(agent_mod.describe))  # may probe local model servers
 
     async def agent_open(request):
+        from starlette.concurrency import run_in_threadpool
+
         data = await body_of(request)
+        name = request.path_params["wiki"]
         try:
-            session = chats.open(request.path_params["wiki"], str(data.get("agent", "claude")), str(data.get("model", "")),
-                                 str(data.get("mode", "read")))
+            # a lab server wiki: its pages are mirrored first, away from the event loop (it waits on the server)
+            context = await run_in_threadpool(remote_mod.mirror, name) if name not in wikis and name in config.remotes() else None
+            session = chats.open(name, str(data.get("agent", "claude")), str(data.get("model", "")),
+                                 str(data.get("mode", "read")), remote=context)
         except KeyError as exc:
             return fail(404, str(exc).strip("'\""))
         except ValueError as exc:
@@ -1323,6 +1332,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             return JSONResponse(session.switch(data.get("wiki")))
         except KeyError as exc:
             return fail(404, str(exc.args[0]) if exc.args else str(exc))
+        except ValueError as exc:  # a chat on a lab server wiki stays on it
+            return fail(409, str(exc))
 
     async def agent_close(request):
         return JSONResponse({"ok": True}) if await chats.close(request.path_params["session"]) else fail(404, "no such chat")
@@ -1602,6 +1613,30 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route(f"{base}/works/{{work}}/citations", work_citations),
         Route(f"{base}/asset", asset),
     ]
+    def mirror(request):
+        """The release's pages for a member's chat (remote.mirror): index.md and every wiki/**/*.md, regular files only,
+        as a tar.gz, with the release id in x-litwik-release."""
+        wiki = wikis.get(request.path_params["wiki"])
+        if wiki is None:
+            return fail(404, f"no wiki '{request.path_params['wiki']}'")
+        root = Path(wiki.root)
+        found = [root / "index.md"]
+        pages = root / "wiki"
+        if pages.is_dir() and not pages.is_symlink():
+            for folder, subfolders, files in os.walk(pages):  # (links to folders are not followed)
+                found += [Path(folder) / f for f in sorted(files) if f.endswith(".md")]
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for path in found:
+                if path.is_symlink() or not path.is_file():
+                    continue
+                info = tar.gettarinfo(str(path), arcname=path.relative_to(root).as_posix())
+                if not info.isreg():
+                    continue
+                with open(path, "rb") as fh:
+                    tar.addfile(info, fh)
+        return Response(buf.getvalue(), media_type="application/gzip", headers={"x-litwik-release": published})
+
     if published:
         # `litwik serve`: reads, search and MCP only. Nothing that writes, runs a step, opens a chat, stops the service
         # or opens a dialog on this computer; no map to lay out (/works/map makes one) and no lookup that goes online.
@@ -1610,7 +1645,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         # the gate is the lab network and the member's token: the MCP mounts check no Host or Origin
         security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
         routes = [Route("/api/health", health), Route("/api/wikis", list_wikis),
-                  *[r for r in read_routes if r.path != f"{base}/works/map"]]
+                  *[r for r in read_routes if r.path != f"{base}/works/map"], Route(f"{base}/mirror", mirror)]
         routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/", transport_security=security))
                    for name, server in servers.items()]
         routes += [Route("/api/{rest:path}", lambda request: fail(404, "no such route"), methods=["GET", "HEAD", "POST", "DELETE"])]

@@ -188,9 +188,10 @@ def _claude_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
 
 
-def _named_keys(wiki: config.Wiki) -> set[Path]:
-    """The key files the wiki's settings and the connections of agents.toml name (any names)."""
-    named = [Path(wiki.key_file(s)) for s in {"openalex", "typesafe", *wiki.keys}] + [Path(p) for p in wiki.keys.values()]
+def _named_keys(wiki: config.Wiki | None) -> set[Path]:
+    """The key files the wiki's settings and the connections of agents.toml name (any names). A chat on a lab server
+    wiki has no wiki of this computer (None): the connections' only."""
+    named = [] if wiki is None else [Path(wiki.key_file(s)) for s in {"openalex", "typesafe", *wiki.keys}] + [Path(p) for p in wiki.keys.values()]
     try:
         named += [config.home() / str(spec["key_file"]) for spec in agents().values() if spec.get("key_file")]
     except Exception:  # noqa: BLE001 - an unreadable agents.toml names no key files; the rules by name still hold
@@ -198,7 +199,7 @@ def _named_keys(wiki: config.Wiki) -> set[Path]:
     return {_resolved(p) for p in named}
 
 
-def _secret_path(path: Path, wiki: config.Wiki) -> bool:
+def _secret_path(path: Path, wiki: config.Wiki | None) -> bool:
     """Whether `path` is a key or a credential (keyfiles.py), one the wiki's settings or a connection name, or one in
     litwik's own folder of keys, or the local service's token (servicetoken.py): never read by the chat, wherever it is."""
     home_keys = _resolved(config.home() / "keys")
@@ -206,7 +207,7 @@ def _secret_path(path: Path, wiki: config.Wiki) -> bool:
             or path == _resolved(servicetoken.path()))
 
 
-def _deny_rules(wiki: config.Wiki) -> list[str]:
+def _deny_rules(wiki: config.Wiki | None) -> list[str]:
     """Claude Code's deny rules for keys. By name (unanchored), which Claude Code turns into exclusions in every Grep and
     Glob wherever they look; and by place, anchored at the home folder (its folders and files of keys) or at the named
     key files and litwik's folder of keys, which also hold for an @-mention and for the Read tool outside its working
@@ -221,7 +222,8 @@ def _deny_rules(wiki: config.Wiki) -> list[str]:
     reads = rules + [f"Read({p})" for p in homed + placed if not any(c in p for c in "()")]
     # and the same for Edit and Write, with the folders the chat never writes in (Claude Code's own, where it would
     # write its memory notes unasked; litwik's; the knowledge base's): Claude Code checks these before it looks at a file
-    closed = [f"{_resolved(p).as_posix()}/**" for p in (_claude_dir(), config.home(), Path(wiki.kb_dir)) if not _network(str(p))]
+    kb = [] if wiki is None else [Path(wiki.kb_dir)]
+    closed = [f"{_resolved(p).as_posix()}/**" for p in (_claude_dir(), config.home(), *kb) if not _network(str(p))]
     return reads + [r.replace("Read(", "Edit(", 1) for r in reads] + [f"Edit({p})" for p in closed if not any(c in p for c in "()")]
 
 
@@ -345,6 +347,10 @@ def changes(mode: Any) -> bool:
     """Whether a chat in this mode may change things, each change put to the person first."""
     return mode_of(mode) in ("edit", "full")
 
+# what a Claude Code chat on a lab server wiki is told besides CLAUDE_APPEND
+REMOTE_NOTE = ("This chat is on {title}, a wiki a lab server publishes, and it is read-only. The working folder is a copy "
+               "of its pages (index.md and wiki/); its papers, passages and Library answer through the {name} tools. "
+               "Nothing here can be changed, and there are no documents, linked folders or setup tools in this chat.")
 BUILD_SERVER = "litwik-setup"  # the in-process tools a Claude Code chat gets for the wiki's setup (buildtools.py)
 DOCS_SERVER = "litwik-docs"  # the in-process tools a Claude Code chat gets for the user's documents
 
@@ -620,6 +626,8 @@ class WikiTools:
             got = self.switcher(wiki, by="agent")
         except KeyError as exc:
             return {"error": exc.args[0] if exc.args else str(exc)}  # str() of a KeyError would add quotes around the message
+        except ValueError as exc:  # a lab server wiki: a chat does not change to it
+            return {"error": str(exc)}
         return {"wiki": got["wiki"], "title": got["title"], "note": f"Now searching {got['title']}."}
 
     def switch_description(self) -> str:
@@ -1074,7 +1082,8 @@ class ClaudeRuntime:
         self.client = None
         self.emit: Emit = lambda event: None
         self.streamed = False
-        self.tools = WikiTools(session.wiki)
+        # a chat on a lab server wiki has no tools of this computer: the server's come through the relay (_connect)
+        self.tools = WikiTools(session.wiki) if session.remote is None else None
         self.knowledge = "auto"
         self.told_mode = session.mode  # what Claude Code last knew about its permission to change things
         self.full = False         # whether Claude Code was started with its full tools: they are fixed when it starts
@@ -1141,6 +1150,8 @@ class ClaudeRuntime:
         """Folders the chat never reads, even inside a folder it may read: the knowledge base's, litwik's own, and Claude
         Code's (its saved tool results of this session aside, `_own_results`)."""
         wiki = self.session.wiki
+        if wiki is None:  # a lab server wiki: its pages, mirrored under litwik's folder, are all it reads (_readable_roots)
+            return [_resolved(_claude_dir())]
         return [_resolved(Path(wiki.kb_dir)), _resolved(config.home()), _resolved(_claude_dir())]
 
     def _judge(self, input_data: dict) -> dict:
@@ -1253,7 +1264,7 @@ class ClaudeRuntime:
                 return {} if str(args.get("pid", "")).startswith("wiki:") == (mode == "wiki") else deny(refused)
             return {} if tool in ("corpus_stats", "library_overview") or mode == "papers" else deny(refused)
         if name in READ_TOOLS:  # judged on what Claude Code will open, as the folder check above
-            root = _resolved(Path(self.session.wiki.root))
+            root = _resolved(Path(self.session.wiki.root if self.session.wiki is not None else self.session.remote.pages))
             targets = self._read_targets(name, args, str(input_data.get("cwd") or ""))
             by_pattern = name == "Glob" and len(targets) > 1
             if by_pattern:  # a pattern with a folder of its own: Glob searches there, and `path` cannot narrow it
@@ -1323,6 +1334,8 @@ class ClaudeRuntime:
         from . import linked as links
 
         wiki = self.session.wiki
+        if wiki is None:  # a lab server wiki: the mirror of its pages only
+            return [_resolved(Path(self.session.remote.pages))]
         closed = self._closed()
 
         def fits(path: Path) -> bool:
@@ -1424,8 +1437,21 @@ class ClaudeRuntime:
         return create_sdk_mcp_server(BUILD_SERVER, tools=made)
 
     def _server_name(self) -> str:
-        """The knowledge-base server's name for Claude Code: one for every chat, whichever wiki it is on."""
-        return "litwik-kb"
+        """The knowledge-base server's name for Claude Code: one for every chat, whichever wiki it is on; for a chat on
+        a lab server wiki, its name here (the server's tools, through the relay)."""
+        return self.session.remote.alias if self.session.remote is not None else "litwik-kb"
+
+    def _mcp_config(self) -> dict:
+        """The knowledge-base server Claude Code is given by --mcp-config: the chats' server of this service, or, for a
+        chat on a lab server wiki, the relay of this service to the server's MCP (/mcp/<alias>/). Both with this
+        service's token, never the member's."""
+        name = self._server_name()
+        if self.session.remote is not None:
+            return {"mcpServers": {name: {"type": "http", "url": f"{self.session.service_url}/mcp/{name}/",
+                                          "headers": {"X-Litwik": "1", **servicetoken.header()}}}}
+        # the chats' server answers from the wiki this chat is on, named by the chat's id (server.make_chat_server)
+        return {"mcpServers": {name: {"type": "http", "url": f"{self.session.service_url}/mcp/_chat/",
+                                      "headers": {"X-Litwik": "1", "X-Litwik-Chat": self.session.id, **servicetoken.header()}}}}
 
     async def _questions(self, input_data: dict) -> Any:
         """Claude Code asks the person something (its AskUserQuestion tool): the questions go to the pane with their
@@ -1496,17 +1522,21 @@ class ClaudeRuntime:
     async def _connect(self) -> None:
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, HookMatcher
 
-        wiki, name = self.session.wiki, self._server_name()
+        wiki, name, remote = self.session.wiki, self._server_name(), self.session.remote
         # The wiki folder's own Claude Code settings are not loaded (setting_sources=[]): a wiki someone shared could
         # carry hooks that run commands, or allow rules, and the SDK asks no one whether to trust a folder. Its CLAUDE.md,
         # the instructions, is given to the chat here instead.
         # (a CLAUDE.md that is a link to a file outside the wiki's folder, or to a key, is not read into them)
-        rules, told = wiki.root / "CLAUDE.md", ""
+        rules, told = (wiki.root if wiki is not None else Path(remote.pages)) / "CLAUDE.md", ""
         with contextlib.suppress(OSError, ValueError):
+            if wiki is None:  # a lab server wiki's mirror holds its pages only
+                raise ValueError
             real = rules.resolve()
             if rules.is_file() and real.is_relative_to(Path(wiki.root).resolve()) and not _secret_path(real, wiki):
                 told = real.read_text(encoding="utf-8")[:CLAUDE_MD_CHARS]
         append = CLAUDE_APPEND + (f"\n\nThe wiki's own instructions, its CLAUDE.md:\n\n{told}" if told else "")
+        if remote is not None:
+            append += "\n\n" + REMOTE_NOTE.format(title=remote.title, name=name)
         # The instructions reach Claude Code in a file it reads as it starts (deleted once it has): on the command line,
         # a wiki's CLAUDE.md would pass Windows' limit on the length of a command (about 32,000 characters).
         folder = Path(tempfile.mkdtemp(prefix="litwik-chat-"))
@@ -1524,7 +1554,8 @@ class ClaudeRuntime:
             system_prompt={"type": "preset", "preset": "claude_code"},
             # the wiki's own tools come from this service, so the chat shares the loaded models (`served`, below)
             extra_args={"append-system-prompt-file": str(instructions), "mcp-config": str(served)},
-            mcp_servers={DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()},
+            # (a chat on a lab server wiki: none; the server's tools come by --mcp-config)
+            mcp_servers={} if remote is not None else {DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()},
             strict_mcp_config=True, setting_sources=[], include_partial_messages=True,
             max_turns=CLAUDE_SETUP_TURNS if mode == "setup" else CLAUDE_FULL_TURNS if full else CLAUDE_TURNS,
             # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
@@ -1536,12 +1567,14 @@ class ClaudeRuntime:
                  **({"PYTHONSAFEPATH": ""} if "PYTHONSAFEPATH" in LITWIK_SET_HERE else {}), **claude_env(self.session.spec)},
             # documents written in the app live outside the wiki folder: let Claude Code read (and, when the chat
             # may edit, change) them too
-            add_dirs=[str(wiki.documents_dir)] if _resolved(Path(wiki.documents_dir)) in self._readable_roots(linked=False) else [],
+            add_dirs=[str(wiki.documents_dir)] if wiki is not None and _resolved(Path(wiki.documents_dir)) in self._readable_roots(linked=False) else [],
             # reading is allowed outright: the wiki, the documents, and the files of the folders the user linked to one
             # ToolSearch only loads the definitions of tools Claude Code holds back until they are needed (ours among them)
             # (with its full tools the guard allows each read inside those folders, and a read elsewhere is asked about)
-            allowed_tools=[*([] if full else READ_TOOLS), "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
-                "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image", "switch_wiki")),
+            # (a chat on a lab server wiki: the read tools and the server's tools, nothing of this computer's)
+            allowed_tools=[*READ_TOOLS, "ToolSearch", f"mcp__{name}"] if remote is not None else [
+                *([] if full else READ_TOOLS), "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
+                    "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image", "switch_wiki")),
                 *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)],
             # its own tools by a list, all others taken away; CHAT_NEVER once more; and keys by name, which Claude
             # Code leaves out of every Grep and Glob
@@ -1557,10 +1590,7 @@ class ClaudeRuntime:
             # goes in a file of this private folder (0o700), deleted once Claude Code has started, and named so that the
             # chat's guard and deny rules never let it be read (keyfiles.secret). Claude Code takes --mcp-config more
             # than once and loads them all.
-            keyfiles.write_private(served, json.dumps({"mcpServers": {name: {
-                # the chats' server answers from the wiki this chat is on, named by the chat's id (server.make_chat_server)
-                "type": "http", "url": f"{self.session.service_url}/mcp/_chat/",
-                "headers": {"X-Litwik": "1", "X-Litwik-Chat": self.session.id, **servicetoken.header()}}}}))
+            keyfiles.write_private(served, json.dumps(self._mcp_config()))
             await client.connect()
         finally:
             shutil.rmtree(folder, ignore_errors=True)
@@ -1644,17 +1674,20 @@ class ClaudeRuntime:
 class Session:
     """One chat. A task of its own owns the agent, because the Claude client must be used from the task that opened it."""
 
-    def __init__(self, wiki_name: str, wiki: config.Wiki, agent: str, spec: dict, model: str, mode: str, service_url: str,
-                 served: dict[str, config.Wiki] | None = None):
+    def __init__(self, wiki_name: str, wiki: config.Wiki | None, agent: str, spec: dict, model: str, mode: str, service_url: str,
+                 served: dict[str, config.Wiki] | None = None, remote: Any = None):
         self.id = uuid.uuid4().hex[:16]
         self.wiki_name, self.wiki, self.agent, self.spec = wiki_name, wiki, agent, spec
+        # a chat on a lab server wiki (remote.RemoteContext): no wiki of this computer, read-only, and it stays on it
+        self.remote = remote
         # the wikis this service serves (the service's own dict, so a wiki adopted or reloaded later is seen): the chat
         # may change to any of them (switch). Its documents folder stays the one it was opened with (D27).
-        self.served: dict[str, config.Wiki] = served if served is not None else {wiki_name: wiki}
-        self.start_root = wiki.root
-        self.documents_dir = wiki.documents_dir
+        self.served: dict[str, config.Wiki] = served if served is not None else ({wiki_name: wiki} if wiki is not None else {})
+        self.start_root = wiki.root if wiki is not None else Path(remote.pages)
+        self.documents_dir = wiki.documents_dir if wiki is not None else None
         self.pending_wiki: str | None = None  # a wiki the person chose while a turn ran: taken when the turn ends
-        self.model, self.mode, self.service_url = model, mode, service_url
+        self._mode = "read" if remote is not None else mode  # (a chat on a lab server wiki reads, whatever was asked)
+        self.model, self.service_url = model, service_url
         self.pending: dict[str, asyncio.Future] = {}
         self.busy = False
         self.created = time.time()
@@ -1662,8 +1695,23 @@ class Session:
         self._inbox: asyncio.Queue = asyncio.Queue()
         self._events: asyncio.Queue = asyncio.Queue()
         self._runtime = ClaudeRuntime(self) if spec["kind"] == "claude-code" else OpenAIRuntime(self)
-        self._runtime.tools.switcher, self._runtime.tools.wikis = self.switch, self.served  # the agent's switch_wiki
+        if self._runtime.tools is not None:
+            self._runtime.tools.switcher, self._runtime.tools.wikis = self.switch, self.served  # the agent's switch_wiki
+        if remote is not None:
+            from . import remote as remote_mod
+
+            remote_mod.hold(Path(remote.pages))  # its mirror stays while the chat is open
         self._task = asyncio.create_task(self._serve())
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    @mode.setter
+    def mode(self, value: str) -> None:
+        if self.remote is not None and value != "read":
+            raise ValueError("a chat on a lab server wiki is read-only")
+        self._mode = value
 
     def info(self) -> dict:
         return {"id": self.id, "wiki": self.wiki_name, "agent": self.agent, "model": self.model, "mode": self.mode, "busy": self.busy}
@@ -1671,6 +1719,8 @@ class Session:
     def switch(self, wiki_name: object, by: str = "person") -> dict:
         """Change the wiki this chat reads and cites from; the conversation and the documents folder stay. A change the
         person asks for while a turn runs waits for the turn to end ("pending": True)."""
+        if self.remote is not None or (isinstance(wiki_name, str) and wiki_name not in self.served and wiki_name in config.remotes()):
+            raise ValueError("a chat on a lab server wiki stays on it")
         if not isinstance(wiki_name, str) or wiki_name not in self.served:
             raise KeyError(f"no wiki '{wiki_name}' (known: {', '.join(sorted(self.served))})")
         title = self.served[wiki_name].title
@@ -1723,9 +1773,13 @@ class Session:
         if self.busy:
             yield {"type": "error", "message": "This chat is still answering the last message."}
             return
-        self.busy = True
         if mode in MODES:
-            self.mode = mode if mode != "full" or self.spec["kind"] == "claude-code" else "edit"
+            try:
+                self.mode = mode if mode != "full" or self.spec["kind"] == "claude-code" else "edit"
+            except ValueError as exc:  # a chat on a lab server wiki stays read-only
+                yield {"type": "error", "message": str(exc)}
+                return
+        self.busy = True
         while not self._events.empty():
             self._events.get_nowait()
         yield {"type": "start", "session": self.id, "agent": self.agent, "model": self.model, "mode": self.mode, "knowledge": knowledge}
@@ -1759,6 +1813,10 @@ class Session:
         await self._inbox.put(None)
         with contextlib.suppress(asyncio.TimeoutError, Exception):
             await asyncio.wait_for(self._task, 10)
+        if self.remote is not None:
+            from . import remote as remote_mod
+
+            remote_mod.let_go(Path(self.remote.pages))
 
 
 class Sessions:
@@ -1768,9 +1826,15 @@ class Sessions:
         self.wikis, self.service_url = wikis, service_url
         self.sessions: dict[str, Session] = {}
 
-    def open(self, wiki_name: str, agent: str, model: str = "", mode: str = "read") -> Session:
+    def open(self, wiki_name: str, agent: str, model: str = "", mode: str = "read", remote: Any = None) -> Session:
+        """A new chat on `wiki_name`: a wiki this service serves, or a lab server wiki (config.remotes()), whose pages
+        are mirrored first (`remote`: the remote.RemoteContext when the caller has mirrored them already)."""
         specs = agents()
-        if wiki_name not in self.wikis:
+        if wiki_name not in self.wikis and remote is None and wiki_name in config.remotes():
+            from . import remote as remote_mod
+
+            remote = remote_mod.mirror(wiki_name)
+        if wiki_name not in self.wikis and remote is None:
             raise KeyError(f"no wiki '{wiki_name}'")
         if agent not in specs:
             raise KeyError(f"no agent '{agent}' (known: {', '.join(specs)})")
@@ -1782,8 +1846,9 @@ class Sessions:
         mode = mode_of(mode)
         if mode == "full" and spec["kind"] != "claude-code":  # only Claude Code has tools of its own to be given in full
             mode = "edit"
-        session = Session(wiki_name, self.wikis[wiki_name], agent, spec, model or spec.get("model", ""), mode, self.service_url,
-                          self.wikis)
+        local = wiki_name in self.wikis
+        session = Session(wiki_name, self.wikis[wiki_name] if local else None, agent, spec, model or spec.get("model", ""), mode,
+                          self.service_url, self.wikis, remote=None if local else remote)
         self.sessions[session.id] = session
         return session
 

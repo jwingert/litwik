@@ -11,17 +11,27 @@ The member's local service (service.create_app) wraps its app in `Relay`: reads,
 and /mcp/<NAME>/ go to the server with the token, anything that would write is refused here, and the app's own wiki
 list adds each server wiki (`entries`), marked offline when its server does not answer. Every request to the server is
 made with follow_redirects=False, so the token goes only to the address it was saved with.
+
+A Claude chat on a lab server wiki runs on the member's computer in a copy of the release's pages (`mirror`: index.md
+and wiki/**/*.md, one folder per release under ~/.litwik/remotes/<NAME>/), and reaches the server's MCP tools through
+the relay.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import contextlib
+import dataclasses
 import getpass
+import io
 import json
 import os
+import re
+import shutil
 import sys
+import tarfile
 import tempfile
+import threading
 import tomllib
 import urllib.parse
 from pathlib import Path
@@ -37,6 +47,7 @@ PASSED = ("range", "accept", "content-type", "mcp-session-id", "mcp-protocol-ver
 RETURNED = (b"content-type", b"content-length", b"content-range", b"accept-ranges", b"mcp-session-id")
 POSTED = ("citations", "check-draft")  # the read routes a POST reaches, besides tools/<tool>
 WORK_KEYS = ("included", "ingested", "with_embedding", "candidates")  # web/src/api.ts WorkCounts
+RELEASE_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")  # release.RID (not imported: release.py reads the active wiki)
 
 
 def token_file(alias: str) -> Path:
@@ -207,6 +218,116 @@ def mcp_entry(alias: str) -> dict:
         raise ValueError(f"no lab server wiki {alias}")
     return {"mcpServers": {alias: {"type": "http", "url": f"{record['url']}/mcp/{record['wiki']}/",
                                    "headers": {"Authorization": "Bearer ${" + env_name(alias) + "}"}}}}
+
+
+@dataclasses.dataclass(frozen=True)
+class RemoteContext:
+    """A lab server wiki as a chat of this computer sees it: its record, its title, the release mirrored, and the
+    folder that holds that release's pages."""
+    alias: str
+    url: str
+    wiki: str
+    title: str
+    release: str
+    pages: Path
+
+
+_HELD: dict[str, int] = {}  # the mirror folders the open chats of this service are in, with how many chats hold each
+_HELD_LOCK = threading.Lock()
+
+
+def hold(pages: Path) -> None:
+    """A chat of this service works in `pages`: `mirror` does not delete it while it is held."""
+    with _HELD_LOCK:
+        key = str(pages)
+        _HELD[key] = _HELD.get(key, 0) + 1
+
+
+def let_go(pages: Path) -> None:
+    """The chat that held `pages` has ended."""
+    with _HELD_LOCK:
+        key = str(pages)
+        if _HELD.get(key, 0) <= 1:
+            _HELD.pop(key, None)
+        else:
+            _HELD[key] -= 1
+
+
+def _page_member(name: str) -> bool:
+    """Whether a member of the server's page archive may be extracted: index.md, or a .md file under wiki/, named
+    with no absolute part, no '..' (or '.') and no backslash or drive."""
+    parts = name.split("/")
+    if not name or name.startswith("/") or "\\" in name or ":" in name or any(p in ("", ".", "..") for p in parts):
+        return False
+    return name == "index.md" or (len(parts) >= 2 and parts[0] == "wiki" and name.endswith(".md"))
+
+
+def _extract(archive: bytes, into: Path) -> None:
+    """The server's page archive (tar.gz) into `into`; any member that is not a page raises ValueError."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+            members = tar.getmembers()
+            for member in members:
+                if not member.isreg() or not _page_member(member.name):
+                    raise ValueError(f"the lab server's page archive holds {member.name}")
+            for member in members:
+                source = tar.extractfile(member)
+                dest = into.joinpath(*member.name.split("/"))
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with source, open(dest, "wb") as out:
+                    shutil.copyfileobj(source, out)
+    except (tarfile.TarError, EOFError, OSError) as exc:
+        raise ValueError(f"the lab server's page archive could not be read: {exc}") from None
+
+
+def mirror(alias: str) -> RemoteContext:
+    """The pages of the release a lab server serves now, in a folder of their own on this computer:
+    ~/.litwik/remotes/<alias>/<release>. A folder already made for that release is used as it is; folders of older
+    releases are deleted when no chat of this service is in them (the rest go at a later mirror)."""
+    record = config.remotes().get(alias)
+    if record is None:
+        raise ValueError(f"no lab server wiki {alias}")
+    url, wiki = record["url"], record["wiki"]
+    headers = {"Authorization": f"Bearer {_token(alias)}"}
+    try:
+        with httpx.Client(follow_redirects=False, timeout=httpx.Timeout(10.0, read=120.0)) as client:
+            response = client.get(f"{url}/api/wikis/{wiki}/mirror", headers=headers)
+            if response.status_code == 200:
+                listed = client.get(f"{url}/api/wikis", headers=headers)
+    except httpx.HTTPError:  # (a timeout or a connection error)
+        raise ValueError(f"the lab server {url} did not answer") from None
+    if response.status_code != 200:
+        raise ValueError(f"the lab server answered HTTP {response.status_code}: {_error_of(response)}")
+    rid = response.headers.get("x-litwik-release", "")
+    if not RELEASE_ID.fullmatch(rid):
+        raise ValueError("the lab server's page archive names no release")
+    try:
+        entry = next((w for w in _listing(listed) if w["name"] == wiki), {}) if listed.status_code == 200 else {}
+    except ValueError:
+        entry = {}
+    title = str(entry.get("title") or wiki)
+    folder = config.home() / "remotes" / alias
+    folder.mkdir(parents=True, exist_ok=True)
+    final = folder / rid
+    if not final.is_dir():
+        temp = Path(tempfile.mkdtemp(dir=folder))
+        try:
+            _extract(response.content, temp)
+            try:
+                os.rename(temp, final)
+            except OSError:
+                if not final.is_dir():
+                    raise
+                shutil.rmtree(temp, ignore_errors=True)  # another process got there first: its folder is used
+        except BaseException:
+            shutil.rmtree(temp, ignore_errors=True)
+            raise
+    with _HELD_LOCK:
+        held = set(_HELD)
+    for old in folder.iterdir():
+        if old.name != rid and RELEASE_ID.fullmatch(old.name) and str(old) not in held:
+            shutil.rmtree(old, ignore_errors=True)
+    return RemoteContext(alias=alias, url=url, wiki=wiki, title=title, release=rid, pages=final)
 
 
 def _offline(alias: str, host: str) -> dict:

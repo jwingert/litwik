@@ -365,6 +365,173 @@ def test_listed_while_online() -> None:
           and entry.get("title") == "AC wiki", f"/api/wikis lists lab-ac from the server ({entry})")
 
 
+def test_mirror_has_pages_only() -> None:
+    print("test_mirror_has_pages_only")
+    root = make_wiki("mi", "Mirror wiki")
+    with_database(root, "mi")
+    conn = sqlite3.connect(T / "kb" / "mi" / "mi.sqlite")
+    conn.execute("INSERT INTO papers (citekey, title) VALUES ('x', 'Paper x')")
+    conn.commit()
+    conn.close()
+    (root / "wiki" / "a.md").write_text("# A\n\nMIRROR-A\n", encoding="utf-8")
+    (root / "index.md").write_text("# Index\n", encoding="utf-8")
+    (root / "raw" / "papers").mkdir(parents=True)
+    (root / "raw" / "papers" / "x.pdf").write_bytes(b"%PDF-1.4\n" + b"x" * 50)
+    (root / "wiki" / "sources").rmdir()
+    release.publish(config.load(root / "wiki.toml"), T / "rel-mi")
+    rid = str(release.current(T / "rel-mi"))
+    folder = T / "rel-mi" / "releases" / rid
+    check((folder / "wiki" / "a.md").is_file() and (folder / "index.md").is_file()
+          and (folder / "raw" / "papers" / "x.pdf").is_file() and (folder / "kb").is_dir(),
+          "the release holds wiki/a.md, index.md, raw/papers/x.pdf and kb/")
+    port = free_port()
+    server, thread = started(service.create_app({"mi": config.load(folder / "wiki.toml")}, port, published=rid,
+                                                networks=["127.0.0.0/8"], members_file=MEMBERS), port)
+    try:
+        remote.connect(f"http://127.0.0.1:{port}", "lab-mi", TOKEN)
+        got = remote.mirror("lab-mi")
+        files = {p.relative_to(got.pages).as_posix() for p in got.pages.rglob("*") if p.is_file()}
+        check(files == {"index.md", "wiki/a.md"}, f"the mirror holds exactly index.md and wiki/a.md ({sorted(files)})")
+        check(got.pages == config.home() / "remotes" / "lab-mi" / rid and got.release == rid and got.alias == "lab-mi"
+              and got.wiki == "mi" and got.title == "Mirror wiki", f"the context names the release folder ({got})")
+        again = remote.mirror("lab-mi")
+        check(again.pages == got.pages, "a second mirror of the same release uses the same folder")
+    finally:
+        remote.disconnect("lab-mi")
+        server.should_exit = True
+        thread.join(20)
+
+
+def bad_archive() -> bytes:
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in (("wiki/ok.md", b"# ok\n"), ("../evil.md", b"evil\n")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def test_mirror_refuses_bad_archive() -> None:
+    print("test_mirror_refuses_bad_archive")
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse, Response
+    from starlette.routing import Route
+
+    body = bad_archive()
+    app = Starlette(routes=[
+        Route("/api/wikis", lambda request: JSONResponse([{"name": "bad", "title": "Bad"}])),
+        Route("/api/wikis/bad/mirror", lambda request: Response(body, media_type="application/gzip",
+                                                                headers={"x-litwik-release": "20261202-120000-abcd"}))])
+    port = free_port()
+    server, thread = started(app, port)
+    try:
+        remote.connect(f"http://127.0.0.1:{port}", "lab-bad", "t")
+        try:
+            remote.mirror("lab-bad")
+            check(False, "a tar with ../evil.md is refused")
+        except ValueError as exc:
+            check("../evil.md" in str(exc), f"a tar with ../evil.md is refused ({exc})")
+        check(not [p for p in T.rglob("evil.md")], "no file named evil.md exists under T")
+        folder = config.home() / "remotes" / "lab-bad"
+        check(not folder.exists() or not any(folder.iterdir()), "no folder of the archive is left")
+    finally:
+        remote.disconnect("lab-bad")
+        server.should_exit = True
+        thread.join(20)
+
+
+def test_remote_chat_read_only() -> None:
+    print("test_remote_chat_read_only")
+    import asyncio
+
+    from litwik import agents
+
+    async def run() -> None:
+        chats = agents.Sessions({"loc": config.load(local_root / "wiki.toml")}, f"http://127.0.0.1:{MEMBER_PORT}")
+        session = chats.open("lab-ac", "claude", mode="full")
+        try:
+            check(session.mode == "read", f"a chat on lab-ac opened with mode full is read ({session.mode})")
+            check(session.wiki is None and session.remote.alias == "lab-ac", "the session carries the remote and no wiki")
+            try:
+                session.mode = "full"
+                check(False, "setting mode full later raises ValueError")
+            except ValueError as exc:
+                check(str(exc) == "a chat on a lab server wiki is read-only", f"setting mode full later raises ValueError ({exc})")
+            check(session.mode == "read", "the mode stays read")
+        finally:
+            await chats.close_all()
+
+    asyncio.run(run())
+
+
+def test_remote_chat_mcp_config() -> None:
+    print("test_remote_chat_mcp_config")
+    import asyncio
+
+    import claude_agent_sdk
+
+    from litwik import agents, keyfiles
+
+    written: list[str] = []
+    given: list = []
+    real_write, real_client = keyfiles.write_private, claude_agent_sdk.ClaudeSDKClient
+
+    def capture(path, text, *args, **kwargs):
+        written.append(text)
+        return real_write(path, text, *args, **kwargs)
+
+    class Stub:
+        def __init__(self, options):
+            given.append(options)
+
+        async def connect(self):
+            return None
+
+        async def disconnect(self):
+            return None
+
+    async def run() -> None:
+        chats = agents.Sessions({"loc": config.load(local_root / "wiki.toml")}, f"http://127.0.0.1:{MEMBER_PORT}")
+        session = chats.open("lab-ac", "claude")
+        try:
+            await session._runtime._connect()
+        finally:
+            await chats.close_all()
+
+    keyfiles.write_private, claude_agent_sdk.ClaudeSDKClient = capture, Stub
+    try:
+        asyncio.run(run())
+    finally:
+        keyfiles.write_private, claude_agent_sdk.ClaudeSDKClient = real_write, real_client
+    configs = [json.loads(text) for text in written if "mcpServers" in text]
+    urls = [entry.get("url", "") for c in configs for entry in c["mcpServers"].values()]
+    check(any(u.endswith("/mcp/lab-ac/") for u in urls) and not any(str(SERVER_PORT) in u for u in urls),
+          f"the mcp-config names the url ending /mcp/lab-ac/ and not the server's port ({urls})")
+    options = given[0] if given else None
+    check(options is not None and Path(options.cwd).parent.parent == config.home() / "remotes",
+          f"Claude Code works in the mirrored pages ({options.cwd if options else None})")
+    check(options is not None and "mcp__lab-ac" in options.allowed_tools and not options.mcp_servers,
+          f"its allowed tools name mcp__lab-ac and it has no in-process servers ({options.allowed_tools if options else None})")
+
+
+def test_remote_chat_refuses_switch() -> None:
+    print("test_remote_chat_refuses_switch")
+    status, body, _ = member("POST", "/api/wikis/lab-ac/agent/sessions", {"agent": "claude", "mode": "full"})
+    opened = json.loads(body) if status == 200 else {}
+    check(status == 200 and opened.get("mode") == "read" and opened.get("wiki") == "lab-ac",
+          f"a Claude chat opens on lab-ac, read-only ({status}, {body[:200]!r})")
+    if status != 200:
+        return
+    status, body, _ = member("POST", f"/api/agent/sessions/{opened['id']}/wiki", {"wiki": "loc"})
+    check(status == 409 and json.loads(body).get("error") == "a chat on a lab server wiki stays on it",
+          f"switching it to the local wiki loc gets 409 ({status}, {body[:200]!r})")
+    member("DELETE", f"/api/agent/sessions/{opened['id']}")
+
+
 if __name__ == "__main__":
     try:
         test_connect_saves_token_privately()
@@ -373,6 +540,11 @@ if __name__ == "__main__":
         test_relay_refuses_writes()
         test_relay_passes_range()
         test_mcp_entry_has_no_token()
+        test_mirror_has_pages_only()
+        test_mirror_refuses_bad_archive()
+        test_remote_chat_read_only()
+        test_remote_chat_mcp_config()
+        test_remote_chat_refuses_switch()
         try:
             start_first_run()
             test_first_run_lists_remote()
