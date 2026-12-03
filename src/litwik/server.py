@@ -27,16 +27,20 @@ session's own server, which needs no model for it.
 from __future__ import annotations
 
 import functools
+import inspect
 import json
 import os
 import re
 import sys
 import time
+import typing
 import urllib.error
 import urllib.parse
+from collections.abc import Callable
 from pathlib import Path
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import CallToolResult, TextContent
 
 from . import servicetoken
 from .config import Wiki
@@ -159,6 +163,51 @@ def make_server(wiki: Wiki, works: Works | None = None, service: Service | None 
     for tool in (*kb.tools(), *LibraryTools(works or Works(wiki)).tools()):
         mcp.add_tool(passed_on(tool, service) if service is not None and tool.__name__ in FORWARDED else tool,
                      description=_description(tool))
+    return mcp
+
+
+CHAT_HEADER = "x-litwik-chat"  # the chat a call to the chats' server is for: ClaudeRuntime._connect sends it
+NO_CHAT = {"error": "no such chat"}
+
+
+def _chat_tool(name: str, method, of_library: bool, current: Callable[[str], tuple[Kb, Works] | None]):
+    """One tool of the chats' server: the method `name` of Kb (or of LibraryTools), run on the wiki the chat named in
+    the request's X-Litwik-Chat header is on now. Its signature is the method's without `self`, plus `ctx` (the request,
+    which MCPServer gives and leaves out of the input schema), so the tool is published as make_server publishes it."""
+    signature = inspect.signature(method, eval_str=True)
+    hints = typing.get_type_hints(method)
+
+    def run(**kwargs):
+        ctx = kwargs.pop("ctx")
+        try:
+            headers = ctx.headers or {}
+        except ValueError:  # (a call made outside a request)
+            headers = {}
+        found = current(str(headers.get(CHAT_HEADER, "")))
+        if found is None:  # an error result: the tool's output schema is not checked against it
+            return CallToolResult(content=[TextContent(type="text", text=json.dumps(NO_CHAT))], is_error=True)
+        kb, works = found
+        return getattr(LibraryTools(works) if of_library else kb, name)(**kwargs)
+
+    run.__name__ = run.__qualname__ = name
+    run.__doc__ = method.__doc__
+    run.__signature__ = signature.replace(parameters=[*list(signature.parameters.values())[1:],
+                                                      inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context)])
+    run.__annotations__ = {k: v for k, v in hints.items() if k != "self"} | {"ctx": Context}
+    return run
+
+
+def make_chat_server(current: Callable[[str], tuple[Kb, Works] | None]) -> MCPServer:
+    """The one MCP server the service gives the app's Claude chats, `litwik-kb` (mounted at /mcp/_chat/). Its tools are
+    make_server's, with the same names, descriptions and input schemas, but each call answers from the wiki its chat is
+    on at that moment: `current(chat id)` gives that wiki's Kb and Works, or None for a chat the service does not hold
+    (or whose wiki it no longer serves), which is answered {"error": "no such chat"}. A chat that changes wiki
+    (Session.switch) so searches the new wiki without Claude Code being started again."""
+    mcp = MCPServer("litwik-kb")
+    for names, owner, of_library in ((Kb.TOOLS, Kb, False), (LibraryTools.TOOLS, LibraryTools, True)):
+        for name in names:
+            method = getattr(owner, name)
+            mcp.add_tool(_chat_tool(name, method, of_library, current), description=_description(method))
     return mcp
 
 

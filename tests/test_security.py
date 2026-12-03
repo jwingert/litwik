@@ -458,14 +458,15 @@ elsewhere = T / "elsewhere"
 elsewhere.mkdir()
 (elsewhere / "notes.txt").write_text("private\n", encoding="utf-8")
 
-fake = types.SimpleNamespace(session=types.SimpleNamespace(wiki=wiki, mode="read"), knowledge="auto")
+fake = types.SimpleNamespace(session=types.SimpleNamespace(wiki=wiki, mode="read", start_root=wiki.root, documents_dir=wiki.documents_dir),
+                             knowledge="auto")
 fake._read_targets = types.MethodType(agents.ClaudeRuntime._read_targets, fake)
 fake._readable_roots = types.MethodType(agents.ClaudeRuntime._readable_roots, fake)
 fake._own_results = types.MethodType(agents.ClaudeRuntime._own_results, fake)
 fake._judge = types.MethodType(agents.ClaudeRuntime._judge, fake)
 fake._held = types.MethodType(agents.ClaudeRuntime._held, fake)
 fake._closed = types.MethodType(agents.ClaudeRuntime._closed, fake)
-fake._server_name = lambda: "safe-kb"
+fake._server_name = lambda: "litwik-kb"
 guard = types.MethodType(agents.ClaudeRuntime._guard, fake)
 
 
@@ -710,7 +711,7 @@ check(verdict("Grep", pattern="x", path=chr(0x180E) + str(KB)) == "deny" and ver
 src = (SRC / "litwik" / "agents.py").read_text(encoding="utf-8")
 check('setting_sources=[]' in src and 'setting_sources=["project"]' not in src,
       "the chat no longer loads the wiki folder's own Claude Code settings (chat-3)")
-check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1", **servicetoken.header()}' in src,
+check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1", "X-Litwik-Chat": self.session.id, **servicetoken.header()}' in src,
       "the chat has a turn limit for each message (a setup run a larger one), and its MCP connection to the service carries the header and the token")
 check('"mcp-config": str(served)' in src and 'served = folder / "service_token.json"' in src and "keyfiles.write_private(served," in src
       and "mcp_servers={DOCS_SERVER:" in src and keyfiles.secret("litwik-chat-x/service_token.json"),

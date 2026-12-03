@@ -321,7 +321,7 @@ def why(choice: str, name: str, args: dict) -> str:
     return asyncio.run(guard._guard({"tool_name": name, "tool_input": args}, None, None))["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-KB = "mcp__ac-kb__"
+KB = "mcp__litwik-kb__"
 page, paper_file = str(AC.root / "wiki" / "overview.md"), str(AC.root / "raw" / "papers" / "x.xml")
 check(all(held("auto", n, a) == ("pass", None) for n, a in ((KB + "find_citations", {"statement": "s"}), ("Read", {"file_path": paper_file}), ("Grep", {"pattern": "x"})))
       and held("wiki", KB + "search_literature", {"query": "q", "papers": ["a"]}) == ("allow", {"query": "q", "layer": "wiki"})
@@ -532,7 +532,7 @@ class StandIn:
             return StreamEvent(uuid="u", session_id="s", event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}})
 
         yield delta("Searching. ")
-        yield AssistantMessage(content=[TextBlock(text="Searching. "), ToolUseBlock(id="t1", name="mcp__ac-kb__search_literature", input={"query": "tone"})],
+        yield AssistantMessage(content=[TextBlock(text="Searching. "), ToolUseBlock(id="t1", name="mcp__litwik-kb__search_literature", input={"query": "tone"})],
                                model="stand-in")
         yield UserMessage(content=[ToolResultBlock(tool_use_id="t1", content="[passages]", is_error=False)])
         if "write" in self.prompt:
@@ -581,12 +581,13 @@ try:
 except ImportError as exc:
     print(f"  (the command's length is not measured: {exc})")
 served_at, served = SERVED[-1]
-check(served == {"mcpServers": {"ac-kb": {"type": "http", "url": f"{BASE}/mcp/ac/", "headers": {"X-Litwik": "1", **servicetoken.header()}}}}
+check(served == {"mcpServers": {"litwik-kb": {"type": "http", "url": f"{BASE}/mcp/_chat/",
+                                              "headers": {"X-Litwik": "1", "X-Litwik-Chat": chat["id"], **servicetoken.header()}}}}
       and servicetoken.read() and not Path(served_at).exists() and keyfiles.secret(served_at),
       "the chat reaches the wiki's tools on the service with its token, from a file Claude Code reads as it starts (named as a "
       "secret and gone once it has), so the token is not on Claude Code's command line")
 check(set(o.mcp_servers) == {"litwik-docs", "litwik-setup"} and o.strict_mcp_config
-      and o.allowed_tools == ["Read", "Grep", "Glob", "ToolSearch", "mcp__ac-kb", "mcp__litwik-docs__document_outline", "mcp__litwik-docs__list_linked_files",
+      and o.allowed_tools == ["Read", "Grep", "Glob", "ToolSearch", "mcp__litwik-kb", "mcp__litwik-docs__document_outline", "mcp__litwik-docs__list_linked_files",
                               "mcp__litwik-docs__read_linked_file", "mcp__litwik-docs__search_linked_files", "mcp__litwik-docs__view_linked_image",
                               "mcp__litwik-setup__setup_status", "mcp__litwik-setup__read_scope", "mcp__litwik-setup__read_questions",
                               "mcp__litwik-setup__try_search"]

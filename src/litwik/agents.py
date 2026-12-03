@@ -1061,10 +1061,14 @@ class ClaudeRuntime:
         # whether the program runs on an API key (billed by use): the connection says so, and then the program itself as it starts
         self.billed = on_key(getattr(session, "spec", None) or {})
         self.totals = [0, 0, 0.0]  # the session's running totals when last logged: tokens in, tokens out, dollars
+        self.wiki_note = ""  # told at the head of the next message: the chat changed wiki since the last one
 
     def rebind(self) -> None:
-        """Follow the session to the wiki it now reads (Session.switch): that wiki's tools."""
+        """Follow the session to the wiki it now reads (Session.switch): that wiki's tools, and a note at the head of
+        the next message. Claude Code itself goes on as it is: its knowledge-base server (litwik-kb, /mcp/_chat/) answers
+        from the wiki the chat is on, and its working folder stays the one it started in."""
         self.tools = WikiTools(self.session.wiki)
+        self.wiki_note = f"(Now on the wiki {self.session.wiki.title}.) "
 
     async def _ledger(self, message: Any) -> None:
         """Log what one message of the chat cost. On an API key: billed dollars, which count against the month's limit.
@@ -1248,7 +1252,7 @@ class ClaudeRuntime:
         relative path is taken from Claude Code's working folder (`cwd`, as the hook is told it), else the wiki's
         folder. A path that names a drive but no folder on it (C:notes.txt) is relative to a folder each process
         keeps for itself, so it could be read elsewhere than checked here: it stands for no folder, and is refused."""
-        root = Path(cwd or self.session.wiki.root)
+        root = Path(cwd or self.session.start_root)
         given = as_claude_reads(str(args.get("file_path") if name == "Read" else args.get("path") or ""))
         pattern = str(args.get("pattern") or "") if name == "Glob" else ""  # (Claude Code takes a pattern as written)
         if given and (_odd_edge(given[0]) or _odd_edge(given[-1])):
@@ -1279,7 +1283,7 @@ class ClaudeRuntime:
         if transcript:
             found.append(Path(transcript).parent / session / "tool-results")
         config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
-        found.append(config_dir / "projects" / _project_slug(self.session.wiki.root) / session / "tool-results")
+        found.append(config_dir / "projects" / _project_slug(self.session.start_root) / session / "tool-results")
         out = []
         for folder in found:
             with contextlib.suppress(OSError, ValueError):
@@ -1377,8 +1381,10 @@ class ClaudeRuntime:
 
         defined = {d["function"]["name"]: d["function"] for d in await self.tools.schemas("edit", "auto")}
         made = []
-        for name, fn in (self.tools.build.reads | self.tools.build.writes | self.tools.build.frees).items():
-            async def run(args: dict, fn=fn, name=name) -> dict:
+        for name in (self.tools.build.reads | self.tools.build.writes | self.tools.build.frees):
+            async def run(args: dict, name=name) -> dict:
+                build = self.tools.build  # the wiki the chat is on when the tool is called (it may have changed wiki)
+                fn = (build.reads | build.writes | build.frees)[name]
                 try:
                     result = await asyncio.to_thread(fn, **args)
                 except TypeError as exc:  # arguments the tool does not take
@@ -1391,7 +1397,8 @@ class ClaudeRuntime:
         return create_sdk_mcp_server(BUILD_SERVER, tools=made)
 
     def _server_name(self) -> str:
-        return f"{self.session.wiki.name}-kb"
+        """The knowledge-base server's name for Claude Code: one for every chat, whichever wiki it is on."""
+        return "litwik-kb"
 
     async def _questions(self, input_data: dict) -> Any:
         """Claude Code asks the person something (its AskUserQuestion tool): the questions go to the pane with their
@@ -1486,7 +1493,7 @@ class ClaudeRuntime:
         offered = {} if full else {"tools": CHAT_TOOLS}
         options = ClaudeAgentOptions(
             **offered, **({"resume": self.conversation} if self.conversation else {}),
-            cwd=str(wiki.root), cli_path=claude_program(self.session.spec), model=self.session.model or None,
+            cwd=str(self.session.start_root), cli_path=claude_program(self.session.spec), model=self.session.model or None,
             system_prompt={"type": "preset", "preset": "claude_code"},
             # the wiki's own tools come from this service, so the chat shares the loaded models (`served`, below)
             extra_args={"append-system-prompt-file": str(instructions), "mcp-config": str(served)},
@@ -1524,8 +1531,9 @@ class ClaudeRuntime:
             # chat's guard and deny rules never let it be read (keyfiles.secret). Claude Code takes --mcp-config more
             # than once and loads them all.
             keyfiles.write_private(served, json.dumps({"mcpServers": {name: {
-                "type": "http", "url": f"{self.session.service_url}/mcp/{self.session.wiki_name}/",
-                "headers": {"X-Litwik": "1", **servicetoken.header()}}}}))
+                # the chats' server answers from the wiki this chat is on, named by the chat's id (server.make_chat_server)
+                "type": "http", "url": f"{self.session.service_url}/mcp/_chat/",
+                "headers": {"X-Litwik": "1", "X-Litwik-Chat": self.session.id, **servicetoken.header()}}}}))
             await client.connect()
         finally:
             shutil.rmtree(folder, ignore_errors=True)
@@ -1553,6 +1561,8 @@ class ClaudeRuntime:
         if self.session.mode != self.told_mode:  # the user flipped the switch since the last message
             note += CLAUDE_MODE_NOTE[self.session.mode]
             self.told_mode = self.session.mode
+        if self.wiki_note:  # the chat changed wiki since the last message
+            note, self.wiki_note = self.wiki_note + note, ""
         await self.client.query(unmentioned(note + text))
         self.streamed = False
         async for message in self.client.receive_response():

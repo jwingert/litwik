@@ -53,6 +53,8 @@ for path in (WIKI_A, WIKI_B):
     wiki.kb_dir.mkdir(parents=True, exist_ok=True)
     conn = common.connect(wiki.db_path)
     conn.executescript(build.SCHEMA)
+    conn.execute("INSERT INTO papers (citekey, title, authors, year, species, areas, state_variables) VALUES (?, ?, ?, 2020, '', '', '')",
+                 (f"{wiki.name}-paper", f"A paper of {wiki.title}", "Someone"))  # one paper each: a-paper, b-paper
     conn.commit()
     conn.close()
 
@@ -255,6 +257,96 @@ def test_switch_route() -> None:
     call("DELETE", f"/api/agent/sessions/{chat}")
 
 
+def test_chat_server_same_tools() -> None:
+    print("test_chat_server_same_tools")
+    from litwik import server
+
+    chat = asyncio.run(server.make_chat_server(lambda chat_id: None).list_tools())
+    plain = asyncio.run(server.make_server(served()["a"]).list_tools())
+    check([t.name for t in chat] == [t.name for t in plain], f"the same tool names ({[t.name for t in chat]})")
+    check([t.input_schema for t in chat] == [t.input_schema for t in plain], "the same input schemas (no ctx in them)")
+    check([t.description for t in chat] == [t.description for t in plain], "the same descriptions")
+
+
+async def chat_call(tool: str, arguments: dict, chat: str | None):
+    """One tool call to the service's /mcp/_chat/ server, with the chat's id in X-Litwik-Chat when one is given."""
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.shared._httpx_utils import create_mcp_http_client
+
+    from litwik import servicetoken
+
+    headers = {**servicetoken.header(), **({"X-Litwik-Chat": chat} if chat is not None else {})}
+    async with create_mcp_http_client(headers=headers) as client, \
+            streamable_http_client(f"{SERVICE[0]}/mcp/_chat/", http_client=client) as streams:
+        async with ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+            return await session.call_tool(tool, arguments)
+
+
+def test_chat_server_follows_switch() -> None:
+    print("test_chat_server_follows_switch")
+    status, opened = call("POST", "/api/wikis/a/agent/sessions", {"agent": "ollama", "model": "m"})
+    chat = opened.get("id", "none")
+    first = asyncio.run(chat_call("list_papers", {}, chat))
+    before = [p["citekey"] for p in (first.structured_content or {}).get("result", [])]
+    check(not first.is_error and before == ["a-paper"], f"on wiki a: {before} ({first.content[:1]})")
+    status, got = call("POST", f"/api/agent/sessions/{chat}/wiki", {"wiki": "b"})
+    check(status == 200 and got.get("wiki") == "b", f"the chat changes to b ({status}, {got})")
+    second = asyncio.run(chat_call("list_papers", {}, chat))
+    after = [p["citekey"] for p in (second.structured_content or {}).get("result", [])]
+    check(not second.is_error and after == ["b-paper"], f"after the switch, the same server answers from wiki b: {after}")
+    call("DELETE", f"/api/agent/sessions/{chat}")
+
+
+def test_chat_server_no_header() -> None:
+    print("test_chat_server_no_header")
+    call("GET", "/api/health")  # (the service, started if no test before has)
+    got = asyncio.run(chat_call("list_papers", {}, None))
+    told = json.loads(got.content[0].text) if got.content else None
+    check(told == {"error": "no such chat"}, f"without the header: {told}")
+    got = asyncio.run(chat_call("corpus_stats", {}, "nosuchchat"))
+    told = json.loads(got.content[0].text) if got.content else None
+    check(told == {"error": "no such chat"}, f"with an unknown chat: {told}")
+
+
+def test_claude_cwd_stays() -> None:
+    print("test_claude_cwd_stays")
+    import claude_agent_sdk
+
+    seen: list = []
+
+    class StandIn:  # the SDK client, as far as _connect uses it: nothing is started
+        def __init__(self, options=None, transport=None):
+            seen.append(options)
+
+        async def connect(self, prompt=None) -> None:
+            pass
+
+        async def disconnect(self) -> None:
+            pass
+
+    async def go():
+        wikis = served()
+        session = agents.Session("a", wikis["a"], "claude", agents.BUILT_IN["claude"], "", "read", "http://127.0.0.1:9", wikis)
+        session.switch("b")
+        real = claude_agent_sdk.ClaudeSDKClient
+        claude_agent_sdk.ClaudeSDKClient = StandIn
+        try:
+            await session._runtime._connect()
+        finally:
+            claude_agent_sdk.ClaudeSDKClient = real
+        options = seen[-1]
+        check(options.cwd == str(wikis["a"].root), f"Claude Code stays in the folder it started in ({options.cwd})")
+        roots = session._runtime._readable_roots(linked=False)
+        a_root, b_root = agents._resolved(wikis["a"].root), agents._resolved(wikis["b"].root)
+        check(b_root in roots and a_root not in roots, f"it reads wiki b's folder, not a's ({roots})")
+        check(session._runtime.wiki_note == "(Now on the wiki B.) ", f"the next message names the new wiki ({session._runtime.wiki_note!r})")
+        await session.close()
+
+    asyncio.run(go())
+
+
 if __name__ == "__main__":
     test_switch_rebinds_tools()
     test_switch_emits_event()
@@ -262,6 +354,10 @@ if __name__ == "__main__":
     test_busy_switch_waits()
     test_switch_keeps_documents_dir()
     test_switch_route()
+    test_chat_server_same_tools()
+    test_chat_server_follows_switch()
+    test_chat_server_no_header()
+    test_claude_cwd_stays()
     failed = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

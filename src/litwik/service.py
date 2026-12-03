@@ -10,6 +10,7 @@ It serves, on this computer only (127.0.0.1):
   /api/agents, /api/agent/...   chat agents for the app: Claude (your own sign-in or API key), or an OpenAI-compatible endpoint
   /                 the app itself, when it has been built (install.app_dir: src/litwik/web, in the wheel)
   /mcp/<wiki>/      the wiki's MCP server over HTTP, the same tools `litwik server` gives over stdio
+  /mcp/_chat/       the same tools for the app's Claude chats, answered from the wiki each chat is on (X-Litwik-Chat)
 
 The wikis are the ones registered in ~/.litwik/wikis.toml, plus the one the command was started in. Models are
 loaded once and shared by the wikis that use them; a search then costs the query alone, not a 13 s start.
@@ -578,7 +579,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     from . import spend as spend_mod
     from . import updates as updates_mod
     from .documents import DocumentError, Documents
-    from .server import make_server
+    from .server import make_chat_server, make_server
     from .works import Works
 
     kbs = {name: Kb(wiki) for name, wiki in wikis.items()}
@@ -586,6 +587,16 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     chats = agent_mod.Sessions(wikis, f"http://127.0.0.1:{port}")
     docs = {name: Documents(wiki, wikis) for name, wiki in wikis.items()}  # a citation is read in the wiki it came from
     servers = {name: make_server(wiki, works[name]) for name, wiki in wikis.items()}
+
+    def chat_wiki(chat_id: str):
+        """The knowledge base and works of the wiki a chat is on now; None for a chat not held here, or one whose wiki
+        is no longer served."""
+        session = chats.sessions.get(chat_id)
+        if session is None or session.wiki_name not in wikis or session.wiki_name not in kbs or session.wiki_name not in works:
+            return None
+        return kbs[session.wiki_name], works[session.wiki_name]
+
+    chat_server = make_chat_server(chat_wiki)  # the Claude chats' one server: it follows a chat that changes wiki
     jobs = jobs_mod.Jobs()
     updates = updates_mod.Updates(jobs)  # at most one update per wiki, each a chain of those steps (updates.py)
     # PDFs that land in a wiki's raw/inbox/ are filed as they arrive (pdfs.Watcher). Only the service started by
@@ -1276,7 +1287,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         if inbox is not None:
             inbox.start()
         async with contextlib.AsyncExitStack() as stack:
-            for server in servers.values():
+            for server in (chat_server, *servers.values()):
                 await stack.enter_async_context(server.session_manager.run())
             try:
                 yield
@@ -1537,6 +1548,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route("/api/agent/sessions/{session}/wiki", agent_wiki, methods=["POST"]),
         Route("/api/agent/sessions/{session}", agent_close, methods=["DELETE"]),
     ]
+    routes += [Mount("/mcp/_chat", app=chat_server.streamable_http_app(streamable_http_path="/"))]  # (before a wiki's)
     routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/"))
                for name, server in servers.items()]
     routes += pdfs.routes(wikis, inbox, handed.came)  # the PDFs a wiki needs, and the browser extension's hand-over (pdfs.py)
