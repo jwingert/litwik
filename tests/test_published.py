@@ -179,6 +179,9 @@ def test_bad_framing_refused() -> None:
           "a body over 1_000_000 bytes gets 413")
     check(asyncio.run(call(app, scope(t, method="POST", headers=[(b"content-length", b"1" + b"0" * 5000), json_type]))) == 413,
           "a 5001-digit content-length gets 413")
+    check(asyncio.run(call(app, scope(t, method="POST", headers=[(b"content-length", b"0" * 5000 + b"1000001"),
+                                                                 json_type]))) == 413,
+          "a zero-padded content-length over 1_000_000 gets 413")
     check(asyncio.run(call(app, scope(t, method="POST", headers=[(b"content-length", b"2"),
                                                                  (b"content-type", b"text/plain")]))) == 403,
           "a POST that is not application/json gets 403")
@@ -187,6 +190,8 @@ def test_bad_framing_refused() -> None:
     check(asyncio.run(call(app, scope(t, method="POST", headers=[(b"content-length", b"2"),
                                                                  (b"content-type", b"Application/JSON; charset=utf-8")]))) == 200,
           "a framed application/json POST with a known token gets 200")
+    check(asyncio.run(call(app, scope(t, method="POST", headers=[(b"content-length", b"0" * 5000 + b"2"), json_type]))) == 200,
+          "a zero-padded content-length of 2 gets 200")
 
     closed: list[dict] = []
 

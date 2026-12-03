@@ -214,8 +214,10 @@ class MembersOnly:
             return 411, "a POST needs a content-length"
         if len(lengths) > 1 or (lengths and not re.fullmatch(r"[0-9]+", lengths[0])):
             return 400, "the content-length is not one non-negative integer"
-        # compared as digits first: int() of a very long digit string raises (Python's 4300-digit limit)
-        if lengths and (len(lengths[0].lstrip("0")) > len(str(MAX_BODY)) or int(lengths[0]) > MAX_BODY):
+        # leading zeros dropped and compared as digits first: int() of a very long digit string raises
+        # (Python's 4300-digit limit)
+        digits = lengths[0].lstrip("0") or "0" if lengths else ""
+        if lengths and (len(digits) > len(str(MAX_BODY)) or int(digits) > MAX_BODY):
             return 413, f"a request body is at most {MAX_BODY} bytes"
         if method == "POST":
             types = [v.decode("latin-1") for k, v in headers if k == b"content-type"]
