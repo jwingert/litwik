@@ -229,6 +229,8 @@ def openai_response(r, questions: dict, spec: dict, key: str, attempts: int = 5)
             if e.code == 400 and "response_format" in body:  # an endpoint that does not take the JSON mode: ask without it
                 body.pop("response_format")
                 continue
+            if e.code in (401, 403):
+                raise refused(e.code, detail) from None
             if e.code in (429, 500, 502, 503, 504, 529) and i < attempts - 1:
                 time.sleep(min(60, 2 ** i) + random.random())
                 continue
@@ -260,6 +262,26 @@ def service() -> tuple[str, str]:
     return api_key(), ENDPOINT
 
 
+class KeyRefused(RuntimeError):
+    """The service refused the key (HTTP 401 or 403): every other request would be refused the same way, so a run stops
+    at the first one instead of counting failures."""
+
+
+def key_where() -> str:
+    """Where the key this wiki sends to its decision service is read from, for a message (never the key itself)."""
+    if PROVIDER == "typesafe":
+        if os.environ.get("TYPESAFE_API_KEY"):
+            return "TYPESAFE_API_KEY (set in the environment)"
+        return str(next((f for f in (KEY_FILE, KEY_FILE.with_name(KEY_FILE.name + ".txt")) if f.exists()), KEY_FILE))
+    return f"the key of the agent '{SEAT.get('agent') or ''}' (its key file, or the variable agents.toml names)"
+
+
+def refused(code: int, detail: str) -> KeyRefused:
+    service = "TypeSafe" if PROVIDER == "typesafe" else "the decision service"
+    return KeyRefused(f"{service} refused the key (HTTP {code}): {key_where()}. Paste the key again in the app (under "
+                      f"Agents) or replace that file, then run again. It said: {detail[:200]}")
+
+
 def post(payload: dict, key: str, attempts: int = 7, url: str = ENDPOINT) -> dict:
     """One request to a decision service, retried with backoff on rate limits, overload and connection errors.
     TypeSafe's System One by default; an agent's decisions route (OpenRouter's takes the same envelope) by `url`."""
@@ -276,7 +298,10 @@ def post(payload: dict, key: str, attempts: int = 7, url: str = ENDPOINT) -> dic
                 time.sleep((float(retry_after) if retry_after and retry_after.replace(".", "").isdigit()
                             else min(60, 2 ** i)) + random.random())
                 continue
-            raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:400]}") from None
+            detail = e.read().decode("utf-8", "replace")[:400]
+            if e.code in (401, 403):
+                raise refused(e.code, detail) from None
+            raise RuntimeError(f"HTTP {e.code}: {detail}") from None
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             if i < attempts - 1:
                 time.sleep(min(60, 2 ** i) + random.random())
@@ -442,6 +467,13 @@ def cmd_ask(conn, qset: dict, set_name: str | None, sample: str, limit: int | No
                 lost = set(sub) - set(res.get("answers", {}))
                 if lost:
                     raise RuntimeError(f"answers missing for {sorted(lost)[:5]}")
+            except KeyRefused as e:  # every paper would be refused the same way: stop now, nothing billed
+                stop.set()
+                for f in futures:
+                    f.cancel()
+                conn.commit()
+                meter.close()
+                sys.exit(f"ask: stopped: {e}")
             except Exception as e:  # noqa: BLE001 - one bad paper must not stop the run
                 failures.append(str(e)[:200])
                 if isinstance(res, dict):  # answered but unusable: billed all the same
