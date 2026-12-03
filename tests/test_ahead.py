@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import paperpdf  # noqa: E402  (a paper as a PDF, made here)
 from litwik import config  # noqa: E402
 
-REAL = config.load(config.find(os.environ.get("LITWIK_WIKI", "ac"))).root / "raw" / "papers"  # read only
+REAL = config.load(config.find(os.environ.get("LITWIK_WIKI", "ac-state-behavior"))).root / "raw" / "papers"  # read only
 T = Path(tempfile.mkdtemp(prefix="litwik_ahead_test_"))
 ROOT = T / "wiki"
 os.environ.update({"LITWIK_WIKI": str(ROOT), "LITWIK_DOCUMENTS": str(T / "documents"), "HF_HUB_OFFLINE": "1", "LITWIK_NO_WIKIINDEX": "1"})
