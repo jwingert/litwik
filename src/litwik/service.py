@@ -612,12 +612,13 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
     def reload_all() -> list[str]:
         """Read every served wiki's wiki.toml again (after the documents folder changed, say) and serve it as it now
-        reads. A wiki whose wiki.toml cannot be read keeps the object it had; the names of those are returned."""
+        reads. A wiki whose wiki.toml cannot be read (not valid, gone, not readable) keeps the object it had; the
+        names of those are returned."""
         kept = []
         for name, wiki in list(wikis.items()):
             try:
                 adopt(name, config.load(wiki.config_path))
-            except config.ConfigError:
+            except (config.ConfigError, OSError):
                 kept.append(name)
         return kept
 

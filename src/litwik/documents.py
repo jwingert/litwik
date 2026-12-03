@@ -306,6 +306,8 @@ class Documents:
         try:
             text = (folder / name).read_text(encoding="utf-8")
         except FileNotFoundError:
+            if (folder / name).is_symlink():  # a link whose file cannot be reached is there, and unreadable: never no file
+                raise refused("a link to a file that cannot be reached") from None
             return None
         except OSError as exc:
             raise refused(exc.strerror or type(exc).__name__) from None
@@ -664,9 +666,14 @@ class Documents:
             source = figure_path(row["image"], self.kb.wiki.root / "raw" / "assets") if row is not None else None
             if source is None or not source.is_file():
                 raise DocumentError(f"no image on disk for {figure_id}", 404)
-            target = folder / "figures" / source.name
+            # another wiki's figure of the same file name may be there already: it is used only when it is this one
+            data = source.read_bytes()
+            target, n = folder / "figures" / source.name, 1
+            while target.exists() and target.read_bytes() != data:
+                n += 1
+                target = folder / "figures" / f"{source.stem}-{n}{source.suffix}"
             if not target.exists():
-                shutil.copyfile(source, target)
+                target.write_bytes(data)
             caption = f"{row['label'] or figure_id} of {row['cite']}, reproduced."
             return {"file": f"figures/{target.name}", "caption": caption, "from": figure_id}
         clean = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(name).name).strip("-.")

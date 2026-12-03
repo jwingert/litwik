@@ -264,6 +264,34 @@ def add_paper(path: Path, citekey: str, family: str, year: int, doi: str = "") -
     conn.close()
 
 
+def test_dangling_link_refuses() -> None:
+    """A refs.json or document.json that is a link to a file that cannot be reached is unreadable, never no file: cite
+    and save refuse (409) and the link is left as it is."""
+    print("test_dangling_link_refuses")
+    add_paper(WIKI_A, "smith-2020", "Smith", 2020)
+    docs = documents.Documents(config.load(WIKI_A))
+    doc = docs.create("Dangling link")["id"]
+    folder = config.documents_root() / doc
+    for name, work in (("refs.json", lambda: docs.cite(doc, citekey="smith-2020")),
+                       ("document.json", lambda: docs.save(doc, None, title="New title"))):
+        path = folder / name
+        path.unlink()
+        try:
+            path.symlink_to(T / "gone" / name)
+        except OSError:  # a system that does not let this user make links (Windows without the right): nothing to test
+            print(f"  skip  {name}: cannot make a link here")
+            path.write_text("[]\n" if name == "refs.json" else "{}\n", encoding="utf-8")
+            continue
+        try:
+            work()
+            check(False, f"a {name} that links to a missing file is refused")
+        except documents.DocumentError as exc:
+            check(exc.status == 409 and name in str(exc), f"a {name} that links to a missing file is refused ({exc.status}: {exc})")
+        check(path.is_symlink() and os.readlink(path) == str(T / "gone" / name), f"the {name} link is left as it was")
+        path.unlink()
+        path.write_text("[]\n" if name == "refs.json" else "{}\n", encoding="utf-8")
+
+
 def test_bad_refs_refuses() -> None:
     print("test_bad_refs_refuses")
     add_paper(WIKI_A, "smith-2020", "Smith", 2020)
@@ -478,6 +506,52 @@ def add_passage(path: Path, pid: str, text: str) -> None:
     conn.close()
 
 
+def set_cutoff(path: Path, value: float | None) -> None:
+    """A wiki's calibrated cutoff (meta novelty_cutoff); None removes it, so the default 0.5 holds."""
+    conn = common.connect(config.load(path).db_path)
+    if value is None:
+        conn.execute("DELETE FROM meta WHERE key = 'novelty_cutoff'")
+    else:
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('novelty_cutoff', ?)", (str(value),))
+    conn.commit()
+    conn.close()
+
+
+def add_figure_row(path: Path, citekey: str, pid: str, image: str, data: bytes) -> None:
+    """A figure passage of a paper, its image a file under the wiki's raw/assets."""
+    wiki = config.load(path)
+    assets = wiki.root / "raw" / "assets"
+    assets.mkdir(parents=True, exist_ok=True)
+    (assets / image).write_bytes(data)
+    conn = common.connect(wiki.db_path)
+    conn.execute("UPDATE papers SET cite = ? WHERE citekey = ?", (f"{citekey} ({wiki.name})", citekey))
+    conn.execute("INSERT OR REPLACE INTO passages (pid, citekey, kind, section, label, text, image, ord) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                 (pid, citekey, "figure", "Results", "Figure 1", "A figure.", image, 2))
+    conn.commit()
+    conn.close()
+
+
+def test_figure_name_taken_by_other_wiki() -> None:
+    """a and b each have a smith-2020 with a figure file smith-2020-fig1.jpg, different images: inserting a's, then b's,
+    keeps both, and b's caption goes with b's image."""
+    print("test_figure_name_taken_by_other_wiki")
+    add_paper(WIKI_A, "smith-2020", "Smith", 2020, "10.1/a")
+    add_paper(WIKI_B, "smith-2020", "Smith", 2021, "10.1/b")
+    add_figure_row(WIKI_A, "smith-2020", "smith-2020#f1", "smith-2020-fig1.jpg", b"image of a")
+    add_figure_row(WIKI_B, "smith-2020", "smith-2020#f1", "smith-2020-fig1.jpg", b"image of b")
+    a, b = documents.Documents(config.load(WIKI_A)), documents.Documents(config.load(WIKI_B))
+    doc = a.create("Figures from two wikis")["id"]
+    figures = config.documents_root() / doc / "figures"
+    got_a = a.add_figure(doc, figure_id="smith-2020#f1")
+    got_b = b.add_figure(doc, figure_id="smith-2020#f1")
+    check(got_a["file"] != got_b["file"], f"b's figure gets a file of its own ({got_a['file']}, {got_b['file']})")
+    check((figures.parent / got_a["file"]).read_bytes() == b"image of a", "a's file holds a's image")
+    check((figures.parent / got_b["file"]).read_bytes() == b"image of b", "b's file holds b's image")
+    check("(b)" in got_b["caption"], f"b's caption goes with b's image ({got_b['caption']})")
+    again = a.add_figure(doc, figure_id="smith-2020#f1")
+    check(again["file"] == got_a["file"] and len(list(figures.iterdir())) == 2, f"a's figure again reuses its file ({again['file']})")
+
+
 def two_wiki_document(title: str) -> tuple[str, "documents.Documents", "documents.Documents"]:
     """A document made in a that cites smith-2020 from a (DOI 10.1/a), then from b (DOI 10.1/b)."""
     add_paper(WIKI_A, "smith-2020", "Smith", 2020, "10.1/a")
@@ -555,6 +629,19 @@ def test_check_uses_entry_wiki() -> None:
     check(len(cited) == 1 and cited[0].get("pid") == "smith-2020#p1" and cited[0].get("wiki") == "b",
           f"the citation is read in b's knowledge base ({cited})")
     check(cited and cited[0].get("in_corpus") is True and "cutoff" in cited[0], f"the citation has in_corpus and cutoff ({cited})")
+    # the cutoff is b's too: a's is above the stand-in's 0.9, b's below it, so a's would flag the sentence and b's does not
+    set_cutoff(WIKI_A, 0.95)
+    set_cutoff(WIKI_B, 0.4)
+    try:
+        got = a.check(doc)
+        cited = [c for s in got["sentences"] for c in s["citations"]]
+        flags = [f for s in got["sentences"] for f in s["flags"]]
+        check(len(cited) == 1 and cited[0].get("cutoff") == 0.4, f"the citation is held to b's cutoff, 0.4 ({cited})")
+        check(not any("does not clearly match" in f for f in flags), f"relevance 0.9 clears b's cutoff: no flag ({flags})")
+        check(got.get("cutoff") == 0.95, f"the check's own cutoff stays a's, 0.95 ({got.get('cutoff')})")
+    finally:
+        set_cutoff(WIKI_A, None)
+        set_cutoff(WIKI_B, None)
     # a knowledge base of the cited wiki that cannot be read refuses the check: it is never read as one with no papers
     held = documents.Kb.conn
 
@@ -716,6 +803,22 @@ def test_folder_route_sets_root() -> None:
         config.settings_file().unlink(missing_ok=True)
 
 
+def test_folder_route_names_unreadable_wiki() -> None:
+    """A served wiki whose wiki.toml is gone when the folder changes: the route still answers, names it in
+    not_reloaded, and the folder is set."""
+    print("test_folder_route_names_unreadable_wiki")
+    folder_call({"dir": ""})  # the shared service is running before a's wiki.toml is moved away
+    aside = WIKI_A.with_name("wiki.toml.aside")
+    WIKI_A.rename(aside)
+    try:
+        status, got = folder_call({"dir": str(T / "newer")})
+        check(status == 200, f"the folder is set although a's wiki.toml is gone ({status} {got})")
+        check(got.get("not_reloaded") == ["a"], f"a is named as not reloaded ({got.get('not_reloaded')})")
+    finally:
+        aside.rename(WIKI_A)
+        config.settings_file().unlink(missing_ok=True)
+
+
 def test_folder_route_refuses_relative() -> None:
     print("test_folder_route_refuses_relative")
     status, got = folder_call({"dir": "docs"})
@@ -740,6 +843,7 @@ if __name__ == "__main__":
     test_doctor_documents()
     test_document_seen_from_both()
     test_bad_refs_refuses()
+    test_dangling_link_refuses()
     test_parallel_cites_both_kept()
     test_reads_hold_the_lock()
     test_parallel_creates()
@@ -750,7 +854,9 @@ if __name__ == "__main__":
     test_legacy_entry_uses_document_wiki()
     test_unknown_wiki_named()
     test_edit_refuses_clash()
+    test_figure_name_taken_by_other_wiki()
     test_folder_route_sets_root()
+    test_folder_route_names_unreadable_wiki()
     test_folder_route_refuses_relative()
     test_folder_route_refuses_missing()
     failed = [m for ok, m in RESULTS if not ok]
