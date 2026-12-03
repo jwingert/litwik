@@ -1,4 +1,5 @@
-"""Tests for published wikis: a wiki.toml with `mode = "published"` opens its database read-only.
+"""Tests for published wikis: a wiki.toml with `mode = "published"` opens its database read-only, and
+release.strip copies a database without the builder's own rows (paid facet answers, spend data).
 
 Run:  litwik's Python:  python tests/test_release.py   (or through tests/run_portable.py)
 
@@ -9,6 +10,7 @@ Exit code 0 when every check passes.
 from __future__ import annotations
 
 import atexit
+import hashlib
 import os
 import shutil
 import sqlite3
@@ -42,7 +44,7 @@ def make_wiki(name: str, mode: str | None = None) -> Path:
 
 os.environ["LITWIK_WIKI"] = str(make_wiki("home"))
 
-from litwik import build, common, config, facets  # noqa: E402
+from litwik import build, common, config, facets, release  # noqa: E402
 
 RESULTS: list[tuple[bool, str]] = []
 
@@ -123,10 +125,111 @@ def test_bad_mode_refused() -> None:
           f'mode = "reader": ConfigError naming "builder" or "published" ({message!r})')
 
 
+def make_source(name: str) -> Path:
+    """A builder database for the strip tests, from build.SCHEMA plus facets.DDL."""
+    path = T / "strip" / name / "src.sqlite"
+    make_db(path)
+    return path
+
+
+def test_strip_leaves_no_builder_bytes() -> None:
+    print("test_strip_leaves_no_builder_bytes")
+    src = make_source("bytes")
+    conn = sqlite3.connect(src)
+    conn.execute("INSERT INTO facet_qa VALUES ('W1', 'q', 'h', 'm', 'SECRET-ANSWER-7731', 'now')")
+    conn.execute("INSERT INTO meta VALUES ('facets_eval:x', ?)", ('{"usd": 4.2}',))
+    conn.execute("INSERT INTO passages (pid, citekey, kind, text) VALUES ('p1', 'smith2020', 'para', 'kept passage text')")
+    conn.commit()
+    conn.close()
+    dest = T / "strip" / "bytes" / "out" / "dest.sqlite"
+    result = release.strip(src, dest)
+    data = dest.read_bytes()
+    check(b"SECRET-ANSWER-7731" not in data, "dest bytes hold no SECRET-ANSWER-7731")
+    check(b"facets_eval" not in data, "dest bytes hold no facets_eval")
+    check(b"kept passage text" in data, "dest bytes hold the kept passage text")
+    conn = sqlite3.connect(dest)
+    try:
+        count = conn.execute("SELECT count(*) FROM facet_qa").fetchone()[0]
+    finally:
+        conn.close()
+    check(count == 0, f"SELECT count(*) FROM facet_qa returns 0 ({count})")
+    check(result.get("removed", {}).get("facet_qa") == 1, f"removed counts the facet_qa row ({result.get('removed')})")
+    check(result.get("bytes") == dest.stat().st_size, f"bytes is the size of dest ({result.get('bytes')})")
+
+
+def test_strip_keeps_screening_reasons() -> None:
+    print("test_strip_keeps_screening_reasons")
+    src = make_source("reasons")
+    conn = sqlite3.connect(src)
+    conn.execute("INSERT INTO candidates (openalex, reason) VALUES ('W2', 'kept because REASON-55')")
+    conn.commit()
+    conn.close()
+    dest = T / "strip" / "reasons" / "dest.sqlite"
+    release.strip(src, dest)
+    conn = sqlite3.connect(dest)
+    try:
+        reasons = [r[0] for r in conn.execute("SELECT reason FROM candidates")]
+    finally:
+        conn.close()
+    check(reasons == ["kept because REASON-55"], f"SELECT reason FROM candidates returns the reason ({reasons})")
+
+
+def test_strip_leaves_source_unchanged() -> None:
+    print("test_strip_leaves_source_unchanged")
+    src = make_source("unchanged")
+    conn = sqlite3.connect(src)
+    conn.execute("INSERT INTO facet_qa VALUES ('W1', 'q', 'h', 'm', 'a', 'now')")
+    conn.execute("INSERT INTO meta VALUES ('facets_eval:x', '1')")
+    conn.commit()
+    conn.close()
+    before = hashlib.sha256(src.read_bytes()).hexdigest()
+    release.strip(src, T / "strip" / "unchanged" / "dest.sqlite")
+    after = hashlib.sha256(src.read_bytes()).hexdigest()
+    check((before == after) is True, "sha256 of the source is the same before and after")
+
+
+def test_strip_refuses_existing_dest() -> None:
+    print("test_strip_refuses_existing_dest")
+    src = make_source("existing")
+    dest = T / "strip" / "existing" / "dest.sqlite"
+    dest.write_bytes(b"already here")
+    try:
+        release.strip(src, dest)
+        error = None
+    except release.ReleaseError as exc:
+        error = exc
+    check(error is not None, f"strip raises ReleaseError ({error!r})")
+    check(dest.read_bytes() == b"already here", "the existing file's bytes are unchanged")
+
+
+def test_strip_failure_leaves_nothing() -> None:
+    print("test_strip_failure_leaves_nothing")
+    src = make_source("failure")
+    dest = T / "strip" / "failure" / "out" / "dest.sqlite"
+    real = release._quick_check
+    release._quick_check = lambda conn: "not ok"
+    try:
+        release.strip(src, dest)
+        error = None
+    except release.ReleaseError as exc:
+        error = exc
+    finally:
+        release._quick_check = real
+    check(error is not None, f"strip raises ReleaseError ({error!r})")
+    check(not dest.exists(), "dest does not remain")
+    left = sorted(p.name for p in dest.parent.glob("*.staging"))
+    check(not left, f"no *.staging file remains ({left})")
+
+
 if __name__ == "__main__":
     test_published_db_refuses_writes()
     test_builder_db_still_writes()
     test_bad_mode_refused()
+    test_strip_leaves_no_builder_bytes()
+    test_strip_keeps_screening_reasons()
+    test_strip_leaves_source_unchanged()
+    test_strip_refuses_existing_dest()
+    test_strip_failure_leaves_nothing()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
