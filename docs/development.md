@@ -56,6 +56,10 @@ not, a PDF added from disk, its index rows from the work's record, the kept read
 index run that stops half way, which leaves the papers it had done whole; a site that refuses programs being
 left alone; and a PDF the browser extension handed over being taken in by the index step.
 
+`tests/test_key_refused.py` covers a key the decision service refuses (7 checks) with a local stand-in: HTTP 401 and
+403 stop at the first request with a message that names where the key is read from (never the key), a 503 is still
+retried, and `facets ask` and `dedupe score` stop there instead of after 25 failures.
+
 `tests/test_get_xpdf.py` covers Xpdf 4 (59 checks) with no network, in a temp `LITWIK_HOME`: where `programs.xpdf()`
 looks (LITWIK_XPDF, then litwik's own folder, then Git for Windows' and PATH), `litwik get-xpdf` on a stand-in archive
 (the pinned hash, a second run that does nothing, `--force`), what is refused and leaves nothing behind (a hash

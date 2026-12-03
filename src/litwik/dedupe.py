@@ -433,7 +433,7 @@ def cmd_score(conn, dry_run: bool, workers: int, limit: int | None) -> None:
     size_of = dict(zip(todo, sizes))
     todo = todo[:fit]
     key, url = facets.service()
-    tokens, failures, saved, stopped = 0, [], 0, False
+    tokens, failures, saved, stopped, refused = 0, [], 0, False, None
     stop = threading.Event()  # set: queued pairs return unasked. (Cancelling queued futures instead would leave
     skipped = object()        # as_completed waiting forever: no worker ever reports a future drained from the queue.)
 
@@ -452,6 +452,10 @@ def cmd_score(conn, dry_run: bool, workers: int, limit: int | None) -> None:
                     continue
                 ans = res["answers"]["same_work"]
                 float(ans["noul"])
+            except facets.KeyRefused as e:  # every pair would be refused the same way: stop sending now
+                refused = refused or e
+                stop.set()
+                continue
             except Exception as e:  # noqa: BLE001 - one bad pair must not stop the run
                 failures.append(f"{p}: {str(e)[:150]}")
                 if isinstance(res, dict):  # answered but unusable: billed all the same
@@ -484,6 +488,8 @@ def cmd_score(conn, dry_run: bool, workers: int, limit: int | None) -> None:
     print(f"score: {saved} pairs answered, {len(failures)} failed, {tokens / 1e6:.2f}M input tokens "
           f"({said(tokens)})" + (f"; first failure: {failures[0]}" if failures else ""))
     spend.print_report(meter, meter.report(saved, left, left_tokens, "pairs"))
+    if refused:
+        sys.exit(f"score: stopped: {refused}")
     if stopped:
         sys.exit(f"score: stopped after {len(failures)} failures; queued pairs were not sent; last: {failures[-1]}")
 
