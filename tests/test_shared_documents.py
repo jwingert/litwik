@@ -316,6 +316,28 @@ def test_bad_refs_refuses() -> None:
     except documents.DocumentError as exc:
         check(exc.status == 409, f"save of new text refuses a document.json that is not JSON ({exc.status}: {exc})")
     check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was")
+    for name, work in (("cite", lambda: docs.cite(doc, citekey="smith-2020")),
+                       ("add_figure", lambda: docs.add_figure(doc, name="fig.png", data=b"\x89PNG")),
+                       ("receive", lambda: docs.receive(doc, 0, "back.docx", b"PK\x03\x04")),
+                       ("decide", lambda: docs.decide(doc, 1, 0, "i1", "accept"))):
+        try:
+            work()
+            check(False, f"{name} refuses a document.json that is not JSON")
+        except documents.DocumentError as exc:
+            check(exc.status == 409 and "document.json" in str(exc), f"{name} refuses a document.json that is not JSON ({exc.status}: {exc})")
+    check(refs.read_text(encoding="utf-8") == "[]\n" and not any((folder / "figures").iterdir()) and not (folder / "reviews").exists(),
+          "cite, add_figure, receive and decide changed nothing (refs.json, figures, reviews)")
+    old = config.documents_root() / "bad-old-md"
+    old.mkdir()
+    (old / "draft.md").write_text("Old text.\n", encoding="utf-8")
+    (old / "refs.json").write_text("[{", encoding="utf-8")
+    try:
+        docs.get(old.name)
+        check(False, "a Markdown draft is not converted while refs.json cannot be read")
+    except documents.DocumentError as exc:
+        check(exc.status == 409 and not (old / "draft.html").exists(),
+              f"a Markdown draft is not converted while refs.json cannot be read ({exc.status}: {exc})")
+    shutil.rmtree(old)
     left = sorted(p.name for p in folder.iterdir() if p.is_file())
     check(left == ["document.json", "draft.html", "refs.json"], f"no temp file is left ({left})")
 

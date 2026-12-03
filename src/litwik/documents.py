@@ -253,6 +253,7 @@ class Documents:
         if not path.is_file():
             with lock_for(folder):
                 if not path.is_file():
+                    self._readable(folder)  # an unreadable document.json or refs.json refuses before anything is written
                     self._write(path, richdoc.from_markdown((folder / "draft.md").read_text(encoding="utf-8"), pandoc()))
         return path
 
@@ -527,6 +528,7 @@ class Documents:
         """Make sure refs.json has an entry for a paper of the corpus (citekey), a work in scope (work) or any DOI,
         and return its key and label. The entry comes from a lookup by DOI."""
         folder = self.folder(doc)
+        self._readable(folder)
         refs = self._refs(folder)
         known: dict = {}
         if citekey:
@@ -583,6 +585,7 @@ class Documents:
         ("Figures/fig2.png"; a TIFF or a PDF's first page becomes a PNG), or an uploaded file. The document keeps
         its own copy, so it stays whole without the folder."""
         folder = self.folder(doc)
+        self._readable(folder)
         (folder / "figures").mkdir(exist_ok=True)
         if linked_file:
             source = self._linked(linked.resolve, self.folders(doc), linked_file)
@@ -1231,6 +1234,7 @@ class Documents:
         With n = 0 the copy is filed under the round whose text it starts from (the latest, when they are equal)."""
         if not data[:2] == b"PK":
             raise DocumentError("that is not a .docx file")
+        self._readable(self.folder(doc))
         rounds = [self._round(doc, n)] if n else [self._round(doc, r["n"]) for r in self.rounds(doc)]
         if not rounds:
             raise DocumentError("nothing has been sent for review from this document yet", 404)
@@ -1275,6 +1279,7 @@ class Documents:
         nothing could be placed and the draft is as it was."""
         if decision not in ("accept", "reject", "resolve", "reopen"):
             raise DocumentError("decide accept, reject, resolve or reopen")
+        self._readable(self.folder(doc))
         here, state = self._round(doc, n)
         try:
             back = state["returned"][int(returned)]
