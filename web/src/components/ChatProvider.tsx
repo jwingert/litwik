@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { createContext, type JSX, type MutableRefObject, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
-import { useLocation, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import { type AgentInfo, agentApi, type Answers } from '../agentApi';
 import { api } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
-import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, viewContext } from '../lib/chat';
+import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, switchPath, viewContext } from '../lib/chat';
 
 const REMEMBER = 'litwik.chat'; // what was chosen in the pane, and only that
 const BEFORE = 'litwik.agent'; // earlier versions kept the whole choice here, chosen or not; its agent and model are not taken over
@@ -82,12 +82,19 @@ function remembered(): Partial<Choice> {
   return { ...(before.mode ? { mode: before.mode } : {}), ...(before.knowledge ? { knowledge: before.knowledge } : {}), ...stored(REMEMBER) };
 }
 
+/** Each block keeps the wiki it was made on; a block that has one already keeps it. */
+function stamped(blocks: Block[], wiki: string): Block[] {
+  return blocks.some((b) => !b.wiki) ? blocks.map((b) => (b.wiki ? b : { ...b, wiki })) : blocks;
+}
+
 /**
  * Holds the conversation, so that it goes on while its pane moves: beside the page in most views, in the writer's own
- * side panel while a document is open, or closed. It belongs to one wiki and ends when the wiki is left.
+ * side panel while a document is open, or closed. It goes on when another wiki is chosen: the next message first moves
+ * the chat to the wiki in the address, and a move the agent makes (switch_wiki) takes the address with it.
  */
 export function ChatProvider({ wiki, children }: { wiki: string; children: ReactNode }): JSX.Element {
   const location = useLocation();
+  const navigate = useNavigate();
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => agentApi.list(), staleTime: 20_000 });
   const wikis = useQuery({ queryKey: ['wikis'], queryFn: ({ signal }) => api.wikis(signal) });
   const documentsDir = wikis.data?.find((w) => w.name === wiki)?.documents_dir ?? '';
@@ -109,6 +116,9 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const sender = useRef<(given?: string) => Promise<void>>(async () => undefined); // the latest `send`, for the listener below
   const accepter = useRef<() => boolean>(() => false); // and the latest `accept`
   const waiting = useRef<string | null>(null); // a one-click request made before the list of agents had arrived
+  const onWiki = useRef<string | null>(null); // the wiki the open chat is on, as the service last said; null with no chat
+  const address = useRef({ wiki, path: location.pathname }); // where the app is now, for an answer that is still streaming
+  address.current = { wiki, path: location.pathname };
 
   const chosen: AgentInfo | undefined = agents.data?.find((a) => a.id === choice.agent) ?? agents.data?.[0];
   const agent = chosen;
@@ -145,13 +155,14 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
       window.removeEventListener('litwik:send', onSend);
     };
   }, []);
-  // a chat belongs to one wiki: leaving the wiki ends it
+  // leaving the wiki's views (the app's first page, a new wiki's form) ends the chat
   useEffect(() => () => void (session && agentApi.close(session).catch(() => undefined)), [session]);
 
   const reset = (): void => {
     turn.current += 1;
     if (session) void agentApi.close(session).catch(() => undefined);
     setSession(null);
+    onWiki.current = null;
     setBlocks([]);
     setBusy(false);
     setTaken(-1);
@@ -184,11 +195,29 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
       return;
     }
     const fresh = run?.fresh === true; // a first draft is a chat of its own: what was said before plays no part in it
+    // another wiki was chosen since the chat's last message: the chat moves to it first; when it cannot, the message is not sent
+    if (!fresh && session && onWiki.current && onWiki.current !== wiki) {
+      const moving = turn.current;
+      setBusy(true);
+      try {
+        const moved = await agentApi.switchWiki(session, wiki);
+        if (turn.current !== moving) return;
+        if (moved.pending) setBlocks((b) => [...b, { kind: 'line', text: `Moves to ${moved.title} after this answer`, wiki: onWiki.current ?? wiki }]);
+        else onWiki.current = moved.wiki;
+      } catch (error) {
+        if (turn.current !== moving) return;
+        setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error), wiki: onWiki.current ?? wiki }]);
+        setBusy(false);
+        if (given !== undefined && !run) setDraft(text); // it waits in the box, as a message the agent cannot take now does
+        return;
+      }
+    }
     if (run?.agent && agent.id === run.agent && (choice.agent !== agent.id || choice.model !== model)) setChoice((now) => ({ ...now, agent: agent.id, model }));
     if (fresh) {
       turn.current += 1;
       if (session) void agentApi.close(session).catch(() => undefined);
       setSession(null);
+      onWiki.current = null;
       setTaken(-1);
     }
     const mine = turn.current;
@@ -198,7 +227,8 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     const knowledge = choice.knowledge;
     // (full tools are Claude Code's own: another agent, chosen while the switch was on, may make changes and no more)
     const mode = run ? 'setup' : !agent.edits ? 'read' : choice.mode === 'full' && !agent.full ? 'edit' : choice.mode;
-    const said: Block = knowledge === 'auto' || run ? { kind: 'user', text } : { kind: 'user', text, asked: knowledge };
+    const on = onWiki.current ?? wiki;
+    const said: Block = knowledge === 'auto' || run ? { kind: 'user', text, wiki: on } : { kind: 'user', text, asked: knowledge, wiki: on };
     setBlocks((b) => (fresh ? [said] : [...b, said]));
     try {
       let id = fresh ? null : session;
@@ -209,6 +239,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
           return;
         }
         id = opened.id;
+        onWiki.current = opened.wiki || wiki;
         setSession(id);
       }
       await bridge.flush(); // what is typed in an open document is saved before the agent reads or changes it
@@ -223,14 +254,19 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
           if ((event.type === 'tool_result' && changesDocuments(tools.get(event.id) ?? '')) || event.type === 'done') bridge.changed();
           // the agent filled in part of the wiki's setup: an open Build tab shows it
           if (event.type === 'tool_result' && event.ok && changesSetup(tools.get(event.id) ?? '')) window.dispatchEvent(new CustomEvent('litwik:setup-changed'));
-          setBlocks((b) => applyEvent(b, event));
+          if (event.type === 'wiki') {
+            onWiki.current = event.wiki;
+            // the agent moved the chat: the app goes with it, keeping the open document
+            if (event.wiki !== address.current.wiki) navigate(switchPath(address.current.path, event.wiki));
+          }
+          setBlocks((b) => stamped(applyEvent(b, event), onWiki.current ?? wiki));
         },
         undefined,
         run ? 'auto' : knowledge,
         mode,
       );
     } catch (error) {
-      if (current()) setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error) }]);
+      if (current()) setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error), wiki: onWiki.current ?? wiki }]);
     } finally {
       if (current()) setBusy(false);
     }
@@ -294,11 +330,11 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
-/** The chat of the wiki in the address, around that wiki's views: another wiki gets a chat of its own. */
+/** The chat around the wiki's views: choosing another wiki keeps it, and it moves to that wiki with the next message. */
 export function WikiChat({ children }: { children: ReactNode }): JSX.Element {
   const { wiki = '' } = useParams();
   return (
-    <ChatProvider key={wiki} wiki={wiki}>
+    <ChatProvider wiki={wiki}>
       {children}
     </ChatProvider>
   );

@@ -265,9 +265,11 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     setState('saved');
   }, []);
 
+  // loaded once per document: another wiki chosen in the switcher keeps the editor's text (the document is the same one)
   useEffect(() => {
     documentsApi.get(wiki.name, doc).then(adopt).catch(setLoadError);
-  }, [wiki.name, doc, adopt]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, adopt]);
 
   const save = useCallback(
     async (changes: { title?: string; style?: string; page?: PageSetup } = {}, force = false): Promise<void> => {
@@ -604,9 +606,13 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           }}
           onReword={() => window.dispatchEvent(new CustomEvent('litwik:send', { detail: REWORD_REQUEST }))}
           onOpenCite={(cite) => {
-            // a paper of the wiki opens in the reader, at the cited passage, in a tab of its own: the document stays open
-            if (!corpus.has(cite.key)) return false;
-            window.open(paperPath(wiki.name, cite.key, cite.pid), '_blank', 'noopener');
+            // the cited paper opens in the reader of the wiki it was cited from, at the cited passage, in a tab of its own:
+            // the document stays open. A work with no entry yet is looked for in this wiki.
+            const ref = loaded.refs.find((r) => r.key === cite.key);
+            const from = ref?.wiki || wiki.name;
+            const citekey = ref?.citekey || cite.key;
+            if (from === wiki.name && !corpus.has(citekey)) return false;
+            window.open(paperPath(from, citekey, cite.pid), '_blank', 'noopener');
             return true;
           }}
         />

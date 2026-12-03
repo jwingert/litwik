@@ -3,21 +3,25 @@
 import type { AgentEvent, Answers, AskedQuestion } from '../agentApi';
 import { changesDocuments } from './bridge';
 
-export type Block =
+/** One block of the chat. `wiki`: the wiki the chat was on when the block was made, so its links keep pointing there. */
+export type Block = (
   | { kind: 'user'; text: string; asked?: 'wiki' | 'papers' }
   | { kind: 'text'; text: string }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown>; ok?: boolean; summary?: string }
   | { kind: 'permission'; requestId: string; tool: string; input: Record<string, unknown>; title?: string; description?: string; answer?: 'allow' | 'deny' }
   | { kind: 'question'; requestId: string; questions: AskedQuestion[]; /** given: the answers; null: left unanswered; absent: waiting */ answers?: Answers | null }
   | { kind: 'error'; message: string }
-  | { kind: 'done'; note: string };
+  /** a line from the app about the chat itself, such as the wiki it moved to */
+  | { kind: 'line'; text: string }
+  | { kind: 'done'; note: string }
+) & { wiki?: string };
 
 /** Fold one event into the blocks. Text deltas extend the last text block; a tool result fills in its tool call. */
 export function applyEvent(blocks: Block[], event: AgentEvent): Block[] {
   switch (event.type) {
     case 'text': {
       const last = blocks[blocks.length - 1];
-      if (last?.kind === 'text') return [...blocks.slice(0, -1), { kind: 'text', text: last.text + event.delta }];
+      if (last?.kind === 'text') return [...blocks.slice(0, -1), { ...last, text: last.text + event.delta }];
       return event.delta ? [...blocks, { kind: 'text', text: event.delta }] : blocks;
     }
     case 'tool':
@@ -32,9 +36,24 @@ export function applyEvent(blocks: Block[], event: AgentEvent): Block[] {
       return [...blocks, { kind: 'error', message: event.message }];
     case 'done':
       return [...blocks, { kind: 'done', note: doneNote(event) }];
+    case 'wiki':
+      return [...blocks, { kind: 'line', text: `Now on ${event.title}` }];
     default:
       return blocks;
   }
+}
+
+/**
+ * The address of the same view in another wiki: an open document, the document list and the agents stay; any other
+ * view goes to the wiki's home, since what it shows (a paper, a page, a search) belongs to the wiki it was in.
+ * The segments are kept as they are, already encoded.
+ */
+export function switchPath(pathname: string, to: string): string {
+  const [, , ...rest] = pathname.split('/'); // '', the wiki, then the view
+  const home = `/${encodeURIComponent(to)}`;
+  if (rest.length === 2 && rest[0] === 'write' && rest[1]) return `${home}/write/${rest[1]}`;
+  if (rest.length === 1 && (rest[0] === 'write' || rest[0] === 'agents')) return `${home}/${rest[0]}`;
+  return home;
 }
 
 export function answerPermission(blocks: Block[], requestId: string, answer: 'allow' | 'deny'): Block[] {

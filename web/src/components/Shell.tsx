@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { BookOpen, Database, FileText, Hammer, Library, type LucideIcon, MessageSquare, PanelLeftClose, PanelLeftOpen, PenLine, Plug, Search } from 'lucide-react';
 import { type FormEvent, type JSX, useEffect, useState } from 'react';
-import { Link, NavLink, Outlet, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { api } from '../api';
+import { switchPath } from '../lib/chat';
 import { type NavItem, navItems } from '../lib/layout';
 import { AgentPane } from './AgentPane';
 import { BuildRunner } from './BuildRunner';
@@ -29,6 +30,7 @@ const NAV: Record<NavItem, { label: string; icon: LucideIcon }> = {
 export function Shell(): JSX.Element {
   const { wiki = '' } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const [params] = useSearchParams();
   const wikis = useQuery({ queryKey: ['wikis'], queryFn: ({ signal }) => api.wikis(signal) });
   const health = useQuery({ queryKey: ['health'], queryFn: ({ signal }) => api.health(signal), refetchInterval: 15_000 });
@@ -84,7 +86,8 @@ export function Shell(): JSX.Element {
           <Logo label="litwik" />
           <small>{health.data ? `v${health.data.version}` : ''}</small>
         </Link>
-        <select aria-label="Wiki" value={wiki} onChange={(e) => navigate(e.target.value === NEW_WIKI ? NEW_WIKI : `/${e.target.value}`)}>
+        {/* another wiki keeps the open document (or the document list, or Agents) and the chat; other views go to its home */}
+        <select aria-label="Wiki" value={wiki} onChange={(e) => navigate(e.target.value === NEW_WIKI ? NEW_WIKI : switchPath(location.pathname, e.target.value))}>
           {(wikis.data ?? []).map((w) => (
             <option key={w.name} value={w.name}>
               {w.title}

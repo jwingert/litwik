@@ -17,6 +17,9 @@ export interface RefEntry {
   label: string;
   title: string;
   incomplete: boolean;
+  /** the wiki the work was cited from, and its citekey there (refs.json "wiki" and "citekey") */
+  wiki: string;
+  citekey: string;
 }
 
 export interface DocumentFull {

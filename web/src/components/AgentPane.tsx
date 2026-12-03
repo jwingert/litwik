@@ -139,7 +139,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
           </p>
         ) : null}
         {blocks.map((block, i) => (
-          <BlockView key={i} block={block} wiki={wiki} known={known} onDecide={chat.decide} onReply={chat.reply} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} keyed={i === keyed && i !== chat.taken} />
+          <BlockView key={i} block={block} wiki={block.wiki ?? wiki} known={known} onDecide={chat.decide} onReply={chat.reply} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} keyed={i === keyed && i !== chat.taken} />
         ))}
         {busy ? <Spinner label="Working" /> : null}
       </div>
@@ -341,6 +341,7 @@ function BlockView({
     );
   if (block.kind === 'question') return <Questions block={block} onReply={onReply} />;
   if (block.kind === 'error') return <div className="error" style={{ margin: 0 }}>{block.message}</div>;
+  if (block.kind === 'line') return <div className="muted" style={{ fontSize: 12 }}>{block.text}</div>;
   return block.note ? <div className="muted" style={{ fontSize: 12 }}>{block.note}</div> : null;
 }
 

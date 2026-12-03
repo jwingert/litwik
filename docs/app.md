@@ -62,7 +62,8 @@ What it has so far:
   number goes back, and Enter leaves the note. A panel finds passages for a claim and puts the
   citation in, a check scores each sentence against the corpus, and the document exports to Word and PDF as it
   looks. There is one documents folder for every wiki: any wiki opens any document. The wiki picked in the switcher
-  is the one new citations come from, and each cited paper is checked and opened in the wiki it came from. Citations and the reference list show as the citation style chosen in the document's header sets them
+  is the one new citations come from, and each cited paper is checked and opened in the wiki it came from. Picking
+  another wiki in the switcher keeps the document open, with its text as it is, and keeps the chat. Citations and the reference list show as the citation style chosen in the document's header sets them
   (the switch beside it, As in the style, shows short labels instead). Selected text gets a small bubble beside it with four actions, each also on a key held with Alt:
   **Find citations** (Alt+C) shows what could be cited for that claim and how well each passage fits, and a pick
   goes in at the end of the claim; **Verify** (Alt+V) scores the selected sentences against what they cite and
@@ -87,7 +88,11 @@ What it has so far:
 - **Chat**: a chat pane beside every view, opened with the Chat button; while a document is open it is a tab of
   the writer's side panel instead. It is one conversation: it goes on as you move between views, and closing the
   pane keeps it. Answers stream in, tool use is shown, and passage IDs and page names in an answer are links into
-  the reader and the wiki.
+  the reader and the wiki. Another wiki picked in the switcher keeps the chat: the open document, the document list
+  and Agents stay open in that wiki, any other view goes to its home, and the next message moves the chat to that
+  wiki first (during an answer, the chat says it moves after that answer). The chat's agent can switch wiki too; the
+  chat then says "Now on" and the wiki's name, and the app goes to that wiki with it. Earlier answers keep their
+  links into the wiki they were given in.
 - **The frame**: the top bar holds, at its left, the switch that puts the rail (the logo, the wiki and the
   navigation) away and brings it back, so a page can have the whole width; and at its right the lamp, the logo's
   flame. Lit, the app is on its light ground; a click puts the flame out and the lights with it (the dark ground).

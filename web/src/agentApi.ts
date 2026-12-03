@@ -53,7 +53,9 @@ export type AgentEvent =
   | { type: 'permission'; request_id: string; tool: string; input: Record<string, unknown>; title?: string; description?: string }
   | { type: 'question'; request_id: string; questions: AskedQuestion[] }
   | { type: 'done'; duration_ms?: number; cost_usd?: number | null; turns?: number; stopped?: boolean; usage?: Record<string, number> }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string }
+  /** the chat moved to another wiki (the person's choice or the agent's switch_wiki) */
+  | { type: 'wiki'; wiki: string; title: string };
 
 async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -96,6 +98,9 @@ export const agentApi = {
   /** answer the agent's questions, or (null) leave them: it is then told to ask in its reply */
   answer: (chat: string, requestId: string, answers: Answers | null) =>
     send<{ ok: boolean }>(`/api/agent/sessions/${chat}/permission`, 'POST', answers ? { request_id: requestId, answers } : { request_id: requestId, allow: false }),
+  /** move the chat to another wiki; `pending`: a turn is running and the move is made when it ends */
+  switchWiki: (chat: string, wiki: string) =>
+    send<{ wiki: string; title: string; pending: boolean }>(`/api/agent/sessions/${chat}/wiki`, 'POST', { wiki }),
   stop: (chat: string) => send<{ ok: boolean }>(`/api/agent/sessions/${chat}/stop`, 'POST', {}),
   close: (chat: string) => send<{ ok: boolean }>(`/api/agent/sessions/${chat}`, 'DELETE'),
 
