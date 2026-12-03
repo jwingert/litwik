@@ -515,6 +515,21 @@ def test_mirror_refuses_bad_archive() -> None:
         into = Path(tempfile.mkdtemp(dir=T))
         remote._extract(buf.getvalue(), into)
         check((into / "wiki" / "topic: overview.md").is_file(), "a page named with a colon is extracted")
+    import io
+    import tarfile
+
+    buf = io.BytesIO()  # two members landing on one file, as wiki/A.md and wiki/a.md do where case is ignored
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for text in (b"# A\n", b"# a\n"):
+            info = tarfile.TarInfo("wiki/a.md")
+            info.size = len(text)
+            tar.addfile(info, io.BytesIO(text))
+    into = Path(tempfile.mkdtemp(dir=T))
+    try:
+        remote._extract(buf.getvalue(), into)
+        check(False, "two pages landing on one file are refused")
+    except ValueError:
+        check(True, "two pages landing on one file are refused")
 
 
 def test_remote_chat_read_only() -> None:

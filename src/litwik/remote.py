@@ -270,7 +270,9 @@ def _extract(archive: bytes, into: Path) -> None:
                 source = tar.extractfile(member)
                 dest = into.joinpath(*member.name.split("/"))
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                with source, open(dest, "wb") as out:
+                # "xb": on a filesystem that ignores case (Windows, macOS), wiki/A.md and wiki/a.md are one file; a
+                # second write to it raises, so the mirror is discarded instead of keeping one page under another's name
+                with source, open(dest, "xb") as out:
                     shutil.copyfileobj(source, out)
     except (tarfile.TarError, EOFError, OSError) as exc:
         raise ValueError(f"the lab server's page archive could not be read: {exc}") from None
