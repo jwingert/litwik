@@ -26,18 +26,27 @@ an export. In text an agent reads or writes, the same citation is written [@key#
 
 Bibliographic data for refs.json comes from a lookup by DOI (doi.org's CSL-JSON, the registry's own record), never
 from memory. When the lookup cannot be made, the entry is built from what the wiki holds and marked incomplete.
+
+Every wiki writes into the same folders, so a change that reads a document's files and writes them back holds that
+document's lock (lock_for) while it does, and a file is written whole or not at all (a temp file, then a rename). A
+document.json or refs.json that cannot be read is never taken as empty: the change is refused and the file is left as
+it is.
 """
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import mimetypes
 import html
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -78,6 +87,36 @@ UA = "litwik-writer/0.1 (personal research wiki; Python urllib)"
 CSL_TYPE = {"journal-article": "article-journal", "proceedings-article": "paper-conference", "book-chapter": "chapter", "posted-content": "article",
             "monograph": "book", "edited-book": "book", "reference-book": "book", "dissertation": "thesis", "report-component": "report",
             "journal-issue": "article-journal", "peer-review": "review", "book-section": "chapter", "book-part": "chapter"}
+
+
+_LOCKS: dict[Path, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+# what a new file of a document gets, as write_text gave it: what the umask leaves of rw-rw-rw-
+_UMASK = os.umask(0)
+os.umask(_UMASK)
+NEW_FILE_MODE = 0o666 & ~_UMASK
+
+
+def lock_for(folder: Path) -> threading.RLock:
+    """The one lock of a document's folder, whichever wiki asks: held while its files are read and written back."""
+    key = Path(folder).resolve()
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = _LOCKS[key] = threading.RLock()
+        return lock
+
+
+def _holding(method):
+    """The method runs holding the lock of the document it names (lock_for its folder). A name that is not a
+    document's is left for the method to refuse."""
+    @functools.wraps(method)
+    def run(self, doc, *args, **kwargs):
+        if not isinstance(doc, str) or not SLUG.match(doc):
+            return method(self, doc, *args, **kwargs)
+        with lock_for(self.root / doc):
+            return method(self, doc, *args, **kwargs)
+    return run
 
 
 class DocumentError(Exception):
@@ -222,11 +261,31 @@ class Documents:
     def tree(self, folder: Path) -> richdoc.Node:
         return richdoc.parse(self.draft(folder).read_text(encoding="utf-8"))
 
-    def _meta(self, folder: Path) -> dict:
+    @staticmethod
+    def _json(folder: Path, name: str, kind: type, what: str):
+        """A JSON file of the document, or None when there is none. One that cannot be read, is not JSON or is not
+        `what` refuses the action (409) and is left as it is."""
+        def refused(why: str) -> DocumentError:
+            return DocumentError(f"{name} of '{folder.name}' cannot be read ({why}); fix or remove it", 409)
+
         try:
-            meta = json.loads((folder / "document.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            meta = {}
+            text = (folder / name).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise refused(exc.strerror or type(exc).__name__) from None
+        except UnicodeDecodeError:
+            raise refused("not UTF-8 text") from None
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise refused(f"not valid JSON: {exc}") from None
+        if not isinstance(data, kind) or (kind is list and not all(isinstance(r, dict) for r in data)):
+            raise refused(f"not {what}")
+        return data
+
+    def _meta(self, folder: Path) -> dict:
+        meta = self._json(folder, "document.json", dict, "a JSON object") or {}
         page = PAGE | {k: v for k, v in dict(meta.get("page") or {}).items() if k in PAGE}
         for group in NESTED:  # a document saved before a setting existed takes its default
             given = page.get(group) if isinstance(page.get(group), dict) else {}
@@ -245,17 +304,27 @@ class Documents:
             return set()
 
     def _refs(self, folder: Path) -> list[dict]:
-        try:
-            refs = json.loads((folder / "refs.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            refs = []
-        return refs if isinstance(refs, list) else []
+        refs = self._json(folder, "refs.json", list, "a list of objects")
+        return [] if refs is None else refs
 
     @staticmethod
     def _write(path: Path, text: str) -> None:
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(text, encoding="utf-8", newline="\n")
-        os.replace(tmp, path)
+        """Write a file whole: a temp file beside it, then a rename over it. The file keeps its mode (a new one gets
+        what the umask allows); on any error the temp file is removed and the file is as it was."""
+        handle, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+        tmp = Path(name)
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            try:
+                mode = stat.S_IMODE(path.stat().st_mode)
+            except FileNotFoundError:
+                mode = NEW_FILE_MODE
+            os.chmod(tmp, mode)
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     @staticmethod
     def _stamp(path: Path) -> str:
@@ -280,14 +349,15 @@ class Documents:
             n += 1
             slug = f"{base}-{n}"
         folder = self.root / slug
-        for sub in ("figures", "context", "exports"):
-            (folder / sub).mkdir(parents=True)
-        self._write(folder / "draft.html", f'<p data-style="title" data-id="{richdoc.new_id()}">{html.escape(title, quote=False)}</p>\n'
-                                           f'<p data-id="{richdoc.new_id()}"></p>\n')
-        self._write(folder / "document.json", json.dumps({"title": title, "created": time.strftime("%Y-%m-%d"), "wiki": self.wiki.name,
-                                                          "style": "", "template": "", "page": PAGE}, indent=2) + "\n")
-        self._write(folder / "refs.json", "[]\n")
-        return self.get(slug)
+        with lock_for(folder):
+            for sub in ("figures", "context", "exports"):
+                (folder / sub).mkdir(parents=True)
+            self._write(folder / "draft.html", f'<p data-style="title" data-id="{richdoc.new_id()}">{html.escape(title, quote=False)}</p>\n'
+                                               f'<p data-id="{richdoc.new_id()}"></p>\n')
+            self._write(folder / "document.json", json.dumps({"title": title, "created": time.strftime("%Y-%m-%d"), "wiki": self.wiki.name,
+                                                              "style": "", "template": "", "page": PAGE}, indent=2) + "\n")
+            self._write(folder / "refs.json", "[]\n")
+            return self.get(slug)
 
     def import_word(self, name: str, data: bytes) -> dict:
         """A new document made from a Word file (docxread.py): its text and formatting as the draft, its pictures in
@@ -304,19 +374,20 @@ class Documents:
             raise DocumentError(f"this Word file could not be read ({type(exc).__name__}: {exc})") from None
         made = self.create(read["title"] or Path(clean).stem)
         folder = self.root / made["id"]
-        self._write(folder / "draft.html", read["html"] + "\n")
-        for file, picture in read["pictures"].items():
-            (folder / "figures" / file).write_bytes(picture)
-        (folder / "imported").mkdir(exist_ok=True)
-        (folder / "imported" / clean).write_bytes(data)
-        # what was not carried over as it was, kept beside the file: the app says it once, when the document first opens
-        self._write(folder / "imported" / f"{Path(clean).stem}.notes.txt", "\n".join(read["notes"] or ["Everything in the file was carried over."]) + "\n")
-        meta = self._meta(folder)
-        page = dict(meta["page"])
-        for key, value in read["page"].items():  # what the Word file says; the rest keeps the writer's defaults
-            page[key] = (page[key] | value) if key in NESTED and isinstance(value, dict) else value
-        meta |= {"page": self._page(page), "imported_from": clean}
-        self._write(folder / "document.json", json.dumps(meta, indent=2) + "\n")
+        with lock_for(folder):
+            self._write(folder / "draft.html", read["html"] + "\n")
+            for file, picture in read["pictures"].items():
+                (folder / "figures" / file).write_bytes(picture)
+            (folder / "imported").mkdir(exist_ok=True)
+            (folder / "imported" / clean).write_bytes(data)
+            # what was not carried over as it was, kept beside the file: the app says it once, when the document first opens
+            self._write(folder / "imported" / f"{Path(clean).stem}.notes.txt", "\n".join(read["notes"] or ["Everything in the file was carried over."]) + "\n")
+            meta = self._meta(folder)
+            page = dict(meta["page"])
+            for key, value in read["page"].items():  # what the Word file says; the rest keeps the writer's defaults
+                page[key] = (page[key] | value) if key in NESTED and isinstance(value, dict) else value
+            meta |= {"page": self._page(page), "imported_from": clean}
+            self._write(folder / "document.json", json.dumps(meta, indent=2) + "\n")
         return self.get(made["id"]) | {"imported": {"file": clean, "notes": read["notes"], "pictures": len(read["pictures"])}}
 
     def get(self, doc: str) -> dict:
@@ -332,6 +403,7 @@ class Documents:
                 "can_export": {"docx": True, "pdf": os.name == "nt"}, "citation_styles": pandoc() is not None,
                 "cutoff": self._cutoff(self.kb.conn()) if self.wiki.db_path.is_file() else 0.5}
 
+    @_holding
     def save(self, doc: str, text: str | None, stamp: str | None = None, title: str | None = None, style: str | None = None,
              page: dict | None = None, folders: list | None = None) -> dict:
         """Write the draft (its HTML) and any changed settings. `stamp` is the one the caller last read: when the file
@@ -450,6 +522,7 @@ class Documents:
         return target
 
     # -- the bibliography
+    @_holding
     def cite(self, doc: str, citekey: str = "", work: str = "", doi: str = "") -> dict:
         """Make sure refs.json has an entry for a paper of the corpus (citekey), a work in scope (work) or any DOI,
         and return its key and label. The entry comes from a lookup by DOI."""
@@ -504,6 +577,7 @@ class Documents:
         return key
 
     # -- figures
+    @_holding
     def add_figure(self, doc: str, figure_id: str = "", name: str = "", data: bytes = b"", linked_file: str = "") -> dict:
         """Put an image in figures/: a figure of the corpus by its ID, a picture of a linked folder by its name
         ("Figures/fig2.png"; a TIFF or a PDF's first page becomes a PNG), or an uploaded file. The document keeps
@@ -679,6 +753,10 @@ class Documents:
         Pandoc, citations read "(Author Year)" and the list is plain."""
         if not groups:
             return [], [], []
+        with lock_for(folder):
+            return self._citations_held(folder, meta, groups)
+
+    def _citations_held(self, folder: Path, meta: dict, groups: list) -> tuple[list[list], list[richdoc.Node], list[str]]:
         listed = self._refs(folder)
         if any(r.get("type") in CSL_TYPE for r in listed):  # entries saved before types were put right
             for r in listed:
@@ -839,6 +917,7 @@ class Documents:
                                     "restore": "before going back to an earlier version", "edit": "before a change through the edit tools"}.get(m.group(7), m.group(7).replace("-", " ")), "words": words})
         return out
 
+    @_holding
     def restore(self, doc: str, name: str) -> dict:
         """Make a kept version the draft again. The draft as it stood is kept first, so this can be undone."""
         folder = self.folder(doc)
@@ -849,6 +928,7 @@ class Documents:
         return self.get(doc)
 
     # -- the draft as an agent reads and changes it
+    @_holding
     def outline(self, doc: str) -> dict:
         """The draft block by block, each with the id that operations of `edit` name: {id, kind, text}. Text is
         Markdown with citations written [@key#p7]. A footnote is shown twice: where its number stands in its block,
@@ -913,6 +993,7 @@ class Documents:
                 lines.append(f"(an operation litwik does not know: {kind})")
         return "\n".join(lines) or "No change."
 
+    @_holding
     def edit(self, doc: str, operations: list, by: str = "agent") -> dict:
         """Change the draft block by block. Each operation is one of:
 
@@ -1079,6 +1160,7 @@ class Documents:
         """Items still waiting: not decided, or accepted with all or part of the change left to apply by hand."""
         return sum(1 for i in returned["items"] if returned["decisions"].get(i["id"], {}).get("outcome", "by hand") in ("by hand", "in part"))
 
+    @_holding
     def send(self, doc: str, note: str = "", tracked: bool = False) -> dict:
         """Start a round: write the .docx to send, with a hidden bookmark on every block, and keep what was sent.
         With `tracked`, the file shows the changes since the previous round as tracked changes (made by Word's own
@@ -1139,6 +1221,7 @@ class Documents:
         if wrong or not out.is_file():
             raise DocumentError(f"Word did not produce the comparison: {wrong or 'no file was written'}", 500)
 
+    @_holding
     def receive(self, doc: str, n: int, name: str, data: bytes) -> dict:
         """Read a reviewed copy that came back: its tracked changes, added and removed paragraphs, comments.
         With n = 0 the copy is filed under the round whose text it starts from (the latest, when they are equal)."""
@@ -1180,6 +1263,7 @@ class Documents:
         return {"n": state["n"], "sent": state["sent"], "note": state["note"], "file": f"reviews/round-{state['n']}/{state['file']}",
                 "tracked": state["tracked"], "returned": state["returned"]}
 
+    @_holding
     def decide(self, doc: str, n: int, returned: int, item_id: str, decision: str) -> dict:
         """Accept or reject one item of a returned copy. Accepting an edit carries it into the draft, word by word,
         keeping the paragraph's formatting. What has no certain place there (a change inside a citation, say) is not

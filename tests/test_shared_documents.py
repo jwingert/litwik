@@ -254,6 +254,85 @@ def test_document_seen_from_both() -> None:
     check(made["id"] in seen, f"a document made in one wiki is listed in the other ({made['id']} in {seen})")
 
 
+def add_paper(path: Path, citekey: str, family: str, year: int) -> None:
+    """A paper in a wiki's knowledge base, with no DOI: cite builds its entry from the row and looks nothing up."""
+    conn = common.connect(config.load(path).db_path)
+    conn.execute("INSERT OR REPLACE INTO papers (citekey, title, authors, year, journal, doi) VALUES (?, ?, ?, ?, ?, ?)",
+                 (citekey, f"A paper by {family}", f"[{family} A]", year, "Journal", ""))
+    conn.commit()
+    conn.close()
+
+
+def test_bad_refs_refuses() -> None:
+    print("test_bad_refs_refuses")
+    add_paper(WIKI_A, "smith-2020", "Smith", 2020)
+    docs = documents.Documents(config.load(WIKI_A))
+    doc = docs.create("Bad refs")["id"]
+    refs = config.documents_root() / doc / "refs.json"
+    refs.write_text("[{", encoding="utf-8")
+    try:
+        docs.cite(doc, citekey="smith-2020")
+        check(False, "cite refuses a refs.json that is not JSON")
+    except documents.DocumentError as exc:
+        check(exc.status == 409 and "refs.json" in str(exc) and doc in str(exc), f"cite refuses a refs.json that is not JSON ({exc.status}: {exc})")
+    check(refs.read_text(encoding="utf-8") == "[{", "refs.json is left as it was")
+    refs.write_text('{"id": "x"}', encoding="utf-8")
+    try:
+        docs.cite(doc, citekey="smith-2020")
+        check(False, "cite refuses a refs.json that is not a list of objects")
+    except documents.DocumentError as exc:
+        check(exc.status == 409, f"cite refuses a refs.json that is not a list of objects ({exc.status}: {exc})")
+    check(refs.read_text(encoding="utf-8") == '{"id": "x"}', "that refs.json is left as it was")
+    meta = config.documents_root() / doc / "document.json"
+    meta.write_text("{", encoding="utf-8")
+    try:
+        docs.save(doc, None, title="New title")
+        check(False, "save refuses a document.json that is not JSON")
+    except documents.DocumentError as exc:
+        check(exc.status == 409 and "document.json" in str(exc), f"save refuses a document.json that is not JSON ({exc.status}: {exc})")
+    check(meta.read_text(encoding="utf-8") == "{", "document.json is left as it was")
+    left = sorted(p.name for p in (config.documents_root() / doc).iterdir() if p.is_file())
+    check(left == ["document.json", "draft.html", "refs.json"], f"no temp file is left ({left})")
+
+
+def test_parallel_cites_both_kept() -> None:
+    print("test_parallel_cites_both_kept")
+    import threading
+    import time
+
+    add_paper(WIKI_A, "smith-2020", "Smith", 2020)
+    add_paper(WIKI_B, "jones-2019", "Jones", 2019)
+    a, b = documents.Documents(config.load(WIKI_A)), documents.Documents(config.load(WIKI_B))
+    doc = a.create("Two wikis cite")["id"]
+    held = documents.Documents._refs
+
+    def slow(self, folder):  # each read of refs.json takes a while, so that two cites overlap
+        refs = held(self, folder)
+        time.sleep(0.3)
+        return refs
+
+    documents.Documents._refs = slow
+    errors: list = []
+
+    def run(docs, key):
+        try:
+            docs.cite(doc, citekey=key)
+        except Exception as exc:  # noqa: BLE001 - reported as a failed check
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=run, args=(a, "smith-2020")), threading.Thread(target=run, args=(b, "jones-2019"))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        documents.Documents._refs = held
+    check(not errors, f"both cites ran ({errors})")
+    ids = {r.get("id") for r in a._refs(config.documents_root() / doc)}
+    check(ids == {"smith-2020", "jones-2019"}, f"refs.json keeps both entries ({ids})")
+
+
 if __name__ == "__main__":
     test_root_default()
     test_root_from_settings()
@@ -262,6 +341,8 @@ if __name__ == "__main__":
     test_two_wikis_one_folder()
     test_doctor_documents()
     test_document_seen_from_both()
+    test_bad_refs_refuses()
+    test_parallel_cites_both_kept()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
