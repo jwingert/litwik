@@ -501,7 +501,9 @@ def test_release_lock_errors() -> None:
         message = refusal(wiki, to)
     finally:
         os.open = real_open
-    check(message is not None and "already running" in message, f"a lock that cannot be made raises ReleaseError ({message!r})")
+    lock = to / ".lock"
+    check(message == f"a release into {to} is already running (delete {lock} if none is)",
+          f"a lock that cannot be made raises the exact ReleaseError ({message!r})")
     check(not (to / "current").exists(), "to/current does not exist")
 
     real_unlink = Path.unlink
@@ -522,6 +524,90 @@ def test_release_lock_errors() -> None:
     check(error is None and folder is not None, f"a lock that cannot be deleted after the commit only warns ({error!r})")
     check(folder is not None and release.current(to) == folder.name, f"the release is current ({release.current(to)})")
     (to / ".lock").unlink(missing_ok=True)
+
+
+def test_release_counts_each_pdf_once() -> None:
+    print("test_release_counts_each_pdf_once")
+    wiki = make_published_source("pdfonce")
+    conn = sqlite3.connect(wiki.db_path)
+    conn.execute("INSERT INTO papers (citekey, title) VALUES ('smith-2020-preprint', 'Its preprint as a paper')")
+    conn.commit()
+    conn.close()
+    (wiki.root / "raw" / "papers" / "smith-2020-preprint.pdf").write_bytes(b"%PDF-1.4 preprint")
+    folder = release.publish(wiki, T / "rel" / "pdfonce")
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    shipped = sorted(p.name for p in (folder / "raw" / "papers").iterdir())
+    check(shipped == ["smith-2020-preprint.pdf", "smith-2020.pdf"] and manifest.get("pdfs") == 2,
+          f"two PDF files ship and count 2 ({shipped}, pdfs={manifest.get('pdfs')})")
+
+
+def test_release_prune_metadata_error_warns() -> None:
+    print("test_release_prune_metadata_error_warns")
+    import contextlib
+    import io
+    wiki = make_published_source("prunestat")
+    to = T / "rel" / "prunestat"
+    for _ in range(3):
+        release.publish(wiki, to)
+    real_is_dir, real_prune = Path.is_dir, release._prune
+
+    def denied(self, *args, **kwargs):
+        if self.parent.name == "releases" and self.parent.parent == to:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_dir(self, *args, **kwargs)
+
+    def prune(*args, **kwargs):  # an entry's metadata cannot be read while pruning
+        Path.is_dir = denied
+        try:
+            return real_prune(*args, **kwargs)
+        finally:
+            Path.is_dir = real_is_dir
+
+    err = io.StringIO()
+    release._prune = prune
+    error = folder = None
+    try:
+        with contextlib.redirect_stderr(err):
+            folder = release.publish(wiki, to)
+    except Exception as exc:  # noqa: BLE001 - the check reports it
+        error = exc
+    finally:
+        release._prune = real_prune
+    check(error is None and folder is not None, f"an entry that cannot be read only warns ({error!r})")
+    check("warning: could not prune" in err.getvalue(), f"the warning is printed ({err.getvalue().strip()!r})")
+    check(folder is not None and release.current(to) == folder.name, f"the release is current ({release.current(to)})")
+
+
+def test_failed_release_cleanup_error_warns() -> None:
+    print("test_failed_release_cleanup_error_warns")
+    import contextlib
+    import io
+    wiki = make_published_source("cleanfail")
+    to = T / "rel" / "cleanfail"
+    release.publish(wiki, to)
+    first = release.current(to)
+    real_strip, real_rmtree = release.strip, shutil.rmtree
+
+    def broken(src, dest):
+        real_strip(src, dest)
+        raise release.ReleaseError("stand-in strip failed")
+
+    def stuck(path, ignore_errors=False, *args, **kwargs):
+        if not ignore_errors:
+            raise PermissionError(13, "Permission denied", str(path))
+
+    err = io.StringIO()
+    release.strip, release.shutil.rmtree = broken, stuck
+    try:
+        with contextlib.redirect_stderr(err):
+            message = refusal(wiki, to)
+    finally:
+        release.strip, release.shutil.rmtree = real_strip, real_rmtree
+    left = sorted(p.name for p in (to / "releases").glob("*.partial"))
+    check(message == "stand-in strip failed", f"the publication failure is raised ({message!r})")
+    check(bool(left) and f"warning: could not delete {to / 'releases' / left[0]}" in err.getvalue(),
+          f"the folder left behind is named in a warning ({err.getvalue().strip()!r})")
+    check(release.current(to) == first, f"current still names the first release ({release.current(to)})")
 
 
 if __name__ == "__main__":
@@ -546,6 +632,9 @@ if __name__ == "__main__":
     test_release_skips_symlinked_wiki_folder()
     test_release_figure_alias_keeps_path()
     test_release_lock_errors()
+    test_release_counts_each_pdf_once()
+    test_release_prune_metadata_error_warns()
+    test_failed_release_cleanup_error_warns()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

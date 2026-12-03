@@ -261,13 +261,14 @@ def _copy_pdfs(wiki: config.Wiki, part: Path) -> int:
         keys = [r[0] for r in conn.execute("SELECT citekey FROM papers") if isinstance(r[0], str) and CITEKEY.match(r[0])]
     finally:
         conn.close()
+    # each file once: the preprint of `smith` is also the PDF of a paper whose citekey is `smith-preprint`
+    names = sorted({name for key in keys for name in (f"{key}.pdf", f"{key}-preprint.pdf")})
     n = 0
-    for key in keys:
-        for name in (f"{key}.pdf", f"{key}-preprint.pdf"):
-            src = wiki.root / "raw" / "papers" / name
-            if src.is_file() and not src.is_symlink():
-                _copy(src, part / "raw" / "papers" / name)
-                n += 1
+    for name in names:
+        src = wiki.root / "raw" / "papers" / name
+        if src.is_file() and not src.is_symlink():
+            _copy(src, part / "raw" / "papers" / name)
+            n += 1
     return n
 
 
@@ -308,9 +309,11 @@ def _prune(to: Path, keep: set[str]) -> None:
         print(f"warning: could not prune {releases}: {exc}", file=sys.stderr)
         return
     for entry in entries:
-        if entry.name in keep or not (entry.is_dir() or entry.name.endswith(".partial")):
+        if entry.name in keep:
             continue
-        try:
+        try:  # is_dir() can raise too (a PermissionError on the entry)
+            if not (entry.is_dir() or entry.name.endswith(".partial")):
+                continue
             shutil.rmtree(entry)
         except OSError as exc:
             print(f"warning: could not prune {entry}: {exc}", file=sys.stderr)
@@ -321,7 +324,7 @@ def publish(wiki: config.Wiki, to: Path, pdfs: bool = True) -> Path:
 
     Raises ReleaseError when `to` is not a folder to release into, a run of the wiki is going, or another release
     into `to` holds its lock. Until `current` is replaced the previous release stays current and nothing of this one
-    remains; after that, a failure to prune old releases only warns."""
+    remains (a folder that cannot be deleted is named in a warning); after that, a failure to prune old releases only warns."""
     to = Path(to)
     _refuse(wiki, to)
     lock = to / ".lock"
@@ -329,10 +332,8 @@ def publish(wiki: config.Wiki, to: Path, pdfs: bool = True) -> Path:
     try:
         to.mkdir(parents=True, exist_ok=True)  # the lock file needs its folder
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-    except FileExistsError:
+    except OSError:
         raise ReleaseError(held) from None
-    except OSError as exc:
-        raise ReleaseError(f"{held}: {exc}") from None
     os.close(fd)
     try:
         if not (to / MARKER).exists():
@@ -366,7 +367,11 @@ def publish(wiki: config.Wiki, to: Path, pdfs: bool = True) -> Path:
                 Path(temp).unlink(missing_ok=True)
                 raise
         except BaseException:
-            shutil.rmtree(made, ignore_errors=True)
+            if os.path.lexists(made):
+                try:
+                    shutil.rmtree(made)
+                except OSError as exc:  # say what is left behind; the publication failure is the error raised
+                    print(f"warning: could not delete {made}: {exc}", file=sys.stderr)
             raise
         try:
             serving = (to / "serving").read_text(encoding="utf-8").strip()
