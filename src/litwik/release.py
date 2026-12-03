@@ -1,4 +1,5 @@
-"""Releases of a wiki for the lab server: a copy of its database without the builder's own rows.
+"""Releases of a wiki for the lab server: a copy of its database without the builder's own rows, and the release
+folder `litwik serve` reads.
 
 strip() copies a builder database into a new file and leaves out what never leaves the builder's computer: paid facet
 answers, spend data, calibration and screening work, the paper-document index, and the meta rows the server does not
@@ -6,16 +7,30 @@ need. The source is opened read-only and is never written.
 
 Kept as they are: `cand_emb` (works.similar reads it for works that are not kept, works.py:305-324), and
 `candidates.reason`, `candidates.audit` and the `claims` columns `model`, `verifier` and `support_note` (D15).
+
+publish() writes one release into a folder litwik owns (it holds `.litwik-releases`): releases/<id>/ with the stripped
+database, the pages, the figures they use, the PDFs, the Library's tags, a wiki.toml with `mode = "published"` and a
+manifest. The file `current` names the release to serve; writing it is the commit point. The builder's database and
+wiki folder are only read.
+
+  litwik release --to DIR [--no-pdfs]
 """
 from __future__ import annotations
 
+import argparse
+import json
 import os
+import re
+import secrets
+import shutil
 import sqlite3
+import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from . import search
+from . import common, config, runs, search, tomlfile
 
 
 class ReleaseError(Exception):
@@ -121,3 +136,237 @@ def strip(src: Path, dest: Path) -> dict:
         if writing_dest:
             dest.unlink(missing_ok=True)
         raise
+
+
+# ---------------------------------------------------------------------------------------- publish: a release folder
+RID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
+MARKER = ".litwik-releases"  # a release folder holding this file is litwik's own
+EMBED = re.compile(r"!\[\[([^\]|/\\:]+\.(?:jpg|jpeg|png|gif))")  # a figure a page embeds: ![[<citekey>-fig2.jpg]]
+CITEKEY = re.compile(r"^[A-Za-z0-9._-]+$")
+TAGS = Path("discovery") / "facet-tags.jsonl"  # the Library's tags (works.Works._tags_file), relative to the wiki folder
+PRIVATE_KEY = re.compile(r"usd|cost")  # keys of a tags line that say what the builder paid
+
+
+def current(to: Path) -> str | None:
+    """The release `to/current` names, when it is a release id whose folder is in `to/releases`; else None."""
+    try:
+        rid = (Path(to) / "current").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return rid if RID.match(rid) and (Path(to) / "releases" / rid).is_dir() else None
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    return path == folder or folder in path.parents
+
+
+def _refuse(wiki: config.Wiki, to: Path) -> None:
+    """The checks before a release takes the lock: raises ReleaseError with a one-line reason."""
+    where = to.resolve()
+    for folder in (wiki.root, wiki.kb_dir, config.home()):
+        if _inside(where, Path(folder).resolve()):
+            raise ReleaseError(f"{to} is inside {folder}; release into a folder of its own")
+    if to.exists() and (not to.is_dir() or any(to.iterdir())) and not (to / MARKER).is_file():
+        raise ReleaseError(f"{to} is not empty and is not a litwik release folder (it has no {MARKER})")
+    if (to / "releases").is_symlink():
+        raise ReleaseError(f"{to / 'releases'} is a symlink; a release folder keeps its releases in it")
+    latest = runs.status(wiki)["latest"]
+    if isinstance(latest, dict) and latest.get("state") == "running" and not latest.get("stale"):
+        raise ReleaseError(f"a run of {wiki.name} is going; release when it ends")
+
+
+def _copy(src: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+
+
+def _copy_pages(wiki: config.Wiki, part: Path) -> list[Path]:
+    """index.md and every *.md under wiki/, at their paths relative to the wiki folder; symlinks are skipped.
+    Returns the copies."""
+    found = [wiki.root / "index.md"]
+    pages = wiki.root / "wiki"
+    if pages.is_dir():
+        found += sorted(pages.rglob("*.md"))
+    copied = []
+    for page in found:
+        if page.is_symlink() or not page.is_file():
+            continue
+        dest = part / page.relative_to(wiki.root)
+        _copy(page, dest)
+        copied.append(dest)
+    return copied
+
+
+def _copy_figures(wiki: config.Wiki, part: Path, pages: list[Path]) -> int:
+    """The figures the stripped database and the copied pages use, into part/raw/assets at their paths relative to
+    raw/assets. Returns how many distinct references give no file inside raw/assets."""
+    assets = wiki.root / "raw" / "assets"
+    real = assets.resolve()
+    conn = sqlite3.connect(f"file:{quote((part / 'kb' / f'{wiki.name}.sqlite').as_posix())}?mode=ro", uri=True)
+    try:
+        stored = [r[0] for r in conn.execute("SELECT DISTINCT image FROM passages WHERE image IS NOT NULL AND image != ''")]
+    finally:
+        conn.close()
+    refs: dict[tuple[str, str], Path | None] = {}
+    for value in stored:
+        refs[("image", value)] = common.figure_path(value, assets)
+    folders = [f for f in assets.iterdir() if f.is_dir()] if assets.is_dir() else []
+    for page in pages:
+        for name in EMBED.findall(page.read_text(encoding="utf-8", errors="replace")):
+            if ("embed", name) in refs:
+                continue
+            # as the /asset route finds it: raw/assets/<folder>/<name>, the name starting with "<folder>-"
+            refs[("embed", name)] = next((f / name for f in folders if name.startswith(f.name + "-") and (f / name).is_file()), None)
+    missing = 0
+    for path in refs.values():
+        if path is None or path.is_symlink() or not path.is_file() or not _inside(path.resolve(), real):
+            missing += 1
+            continue
+        dest = part / "raw" / "assets" / path.resolve().relative_to(real)
+        if not dest.exists():
+            _copy(path, dest)
+    return missing
+
+
+def _copy_pdfs(wiki: config.Wiki, part: Path) -> int:
+    """raw/papers/<citekey>.pdf and <citekey>-preprint.pdf of each paper in the stripped database; returns the count."""
+    conn = sqlite3.connect(f"file:{quote((part / 'kb' / f'{wiki.name}.sqlite').as_posix())}?mode=ro", uri=True)
+    try:
+        keys = [r[0] for r in conn.execute("SELECT citekey FROM papers") if isinstance(r[0], str) and CITEKEY.match(r[0])]
+    finally:
+        conn.close()
+    n = 0
+    for key in keys:
+        for name in (f"{key}.pdf", f"{key}-preprint.pdf"):
+            src = wiki.root / "raw" / "papers" / name
+            if src.is_file() and not src.is_symlink():
+                _copy(src, part / "raw" / "papers" / name)
+                n += 1
+    return n
+
+
+def _copy_tags(wiki: config.Wiki, part: Path) -> None:
+    """The Library's tags file without any key that says what the builder paid (`usd`, `cost` in its name)."""
+    src = wiki.root / TAGS
+    if not src.is_file() or src.is_symlink():
+        return
+    lines = []
+    for line in src.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if isinstance(row, dict):
+            row = {k: v for k, v in row.items() if not PRIVATE_KEY.search(k)}
+        lines.append(json.dumps(row, ensure_ascii=False))
+    dest = part / TAGS
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+def _wiki_toml(wiki: config.Wiki) -> str:
+    f = tomlfile.fmt
+    return "\n".join([
+        f"name = {f(wiki.name)}", f"title = {f(wiki.title)}", f"mode = {f('published')}", "",
+        "[kb]", f"dir = {f('kb')}", f"hf_home = {f(str(Path(os.path.abspath(wiki.hf_home))))}", "",
+        "[models]", f"embed = {f(wiki.embed_model)}", f"rerank = {f(wiki.rerank_model)}", "",
+        "[layers]", f"wiki = {f(wiki.builds_wiki())}", "",
+        "[search]", f"leave_out = {f(list(wiki.left_out))}", ""])
+
+
+def _prune(to: Path, keep: set[str]) -> None:
+    """Delete every release folder but those in `keep`, and every leftover *.partial; a failure only warns."""
+    releases = to / "releases"
+    try:
+        entries = sorted(releases.iterdir())
+    except OSError as exc:
+        print(f"warning: could not prune {releases}: {exc}", file=sys.stderr)
+        return
+    for entry in entries:
+        if entry.name in keep or not (entry.is_dir() or entry.name.endswith(".partial")):
+            continue
+        try:
+            shutil.rmtree(entry)
+        except OSError as exc:
+            print(f"warning: could not prune {entry}: {exc}", file=sys.stderr)
+
+
+def publish(wiki: config.Wiki, to: Path, pdfs: bool = True) -> Path:
+    """Write a release of `wiki` into the release folder `to` and make it current; returns its folder.
+
+    Raises ReleaseError when `to` is not a folder to release into, a run of the wiki is going, or another release
+    into `to` holds its lock. Until `current` is replaced the previous release stays current and nothing of this one
+    remains; after that, a failure to prune old releases only warns."""
+    to = Path(to)
+    _refuse(wiki, to)
+    to.mkdir(parents=True, exist_ok=True)  # the lock file needs its folder
+    lock = to / ".lock"
+    try:
+        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    except FileExistsError:
+        raise ReleaseError(f"a release into {to} is already running (delete {lock} if none is)") from None
+    try:
+        if not (to / MARKER).exists():
+            (to / MARKER).write_text("litwik release folder: `litwik serve` serves the release named in `current`\n",
+                                     encoding="utf-8")
+        before = current(to)
+        rid = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
+        part = to / "releases" / f"{rid}.partial"
+        final = to / "releases" / rid
+        made = part
+        try:
+            strip(wiki.db_path, part / "kb" / f"{wiki.name}.sqlite")
+            pages = _copy_pages(wiki, part)
+            missing = _copy_figures(wiki, part, pages)
+            n_pdfs = _copy_pdfs(wiki, part) if pdfs else 0
+            _copy_tags(wiki, part)
+            (part / "wiki.toml").write_text(_wiki_toml(wiki), encoding="utf-8")
+            counted = [p for p in part.rglob("*") if p.is_file() and p.relative_to(part).as_posix() not in ("wiki.toml", "manifest.json")]
+            manifest = {"release": rid, "wiki": wiki.name, "title": wiki.title,
+                        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "files": len(counted),
+                        "bytes": sum(p.stat().st_size for p in counted), "pdfs": n_pdfs, "missing_figures": missing}
+            (part / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            os.rename(part, final)
+            made = final
+            fd, temp = tempfile.mkstemp(prefix=".current.", suffix=".tmp", dir=to)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(rid + "\n")
+                os.replace(temp, to / "current")  # the commit point
+            except BaseException:
+                Path(temp).unlink(missing_ok=True)
+                raise
+        except BaseException:
+            shutil.rmtree(made, ignore_errors=True)
+            raise
+        try:
+            serving = (to / "serving").read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            serving = ""
+        _prune(to, {rid} | {name for name in (before, serving) if name})
+        return final
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="litwik release", description=(
+        "Publish a read-only snapshot of the wiki for `litwik serve`: its database without the builder's own rows, "
+        "its pages, the figures they use and the PDFs, as a new release in DIR, which becomes the current one."))
+    parser.add_argument("--to", required=True, metavar="DIR", help="the release folder (litwik's own, or empty)")
+    parser.add_argument("--no-pdfs", action="store_true", help="leave the papers' PDFs out")
+    args = parser.parse_args(argv)
+    wiki = config.active()
+    to = Path(args.to).expanduser()
+    try:
+        folder = publish(wiki, to, pdfs=not args.no_pdfs)
+    except ReleaseError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    print(f"release {manifest['release']} of {wiki.name}: {manifest['files']} files, {manifest['bytes'] / 1e6:.1f} MB "
+          f"in {to}; restart litwik serve to serve it")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

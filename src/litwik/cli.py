@@ -37,6 +37,7 @@ TOOLS = {
     "eval": "retrieval accuracy on the wiki's gold set",
     "calibrate": "set the cutoff for 'no close passage in the corpus'",
     "server": "MCP server (stdio) for agents",
+    "release": "publish a read-only snapshot of a wiki for `litwik serve` (--to DIR, --no-pdfs)",
     "service": "local HTTP service for the app and agents: every wiki, models kept loaded",
     "stop": "stop the running service (it says what is still running first; --force stops it anyway)",
     "desktop": "put litwik in the desktop menu (Linux): one click starts the service if needed and opens the app",

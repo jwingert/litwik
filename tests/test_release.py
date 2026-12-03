@@ -1,5 +1,6 @@
 """Tests for published wikis: a wiki.toml with `mode = "published"` opens its database read-only, and
-release.strip copies a database without the builder's own rows (paid facet answers, spend data).
+release.strip copies a database without the builder's own rows (paid facet answers, spend data), and release.publish
+writes a release folder (a stripped database, the pages, the figures they use, the PDFs) that `litwik serve` reads.
 
 Run:  litwik's Python:  python tests/test_release.py   (or through tests/run_portable.py)
 
@@ -11,11 +12,13 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -271,6 +274,163 @@ def test_strip_cleanup_failure_removes_dest() -> None:
     check(dest.exists() and result.get("bytes") == dest.stat().st_size, "a rerun writes dest")
 
 
+# ------------------------------------------------------------------ publish: a release folder
+def make_published_source(name: str) -> "config.Wiki":
+    """A builder wiki `name` for the publish tests: one passage whose image is raw/assets/smith-2020/smith-2020-fig1.jpg,
+    a source page that embeds smith-2020-fig3.png, an unreferenced smith-2020-fig9.jpg, and one paper with its PDF."""
+    toml = make_wiki(name)
+    root = toml.parent
+    db = T / "kb" / name / f"{name}.sqlite"
+    make_db(db)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO passages (pid, citekey, kind, text, image) VALUES "
+                 "('p1', 'smith-2020', 'figure', 'figure legend', 'smith-2020/smith-2020-fig1.jpg')")
+    conn.execute("INSERT INTO papers (citekey, title) VALUES ('smith-2020', 'A paper')")
+    conn.commit()
+    conn.close()
+    (root / "index.md").write_text("# Index\n", encoding="utf-8")
+    (root / "wiki" / "sources").mkdir(parents=True)
+    (root / "wiki" / "sources" / "smith-2020.md").write_text("# Smith 2020\n\n![[smith-2020-fig3.png]]\n", encoding="utf-8")
+    assets = root / "raw" / "assets" / "smith-2020"
+    assets.mkdir(parents=True)
+    for fig in ("smith-2020-fig1.jpg", "smith-2020-fig9.jpg", "smith-2020-fig3.png"):
+        (assets / fig).write_bytes(b"image " + fig.encode())
+    (root / "raw" / "papers").mkdir(parents=True)
+    (root / "raw" / "papers" / "smith-2020.pdf").write_bytes(b"%PDF-1.4 test")
+    (root / "discovery").mkdir()
+    (root / "discovery" / "facet-tags.jsonl").write_text(
+        json.dumps({"key": "W1", "tags": ["a/b"], "usd": 0.4, "total_cost": 1}) + "\n", encoding="utf-8")
+    return config.load(toml)
+
+
+def refusal(wiki, to: Path) -> str | None:
+    """The message of the ReleaseError publish raises, or None when it does not raise one."""
+    try:
+        release.publish(wiki, to)
+    except release.ReleaseError as exc:
+        return str(exc)
+    return None
+
+
+def test_release_layout() -> None:
+    print("test_release_layout")
+    wiki = make_published_source("layout")
+    to = T / "rel" / "layout"
+    folder = release.publish(wiki, to)
+    rid = release.current(to)
+    check(rid is not None and (to / "releases" / rid).is_dir(), f"release.current(to) names a folder in releases ({rid})")
+    check(rid is not None and folder == to / "releases" / rid, f"publish returns that folder ({folder})")
+    published = config.load(to / "releases" / str(rid) / "wiki.toml")
+    check(published.read_only is True, f"its wiki.toml loads with read_only == True ({published.read_only})")
+    conn = common.connect(published.db_path)
+    try:
+        n = conn.execute("SELECT count(*) FROM passages").fetchone()[0]
+    finally:
+        conn.close()
+    check(n == 1, f"connect on its database reads 1 passage ({n})")
+    manifest = json.loads((to / "releases" / str(rid) / "manifest.json").read_text(encoding="utf-8"))
+    check(manifest.get("release") == rid and manifest.get("pdfs") == 1, f"manifest names the release and 1 PDF ({manifest})")
+    check((to / ".litwik-releases").is_file() and not (to / ".lock").exists(), "the marker is made and the lock is gone")
+    tags = (to / "releases" / str(rid) / "discovery" / "facet-tags.jsonl").read_text(encoding="utf-8")
+    check(json.loads(tags) == {"key": "W1", "tags": ["a/b"]}, f"the Library's tags ship without usd or cost keys ({tags.strip()})")
+
+
+def test_release_ships_referenced_figures_only() -> None:
+    print("test_release_ships_referenced_figures_only")
+    wiki = make_published_source("figures")
+    to = T / "rel" / "figures"
+    folder = release.publish(wiki, to)
+    shipped = sorted(p.name for p in (folder / "raw" / "assets" / "smith-2020").iterdir())
+    check(shipped == ["smith-2020-fig1.jpg", "smith-2020-fig3.png"], f"the release holds fig1.jpg and fig3.png only ({shipped})")
+
+
+def test_failed_release_keeps_previous() -> None:
+    print("test_failed_release_keeps_previous")
+    wiki = make_published_source("failed")
+    to = T / "rel" / "failed"
+    release.publish(wiki, to)
+    first = release.current(to)
+    real = release.strip
+
+    def broken(src, dest):
+        raise release.ReleaseError("stand-in strip failed")
+
+    release.strip = broken
+    try:
+        message = refusal(wiki, to)
+    finally:
+        release.strip = real
+    check(message is not None, f"publish raises ReleaseError ({message!r})")
+    check(release.current(to) == first, f"current still names the first release ({release.current(to)})")
+    left = sorted(p.name for p in (to / "releases").glob("*.partial"))
+    check(not left, f"no *.partial remains ({left})")
+
+
+def test_release_refused_while_run_going() -> None:
+    print("test_release_refused_while_run_going")
+    wiki = make_published_source("running")
+    runs_dir = wiki.kb_dir / "runs"
+    runs_dir.mkdir(parents=True)
+    started = datetime.now().astimezone().isoformat()
+    (runs_dir / "status.json").write_text(json.dumps({"state": "running", "started": started}), encoding="utf-8")
+    to = T / "rel" / "running"
+    message = refusal(wiki, to)
+    check(message is not None and "release when it ends" in message, f"raises ReleaseError with 'release when it ends' ({message!r})")
+    check(not (to / "current").exists(), "to/current does not exist")
+
+
+def test_release_refuses_foreign_folder() -> None:
+    print("test_release_refuses_foreign_folder")
+    wiki = make_published_source("foreign")
+    to = T / "rel" / "foreign"
+    to.mkdir(parents=True)
+    (to / "notes.txt").write_text("my notes\n", encoding="utf-8")
+    message = refusal(wiki, to)
+    check(message is not None, f"raises ReleaseError ({message!r})")
+    check((to / "notes.txt").read_text(encoding="utf-8") == "my notes\n", "notes.txt is unchanged")
+    check(sorted(p.name for p in to.iterdir()) == ["notes.txt"], "nothing else is written into to")
+
+
+def test_release_keeps_current_previous_and_serving() -> None:
+    print("test_release_keeps_current_previous_and_serving")
+    wiki = make_published_source("prune")
+    to = T / "rel" / "prune"
+    release.publish(wiki, to)
+    first = release.current(to)
+    (to / "serving").write_text(f"{first}\n", encoding="utf-8")
+    release.publish(wiki, to)
+    release.publish(wiki, to)
+    kept = sorted(p.name for p in (to / "releases").iterdir())
+    check(len(kept) == 3 and first in kept, f"3 folders remain, the served one among them ({kept})")
+    (to / "serving").unlink()
+    last = release.publish(wiki, to)
+    kept = sorted(p.name for p in (to / "releases").iterdir())
+    check(len(kept) == 2, f"after a fourth with serving removed, 2 remain ({kept})")
+    check(release.current(to) == last.name, f"current names the last release ({release.current(to)})")
+
+
+def test_two_releases_in_one_second() -> None:
+    print("test_two_releases_in_one_second")
+    wiki = make_published_source("second")
+    to = T / "rel" / "second"
+    fixed = datetime(2026, 12, 2, 10, 0, 0, tzinfo=timezone.utc)
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed if tz is None else fixed.astimezone(tz)
+
+    real = release.datetime
+    release.datetime = Frozen
+    try:
+        a = release.publish(wiki, to).name
+        b = release.publish(wiki, to).name
+    finally:
+        release.datetime = real
+    check(a != b, f"two different ids ({a}, {b})")
+    check(bool(release.RID.match(a)) and bool(release.RID.match(b)), "both match RID")
+
+
 if __name__ == "__main__":
     test_published_db_refuses_writes()
     test_builder_db_still_writes()
@@ -282,6 +442,13 @@ if __name__ == "__main__":
     test_strip_keeps_legacy_vectors()
     test_strip_failure_leaves_nothing()
     test_strip_cleanup_failure_removes_dest()
+    test_release_layout()
+    test_release_ships_referenced_figures_only()
+    test_failed_release_keeps_previous()
+    test_release_refused_while_run_going()
+    test_release_refuses_foreign_folder()
+    test_release_keeps_current_previous_and_serving()
+    test_two_releases_in_one_second()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
