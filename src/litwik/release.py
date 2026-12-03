@@ -143,7 +143,10 @@ RID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
 MARKER = ".litwik-releases"  # a release folder holding this file is litwik's own
 EMBED = re.compile(r"!\[\[([^\]|/\\:]+\.(?:jpg|jpeg|png|gif))")  # a figure a page embeds: ![[<citekey>-fig2.jpg]]
 CITEKEY = re.compile(r"^[A-Za-z0-9._-]+$")
-TAGS = Path("discovery") / "facet-tags.jsonl"  # the Library's tags (works.Works._tags_file), relative to the wiki folder
+# the Library's tags (works.Works._tags_file), relative to the wiki folder. Do 8 reads "the file the Library tags route
+# reads"; that file is under wiki.root, not wiki.kb_dir, and the published Library reads it at the same path under the
+# release folder, so it ships to part/discovery, not part/kb.
+TAGS = Path("discovery") / "facet-tags.jsonl"
 PRIVATE_KEY = re.compile(r"usd|cost")  # keys of a tags line that say what the builder paid
 
 
@@ -180,21 +183,42 @@ def _copy(src: Path, dest: Path) -> None:
     shutil.copy2(src, dest)
 
 
+def _through_symlink(path: Path, top: Path) -> bool:
+    """True when `path` or a folder between it and `top` is a symlink."""
+    while path != top and top in path.parents:
+        if path.is_symlink():
+            return True
+        path = path.parent
+    return False
+
+
 def _copy_pages(wiki: config.Wiki, part: Path) -> list[Path]:
     """index.md and every *.md under wiki/, at their paths relative to the wiki folder; symlinks are skipped.
     Returns the copies."""
     found = [wiki.root / "index.md"]
     pages = wiki.root / "wiki"
-    if pages.is_dir():
+    if pages.is_dir() and not pages.is_symlink():
         found += sorted(pages.rglob("*.md"))
     copied = []
     for page in found:
-        if page.is_symlink() or not page.is_file():
+        if not page.is_file() or _through_symlink(page, wiki.root):
             continue
         dest = part / page.relative_to(wiki.root)
         _copy(page, dest)
         copied.append(dest)
     return copied
+
+
+def _relative(path: Path, bases: tuple[Path, ...]) -> Path | None:
+    """`path` relative to the first of `bases` it lies under (no '..'); None when under none."""
+    for base in bases:
+        try:
+            rel = path.relative_to(base)
+        except ValueError:
+            continue
+        if rel.parts and ".." not in rel.parts:
+            return rel
+    return None
 
 
 def _copy_figures(wiki: config.Wiki, part: Path, pages: list[Path]) -> int:
@@ -219,10 +243,12 @@ def _copy_figures(wiki: config.Wiki, part: Path, pages: list[Path]) -> int:
             refs[("embed", name)] = next((f / name for f in folders if name.startswith(f.name + "-") and (f / name).is_file()), None)
     missing = 0
     for path in refs.values():
-        if path is None or path.is_symlink() or not path.is_file() or not _inside(path.resolve(), real):
+        rel = _relative(path, (assets, real)) if path is not None else None
+        if rel is None or path.is_symlink() or not path.is_file() or not _inside(path.resolve(), real):
             missing += 1
             continue
-        dest = part / "raw" / "assets" / path.resolve().relative_to(real)
+        # the path the reference names, not the resolved one: the database and the pages still name it
+        dest = part / "raw" / "assets" / rel
         if not dest.exists():
             _copy(path, dest)
     return missing
@@ -298,12 +324,16 @@ def publish(wiki: config.Wiki, to: Path, pdfs: bool = True) -> Path:
     remains; after that, a failure to prune old releases only warns."""
     to = Path(to)
     _refuse(wiki, to)
-    to.mkdir(parents=True, exist_ok=True)  # the lock file needs its folder
     lock = to / ".lock"
+    held = f"a release into {to} is already running (delete {lock} if none is)"
     try:
-        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        to.mkdir(parents=True, exist_ok=True)  # the lock file needs its folder
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except FileExistsError:
-        raise ReleaseError(f"a release into {to} is already running (delete {lock} if none is)") from None
+        raise ReleaseError(held) from None
+    except OSError as exc:
+        raise ReleaseError(f"{held}: {exc}") from None
+    os.close(fd)
     try:
         if not (to / MARKER).exists():
             (to / MARKER).write_text("litwik release folder: `litwik serve` serves the release named in `current`\n",
@@ -340,12 +370,19 @@ def publish(wiki: config.Wiki, to: Path, pdfs: bool = True) -> Path:
             raise
         try:
             serving = (to / "serving").read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):
+        except FileNotFoundError:
             serving = ""
+        except (OSError, UnicodeDecodeError) as exc:
+            # which release is served is unknown: deleting any could take it from under `litwik serve`
+            print(f"warning: could not prune {to / 'releases'}: cannot read {to / 'serving'}: {exc}", file=sys.stderr)
+            return final
         _prune(to, {rid} | {name for name in (before, serving) if name})
         return final
     finally:
-        lock.unlink(missing_ok=True)
+        try:
+            lock.unlink(missing_ok=True)
+        except OSError as exc:  # after the commit point the release stands; before it, the first error is raised
+            print(f"warning: could not delete {lock}: {exc}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:

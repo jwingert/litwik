@@ -431,6 +431,99 @@ def test_two_releases_in_one_second() -> None:
     check(bool(release.RID.match(a)) and bool(release.RID.match(b)), "both match RID")
 
 
+def test_release_unreadable_serving_prunes_nothing() -> None:
+    print("test_release_unreadable_serving_prunes_nothing")
+    wiki = make_published_source("unreadable")
+    to = T / "rel" / "unreadable"
+    for _ in range(3):
+        release.publish(wiki, to)
+    before = sorted(p.name for p in (to / "releases").iterdir())
+    (to / "serving").mkdir()  # reading it fails with an error that is not FileNotFoundError
+    last = release.publish(wiki, to)
+    kept = sorted(p.name for p in (to / "releases").iterdir())
+    check(kept == sorted(before + [last.name]), f"no release is pruned when serving cannot be read ({before} -> {kept})")
+    check(release.current(to) == last.name, f"the new release is current ({release.current(to)})")
+
+
+def test_release_skips_symlinked_wiki_folder() -> None:
+    print("test_release_skips_symlinked_wiki_folder")
+    wiki = make_published_source("linkedpages")
+    outside = T / "outside-pages"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "external.md").write_text("# external\n", encoding="utf-8")
+    (outside / "sub" / "deep.md").write_text("# deep\n", encoding="utf-8")
+    try:
+        (wiki.root / "wiki" / "linked").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        print(f"  skip  symlinks are not available ({exc})")
+        return
+    folder = release.publish(wiki, T / "rel" / "linkedpages")
+    check(not (folder / "wiki" / "linked").exists(), "no page reached through a symlinked folder ships")
+    check((folder / "wiki" / "sources" / "smith-2020.md").is_file(), "the wiki's own page ships")
+
+    wiki2 = make_published_source("linkedwiki")
+    shutil.rmtree(wiki2.root / "wiki")
+    (wiki2.root / "wiki").symlink_to(outside, target_is_directory=True)
+    folder = release.publish(wiki2, T / "rel" / "linkedwiki")
+    check(not (folder / "wiki").exists(), "a symlinked wiki folder ships no page")
+
+
+def test_release_figure_alias_keeps_path() -> None:
+    print("test_release_figure_alias_keeps_path")
+    wiki = make_published_source("alias")
+    assets = wiki.root / "raw" / "assets"
+    (assets / "smith-2020").rename(assets / "shared")
+    try:
+        (assets / "smith-2020").symlink_to(assets / "shared", target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        print(f"  skip  symlinks are not available ({exc})")
+        return
+    folder = release.publish(wiki, T / "rel" / "alias")
+    got = folder / "raw" / "assets" / "smith-2020"
+    check((got / "smith-2020-fig1.jpg").is_file() and (got / "smith-2020-fig3.png").is_file(),
+          f"figures ship at the path the references name ({sorted(p.relative_to(folder).as_posix() for p in folder.rglob('*.*g'))})")
+    check(not (folder / "raw" / "assets" / "shared").exists(), "nothing ships under the alias target's name")
+
+
+def test_release_lock_errors() -> None:
+    print("test_release_lock_errors")
+    wiki = make_published_source("lockerr")
+    to = T / "rel" / "lockerr"
+    real_open = os.open
+
+    def denied(path, *args, **kwargs):
+        if str(path).endswith(".lock"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, *args, **kwargs)
+
+    os.open = denied
+    try:
+        message = refusal(wiki, to)
+    finally:
+        os.open = real_open
+    check(message is not None and "already running" in message, f"a lock that cannot be made raises ReleaseError ({message!r})")
+    check(not (to / "current").exists(), "to/current does not exist")
+
+    real_unlink = Path.unlink
+
+    def stuck(self, *args, **kwargs):
+        if self.name == ".lock":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_unlink(self, *args, **kwargs)
+
+    Path.unlink = stuck
+    error = None
+    try:
+        folder = release.publish(wiki, to)
+    except Exception as exc:  # noqa: BLE001 - the check reports it
+        error, folder = exc, None
+    finally:
+        Path.unlink = real_unlink
+    check(error is None and folder is not None, f"a lock that cannot be deleted after the commit only warns ({error!r})")
+    check(folder is not None and release.current(to) == folder.name, f"the release is current ({release.current(to)})")
+    (to / ".lock").unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     test_published_db_refuses_writes()
     test_builder_db_still_writes()
@@ -449,6 +542,10 @@ if __name__ == "__main__":
     test_release_refuses_foreign_folder()
     test_release_keeps_current_previous_and_serving()
     test_two_releases_in_one_second()
+    test_release_unreadable_serving_prunes_nothing()
+    test_release_skips_symlinked_wiki_folder()
+    test_release_figure_alias_keeps_path()
+    test_release_lock_errors()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
