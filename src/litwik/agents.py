@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import os
 import re
@@ -861,8 +862,14 @@ class OpenAIRuntime:
     def __init__(self, session: "Session"):
         self.session = session
         self.tools = WikiTools(session.wiki)
+        self.knowledge_last = "auto"  # the knowledge choice of the last message, for a system message rebuilt by rebind()
         self.messages: list[dict] = [{"role": "system", "content": self._system("auto")}]
         self.stop = threading.Event()
+
+    def rebind(self) -> None:
+        """Follow the session to the wiki it now reads (Session.switch): that wiki's tools, and a system message naming it."""
+        self.tools = WikiTools(self.session.wiki)
+        self.messages[0]["content"] = self._system(self.knowledge_last)
 
     @property
     def may_edit(self) -> bool:
@@ -879,12 +886,14 @@ class OpenAIRuntime:
         setup = {"read": SETUP_READ_NOTE, "edit": SETUP_EDIT_NOTE, "setup": SETUP_RUN_SETUP_NOTE}[self.mode]
         return OPENAI_SYSTEM.format(title=self.session.wiki.title, editing=editing, knowledge=KNOWLEDGE_NOTE[knowledge], setup=setup)
 
-    async def _permit(self, name: str, arguments: dict, emit: Emit) -> bool:
-        """Ask the user to allow one change (to a document, or to the wiki's setup); wait for the answer in the pane."""
+    async def _permit(self, name: str, arguments: dict, emit: Emit, tools: WikiTools | None = None) -> bool:
+        """Ask the user to allow one change (to a document, or to the wiki's setup); wait for the answer in the pane.
+        `tools` are the wiki tools the call is made with (the chat may have changed wiki since the turn began)."""
+        tools = tools or self.tools
         request_id = uuid.uuid4().hex[:12]
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.session.pending[request_id] = future
-        title, description = await asyncio.to_thread(self.tools.describe_change, name, arguments)
+        title, description = await asyncio.to_thread(tools.describe_change, name, arguments)
         emit({"type": "permission", "request_id": request_id, "tool": name, "input": arguments,
               "title": title, "description": description})
         try:
@@ -939,6 +948,7 @@ class OpenAIRuntime:
         return "".join(text), [calls[i] for i in sorted(calls)], usage
 
     async def run(self, text: str, emit: Emit, knowledge: str = "auto") -> None:
+        self.knowledge_last = knowledge
         self.stop.clear()
         self.messages[0] = {"role": "system", "content": self._system(knowledge)}  # the choice holds for this message
         self.messages.append({"role": "user", "content": text})
@@ -1006,17 +1016,18 @@ class OpenAIRuntime:
                 except ValueError:
                     arguments = None
                 emit({"type": "tool", "id": call["id"], "name": name, "input": arguments if arguments is not None else {}})
+                tools = self.tools  # read once: a switch of wiki between two calls must not split one call across two wikis
                 if arguments is None:
                     ok, result = False, "the arguments were not valid JSON"
-                elif name in writable and (refused := await asyncio.to_thread(self.tools.refusal, name, arguments, mode)):
+                elif name in writable and (refused := await asyncio.to_thread(tools.refusal, name, arguments, mode)):
                     ok, result = False, refused
-                elif name in writable and self.tools.asks(name, mode) and not await self._permit(name, arguments, emit):
+                elif name in writable and tools.asks(name, mode) and not await self._permit(name, arguments, emit, tools):
                     ok, result = False, "The user did not allow this change."
                 else:
-                    self.tools.seen = None
-                    ok, result = await asyncio.to_thread(self.tools.call, name, arguments, mode, knowledge)
-                    if name == "view_linked_image" and ok and self.tools.seen:
-                        pictures.append(self.tools.seen)
+                    tools.seen = None
+                    ok, result = await asyncio.to_thread(tools.call, name, arguments, mode, knowledge)
+                    if name == "view_linked_image" and ok and tools.seen:
+                        pictures.append(tools.seen)
                 emit({"type": "tool_result", "id": call["id"], "ok": ok, "summary": result[:300]})
                 self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
             if pictures:  # after every tool's answer, as the message order of the protocol asks
@@ -1050,6 +1061,10 @@ class ClaudeRuntime:
         # whether the program runs on an API key (billed by use): the connection says so, and then the program itself as it starts
         self.billed = on_key(getattr(session, "spec", None) or {})
         self.totals = [0, 0, 0.0]  # the session's running totals when last logged: tokens in, tokens out, dollars
+
+    def rebind(self) -> None:
+        """Follow the session to the wiki it now reads (Session.switch): that wiki's tools."""
+        self.tools = WikiTools(self.session.wiki)
 
     async def _ledger(self, message: Any) -> None:
         """Log what one message of the chat cost. On an API key: billed dollars, which count against the month's limit.
@@ -1592,9 +1607,16 @@ class ClaudeRuntime:
 class Session:
     """One chat. A task of its own owns the agent, because the Claude client must be used from the task that opened it."""
 
-    def __init__(self, wiki_name: str, wiki: config.Wiki, agent: str, spec: dict, model: str, mode: str, service_url: str):
+    def __init__(self, wiki_name: str, wiki: config.Wiki, agent: str, spec: dict, model: str, mode: str, service_url: str,
+                 served: dict[str, config.Wiki] | None = None):
         self.id = uuid.uuid4().hex[:16]
         self.wiki_name, self.wiki, self.agent, self.spec = wiki_name, wiki, agent, spec
+        # the wikis this service serves (the service's own dict, so a wiki adopted or reloaded later is seen): the chat
+        # may change to any of them (switch). Its documents folder stays the one it was opened with (D27).
+        self.served: dict[str, config.Wiki] = served if served is not None else {wiki_name: wiki}
+        self.start_root = wiki.root
+        self.documents_dir = wiki.documents_dir
+        self.pending_wiki: str | None = None  # a wiki the person chose while a turn ran: taken when the turn ends
         self.model, self.mode, self.service_url = model, mode, service_url
         self.pending: dict[str, asyncio.Future] = {}
         self.busy = False
@@ -1607,6 +1629,27 @@ class Session:
 
     def info(self) -> dict:
         return {"id": self.id, "wiki": self.wiki_name, "agent": self.agent, "model": self.model, "mode": self.mode, "busy": self.busy}
+
+    def switch(self, wiki_name: object, by: str = "person") -> dict:
+        """Change the wiki this chat reads and cites from; the conversation and the documents folder stay. A change the
+        person asks for while a turn runs waits for the turn to end ("pending": True)."""
+        if not isinstance(wiki_name, str) or wiki_name not in self.served:
+            raise KeyError(f"no wiki '{wiki_name}' (known: {', '.join(sorted(self.served))})")
+        title = self.served[wiki_name].title
+        if wiki_name == self.wiki_name:
+            self.pending_wiki = None  # the person chose the wiki the chat is on: a change chosen before it is dropped
+            return {"wiki": wiki_name, "title": title, "pending": False}
+        if by == "person" and self.busy:
+            self.pending_wiki = wiki_name
+            return {"wiki": wiki_name, "title": title, "pending": True}
+        return self._apply_wiki(wiki_name)
+
+    def _apply_wiki(self, wiki_name: str) -> dict:
+        self.wiki = dataclasses.replace(self.served[wiki_name], documents_dir=self.documents_dir)  # D27
+        self.wiki_name = wiki_name
+        self._runtime.rebind()
+        self._put({"type": "wiki", "wiki": wiki_name, "title": self.wiki.title})
+        return {"wiki": wiki_name, "title": self.wiki.title, "pending": False}
 
     def _put(self, event: dict | None) -> None:
         """Queue an event for the reader of this turn. Safe from a worker thread (the openai-compatible loop streams in
@@ -1625,6 +1668,13 @@ class Session:
             except Exception as exc:  # noqa: BLE001 - the chat reports the failure and stays usable
                 self._put({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
             finally:
+                # a wiki the person chose during the turn is taken now, before the turn's end, so its event reaches them
+                name, self.pending_wiki = self.pending_wiki, None
+                if name is not None and name != self.wiki_name:
+                    try:
+                        self._apply_wiki(name)
+                    except Exception as exc:  # noqa: BLE001 - a wiki that went away: say so; the chat stays where it is
+                        self._put({"type": "error", "message": f"could not change to wiki '{name}': {type(exc).__name__}: {exc}"[:600]})
                 self._put(None)
 
     async def turn(self, text: str, knowledge: str = "auto", mode: str | None = None) -> AsyncIterator[dict]:
@@ -1694,7 +1744,8 @@ class Sessions:
         mode = mode_of(mode)
         if mode == "full" and spec["kind"] != "claude-code":  # only Claude Code has tools of its own to be given in full
             mode = "edit"
-        session = Session(wiki_name, self.wikis[wiki_name], agent, spec, model or spec.get("model", ""), mode, self.service_url)
+        session = Session(wiki_name, self.wikis[wiki_name], agent, spec, model or spec.get("model", ""), mode, self.service_url,
+                          self.wikis)
         self.sessions[session.id] = session
         return session
 

@@ -1,0 +1,267 @@
+"""Tests for a chat that changes wiki while it stays open (agents.Session.switch, POST /api/agent/sessions/{id}/wiki).
+
+Run:  litwik's Python:  python tests/test_chat_switch.py   (or through tests/run_portable.py)
+
+Everything happens in a temp folder: the home folder (HOME), litwik's own folder (LITWIK_HOME), two small wikis `a`
+and `b` (titled A and B) with their knowledge bases, and the documents folder. The chat is an openai-compatible
+stand-in that is never sent a message: nothing goes over the network and no model is loaded (documents.coverage is a
+stand-in). Exit code 0 when every check passes.
+"""
+from __future__ import annotations
+
+import asyncio
+import atexit
+import dataclasses
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+T = Path(os.path.realpath(tempfile.mkdtemp(prefix="litwik_chat_switch_test_")))
+atexit.register(shutil.rmtree, T, ignore_errors=True)
+os.environ["HOME"] = str(T / "user")
+os.environ["USERPROFILE"] = str(T / "user")
+os.environ["LITWIK_HOME"] = str(T / "home")
+os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+for var in ("LITWIK_KB_DIR", "LITWIK_DB"):
+    os.environ.pop(var, None)
+
+
+def make_wiki(name: str, title: str) -> Path:
+    root = T / "wikis" / name
+    root.mkdir(parents=True)
+    kb = T / "kb" / name
+    (root / "wiki.toml").write_text(f'name = "{name}"\ntitle = "{title}"\n\n[kb]\ndir = "{kb.as_posix()}"\n', encoding="utf-8")
+    return root / "wiki.toml"
+
+
+WIKI_A = make_wiki("a", "A")
+WIKI_B = make_wiki("b", "B")
+os.environ["LITWIK_WIKI"] = str(WIKI_A)  # common.py reads the active wiki when it is imported
+
+from litwik import agents, build, common, config, documents  # noqa: E402
+
+documents.coverage = lambda statement, passages, *args, **kwargs: [0.9 for _ in passages]  # no model
+
+for path in (WIKI_A, WIKI_B):
+    wiki = config.load(path)
+    wiki.kb_dir.mkdir(parents=True, exist_ok=True)
+    conn = common.connect(wiki.db_path)
+    conn.executescript(build.SCHEMA)
+    conn.commit()
+    conn.close()
+
+# an openai-compatible endpoint nobody listens on: a session is opened with it, never sent a message
+SPEC = {"kind": "openai-compatible", "label": "stand-in", "base_url": "http://127.0.0.1:9/v1"}
+
+RESULTS: list[tuple[bool, str]] = []
+
+
+def check(cond, msg: str) -> None:
+    RESULTS.append((bool(cond), msg))
+    print(("  ok    " if cond else "  FAIL  ") + msg, flush=True)
+
+
+def served() -> dict[str, config.Wiki]:
+    return {"a": config.load(WIKI_A), "b": config.load(WIKI_B)}
+
+
+def open_session(wikis: dict[str, config.Wiki] | None = None) -> agents.Session:
+    """A chat on wiki a (call from a running event loop: a Session starts a task of its own)."""
+    wikis = wikis or served()
+    return agents.Session("a", wikis["a"], "stand-in", SPEC, "m", "read", "http://127.0.0.1:9", wikis)
+
+
+def queued(session: agents.Session) -> list:
+    out = []
+    while not session._events.empty():
+        out.append(session._events.get_nowait())
+    return out
+
+
+def test_switch_rebinds_tools() -> None:
+    print("test_switch_rebinds_tools")
+
+    async def go():
+        session = open_session()
+        check(session._runtime.tools.wiki.name == "a", "the chat starts with wiki a's tools")
+        got = session.switch("b")
+        check(got == {"wiki": "b", "title": "B", "pending": False}, f"switch answers the new wiki ({got})")
+        check(session._runtime.tools.wiki.name == "b", f"the tools are wiki b's ({session._runtime.tools.wiki.name})")
+        check(session.wiki_name == "b", "the chat is on wiki b")
+        system = session._runtime.messages[0]["content"]
+        check('"B"' in system and '"A"' not in system, "the system message names B, not A")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_switch_emits_event() -> None:
+    print("test_switch_emits_event")
+
+    async def go():
+        session = open_session()
+        session.switch("b")
+        await asyncio.sleep(0)  # _put hands the event over through the loop
+        events = queued(session)
+        check(events == [{"type": "wiki", "wiki": "b", "title": "B"}], f"one wiki event is queued ({events})")
+        same = session.switch("b")
+        await asyncio.sleep(0)
+        check(same == {"wiki": "b", "title": "B", "pending": False} and queued(session) == [],
+              f"the wiki the chat is on: answered at once, no event ({same})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_switch_unknown() -> None:
+    print("test_switch_unknown")
+
+    async def go():
+        session = open_session()
+        for value in ("zz", None, 3):
+            try:
+                session.switch(value)
+                check(False, f"{value!r} is refused")
+            except KeyError as exc:
+                want = f"no wiki '{value}' (known: a, b)"
+                check(exc.args[0] == want, f"{value!r}: {exc.args[0]!r}")
+        check(session.wiki_name == "a", "the chat stays on wiki a")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_busy_switch_waits() -> None:
+    print("test_busy_switch_waits")
+
+    async def go():
+        session = open_session()
+        release = asyncio.Event()
+
+        async def run(text, emit, knowledge="auto"):  # a turn that answers when the test lets it
+            emit({"type": "text", "delta": "answer"})
+            await release.wait()
+
+        session._runtime.run = run
+        session.busy = True
+        got = session.switch("b")
+        check(got == {"wiki": "b", "title": "B", "pending": True}, f"a switch during a turn waits ({got})")
+        check(session.wiki_name == "a" and session.pending_wiki == "b", "the chat is still on wiki a, with b pending")
+        session.busy = False  # a turn now runs: the change waits for its end
+        events: list[dict] = []
+
+        async def read():
+            async for event in session.turn("hello"):
+                events.append(event)
+
+        reader = asyncio.create_task(read())
+        for _ in range(50):
+            await asyncio.sleep(0)
+        check(session.busy and session.wiki_name == "a", "during the turn the chat is still on wiki a")
+        later = session.switch("b")
+        check(later["pending"], "a second choice during the turn also waits")
+        release.set()
+        await asyncio.wait_for(reader, 10)
+        check(session.wiki_name == "b", f"after the turn ends the chat is on wiki b ({session.wiki_name})")
+        check(session.pending_wiki is None, "nothing is left pending")
+        check(session._runtime.tools.wiki.name == "b", "the tools are wiki b's")
+        check({"type": "wiki", "wiki": "b", "title": "B"} in events, "the turn's reader gets the wiki event")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_switch_keeps_documents_dir() -> None:
+    print("test_switch_keeps_documents_dir")
+    d1, d2 = T / "d1", T / "d2"
+
+    async def go():
+        wikis = served()
+        wikis["a"] = dataclasses.replace(wikis["a"], documents_dir=d1)
+        session = open_session(wikis)
+        check(session.documents_dir == d1, "the chat keeps the documents folder it was opened with")
+        wikis["b"] = dataclasses.replace(wikis["b"], documents_dir=d2)  # the service reloads wiki b with another folder
+        session.switch("b")
+        check(session.wiki.documents_dir == d1, f"after the switch the documents folder is still d1 ({session.wiki.documents_dir})")
+        check(session.wiki.root == wikis["b"].root, "the rest of the wiki is b's")
+        check(session._runtime.tools.wiki.documents_dir == d1, "the tools write documents in d1")
+        await session.close()
+
+    asyncio.run(go())
+
+
+SERVICE: list[str] = []
+
+
+def call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+    """A request to a service made by create_app with wikis a and b, started on first use."""
+    import socket
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+
+    from litwik import servicetoken, service
+
+    if not SERVICE:
+        import uvicorn
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        app = service.create_app(served(), port)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+        threading.Thread(target=server.run, daemon=True).start()
+        SERVICE.append(f"http://127.0.0.1:{port}")
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(urllib.request.Request(SERVICE[0] + "/api/health", headers=servicetoken.header()), timeout=5):
+                    break
+            except (urllib.error.URLError, ConnectionError):
+                time.sleep(0.2)
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(SERVICE[0] + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read()
+    try:
+        return status, json.loads(raw or b"{}")
+    except ValueError:  # an answer that is not JSON (no such route): its text, for the message
+        return status, {"error": raw.decode("utf-8", "replace")}
+
+
+def test_switch_route() -> None:
+    print("test_switch_route")
+    status, opened = call("POST", "/api/wikis/a/agent/sessions", {"agent": "ollama", "model": "m"})
+    check(status == 200 and opened.get("wiki") == "a", f"a chat opens on wiki a ({status}, {opened})")
+    chat = opened.get("id", "none")
+    status, got = call("POST", f"/api/agent/sessions/{chat}/wiki", {"wiki": "b"})
+    check(status == 200, f"the switch answers 200 ({status}, {got})")
+    check(got == {"wiki": "b", "title": "B", "pending": False}, f"body {got}")
+    status, got = call("POST", f"/api/agent/sessions/{chat}/wiki", {"wiki": "zz"})
+    check(status == 404 and got.get("error") == "no wiki 'zz' (known: a, b)", f"an unknown wiki: 404 with its message ({status}, {got})")
+    status, got = call("POST", "/api/agent/sessions/nosuchchat/wiki", {"wiki": "b"})
+    check(status == 404, f"an unknown chat: 404 ({status}, {got})")
+    call("DELETE", f"/api/agent/sessions/{chat}")
+
+
+if __name__ == "__main__":
+    test_switch_rebinds_tools()
+    test_switch_emits_event()
+    test_switch_unknown()
+    test_busy_switch_waits()
+    test_switch_keeps_documents_dir()
+    test_switch_route()
+    failed = [msg for ok, msg in RESULTS if not ok]
+    print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
+    sys.exit(1 if failed else 0)

@@ -1255,6 +1255,18 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         await session.stop()
         return JSONResponse({"ok": True})
 
+    async def agent_wiki(request):
+        """Change the wiki a chat reads and cites from; the conversation and its documents stay. While the chat answers,
+        the change waits for the answer to end ("pending": true)."""
+        session = chat_of(request)
+        if session is None:
+            return fail(404, "no such chat (chats end when the service restarts)")
+        data = await body_of(request)
+        try:
+            return JSONResponse(session.switch(data.get("wiki")))
+        except KeyError as exc:
+            return fail(404, str(exc.args[0]) if exc.args else str(exc))
+
     async def agent_close(request):
         return JSONResponse({"ok": True}) if await chats.close(request.path_params["session"]) else fail(404, "no such chat")
 
@@ -1522,6 +1534,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route("/api/agent/sessions/{session}/turn", agent_turn, methods=["POST"]),
         Route("/api/agent/sessions/{session}/permission", agent_permission, methods=["POST"]),
         Route("/api/agent/sessions/{session}/stop", agent_stop, methods=["POST"]),
+        Route("/api/agent/sessions/{session}/wiki", agent_wiki, methods=["POST"]),
         Route("/api/agent/sessions/{session}", agent_close, methods=["DELETE"]),
     ]
     routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/"))
