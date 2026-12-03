@@ -43,7 +43,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 import threading
@@ -91,10 +90,6 @@ CSL_TYPE = {"journal-article": "article-journal", "proceedings-article": "paper-
 
 _LOCKS: dict[Path, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
-# what a new file of a document gets, as write_text gave it: what the umask leaves of rw-rw-rw-
-_UMASK = os.umask(0)
-os.umask(_UMASK)
-NEW_FILE_MODE = 0o666 & ~_UMASK
 
 
 def lock_for(folder: Path) -> threading.RLock:
@@ -252,10 +247,13 @@ class Documents:
         return folder
 
     def draft(self, folder: Path) -> Path:
-        """The document's draft.html. A document that only has an earlier Markdown draft gets one made from it."""
+        """The document's draft.html. A document that only has an earlier Markdown draft gets one made from it (under
+        the document's lock, so a draft written meanwhile is never replaced by the converted Markdown)."""
         path = folder / "draft.html"
         if not path.is_file():
-            self._write(path, richdoc.from_markdown((folder / "draft.md").read_text(encoding="utf-8"), pandoc()))
+            with lock_for(folder):
+                if not path.is_file():
+                    self._write(path, richdoc.from_markdown((folder / "draft.md").read_text(encoding="utf-8"), pandoc()))
         return path
 
     def tree(self, folder: Path) -> richdoc.Node:
@@ -307,20 +305,21 @@ class Documents:
         refs = self._json(folder, "refs.json", list, "a list of objects")
         return [] if refs is None else refs
 
+    def _readable(self, folder: Path) -> dict:
+        """The document's settings, once document.json and refs.json are known to be readable: a change checks this
+        before it writes anything, so an unreadable file refuses it with nothing changed."""
+        self._refs(folder)
+        return self._meta(folder)
+
     @staticmethod
     def _write(path: Path, text: str) -> None:
-        """Write a file whole: a temp file beside it, then a rename over it. The file keeps its mode (a new one gets
-        what the umask allows); on any error the temp file is removed and the file is as it was."""
+        """Write a file whole: a temp file beside it, then a rename over it. On any error the temp file is removed and
+        the file is as it was."""
         handle, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
         tmp = Path(name)
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
-            try:
-                mode = stat.S_IMODE(path.stat().st_mode)
-            except FileNotFoundError:
-                mode = NEW_FILE_MODE
-            os.chmod(tmp, mode)
             os.replace(tmp, path)
         except BaseException:
             tmp.unlink(missing_ok=True)
@@ -390,6 +389,7 @@ class Documents:
             self._write(folder / "document.json", json.dumps(meta, indent=2) + "\n")
         return self.get(made["id"]) | {"imported": {"file": clean, "notes": read["notes"], "pictures": len(read["pictures"])}}
 
+    @_holding  # the HTML and its stamp are of the same version
     def get(self, doc: str) -> dict:
         folder = self.folder(doc)
         draft = self.draft(folder)
@@ -411,13 +411,13 @@ class Documents:
         back with conflict set. `text` None leaves the draft alone. `folders` is the list of folders linked to the
         document ({name, path}); each must exist."""
         folder = self.folder(doc)
+        meta = self._readable(folder)
         draft = self.draft(folder)
         if text is not None:
             if stamp is not None and stamp != self._stamp(draft):
                 return self.get(doc) | {"conflict": True}
             self._keep_if_stale(folder, "auto", AUTO_SNAPSHOT_S)
             self._write(draft, text)
-        meta = self._meta(folder)
         if title is not None or style is not None or page is not None or folders is not None:
             if style is not None and style and not STYLE.match(style):
                 raise DocumentError("a citation style is named like 'nature' or 'apa' (letters, digits, hyphens)")
@@ -923,6 +923,7 @@ class Documents:
         folder = self.folder(doc)
         if not re.fullmatch(r"\d{8}-\d{6}-[a-z0-9-]+\.html", name) or not (folder / "history" / name).is_file():
             raise DocumentError("no such kept version of this document", 404)
+        self._readable(folder)
         self.snapshot(folder, "restore")
         self._write(self.draft(folder), (folder / "history" / name).read_text(encoding="utf-8"))
         return self.get(doc)
@@ -934,6 +935,7 @@ class Documents:
         Markdown with citations written [@key#p7]. A footnote is shown twice: where its number stands in its block,
         as ^[the note's text], and after that block as an entry of its own ("footnote 3", with its id)."""
         folder = self.folder(doc)
+        self._readable(folder)
         root = self.tree(folder)
         if richdoc.ensure_ids(root):
             self._write(self.draft(folder), richdoc.serialize(root))
@@ -1016,6 +1018,7 @@ class Documents:
         if len(operations) > 40:
             raise DocumentError("at most 40 operations in one call")
         folder = self.folder(doc)
+        self._readable(folder)
         draft = self.draft(folder)
         root = richdoc.parse(draft.read_text(encoding="utf-8"))
         richdoc.ensure_ids(root)
@@ -1166,6 +1169,7 @@ class Documents:
         With `tracked`, the file shows the changes since the previous round as tracked changes (made by Word's own
         Compare), so co-authors see what is new."""
         folder = self.folder(doc)
+        self._readable(folder)
         draft = self.draft(folder)
         root = richdoc.parse(draft.read_text(encoding="utf-8"))
         if richdoc.ensure_ids(root):  # every block needs its id before it goes out

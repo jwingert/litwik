@@ -283,7 +283,26 @@ def test_bad_refs_refuses() -> None:
     except documents.DocumentError as exc:
         check(exc.status == 409, f"cite refuses a refs.json that is not a list of objects ({exc.status}: {exc})")
     check(refs.read_text(encoding="utf-8") == '{"id": "x"}', "that refs.json is left as it was")
-    meta = config.documents_root() / doc / "document.json"
+    folder = config.documents_root() / doc
+    draft = folder / "draft.html"
+    before = draft.read_text(encoding="utf-8")
+    try:
+        docs.edit(doc, [{"op": "insert", "after": "end", "markdown": "New text [@smith-2020]."}])
+        check(False, "edit refuses a refs.json that cannot be read")
+    except documents.DocumentError as exc:
+        check(exc.status == 409, f"edit refuses a refs.json that cannot be read ({exc.status}: {exc})")
+    check(draft.read_text(encoding="utf-8") == before and not (folder / "history").exists(), "edit changed nothing (draft, history)")
+    (folder / "history").mkdir()
+    (folder / "history" / "20260101-000000-copy.html").write_text("<p>old</p>\n", encoding="utf-8")
+    try:
+        docs.restore(doc, "20260101-000000-copy.html")
+        check(False, "restore refuses a refs.json that cannot be read")
+    except documents.DocumentError as exc:
+        check(exc.status == 409, f"restore refuses a refs.json that cannot be read ({exc.status}: {exc})")
+    check(draft.read_text(encoding="utf-8") == before and len(list((folder / "history").iterdir())) == 1, "restore changed nothing")
+    shutil.rmtree(folder / "history")
+    refs.write_text("[]\n", encoding="utf-8")
+    meta = folder / "document.json"
     meta.write_text("{", encoding="utf-8")
     try:
         docs.save(doc, None, title="New title")
@@ -291,7 +310,13 @@ def test_bad_refs_refuses() -> None:
     except documents.DocumentError as exc:
         check(exc.status == 409 and "document.json" in str(exc), f"save refuses a document.json that is not JSON ({exc.status}: {exc})")
     check(meta.read_text(encoding="utf-8") == "{", "document.json is left as it was")
-    left = sorted(p.name for p in (config.documents_root() / doc).iterdir() if p.is_file())
+    try:
+        docs.save(doc, "<p>new text</p>\n", title="New title")
+        check(False, "save of new text refuses a document.json that is not JSON")
+    except documents.DocumentError as exc:
+        check(exc.status == 409, f"save of new text refuses a document.json that is not JSON ({exc.status}: {exc})")
+    check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was")
+    left = sorted(p.name for p in folder.iterdir() if p.is_file())
     check(left == ["document.json", "draft.html", "refs.json"], f"no temp file is left ({left})")
 
 
@@ -333,6 +358,43 @@ def test_parallel_cites_both_kept() -> None:
     check(ids == {"smith-2020", "jones-2019"}, f"refs.json keeps both entries ({ids})")
 
 
+def test_reads_hold_the_lock() -> None:
+    print("test_reads_hold_the_lock")
+    import threading
+
+    docs = documents.Documents(config.load(WIKI_A))
+    doc = docs.create("Read under the lock")["id"]
+    folder = config.documents_root() / doc
+    old = folder / "old-md"
+    old.mkdir()
+    (old / "draft.md").write_text("Old text.\n", encoding="utf-8")
+    for name in ("document.json", "refs.json"):
+        shutil.copy(folder / name, old / name)
+    seen: dict = {}
+
+    def run(name, work):
+        try:
+            seen[name] = work()
+        except Exception as exc:  # noqa: BLE001 - reported as a failed check
+            seen[name] = exc
+
+    with documents.lock_for(folder):
+        t = threading.Thread(target=run, args=("get", lambda: docs.get(doc)))
+        t.start()
+        t.join(0.3)
+        check(t.is_alive(), "get waits while the document's lock is held")
+    t.join()
+    check(isinstance(seen.get("get"), dict), f"get then runs ({seen.get('get')!r})")
+    with documents.lock_for(old):
+        t = threading.Thread(target=run, args=("draft", lambda: docs.draft(old)))
+        t.start()
+        t.join(0.3)
+        check(t.is_alive() and not (old / "draft.html").exists(), "a Markdown draft is not converted while the lock is held")
+        documents.Documents._write(old / "draft.html", "<p>newer</p>\n")
+    t.join()
+    check((old / "draft.html").read_text(encoding="utf-8") == "<p>newer</p>\n", "a draft written meanwhile is kept")
+
+
 if __name__ == "__main__":
     test_root_default()
     test_root_from_settings()
@@ -343,6 +405,7 @@ if __name__ == "__main__":
     test_document_seen_from_both()
     test_bad_refs_refuses()
     test_parallel_cites_both_kept()
+    test_reads_hold_the_lock()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
