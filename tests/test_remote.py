@@ -209,6 +209,67 @@ def test_mcp_entry_has_no_token() -> None:
     check(entry["mcpServers"]["lab-ac"]["url"] == f"{URL}/mcp/ac/", f"the entry's url is the server's MCP ({text})")
 
 
+FIRST: list = []  # the first-run service of a member home with only a remote: (server, thread, port)
+
+
+def first_run(method: str, path: str, body: dict | None = None) -> tuple[int, bytes]:
+    """(status, body) of one request to the first-run service, with the fresh home's local token."""
+    sent = {"X-Litwik": "1", "Content-Type": "application/json", **servicetoken.header()}
+    data = json.dumps(body if body is not None else {}).encode("utf-8") if method == "POST" else None
+    req = urllib.request.Request(f"http://127.0.0.1:{FIRST[2]}{path}", data=data, method=method, headers=sent)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def start_first_run() -> None:
+    """A member home with only a remote (LITWIK_HOME switched to it), and the service main() starts there."""
+    os.environ["LITWIK_HOME"] = str(T / "fresh")
+    remote.connect(URL, "lab-ac", TOKEN)
+    port = free_port()
+    app = service.LocalOnly(remote.Relay(service.FirstRun(port, False)), port)  # as service.main builds it with no wiki
+    FIRST.extend([*started(app, port), port])
+
+
+def stop_first_run() -> None:
+    if FIRST:
+        FIRST[0].should_exit = True
+        FIRST[1].join(20)
+    os.environ["LITWIK_HOME"] = str(T / "member")
+
+
+def test_first_run_lists_remote() -> None:
+    print("test_first_run_lists_remote")
+    check("wikis" not in tomllib.loads((T / "fresh" / "wikis.toml").read_text(encoding="utf-8")), "the fresh home has no local wiki")
+    status, body = first_run("GET", "/api/wikis")
+    listed = json.loads(body) if status == 200 else []
+    entry = next((w for w in listed if w.get("name") == "lab-ac"), {})
+    check(status == 200 and entry.get("remote") is True and len(listed) == 1,
+          f"first-run /api/wikis lists lab-ac with remote True ({status}, {body[:200]!r})")
+
+
+def test_first_run_relays() -> None:
+    print("test_first_run_relays")
+    status, body = first_run("GET", "/api/wikis/lab-ac/pages/a")
+    check(status == 200 and b"PAGE-A-31" in body, f"first-run GET /api/wikis/lab-ac/pages/a holds PAGE-A-31 ({status}, {body[:160]!r})")
+
+
+def test_take_over_after_relay() -> None:
+    print("test_take_over_after_relay")
+    status, body = first_run("POST", "/api/builder/wikis", {"name": "mine", "title": "Mine", "folder": str(T / "made" / "mine"),
+                                                            "topic": "a wiki about auditory cortex recordings"})
+    check(status == 200 and json.loads(body).get("name") == "mine", f"the first-run route makes the wiki mine ({status}, {body[:200]!r})")
+    status, body = first_run("GET", "/api/wikis")
+    names = [w.get("name") for w in json.loads(body)] if status == 200 else []
+    check("mine" in names and "lab-ac" in names, f"/api/wikis lists mine and lab-ac after the take-over ({status}, {names})")
+    entry = next((w for w in json.loads(body) if w.get("name") == "lab-ac"), {}) if status == 200 else {}
+    check(entry.get("remote") is True, f"lab-ac is still marked remote ({entry})")
+    status, body = first_run("GET", "/api/wikis/lab-ac/pages/a")
+    check(status == 200 and b"PAGE-A-31" in body, f"lab-ac is still relayed after the take-over ({status})")
+
+
 def test_revoked_token_is_not_401() -> None:
     print("test_revoked_token_is_not_401")
     members.remove("ana", MEMBERS)
@@ -312,6 +373,13 @@ if __name__ == "__main__":
         test_relay_refuses_writes()
         test_relay_passes_range()
         test_mcp_entry_has_no_token()
+        try:
+            start_first_run()
+            test_first_run_lists_remote()
+            test_first_run_relays()
+            test_take_over_after_relay()
+        finally:
+            stop_first_run()
         test_revoked_token_is_not_401()
         test_alias_collision_refused()
         test_local_name_taken_by_remote_refused()

@@ -163,6 +163,7 @@ class FirstRun:
         from starlette.routing import Route
 
         from . import builder as builder_mod
+        from . import remote as remote_mod
 
         def fail(status: int, message: str):
             return JSONResponse({"error": message}, status_code=status)
@@ -180,6 +181,9 @@ class FirstRun:
         async def stop_first(request):
             stop_soon()
             return JSONResponse({"ok": True, "stopped": []})
+
+        async def listed(request):  # no local wiki yet: the lab server wikis this member is connected to (remote.py)
+            return JSONResponse(await remote_mod.entries())
 
         def wiki_list(request):
             return JSONResponse({"wikis": builder_mod.overview({}), "registry": str(config.home() / "wikis.toml"),
@@ -222,7 +226,7 @@ class FirstRun:
 
         return Starlette(routes=[
             Route("/api/health", health),
-            Route("/api/wikis", lambda request: JSONResponse([])),
+            Route("/api/wikis", listed),
             Route("/api/builder/wikis", wiki_list),
             Route("/api/builder/wikis", first(create), methods=["POST"]),
             Route("/api/builder/wikis/register", first(register), methods=["POST"]),
@@ -238,7 +242,7 @@ class FirstRun:
         from starlette.concurrency import run_in_threadpool
 
         full = await run_in_threadpool(create_app, {name: wiki}, self.port, self.file_inbox)
-        inner = full.app.app  # the Starlette app inside LocalOnly and remote.Relay
+        inner = full.app.app  # create_app's wrapping, outside in: LocalOnly → remote.Relay → Starlette
         started, self._stop = asyncio.Event(), asyncio.Event()
 
         async def hold() -> None:
@@ -1700,8 +1704,12 @@ def main() -> int:
             os.environ |= {"HF_HUB_OFFLINE": "1", "LITWIK_HF_OFFLINE_SELF": "1"}
     import uvicorn
 
-    # with no wiki yet, the app opens on making the first one, and the rest of the service starts when it exists
-    app = create_app(wikis, args.port, file_inbox=not args.no_filing) if wikis else LocalOnly(FirstRun(args.port, not args.no_filing), args.port)
+    from . import remote as remote_mod
+
+    # with no wiki yet, the app opens on making the first one, and the rest of the service starts when it exists; the
+    # lab server wikis are read through remote.Relay from the start (chat on them needs a local wiki: no agent routes)
+    app = (create_app(wikis, args.port, file_inbox=not args.no_filing) if wikis
+           else LocalOnly(remote_mod.Relay(FirstRun(args.port, not args.no_filing)), args.port))
     if args.idle is not None:
         from . import search as search_mod
 
