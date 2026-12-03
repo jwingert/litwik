@@ -248,9 +248,12 @@ def let_go(pages: Path) -> None:
 
 def _page_member(name: str) -> bool:
     """Whether a member of the server's page archive may be extracted: index.md, or a .md file under wiki/, named
-    with no absolute part, no '..' (or '.') and no backslash or drive."""
+    with no absolute part, no '..' (or '.') and no backslash; on Windows no colon (there it names a drive or a stream,
+    and no page file can hold one)."""
     parts = name.split("/")
-    if not name or name.startswith("/") or "\\" in name or ":" in name or any(p in ("", ".", "..") for p in parts):
+    if not name or name.startswith("/") or "\\" in name or any(p in ("", ".", "..") for p in parts):
+        return False
+    if os.name == "nt" and ":" in name:
         return False
     return name == "index.md" or (len(parts) >= 2 and parts[0] == "wiki" and name.endswith(".md"))
 
@@ -330,19 +333,18 @@ def mirror(alias: str) -> RemoteContext:
     folder = config.home() / "remotes" / alias
     folder.mkdir(parents=True, exist_ok=True)
     final = folder / rid
-    for _ in range(3):  # (a mirror of a newer release in another thread may retire this one between the two steps)
+    with _HELD_LOCK:  # held before it is looked for or placed: from here on no other mirror retires it
+        _HELD[str(final)] = _HELD.get(str(final), 0) + 1
+    try:
         if not final.is_dir():
             _place(response.content, folder, final)
-        with _HELD_LOCK:  # held and the older releases retired as one step: no chat's folder is retired under it
-            if not final.is_dir():
-                continue
-            _HELD[str(final)] = _HELD.get(str(final), 0) + 1
-            for old in folder.iterdir():
-                if old.name != rid and RELEASE_ID.fullmatch(old.name) and str(old) not in _HELD:
-                    _retire(old)
-        break
-    else:
-        raise ValueError(f"the pages of release {rid} were deleted while they were mirrored")
+    except BaseException:
+        let_go(final)
+        raise
+    with _HELD_LOCK:  # the older releases no chat of this service holds
+        for old in folder.iterdir():
+            if old.name != rid and RELEASE_ID.fullmatch(old.name) and str(old) not in _HELD:
+                _retire(old)
     for old in [p for p in folder.iterdir() if p.name.startswith(".gone-")]:  # (this mirror's, and any left before)
         try:
             shutil.rmtree(old)

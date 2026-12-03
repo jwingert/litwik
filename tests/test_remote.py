@@ -49,6 +49,7 @@ def make_wiki(name: str, title: str) -> Path:
 
 
 local_root = make_wiki("loc", "Loc")
+other_root = make_wiki("a", "A")  # (a second local wiki of the member's service, for the switch test)
 os.environ["LITWIK_WIKI"] = str(local_root / "wiki.toml")
 (T / "member").mkdir()
 WIKIS_TOML = T / "member" / "wikis.toml"
@@ -82,6 +83,7 @@ def with_database(root: Path, name: str) -> None:
 
 
 with_database(local_root, "loc")
+with_database(other_root, "a")
 
 # the server's wiki: one paper smith-2020 with a PDF, one page a.md, released into T/rel
 source = make_wiki("ac", "AC wiki")
@@ -136,7 +138,8 @@ SERVER = started(Logged(service.create_app({"ac": PUBLISHED}, SERVER_PORT, publi
                                            members_file=MEMBERS)), SERVER_PORT)
 URL = f"http://127.0.0.1:{SERVER_PORT}"
 MEMBER_PORT = free_port()
-MEMBER = started(service.create_app({"loc": config.load(local_root / "wiki.toml")}, MEMBER_PORT), MEMBER_PORT)
+MEMBER = started(service.create_app({"loc": config.load(local_root / "wiki.toml"), "a": config.load(other_root / "wiki.toml")},
+                                    MEMBER_PORT), MEMBER_PORT)
 
 
 def member(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, bytes, dict]:
@@ -389,7 +392,19 @@ def test_mirror_has_pages_only() -> None:
                                                 networks=["127.0.0.0/8"], members_file=MEMBERS), port)
     try:
         remote.connect(f"http://127.0.0.1:{port}", "lab-mi", TOKEN)
-        got = remote.mirror("lab-mi")
+        placing: list[bool] = []
+        real_place = remote._place
+
+        def watched(archive, into, final):  # whether the release folder is held while it is placed
+            placing.append(str(final) in remote._HELD)
+            return real_place(archive, into, final)
+
+        remote._place = watched
+        try:
+            got = remote.mirror("lab-mi")
+        finally:
+            remote._place = real_place
+        check(placing == [True], f"the release folder is held before it is placed ({placing})")
         files = {p.relative_to(got.pages).as_posix() for p in got.pages.rglob("*") if p.is_file()}
         check(files == {"index.md", "wiki/a.md"}, f"the mirror holds exactly index.md and wiki/a.md ({sorted(files)})")
         check(got.pages == config.home() / "remotes" / "lab-mi" / rid and got.release == rid and got.alias == "lab-mi"
@@ -483,10 +498,23 @@ def test_mirror_refuses_bad_archive() -> None:
         check(not [p for p in T.rglob("evil.md")], "no file named evil.md exists under T")
         folder = config.home() / "remotes" / "lab-bad"
         check(not folder.exists() or not any(folder.iterdir()), "no folder of the archive is left")
+        check(str(folder / "20261202-120000-abcd") not in remote._HELD, f"a refused archive leaves no hold ({remote._HELD})")
     finally:
         remote.disconnect("lab-bad")
         server.should_exit = True
         thread.join(20)
+    if os.name == "posix":  # (a colon is a plain file-name character there; release copies such a page as it is)
+        import io
+        import tarfile
+
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            info = tarfile.TarInfo("wiki/topic: overview.md")
+            info.size = 4
+            tar.addfile(info, io.BytesIO(b"# t\n"))
+        into = Path(tempfile.mkdtemp(dir=T))
+        remote._extract(buf.getvalue(), into)
+        check((into / "wiki" / "topic: overview.md").is_file(), "a page named with a colon is extracted")
 
 
 def test_remote_chat_read_only() -> None:
@@ -578,9 +606,9 @@ def test_remote_chat_refuses_switch() -> None:
           f"a Claude chat opens on lab-ac, read-only ({status}, {body[:200]!r})")
     if status != 200:
         return
-    status, body, _ = member("POST", f"/api/agent/sessions/{opened['id']}/wiki", {"wiki": "loc"})
+    status, body, _ = member("POST", f"/api/agent/sessions/{opened['id']}/wiki", {"wiki": "a"})
     check(status == 409 and json.loads(body).get("error") == "a chat on a lab server wiki stays on it",
-          f"switching it to the local wiki loc gets 409 ({status}, {body[:200]!r})")
+          f"switching it to the local wiki a gets 409 ({status}, {body[:200]!r})")
     member("DELETE", f"/api/agent/sessions/{opened['id']}")
 
 
