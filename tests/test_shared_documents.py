@@ -519,7 +519,6 @@ def test_cite_key_taken_by_other_wiki() -> None:
           f"citing it again from b finds b's entry ({again['key']})")
 
 
-# [AGENT EDIT START | agent: claude | user: wingertj | reason: a DOI cited from two wikis makes one entry | date: 2026-12-02]
 def test_doi_cite_from_two_wikis() -> None:
     print("test_doi_cite_from_two_wikis")
     a, b = documents.Documents(config.load(WIKI_A)), documents.Documents(config.load(WIKI_B))
@@ -536,7 +535,6 @@ def test_doi_cite_from_two_wikis() -> None:
     refs = a._refs(config.documents_root() / doc)
     check(first["key"] == second["key"] == third["key"] and len(refs) == 1,
           f"one entry for one DOI, cited from b then a ({[r.get('id') for r in refs]})")
-# [AGENT EDIT END]
 
 
 def test_check_uses_entry_wiki() -> None:

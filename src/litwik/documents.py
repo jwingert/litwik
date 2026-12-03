@@ -599,10 +599,8 @@ class Documents:
         else:
             raise DocumentError("name a paper (citekey), a work or a DOI to cite")
         # an entry is this paper only when it was cited from this wiki: the same citekey in another wiki is another paper
-        # [AGENT EDIT START | agent: claude | user: wingertj | reason: a DOI-only or work-only cite reuses the entry with that DOI from any wiki (no duplicates) | date: 2026-12-02]
         # a cite with no citekey reads no passages, so the entry with its DOI is that paper whatever wiki it came from
         here = [r for r in refs if not key or self.wiki_of(r, meta) == self.wiki.name]
-        # [AGENT EDIT END]
         existing = next((r for r in here if (key and (r.get("citekey") or r.get("id")) == key)
                          or (doi and (r.get("DOI") or "").lower() == doi.lower())), None)
         if existing is None:
