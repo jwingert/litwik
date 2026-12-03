@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { Check, CircleAlert, Plus, Quote, Send, Square, Wrench, X } from 'lucide-react';
 import { type JSX, type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -65,6 +65,16 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
   };
 
   const known = useMemo(() => new Set((pages.data ?? []).map((p) => p.slug)), [pages.data]);
+  // an earlier answer made on another wiki links to that wiki's pages: each such wiki's page names are read too
+  const elsewhere = useMemo(() => [...new Set(blocks.map((b) => b.wiki).filter((w): w is string => Boolean(w) && w !== wiki))], [blocks, wiki]);
+  const otherPages = useQueries({
+    queries: elsewhere.map((w) => ({ queryKey: ['pages', w], queryFn: ({ signal }: { signal: AbortSignal }) => api.pages(w, signal), staleTime: 60_000 })),
+  });
+  const knownOn = (on: string): Set<string> => {
+    if (on === wiki) return known;
+    const read = otherPages[elsewhere.indexOf(on)]?.data;
+    return new Set((read ?? []).map((p) => p.slug));
+  };
   const models = agent?.models ?? [];
   const reports = useMemo(() => reportsChange(blocks), [blocks]);
   const keyed = useMemo(() => lastAnswer(blocks), [blocks]); // the answer Alt+Enter puts into the page
@@ -139,7 +149,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
           </p>
         ) : null}
         {blocks.map((block, i) => (
-          <BlockView key={i} block={block} wiki={block.wiki ?? wiki} known={known} onDecide={chat.decide} onReply={chat.reply} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} keyed={i === keyed && i !== chat.taken} />
+          <BlockView key={i} block={block} wiki={block.wiki ?? wiki} known={knownOn(block.wiki ?? wiki)} onDecide={chat.decide} onReply={chat.reply} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} keyed={i === keyed && i !== chat.taken} />
         ))}
         {busy ? <Spinner label="Working" /> : null}
       </div>

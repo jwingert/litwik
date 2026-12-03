@@ -117,6 +117,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const accepter = useRef<() => boolean>(() => false); // and the latest `accept`
   const waiting = useRef<string | null>(null); // a one-click request made before the list of agents had arrived
   const onWiki = useRef<string | null>(null); // the wiki the open chat is on, as the service last said; null with no chat
+  const moveAsked = useRef<string | null>(null); // the wiki a move was last asked to while the chat answers; null for none
   const address = useRef({ wiki, path: location.pathname }); // where the app is now, for an answer that is still streaming
   address.current = { wiki, path: location.pathname };
 
@@ -163,6 +164,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     if (session) void agentApi.close(session).catch(() => undefined);
     setSession(null);
     onWiki.current = null;
+    moveAsked.current = null;
     setBlocks([]);
     setBusy(false);
     setTaken(-1);
@@ -256,10 +258,12 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
           if (event.type === 'tool_result' && event.ok && changesSetup(tools.get(event.id) ?? '')) window.dispatchEvent(new CustomEvent('litwik:setup-changed'));
           if (event.type === 'wiki') {
             onWiki.current = event.wiki;
+            moveAsked.current = null;
             // the agent moved the chat: the app goes with it, keeping the open document
             if (event.wiki !== address.current.wiki) navigate(switchPath(address.current.path, event.wiki));
           }
-          setBlocks((b) => stamped(applyEvent(b, event), onWiki.current ?? wiki));
+          const made = onWiki.current ?? wiki; // the wiki of this event, taken now: the update below may run after a later one
+          setBlocks((b) => stamped(applyEvent(b, event), made));
         },
         undefined,
         run ? 'auto' : knowledge,
@@ -268,11 +272,35 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     } catch (error) {
       if (current()) setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error), wiki: onWiki.current ?? wiki }]);
     } finally {
-      if (current()) setBusy(false);
+      if (current()) {
+        moveAsked.current = null;
+        setBusy(false);
+      }
     }
   };
 
   sender.current = send;
+  // another wiki was chosen while the chat answers: the move is asked for now, and the chat takes it when the answer ends
+  useEffect(() => {
+    if (!busy || !session || !onWiki.current || (moveAsked.current ?? onWiki.current) === wiki) return;
+    const moving = turn.current;
+    const from = onWiki.current;
+    moveAsked.current = wiki; // back to the chat's own wiki asks too: the service then drops the move it had waiting
+    agentApi.switchWiki(session, wiki).then(
+      (moved) => {
+        if (turn.current !== moving) return;
+        if (moved.pending) setBlocks((b) => [...b, { kind: 'line', text: `Moves to ${moved.title} after this answer`, wiki: from }]);
+        else {
+          onWiki.current = moved.wiki;
+          if (moveAsked.current === moved.wiki) moveAsked.current = null;
+        }
+      },
+      (error: unknown) => {
+        if (turn.current !== moving) return;
+        setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error), wiki: from }]);
+      },
+    );
+  }, [wiki]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!agents.data || waiting.current === null) return;
     const text = waiting.current;

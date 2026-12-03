@@ -139,9 +139,18 @@ export function chatToHtml(text: string): string {
  */
 export function sentenceVerdict(sentence: CheckedSentence, cutoff: number): { tone: 'ok' | 'warn' | ''; text: string } {
   if (sentence.flags.length) return { tone: '', text: '' };
-  const scores = sentence.citations.map((c) => c.relevance).filter((r): r is number => typeof r === 'number');
-  if (scores.length) {
-    return { tone: 'ok', text: `Matches what it cites (relevance ${Math.min(...scores).toFixed(2)}; a clear match starts at ${cutoff.toFixed(2)}).` };
+  // each citation is held to the cutoff of the wiki it was cited from; `cutoff` (the check's own) when it names none
+  const scored = sentence.citations
+    .filter((c) => typeof c.relevance === 'number')
+    .map((c) => ({ relevance: c.relevance as number, cutoff: typeof c.cutoff === 'number' ? c.cutoff : cutoff, wiki: c.wiki ?? '' }));
+  if (scored.length) {
+    const cutoffs = new Set(scored.map((s) => s.cutoff));
+    if (cutoffs.size === 1) {
+      const weakest = Math.min(...scored.map((s) => s.relevance));
+      return { tone: 'ok', text: `Matches what it cites (relevance ${weakest.toFixed(2)}; a clear match starts at ${scored[0]?.cutoff.toFixed(2)}).` };
+    }
+    const each = scored.map((s) => `relevance ${s.relevance.toFixed(2)}${s.wiki ? ` in ${s.wiki}` : ''}, where a clear match starts at ${s.cutoff.toFixed(2)}`);
+    return { tone: 'ok', text: `Matches what it cites (${each.join('; ')}).` };
   }
   if (sentence.citations.length) return { tone: '', text: 'It cites a work that is not read in full text here, so it cannot be checked.' };
   if (sentence.suggestion) return { tone: 'warn', text: 'Not cited. The corpus has a passage on the same thing:' };

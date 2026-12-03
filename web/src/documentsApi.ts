@@ -109,6 +109,10 @@ export interface CheckedCitation {
   relevance?: number;
   suggested?: boolean;
   note?: string;
+  /** the wiki the work was cited from, where it is checked */
+  wiki?: string;
+  /** that wiki's cutoff, which this citation is held to; null when the wiki is not on this computer */
+  cutoff?: number | null;
 }
 
 export interface CheckedSentence {
