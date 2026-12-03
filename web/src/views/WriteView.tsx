@@ -35,14 +35,19 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
   const [folder, setFolder] = useState<string | null>(null); // the field to change the folder, when open
   const [folderError, setFolderError] = useState<unknown>(null);
   const [folderSaving, setFolderSaving] = useState(false);
+  const [notReloaded, setNotReloaded] = useState<string[]>([]); // wikis that kept their old folder at the last Save
+  // The folder shows, and can be changed, even when the list of documents could not be read.
+  const shownFolder = list.data?.folder ?? wiki.documents_dir;
   const saveFolder = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     if (folder === null) return;
     setFolderSaving(true);
     setFolderError(null);
+    setNotReloaded([]);
     try {
-      await documentsApi.setFolder(folder.trim());
+      const answer = await documentsApi.setFolder(folder.trim());
       setFolder(null);
+      setNotReloaded(answer.not_reloaded);
       void queryClient.invalidateQueries({ queryKey: ['documents'] });
       void queryClient.invalidateQueries({ queryKey: ['wikis'] });
     } catch (e) {
@@ -97,15 +102,15 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
         Documents that cite this wiki's corpus, written on a page as in Word and exported to Word and PDF. Each is a folder of files
         {list.data ? ` in ${list.data.folder}` : ''}.
       </p>
-      {list.data ? (
-        folder === null ? (
+      {folder === null ? (
           <div className="filters">
             <span className="muted">
-              Folder: <code>{list.data.folder}</code>
+              Folder: <code>{shownFolder}</code>
             </span>
             <button className="btn small" type="button" title="The folder that holds the documents of every wiki" onClick={() => {
-              setFolder(list.data.folder);
+              setFolder(shownFolder);
               setFolderError(null);
+              setNotReloaded([]);
             }}>
               <FolderOpen size={13} /> Change…
             </button>
@@ -128,9 +133,13 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
               Cancel
             </button>
           </form>
-        )
-      ) : null}
+        )}
       {folder !== null && folderError ? <ErrorNote error={folderError} /> : null}
+      {folder === null && notReloaded.length > 0 ? (
+        <ErrorNote
+          error={`The folder is saved, but ${notReloaded.join(', ')} could not be read again: new documents made there still go to the old folder.`}
+        />
+      ) : null}
       <form className="filters" onSubmit={(e) => void create(e)}>
         <input className="input" style={{ flex: 1, minWidth: 260 }} placeholder="Title of a new document" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title of a new document" />
         <button className="btn primary" type="submit" disabled={!title.trim()}>
