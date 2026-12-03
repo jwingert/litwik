@@ -15,6 +15,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
+from . import search
+
 
 class ReleaseError(Exception):
     """A release step refused or failed; nothing of it is left behind."""
@@ -79,7 +81,8 @@ def strip(src: Path, dest: Path) -> dict:
                 staging_conn.execute(f'DELETE FROM "{name}"')
 
             virtual = list(BUILDER_VIRTUAL)
-            if staging_conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'passage_codes'").fetchone():
+            # passages_vec is emptied only when search reads the signs instead; a legacy ("vec0") wiki keeps its vectors.
+            if search.has_vectors(staging_conn) == "signs":
                 virtual.append("passages_vec")
             for name in virtual:
                 row = staging_conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (name,)).fetchone()

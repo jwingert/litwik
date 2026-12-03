@@ -202,6 +202,29 @@ def test_strip_refuses_existing_dest() -> None:
     check(dest.read_bytes() == b"already here", "the existing file's bytes are unchanged")
 
 
+def test_strip_keeps_legacy_vectors() -> None:
+    print("test_strip_keeps_legacy_vectors")
+    src = make_source("legacy")
+    conn = sqlite3.connect(src)
+    release._load_vec(conn)
+    conn.execute("INSERT INTO meta VALUES ('embed_model', 'test-model')")
+    conn.execute("CREATE VIRTUAL TABLE passages_vec USING vec0(embedding float[4] distance_metric=cosine)")
+    conn.execute("INSERT INTO passages_vec(rowid, embedding) VALUES (1, ?)", ("[0.1, 0.2, 0.3, 0.4]",))
+    conn.commit()
+    codes = conn.execute("SELECT count(*) FROM passage_codes").fetchone()[0]
+    conn.close()
+    check(codes == 0, f"the source's passage_codes is empty ({codes})")
+    dest = T / "strip" / "legacy" / "dest.sqlite"
+    release.strip(src, dest)
+    conn = sqlite3.connect(dest)
+    release._load_vec(conn)
+    try:
+        count = conn.execute("SELECT count(*) FROM passages_vec").fetchone()[0]
+    finally:
+        conn.close()
+    check(count == 1, f"SELECT count(*) FROM passages_vec on dest returns 1 ({count})")
+
+
 def test_strip_failure_leaves_nothing() -> None:
     print("test_strip_failure_leaves_nothing")
     src = make_source("failure")
@@ -256,6 +279,7 @@ if __name__ == "__main__":
     test_strip_keeps_screening_reasons()
     test_strip_leaves_source_unchanged()
     test_strip_refuses_existing_dest()
+    test_strip_keeps_legacy_vectors()
     test_strip_failure_leaves_nothing()
     test_strip_cleanup_failure_removes_dest()
     failed = [m for ok, m in RESULTS if not ok]
