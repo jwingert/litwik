@@ -244,6 +244,8 @@ const one = (wiki: string, doc: string): string => `${root(wiki)}/${encodeURICom
 
 export const documentsApi = {
   list: (wiki: string) => send<{ folder: string; documents: DocumentRow[] }>(root(wiki)),
+  /** Set the one documents folder, for every wiki (an empty `dir` goes back to the default); the wikis not read again are named. */
+  setFolder: (dir: string) => send<{ folder: string; not_reloaded: string[] }>('/api/documents/folder', 'PUT', { dir }),
   create: (wiki: string, title: string) => send<DocumentFull>(root(wiki), 'POST', { title }),
   /** A new document made from a Word file (.docx), sent as base64. */
   importWord: (wiki: string, name: string, data: string) => send<DocumentFull & { imported: Imported }>(`${root(wiki)}/import`, 'POST', { name, data }),

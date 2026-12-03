@@ -30,7 +30,27 @@ export function WriteView(): JSX.Element {
 function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
   const navigate = useNavigate();
   const list = useQuery({ queryKey: ['documents', wiki.name], queryFn: () => documentsApi.list(wiki.name), staleTime: 0 });
+  const queryClient = useQueryClient();
   const [title, setTitle] = useState('');
+  const [folder, setFolder] = useState<string | null>(null); // the field to change the folder, when open
+  const [folderError, setFolderError] = useState<unknown>(null);
+  const [folderSaving, setFolderSaving] = useState(false);
+  const saveFolder = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (folder === null) return;
+    setFolderSaving(true);
+    setFolderError(null);
+    try {
+      await documentsApi.setFolder(folder.trim());
+      setFolder(null);
+      void queryClient.invalidateQueries({ queryKey: ['documents'] });
+      void queryClient.invalidateQueries({ queryKey: ['wikis'] });
+    } catch (e) {
+      setFolderError(e);
+    } finally {
+      setFolderSaving(false);
+    }
+  };
   const [error, setError] = useState<unknown>(null);
   const [importing, setImporting] = useState('');
   const picker = useRef<HTMLInputElement>(null);
@@ -77,6 +97,40 @@ function DocumentList({ wiki }: { wiki: WikiInfo }): JSX.Element {
         Documents that cite this wiki's corpus, written on a page as in Word and exported to Word and PDF. Each is a folder of files
         {list.data ? ` in ${list.data.folder}` : ''}.
       </p>
+      {list.data ? (
+        folder === null ? (
+          <div className="filters">
+            <span className="muted">
+              Folder: <code>{list.data.folder}</code>
+            </span>
+            <button className="btn small" type="button" title="The folder that holds the documents of every wiki" onClick={() => {
+              setFolder(list.data.folder);
+              setFolderError(null);
+            }}>
+              <FolderOpen size={13} /> Change…
+            </button>
+          </div>
+        ) : (
+          <form className="filters" onSubmit={(e) => void saveFolder(e)}>
+            <input
+              className="input"
+              style={{ flex: 1, minWidth: 260 }}
+              value={folder}
+              onChange={(e) => setFolder(e.target.value)}
+              placeholder="The folder's full path, or empty for the default"
+              aria-label="The documents folder's full path"
+              spellCheck={false}
+            />
+            <button className="btn primary small" type="submit" disabled={folderSaving}>
+              Save
+            </button>
+            <button className="btn small" type="button" disabled={folderSaving} onClick={() => setFolder(null)}>
+              Cancel
+            </button>
+          </form>
+        )
+      ) : null}
+      {folder !== null && folderError ? <ErrorNote error={folderError} /> : null}
       <form className="filters" onSubmit={(e) => void create(e)}>
         <input className="input" style={{ flex: 1, minWidth: 260 }} placeholder="Title of a new document" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title of a new document" />
         <button className="btn primary" type="submit" disabled={!title.trim()}>

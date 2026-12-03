@@ -599,6 +599,17 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         wikis[name] = wiki
         kbs[name], works[name], docs[name] = Kb(wiki), Works(wiki), Documents(wiki, wikis)
 
+    def reload_all() -> list[str]:
+        """Read every served wiki's wiki.toml again (after the documents folder changed, say) and serve it as it now
+        reads. A wiki whose wiki.toml cannot be read keeps the object it had; the names of those are returned."""
+        kept = []
+        for name, wiki in list(wikis.items()):
+            try:
+                adopt(name, config.load(wiki.config_path))
+            except config.ConfigError:
+                kept.append(name)
+        return kept
+
     def ready(kb: Kb) -> bool:
         """Whether the wiki has a knowledge base to query: a new wiki has none until its first build."""
         if not kb.wiki.db_path.is_file():
@@ -1047,6 +1058,21 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             return result if isinstance(result, Response) else JSONResponse(result)
         return endpoint
 
+    async def documents_folder(request):
+        """PUT /api/documents/folder {"dir": ...}: set the one documents folder (settings.toml), then serve every wiki
+        as it now reads. A refusal writes nothing."""
+        from starlette.concurrency import run_in_threadpool
+
+        data = await body_of(request)
+        if not isinstance(data.get("dir"), str):
+            return fail(400, "dir is a string: a full path, or empty for the default")
+        try:
+            await run_in_threadpool(config.set_documents_root, data["dir"])
+        except config.ConfigError as exc:
+            return fail(400, str(exc))
+        names = await run_in_threadpool(reload_all)
+        return JSONResponse({"folder": str(config.documents_root()), "not_reloaded": names})
+
     def doc_id(request) -> str:
         return request.path_params["doc"]
 
@@ -1132,6 +1158,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     ]
 
     document_routes = [
+        Route("/api/documents/folder", documents_folder, methods=["PUT"]),
         Route(f"{base}/documents", document_route(lambda d, r, data: {"folder": str(d.root), "documents": d.listing()})),
         Route(f"{base}/documents", document_route(lambda d, r, data: d.create(str(data.get("title", ""))), body=True), methods=["POST"]),
         Route(f"{base}/documents/import", document_route(document_import, body=True), methods=["POST"]),
@@ -1300,6 +1327,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         before = (wiki.embed_model, wiki.rerank_model)
         changed = builder_mod.save_settings(wiki, data)
         adopt(name, changed)
+        if "documents_dir" in data:  # the folder is every wiki's: each is read again
+            reload_all()
         note = ("the models changed: restart the service to load them, and rebuild the knowledge base (`litwik build`) after a change of "
                 "embedding model") if (changed.embed_model, changed.rerank_model) != before else ""
         return builder_mod.settings(changed) | {"note": note}

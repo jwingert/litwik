@@ -657,6 +657,80 @@ def test_edit_refuses_clash() -> None:
     check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was when the knowledge base cannot be read")
 
 
+SERVICE: list[str] = []  # the address of the one service the folder-route tests share, once started
+
+
+def folder_call(body: dict) -> tuple[int, dict]:
+    """PUT /api/documents/folder on a service made by create_app with wiki a alone, started on first use."""
+    import json
+    import socket
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+
+    from litwik import service, servicetoken
+
+    if not SERVICE:
+        import uvicorn
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        app = service.create_app({"a": config.load(WIKI_A)}, port)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+        threading.Thread(target=server.run, daemon=True).start()
+        SERVICE.append(f"http://127.0.0.1:{port}")
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(urllib.request.Request(SERVICE[0] + "/api/health", headers=servicetoken.header()), timeout=5):
+                    break
+            except (urllib.error.URLError, ConnectionError):
+                time.sleep(0.2)
+    req = urllib.request.Request(SERVICE[0] + "/api/documents/folder", data=json.dumps(body).encode("utf-8"), method="PUT",
+                                 headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read()
+    try:
+        return status, json.loads(raw or b"{}")
+    except ValueError:  # an answer that is not JSON (no such route): its text, for the message
+        return status, {"error": raw.decode("utf-8", "replace")}
+
+
+def test_folder_route_sets_root() -> None:
+    print("test_folder_route_sets_root")
+    held = os.environ.pop("LITWIK_DOCUMENTS", None)  # the settings file decides here
+    try:
+        status, got = folder_call({"dir": str(T / "new")})
+        check(status == 200, f"the folder is set ({status} {got})")
+        check(got.get("folder") == str(T / "new"), f"the answer names the folder ({got.get('folder')})")
+        check(got.get("not_reloaded") == [], f"every wiki was reloaded ({got.get('not_reloaded')})")
+        check(config.documents_root() == T / "new", "settings.toml holds the folder")
+    finally:
+        if held is not None:
+            os.environ["LITWIK_DOCUMENTS"] = held
+        config.settings_file().unlink(missing_ok=True)
+
+
+def test_folder_route_refuses_relative() -> None:
+    print("test_folder_route_refuses_relative")
+    status, got = folder_call({"dir": "docs"})
+    check(status == 400, f"a relative folder is refused ({status})")
+    check(got.get("error") == "give the documents folder's full path, or leave it empty for the default", f"with the setting's words ({got})")
+
+
+def test_folder_route_refuses_missing() -> None:
+    print("test_folder_route_refuses_missing")
+    existed = config.settings_file().exists()
+    status, got = folder_call({})
+    check(status == 400, f"a request with no dir is refused ({status} {got})")
+    check(not existed and not config.settings_file().exists(), "the settings file is not created")
+
+
 if __name__ == "__main__":
     test_root_default()
     test_root_from_settings()
@@ -676,6 +750,9 @@ if __name__ == "__main__":
     test_legacy_entry_uses_document_wiki()
     test_unknown_wiki_named()
     test_edit_refuses_clash()
+    test_folder_route_sets_root()
+    test_folder_route_refuses_relative()
+    test_folder_route_refuses_missing()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

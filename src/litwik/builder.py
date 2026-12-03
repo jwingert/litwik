@@ -448,8 +448,11 @@ def settings(wiki: Wiki) -> dict:
 
 
 def save_settings(wiki: Wiki, changes: dict) -> Wiki:
-    """Write changed settings into wiki.toml and return the wiki as it now reads. Unknown keys are refused."""
+    """Write changed settings into wiki.toml and return the wiki as it now reads. Unknown keys are refused. The
+    documents folder is litwik's, not the wiki's: it goes into ~/.litwik/settings.toml (config.set_documents_root),
+    once every other key is valid."""
     edits: list[tuple[str, str, object]] = []
+    folder: str | None = None
     for key, value in changes.items():
         if key == "title":
             if not str(value).strip():
@@ -467,7 +470,6 @@ def save_settings(wiki: Wiki, changes: dict) -> Wiki:
             folder = str(value).strip()
             if folder and not Path(folder).expanduser().is_absolute():
                 raise BuilderError("give the documents folder's full path, or leave it empty for the default")
-            edits.append(("writer", "dir", folder.replace("\\", "/") or None))
         elif key == "seats":
             for seat, fields in dict(value).items():
                 if seat not in ("decision", "reading", "chat"):
@@ -488,11 +490,19 @@ def save_settings(wiki: Wiki, changes: dict) -> Wiki:
                     edits.append((f"seats.{seat}", field, str(v).strip() or None))
         else:
             raise BuilderError(f"'{key}' is not a setting that can be changed here")
+    text = None
     if edits:
         try:
-            _write(wiki.config_path, tomlfile.set_values(wiki.config_path.read_text(encoding="utf-8"), edits))
+            text = tomlfile.set_values(wiki.config_path.read_text(encoding="utf-8"), edits)
         except tomlfile.TomlEditError as exc:
             raise BuilderError(str(exc))
+    if folder is not None:
+        try:
+            config.set_documents_root(folder)
+        except config.ConfigError as exc:  # the settings file is left as it is
+            raise BuilderError(str(exc)) from None
+    if text is not None:
+        _write(wiki.config_path, text)
     return config.load(wiki.config_path)
 
 
