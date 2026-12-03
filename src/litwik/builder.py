@@ -264,6 +264,8 @@ def register(path: str, name: str = "") -> Wiki:
     name = (name or wiki.name).strip().lower()
     if not NAME.match(name):
         raise BuilderError("a wiki's name is 2 to 31 lowercase letters, digits or hyphens, starting with a letter")
+    if name in config.remotes():
+        raise BuilderError(f"a lab server wiki is already connected as '{name}'", 409)
     known = config.registry()
     if name in known and config._config_file(known[name]) != wiki.config_path:
         raise BuilderError(f"another wiki is already registered as '{name}' ({known[name]})", 409)
@@ -338,6 +340,8 @@ def create(name: str, title: str, folder: str, topic: str, kb_dir: str = "", wik
         raise BuilderError("a wiki's name is 2 to 31 lowercase letters, digits or hyphens, starting with a letter")
     if name in config.registry():
         raise BuilderError(f"a wiki is already registered as '{name}'", 409)
+    if name in config.remotes():
+        raise BuilderError(f"a lab server wiki is already connected as '{name}'", 409)
     if len(topic) < 15:
         raise BuilderError("say in a sentence what the wiki is about: the scope rules and the first screening question start from it")
     root = Path(folder.strip().strip('"')).expanduser() if folder.strip() else default_root() / name

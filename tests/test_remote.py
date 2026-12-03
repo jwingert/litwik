@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -228,6 +229,28 @@ def test_alias_collision_refused() -> None:
     check(WIKIS_TOML.read_bytes() == before, "wikis.toml is unchanged")
 
 
+def test_local_name_taken_by_remote_refused() -> None:
+    print("test_local_name_taken_by_remote_refused")
+    from litwik import builder
+    check("lab-ac" in config.remotes(), "lab-ac is connected")
+    try:
+        builder.create("lab-ac", "Lab AC", str(T / "made" / "lab-ac"), "a wiki about auditory cortex recordings")
+        check(False, "builder.create with the name lab-ac is refused")
+    except builder.BuilderError as exc:
+        check(str(exc) == "a lab server wiki is already connected as 'lab-ac'" and exc.status == 409,
+              f"builder.create with the name lab-ac is refused with 409 ({exc}, {exc.status})")
+    other = make_wiki("regx", "Regx")
+    try:
+        builder.register(str(other), "lab-ac")
+        check(False, "builder.register with the name lab-ac is refused")
+    except builder.BuilderError as exc:
+        check(str(exc) == "a lab server wiki is already connected as 'lab-ac'" and exc.status == 409,
+              f"builder.register with the name lab-ac is refused with 409 ({exc}, {exc.status})")
+    wikis = tomllib.loads(WIKIS_TOML.read_text(encoding="utf-8")).get("wikis", {})
+    check("lab-ac" not in wikis, f"wikis.toml [wikis] has no lab-ac ({sorted(wikis)})")
+    check(not (T / "made" / "lab-ac").exists(), "no wiki folder is made for lab-ac")
+
+
 def test_bad_url_refused() -> None:
     print("test_bad_url_refused")
     for url in ("http://user@hyena:8766/x", "http://user@hyena:8766", "ftp://hyena", "http://hyena:8766/", "http://hyena:99999",
@@ -291,6 +314,7 @@ if __name__ == "__main__":
         test_mcp_entry_has_no_token()
         test_revoked_token_is_not_401()
         test_alias_collision_refused()
+        test_local_name_taken_by_remote_refused()
         test_bad_url_refused()
         test_offline_server_listed()
         test_disconnect()
