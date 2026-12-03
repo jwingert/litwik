@@ -11,6 +11,13 @@ const wiki = (over: Partial<Pick<WikiInfo, 'started' | 'has_wiki'>> & { candidat
   ...('has_wiki' in over ? { has_wiki: over.has_wiki as boolean } : {}),
 });
 
+/** A whole wiki as the service lists it, for the helpers that take one. */
+const info = (over: Partial<WikiInfo> = {}): WikiInfo => ({
+  name: 'w', title: 'W', folder: '', database: true, embed_model: '', rerank_model: '', mcp: '', documents_dir: '',
+  works: { included: 0, ingested: 0, with_embedding: 0, candidates: 0 },
+  ...over,
+});
+
 describe('the navigation', () => {
   it('shows Database and Wiki only once a build has started', () => {
     expect(navItems(wiki({ started: false }))).toEqual(['library', 'write', 'agents', 'build']);
@@ -35,15 +42,15 @@ describe('the navigation', () => {
   });
 
   it('chatMoves local to local', () => {
-    expect(chatMoves(wiki({ started: true }), wiki({ started: false }))).toBe('switch');
+    expect(chatMoves(info({ started: true }), info({ started: false }))).toBe('switch');
   });
 
   it('chatMoves local to remote', () => {
-    expect(chatMoves({}, { remote: true })).toBe('new');
+    expect(chatMoves(info(), info({ remote: true }))).toBe('new');
   });
 
   it('chatMoves remote to remote', () => {
-    expect(chatMoves({ ...wiki({ started: true }), remote: true }, { ...wiki({ has_wiki: false }), remote: true })).toBe('new');
+    expect(chatMoves(info({ started: true, remote: true }), info({ has_wiki: false, remote: true }))).toBe('new');
   });
 
   it('reads a service that does not say whether a build has started by its candidates', () => {

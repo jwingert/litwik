@@ -22,13 +22,13 @@ export function navItems(wiki: Pick<WikiInfo, 'started' | 'works' | 'has_wiki' |
 }
 
 /** Whether a wiki is a lab server wiki, read through the relay: it has no build, PDF or update routes. */
-export function isRemote(wiki?: Partial<WikiInfo>): boolean {
+export function isRemote(wiki?: WikiInfo): boolean {
   return wiki?.remote === true;
 }
 
 /** What a chat does when the wiki changes: between local wikis it switches; to, from or between lab server wikis it
     starts a new chat, so a chat on a server wiki stays on it. */
-export function chatMoves(from?: Partial<WikiInfo>, to?: Partial<WikiInfo>): 'switch' | 'new' {
+export function chatMoves(from?: WikiInfo, to?: WikiInfo): 'switch' | 'new' {
   return !isRemote(from) && !isRemote(to) ? 'switch' : 'new';
 }
 
