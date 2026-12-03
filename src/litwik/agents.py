@@ -51,9 +51,12 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
 
 from . import SET_HERE as LITWIK_SET_HERE, config, keyfiles, owntext, servicetoken, spend
+
+if TYPE_CHECKING:
+    from .remote import RemoteContext
 
 BUILT_IN: dict[str, dict] = {
     # Claude, two ways. Both run Anthropic's agent program through the Claude Agent SDK; they differ in whose credential
@@ -691,19 +694,17 @@ class WikiTools:
 
     def list_documents(self) -> list[dict]:
         """The documents the user is writing in the app: name, title, length and when each was last changed."""
-        from .documents import Documents
-
-        return Documents(self.wiki).listing()
+        return self._documents().listing()
 
     def read_document(self, document: str) -> dict:
         """One document's draft by the name list_documents gives, as text: headings, paragraphs, lists and tables in
         Markdown, without the fonts and spacing the document carries. Citations look like [@citekey] or, with the
         supporting passage, [@citekey#p12]. A footnote is written where its number stands, as ^[the note's text]."""
         from . import richdoc
-        from .documents import DocumentError, Documents
+        from .documents import DocumentError
 
         try:
-            d = Documents(self.wiki).get(document)
+            d = self._documents().get(document)
         except DocumentError as exc:
             return {"error": str(exc)}
         return {"document": d["id"], "title": d["title"], "markdown": richdoc.to_markdown(richdoc.parse(d["html"])),
@@ -715,10 +716,10 @@ class WikiTools:
         as ^[the note's text], and right after that block as an entry of its own (kind "footnote 3") whose id names
         the note. Also lists the image files the document holds. Read this before changing a document, and again
         after a change that replaced one block by several."""
-        from .documents import DocumentError, Documents
+        from .documents import DocumentError
 
         try:
-            return Documents(self.wiki).outline(document)
+            return self._documents().outline(document)
         except DocumentError as exc:
             return {"error": str(exc)}
 
@@ -882,13 +883,55 @@ class WikiTools:
         return True, text
 
 
+@functools.cache
+def _read_only_documents() -> type:
+    """documents.Documents that never writes (the documents tools of a chat on a lab server wiki, which is read only)."""
+    from . import richdoc
+    from .documents import SLUG, Documents, pandoc
+
+    class ReadOnlyDocuments(Documents):
+        def _html(self, folder: Path) -> str:
+            path = folder / "draft.html"
+            if path.is_file():
+                return path.read_text(encoding="utf-8")
+            return richdoc.from_markdown((folder / "draft.md").read_text(encoding="utf-8"), pandoc())
+
+        def draft(self, folder: Path) -> Path:  # (no draft.html made from draft.md)
+            return folder / "draft.html"
+
+        def tree(self, folder: Path) -> richdoc.Node:
+            return richdoc.parse(self._html(folder))
+
+        @staticmethod
+        def _write(path: Path, text: str) -> None:  # (outline's added block ids stay in memory)
+            return None
+
+        def listing(self) -> list[dict]:
+            out = []
+            for folder in sorted(self.root.iterdir()) if self.root.is_dir() else []:
+                if folder.is_dir() and SLUG.match(folder.name) and ((folder / "draft.html").is_file() or (folder / "draft.md").is_file()):
+                    root = self.tree(folder)
+                    changed = folder / "draft.html" if (folder / "draft.html").is_file() else folder / "draft.md"
+                    out.append({"id": folder.name, "title": self._meta(folder)["title"], "words": len(re.findall(r"\w+", richdoc.plain_text(root))),
+                                "citations": sum(len(g) for g in richdoc.citation_groups(root)),
+                                "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(changed.stat().st_mtime))})
+            return sorted(out, key=lambda d: d["updated"], reverse=True)
+
+        def get(self, doc: str) -> dict:  # (what read_document reads)
+            folder = self.folder(doc)
+            refs, meta = self._refs(folder), self._meta(folder)
+            return {"id": doc, **meta, "html": self._html(folder), "refs": [{"key": r.get("id", "")} for r in refs]}
+
+    return ReadOnlyDocuments
+
+
 class RemoteWikiTools(WikiTools):
     """A lab server wiki's lookups for our own loop (remote.RemoteContext): the names and schemas of WikiTools, from the
     same definitions, with the papers' tools run on the server (remote.call), the wiki's pages read from the mirrored
     release, and the member's own documents read here. Read only: no edit_document, no switch_wiki, no linked files and
     no setup tools."""
 
-    def __init__(self, context: Any):
+    def __init__(self, context: RemoteContext):
         from .kb import Kb
         from .works import LibraryTools
 
@@ -950,6 +993,11 @@ class RemoteWikiTools(WikiTools):
         return {"figure": figure_id, "legend": "\n\n".join(text)}
 
     get_figure_legend.__doc__ = WikiTools.get_figure_legend.__doc__
+
+    def _documents(self):
+        """The member's documents, read without writing anything: a draft kept only as draft.md is converted in memory,
+        and block ids an outline adds are not saved."""
+        return _read_only_documents()(self.wiki)
 
     def writable(self, mode: Any) -> dict[str, Callable[..., Any]]:
         return {}

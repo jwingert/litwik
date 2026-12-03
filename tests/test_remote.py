@@ -648,10 +648,43 @@ def test_remote_call_unwraps_result() -> None:
     check(isinstance(got, dict) and isinstance(got.get("error"), str) and "no_such_tool" in got["error"],
           f"a tool the server refuses gives its error ({got})")
     import dataclasses
+    import types
 
-    gone = dataclasses.replace(remote_context(), url=f"http://127.0.0.1:{free_port()}")
-    got = remote.call(gone, "get_paper", {"citekey": "smith-2020"})
-    check(got == {"error": f"the lab server {gone.url} did not answer"}, f"a server that does not answer is said ({got})")
+    real = remote.httpx
+    sent: list = []
+
+    def served(answer) -> None:
+        """remote.call's httpx, with `answer(request)` as the server (every request it is given is kept in `sent`)."""
+        def handler(request):
+            sent.append(request)
+            return answer(request)
+
+        remote.httpx = types.SimpleNamespace(HTTPError=real.HTTPError, Client=lambda **kw: real.Client(transport=real.MockTransport(handler), **kw))
+
+    try:
+        served(lambda request: real.Response(403, json={"error": {"message": "token revoked"}}))
+        got = remote.call(remote_context(), "get_paper", {"citekey": "smith-2020"})
+        check(got == {"error": {"message": "token revoked"}}, f"an error that is not text is given as the body has it ({got})")
+
+        def no_answer(request):
+            raise real.ConnectError("refused", request=request)
+
+        served(no_answer)
+        got = remote.call(remote_context(), "get_paper", {"citekey": "smith-2020"})
+        check(got == {"error": f"the lab server {URL} did not answer"}, f"a server that does not answer is said ({got})")
+
+        served(lambda request: real.Response(200, json={"result": "x"}))
+        sent.clear()
+        moved = dataclasses.replace(remote_context(), url=f"http://127.0.0.1:{free_port()}")
+        got = remote.call(moved, "get_paper", {"citekey": "smith-2020"})
+        check(not sent and isinstance(got, dict) and "no longer connected" in str(got.get("error")),
+              f"a chat whose alias names another server now sends nothing, no token ({len(sent)} sent, {got})")
+        gone = dataclasses.replace(remote_context(), alias="lab-gone")
+        got = remote.call(gone, "get_paper", {"citekey": "smith-2020"})
+        check(not sent and isinstance(got, dict) and "no longer connected" in str(got.get("error")),
+              f"a chat whose alias was disconnected sends nothing ({len(sent)} sent, {got})")
+    finally:
+        remote.httpx = real
 
 
 def test_remote_tools_same_schemas() -> None:
@@ -688,6 +721,31 @@ def test_remote_tools_no_writes() -> None:
     check(not offered & banned, f"RemoteWikiTools offers none of the writes, switch_wiki, linked files or setup tools ({sorted(offered & banned)})")
     ok, text = tools.call("edit_document", {"document": "x", "operations": []}, "edit")
     check(not ok, f"a call of edit_document is refused ({text})")
+
+    # the documents tools write nothing to the member's documents: a draft kept as draft.md is not converted to
+    # draft.html, and an outline's block ids are not saved
+    docs = config.documents_root()
+    md, bare = docs / "old-notes", docs / "no-ids"
+    for folder in (md, bare):
+        folder.mkdir(parents=True)
+        (folder / "document.json").write_text(json.dumps({"title": folder.name}), encoding="utf-8")
+    (md / "draft.md").write_text("# Old notes\n\nMD-WORDS-7\n", encoding="utf-8")
+    (bare / "draft.html").write_text("<p>NO-IDS-5</p>\n", encoding="utf-8")
+    before = {p: p.read_bytes() for p in docs.rglob("*") if p.is_file()}
+    try:
+        listed = json.loads(tools.call("list_documents", {})[1])
+        check(sorted(d["id"] for d in listed) == ["no-ids", "old-notes"], f"list_documents lists both ({listed})")
+        ok, text = tools.call("read_document", {"document": "old-notes"})
+        check(ok and "MD-WORDS-7" in text, f"read_document reads a draft.md ({ok}, {text[:120]})")
+        ok, text = tools.call("document_outline", {"document": "no-ids"})
+        check(ok and "NO-IDS-5" in text, f"document_outline reads a draft without block ids ({ok}, {text[:120]})")
+        ok, text = tools.call("document_outline", {"document": "old-notes"})
+        check(ok and "MD-WORDS-7" in text, f"document_outline reads a draft.md ({ok}, {text[:120]})")
+        after = {p: p.read_bytes() for p in docs.rglob("*") if p.is_file()}
+        check(after == before, f"the documents tools wrote nothing ({sorted(str(p) for p in set(after) ^ set(before))})")
+    finally:
+        shutil.rmtree(md, ignore_errors=True)
+        shutil.rmtree(bare, ignore_errors=True)
 
 
 def test_ollama_chat_on_remote() -> None:

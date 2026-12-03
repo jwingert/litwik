@@ -232,14 +232,32 @@ class RemoteContext:
     pages: Path
 
 
+def _credential(context: RemoteContext) -> str:
+    """The member's token for the context's server, or "" when the alias no longer names that server (disconnected, or
+    connected again to another server since the chat opened). The record is read before and after the token, and
+    both reads must name the context's url and wiki, so a token saved for another server is never sent to this one."""
+    def same() -> bool:
+        record = config.remotes().get(context.alias)
+        return record is not None and record["url"] == context.url and record["wiki"] == context.wiki
+
+    if not same():
+        return ""
+    token = _token(context.alias)
+    return token if token and same() else ""
+
+
 def call(context: RemoteContext, name: str, arguments: dict) -> object:
     """One tool of a lab server wiki, run on its server (its tools route) with the member's token: the tool's result,
-    or {"error": ...} when the server refuses it or does not answer."""
+    or {"error": ...} when the server refuses it or does not answer. A chat whose alias no longer names its server
+    (`_credential`) sends nothing."""
+    token = _credential(context)
+    if not token:
+        return {"error": f"the lab server wiki {context.alias} is no longer connected to {context.url}; open a new chat"}
     try:
         with httpx.Client(follow_redirects=False, timeout=120.0) as client:
             response = client.post(f"{context.url}/api/wikis/{context.wiki}/tools/{name}",
                                    content=json.dumps(arguments, ensure_ascii=False).encode("utf-8"),
-                                   headers={"Authorization": f"Bearer {_token(context.alias)}", "Content-Type": "application/json"})
+                                   headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     except httpx.HTTPError:  # (a timeout or a connection error)
         return {"error": f"the lab server {context.url} did not answer"}
     try:
@@ -248,7 +266,7 @@ def call(context: RemoteContext, name: str, arguments: dict) -> object:
         data = None
     if response.status_code == 200 and isinstance(data, dict) and "result" in data:
         return data["result"]
-    if isinstance(data, dict) and isinstance(data.get("error"), str):
+    if isinstance(data, dict) and data.get("error") is not None:  # the body's error as it is (text or not)
         return {"error": data["error"]}
     return {"error": f"HTTP {response.status_code}"}
 
