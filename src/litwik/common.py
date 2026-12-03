@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import urllib.parse
 from pathlib import Path
 
+from . import config
 from .config import active
 
 WIKI = active()  # the wiki this process works on (config.py); read once, at import
@@ -137,7 +139,11 @@ from .programs import POPPLER_GLOB, tool  # noqa: E402,F401 - where outside prog
 def connect(path: Path = DB_PATH) -> sqlite3.Connection:
     import sqlite_vec
 
-    conn = sqlite3.connect(path, timeout=120)  # long-running discovery steps can hold brief write locks
+    resolved = Path(path).resolve()
+    if str(resolved) in config.READ_ONLY:  # a published wiki's database (wiki.toml mode = "published") is never written
+        conn = sqlite3.connect(f"file:{urllib.parse.quote(resolved.as_posix())}?mode=ro&immutable=1", uri=True, timeout=120)
+    else:
+        conn = sqlite3.connect(path, timeout=120)  # long-running discovery steps can hold brief write locks
     conn.row_factory = sqlite3.Row
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)

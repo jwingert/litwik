@@ -89,6 +89,11 @@ DEFAULT_FILES = {"scope": "config/scope.json", "facets": "config/facets.json", "
 MARKED = ("review", "back")  # kinds of passages that are not the paper's own text, or not about its work (owntext.py)
 
 
+# The resolved database paths of published wikis (wiki.toml `mode = "published"`): common.connect opens these
+# read-only. Kept here, not in common: common reads the active wiki at import, so config must not import common.
+READ_ONLY: set[str] = set()
+
+
 class ConfigError(SystemExit):
     """No wiki could be resolved, or its wiki.toml is unusable. Exits with the message when uncaught."""
 
@@ -110,6 +115,7 @@ class Wiki:
     seats: dict[str, dict] = field(default_factory=dict)  # which model or agent does each job: [seats.<job>]
     layers: dict[str, object] = field(default_factory=dict)  # which layers this wiki builds: [layers] in wiki.toml
     left_out: tuple[str, ...] = MARKED  # kinds of passages this wiki's search leaves out: [search] leave_out
+    read_only: bool = False  # a published wiki (`mode = "published"`): its database is opened read-only
 
     def searched(self, column: str = "kind") -> str:
         """The SQL condition that a passage is one this wiki searches."""
@@ -353,13 +359,20 @@ def load(config_path: Path) -> Wiki:
     left_out = search.get("leave_out", list(MARKED))
     if not isinstance(left_out, list) or any(k not in MARKED for k in left_out):
         raise ConfigError(f"{config_path}: [search] leave_out is a list that may hold {' and '.join(MARKED)}, not {left_out!r}")
+    mode = cfg.get("mode", "builder")
+    if mode not in ("builder", "published"):
+        raise ConfigError(f"{config_path}: mode = {mode!r} is \"builder\" or \"published\"")
+    read_only = mode == "published"
+    if read_only:
+        READ_ONLY.add(str(db_path.resolve()))
     documents_dir = documents_root()  # one folder for every wiki (settings.toml); wiki.toml's old [writer] dir is not read
     return Wiki(name=name, title=cfg.get("title") or name, root=root, config_path=config_path, kb_dir=kb_dir,
                 db_path=db_path, hf_home=hf_home, embed_model=env("LITWIK_EMBED") or models.get("embed") or DEFAULT_EMBED,
                 rerank_model=env("LITWIK_RERANK") or models.get("rerank") or DEFAULT_RERANK, documents_dir=documents_dir,
                 files=files, keys=keys,
                 seats={job: dict(v) for job, v in cfg.get("seats", {}).items() if isinstance(v, dict)},
-                layers=dict(cfg["layers"]) if isinstance(cfg.get("layers"), dict) else {}, left_out=tuple(left_out))
+                layers=dict(cfg["layers"]) if isinstance(cfg.get("layers"), dict) else {}, left_out=tuple(left_out),
+                read_only=read_only)
 
 
 def wiki_named(name: str, served: Mapping[str, Wiki] | None = None) -> Wiki | None:
