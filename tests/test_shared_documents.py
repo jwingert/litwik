@@ -527,14 +527,28 @@ def test_doi_cite_from_two_wikis() -> None:
     documents.csl_by_doi = lambda doi: {"title": "External paper", "author": [{"family": "Jones"}],
                                         "issued": {"date-parts": [[2019]]}, "DOI": doi, "type": "article-journal"}
     try:
-        first = b.cite(doc, doi="10.9/ext")
-        second = b.cite(doc, doi="https://doi.org/10.9/EXT")
-        third = a.cite(doc, doi="10.9/ext")
+        first = a.cite(doc, doi="10.9/ext")
+        second = a.cite(doc, doi="https://doi.org/10.9/EXT")
+        third = b.cite(doc, doi="10.9/ext")
     finally:
         documents.csl_by_doi = held
     refs = a._refs(config.documents_root() / doc)
-    check(first["key"] == second["key"] == third["key"] and len(refs) == 1,
-          f"one entry for one DOI, cited from b then a ({[r.get('id') for r in refs]})")
+    check(first["key"] == second["key"] and len(refs) == 2,
+          f"a repeat DOI cite from the same wiki reuses its entry ({[r.get('id') for r in refs]})")
+    check(third["key"] != first["key"], f"a DOI cite from b does not reuse a's entry ({first['key']}, {third['key']})")
+    # a citekey entry of a with a DOI is a's paper: a DOI cite of that DOI from b does not return it
+    a.cite(doc, citekey="smith-2020")
+    tagged = next(r for r in a._refs(config.documents_root() / doc) if r.get("citekey") == "smith-2020")
+    if tagged.get("DOI"):
+        documents.csl_by_doi = lambda doi: {"title": "By DOI", "author": [{"family": "Smith"}],
+                                            "issued": {"date-parts": [[2020]]}, "DOI": doi, "type": "article-journal"}
+        try:
+            via_b = b.cite(doc, doi=tagged["DOI"])
+        finally:
+            documents.csl_by_doi = held
+        check(via_b["key"] != tagged["id"], f"a DOI cite from b does not return a's tagged entry ({via_b['key']})")
+    else:
+        check(False, f"a's smith-2020 has a DOI in the fixture ({tagged})")
 
 
 def test_check_uses_entry_wiki() -> None:
