@@ -532,6 +532,21 @@ def test_check_uses_entry_wiki() -> None:
     check(len(cited) == 1 and cited[0].get("pid") == "smith-2020#p1" and cited[0].get("wiki") == "beta",
           f"the citation is read in beta's knowledge base ({cited})")
     check(cited and cited[0].get("in_corpus") is True and "cutoff" in cited[0], f"the citation has in_corpus and cutoff ({cited})")
+    # a knowledge base of the cited wiki that cannot be read refuses the check: it is never read as one with no papers
+    held = documents.Kb.conn
+
+    class Locked:
+        def execute(self, *args, **kwargs):
+            raise documents.sqlite3.OperationalError("database is locked")
+
+    documents.Kb.conn = lambda kb: Locked() if kb.wiki.name == "beta" else held(kb)
+    try:
+        a.check(doc)
+        check(False, "check refuses when beta's knowledge base cannot be read")
+    except documents.DocumentError as exc:
+        check(exc.status == 503 and "wiki 'beta'" in str(exc), f"check names the wiki it could not read ({exc.status}: {exc})")
+    finally:
+        documents.Kb.conn = held
 
 
 def test_legacy_entry_uses_document_wiki() -> None:
@@ -594,6 +609,14 @@ def test_edit_refuses_clash() -> None:
     except documents.DocumentError as exc:
         check(exc.status == 409, f"edit from beta that moves [@smith-2020] is refused ({exc.status}: {exc})")
     check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was after the moved citation")
+    # a block rewritten with a claim that cites the same key keeps the document's count: it is still written, so refused
+    rewrite = [{"op": "replace", "block": blocks[-1], "markdown": "A new claim about beta's paper [@smith-2020#p2]."}]
+    try:
+        b.edit(doc, rewrite)
+        check(False, "edit from beta refuses a rewritten block that cites [@smith-2020]")
+    except documents.DocumentError as exc:
+        check(exc.status == 409, f"edit from beta that rewrites a block citing [@smith-2020] is refused ({exc.status}: {exc})")
+    check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was after the rewritten block")
     # a knowledge base that cannot be read refuses the edit: the clash guard is never skipped
     held = documents.connect
 

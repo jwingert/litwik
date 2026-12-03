@@ -68,6 +68,23 @@ from .works import Works
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
 CITATION = re.compile(r"(?<![\w.])@(?P<key>[A-Za-z0-9](?:[A-Za-z0-9_:.-]*[A-Za-z0-9])?)(?:#(?P<pid>[A-Za-z0-9][A-Za-z0-9_.-]*))?")
 GROUP = re.compile(r"\[[^\[\]]*@[^\[\]]*\]")  # a bracketed citation group: [@a; see @b, p. 3]
+
+
+def _no_table(exc: sqlite3.OperationalError) -> bool:
+    """A database the build has not filled yet: its tables are missing. Any other error (locked, unreadable) is not this."""
+    return str(exc).startswith("no such table")
+
+
+def _written_keys(op) -> set[str]:
+    """The citekeys an edit operation's own text cites: the bracketed [@key] groups of its Markdown or caption, and
+    every @key of a "cite" operation's citation."""
+    if not isinstance(op, dict):
+        return set()
+    keys = {m.group("key") for m in CITATION.finditer(str(op.get("citation") or ""))}
+    for field in ("markdown", "caption"):
+        for group in GROUP.finditer(str(op.get(field) or "")):
+            keys |= {m.group("key") for m in CITATION.finditer(group.group(0))}
+    return keys
 REVISION_AUTHOR = "Your revision (litwik)"  # the author Word gives the changes between two rounds
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".tif", ".tiff", ".webp")
 CSL_FIELDS = ("type", "title", "author", "issued", "container-title", "container-title-short", "volume", "issue", "page",
@@ -699,12 +716,19 @@ class Documents:
                     opened[name] = {"wiki": wiki, "kb": Kb(wiki), "conn": None, "corpus": set(), "cutoff": 0.5}
                 else:
                     kb = Kb(wiki)
-                    other = kb.conn()
-                    try:
-                        papers = {r[0] for r in other.execute("SELECT citekey FROM papers")}
-                    except sqlite3.OperationalError:  # a database with no tables yet
-                        papers = set()
-                    opened[name] = {"wiki": wiki, "kb": kb, "conn": other, "corpus": papers, "cutoff": self._cutoff(other)}
+                    try:  # a knowledge base that cannot be read refuses the check: it is never taken for one with no papers
+                        other = kb.conn()
+                        try:
+                            papers = {r[0] for r in other.execute("SELECT citekey FROM papers")}
+                        except sqlite3.OperationalError as exc:
+                            if not _no_table(exc):
+                                raise
+                            papers = set()  # a database with no tables yet: the build has not run
+                        wcut = self._cutoff(other)
+                    except sqlite3.Error as exc:
+                        raise DocumentError(f"the knowledge base of wiki '{name}' could not be read ({exc}), so its "
+                                            f"citations could not be checked", 503)
+                    opened[name] = {"wiki": wiki, "kb": kb, "conn": other, "corpus": papers, "cutoff": wcut}
             return opened[name]
 
         out = []
@@ -963,8 +987,10 @@ class Documents:
 
         try:
             row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()
-        except sqlite3.OperationalError:  # a database with no tables yet: the build has not run
-            return 0.5
+        except sqlite3.OperationalError as exc:
+            if not _no_table(exc):  # a locked or unreadable database is an error, never the default cutoff
+                raise
+            return 0.5  # a database with no tables yet: the build has not run
         return float(row[0]) if row else 0.5
 
     # -- versions of the draft
@@ -1114,6 +1140,7 @@ class Documents:
             except DocumentError as exc:
                 raise DocumentError(f"operation {n}: {exc}; nothing was changed", exc.status)
             inserted |= set(counts() - before)  # each operation's own new citations: a delete in one cannot hide an insert in another
+            inserted |= _written_keys(op)  # and every key its new text cites: a replace that keeps a key's count still writes it
         self._refuse_clash(folder, meta, inserted)
         self.snapshot(folder, by)
         richdoc.ensure_ids(root)
