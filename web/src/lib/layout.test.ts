@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { WikiInfo } from '../api';
 import type { Ended, Need, Progress } from '../updatesApi';
 import type { DraftProgress } from './build';
-import { barState, builtNumbers, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
+import { barState, builtNumbers, chatMoves, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
 
 const wiki = (over: Partial<Pick<WikiInfo, 'started' | 'has_wiki'>> & { candidates?: number }): Pick<WikiInfo, 'started' | 'works' | 'has_wiki'> => ({
   works: { included: 0, ingested: 0, with_embedding: 0, candidates: over.candidates ?? 0 },
@@ -32,6 +32,18 @@ describe('the navigation', () => {
 
   it('navItems local unchanged', () => {
     expect(navItems(wiki({ started: true }))).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'build']);
+  });
+
+  it('chatMoves local to local', () => {
+    expect(chatMoves(wiki({ started: true }), wiki({ started: false }))).toBe('switch');
+  });
+
+  it('chatMoves local to remote', () => {
+    expect(chatMoves({}, { remote: true })).toBe('new');
+  });
+
+  it('chatMoves remote to remote', () => {
+    expect(chatMoves({ ...wiki({ started: true }), remote: true }, { ...wiki({ has_wiki: false }), remote: true })).toBe('new');
   });
 
   it('reads a service that does not say whether a build has started by its candidates', () => {

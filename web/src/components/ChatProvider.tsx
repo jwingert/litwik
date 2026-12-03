@@ -3,10 +3,11 @@ import { createContext, type JSX, type MutableRefObject, type ReactNode, useCont
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import { type AgentInfo, agentApi, type Answers } from '../agentApi';
-import { api } from '../api';
+import { api, type WikiInfo } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
 import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, switchPath, viewContext } from '../lib/chat';
+import { chatMoves } from '../lib/layout';
 
 const REMEMBER = 'litwik.chat'; // what was chosen in the pane, and only that
 const BEFORE = 'litwik.agent'; // earlier versions kept the whole choice here, chosen or not; its agent and model are not taken over
@@ -99,6 +100,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const wikis = useQuery({ queryKey: ['wikis'], queryFn: ({ signal }) => api.wikis(signal) });
   const documentsDir = wikis.data?.find((w) => w.name === wiki)?.documents_dir ?? '';
   const seat = wikis.data?.find((w) => w.name === wiki)?.chat; // the agent and model this wiki gives its chat (Build, Advanced, Models)
+  const infoOf = (name: string | null): WikiInfo | undefined => (name === null ? undefined : wikis.data?.find((w) => w.name === name));
   const unchosen = useRef(typeof remembered().agent !== 'string'); // no agent was chosen in the pane yet: the seat decides
   const [choice, setChoice] = useState<Choice>(() => {
     const kept = remembered();
@@ -159,6 +161,20 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   // leaving the wiki's views (the app's first page, a new wiki's form) ends the chat
   useEffect(() => () => void (session && agentApi.close(session).catch(() => undefined)), [session]);
 
+  /** A chat does not move to, from or between lab server wikis: the session is dropped, and the next message opens a
+      new chat on the chosen wiki. What was said stays in the pane, under the line that says so. */
+  const renew = (): void => {
+    turn.current += 1;
+    if (session) void agentApi.close(session).catch(() => undefined);
+    const from = onWiki.current ?? wiki;
+    setSession(null);
+    onWiki.current = null;
+    moveAsked.current = null;
+    setBusy(false);
+    setTaken(-1);
+    setBlocks((b) => [...b, { kind: 'line', text: `New chat on ${infoOf(wiki)?.title ?? wiki}`, wiki: from }]);
+  };
+
   const reset = (): void => {
     turn.current += 1;
     if (session) void agentApi.close(session).catch(() => undefined);
@@ -198,7 +214,11 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     }
     const fresh = run?.fresh === true; // a first draft is a chat of its own: what was said before plays no part in it
     // another wiki was chosen since the chat's last message: the chat moves to it first; when it cannot, the message is not sent
-    if (!fresh && session && onWiki.current && onWiki.current !== wiki) {
+    let renewed = false; // (to, from or between lab server wikis: a new chat instead)
+    if (!fresh && session && onWiki.current && onWiki.current !== wiki && chatMoves(infoOf(onWiki.current), infoOf(wiki)) === 'new') {
+      renew();
+      renewed = true;
+    } else if (!fresh && session && onWiki.current && onWiki.current !== wiki) {
       const moving = turn.current;
       setBusy(true);
       try {
@@ -233,7 +253,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     const said: Block = knowledge === 'auto' || run ? { kind: 'user', text, wiki: on } : { kind: 'user', text, asked: knowledge, wiki: on };
     setBlocks((b) => (fresh ? [said] : [...b, said]));
     try {
-      let id = fresh ? null : session;
+      let id = fresh || renewed ? null : session;
       if (!id) {
         const opened = await agentApi.open(wiki, agent.id, model || agent.model, mode);
         if (!current()) {
@@ -285,6 +305,10 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     if (!busy || !session || !onWiki.current || (moveAsked.current ?? onWiki.current) === wiki) return;
     const moving = turn.current;
     const from = onWiki.current;
+    if (chatMoves(infoOf(from), infoOf(wiki)) === 'new') {
+      renew(); // (to, from or between lab server wikis: the answer is dropped, and the next message opens a new chat)
+      return;
+    }
     moveAsked.current = wiki; // back to the chat's own wiki asks too: the service then drops the move it had waiting
     agentApi.switchWiki(session, wiki).then(
       (moved) => {

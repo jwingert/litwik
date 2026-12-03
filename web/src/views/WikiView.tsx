@@ -7,6 +7,7 @@ import { ErrorNote, Spinner } from '../components/common';
 import { Splitter } from '../components/Splitter';
 import { WikiPage } from '../components/WikiPage';
 import { WikiStrip } from '../components/WikiStrip';
+import { isRemote } from '../lib/layout';
 
 const ORDER = ['overview', 'debate', 'concept', 'circuit', 'method', 'synthesis', 'source', 'meta'];
 const HEADINGS: Record<string, string> = {
@@ -20,7 +21,8 @@ const HEADINGS: Record<string, string> = {
   meta: 'Lists and maps',
 };
 
-/** Wiki: the wiki's own pages, readable here as in Obsidian, under the strip that shows and steers its update. */
+/** Wiki: the wiki's own pages, readable here as in Obsidian, under the strip that shows and steers its update (a lab
+    server wiki has no strip: it is updated on the server). */
 export function WikiView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
   const { slug } = useParams();
@@ -38,7 +40,7 @@ export function WikiView(): JSX.Element {
 
   return (
     <div className="wikiview">
-      <WikiStrip wiki={wiki} />
+      {isRemote(wiki) ? null : <WikiStrip wiki={wiki} />}
       {pages.isLoading ? (
         <div className="page">
           <Spinner />

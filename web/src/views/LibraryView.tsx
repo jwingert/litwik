@@ -8,6 +8,7 @@ import { Empty, ErrorNote, Spinner, Tag, WorkRow } from '../components/common';
 import { IdentifierHits } from '../components/IdentifierHits';
 import { MissingPdfs, PdfLinkButtons } from '../components/MissingPdfs';
 import { WorkMap } from '../components/WorkMap';
+import { isRemote } from '../lib/layout';
 import { plural, splitTag } from '../lib/text';
 import { pdfsApi } from '../pdfsApi';
 
@@ -27,6 +28,7 @@ const STAGE_CHOICES: { value: Stage; label: string }[] = [
 export function LibraryView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
   const [params, setParams] = useSearchParams();
+  const remote = isRemote(wiki); // a lab server wiki has no map, identifier lookup or PDF routes
   const q = params.get('q') ?? '';
   const tags = params.getAll('tag');
   const kind = params.get('kind') ?? '';
@@ -34,7 +36,7 @@ export function LibraryView(): JSX.Element {
   const stage = params.get('stage') ?? '';
   const author = params.get('author') ?? '';
   const pdf = params.get('pdf') === 'missing';
-  const asMap = params.get('view') === 'map';
+  const asMap = !remote && params.get('view') === 'map';
   const yearFrom = Number(params.get('from') ?? '') || undefined;
   const yearTo = Number(params.get('to') ?? '') || undefined;
   const [shown, setShown] = useState(PAGE);
@@ -65,6 +67,7 @@ export function LibraryView(): JSX.Element {
     queryFn: ({ signal }) => pdfsApi.needs(wiki.name, signal),
     staleTime: 30_000,
     refetchInterval: pdf ? 8_000 : false,
+    enabled: !remote,
   });
   const missing = pdfs.data?.counts.missing ?? 0;
   // what the list and the map are both limited to
@@ -188,6 +191,7 @@ export function LibraryView(): JSX.Element {
         >
           Missing PDFs{missing ? ` (${missing.toLocaleString('en-US')})` : ''}
         </button>
+        {remote ? null : (
         <span className="seg" role="group" aria-label="View" style={{ marginLeft: 'auto' }}>
           <button className="btn toggle" type="button" aria-pressed={!asMap} onClick={() => set({ view: undefined })}>
             <List size={14} /> List
@@ -196,8 +200,9 @@ export function LibraryView(): JSX.Element {
             <MapIcon size={14} /> Map
           </button>
         </span>
+        )}
       </div>
-      {pdf && pdfs.data ? (
+      {pdf && pdfs.data && !remote ? (
         pdfs.data.filing ? (
           <MissingPdfs wiki={wiki.name} needs={pdfs.data} />
         ) : (
@@ -228,7 +233,7 @@ export function LibraryView(): JSX.Element {
 
       {asMap ? <WorkMap wiki={wiki.name} filters={filters} hasWiki={hasWiki} /> : null}
       {list.isError ? <ErrorNote error={list.error} /> : null}
-      {asMap ? null : <IdentifierHits wiki={wiki.name} text={q} />}
+      {asMap || remote ? null : <IdentifierHits wiki={wiki.name} text={q} />}
       {asMap ? null : (
       <p className="muted" style={{ margin: '12px 0 0' }}>
         {list.data ? (
