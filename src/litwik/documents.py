@@ -115,7 +115,9 @@ _LOCKS_GUARD = threading.Lock()
 
 
 def lock_for(folder: Path) -> threading.RLock:
-    """The one lock of a document's folder, whichever wiki asks: held while its files are read and written back."""
+    """The one lock of a document's folder, whichever wiki asks: held while its files are read and written back.
+    It holds within one process only. Two litwik services writing one document at the same instant can drop an
+    entry: an accepted risk, since one service serves every wiki."""
     key = Path(folder).resolve()
     with _LOCKS_GUARD:
         lock = _LOCKS.get(key)
@@ -1149,7 +1151,7 @@ class Documents:
                 raise DocumentError(f"operation {n}: {exc}; nothing was changed", exc.status)
             inserted |= set(counts() - before)  # each operation's own new citations: a delete in one cannot hide an insert in another
             inserted |= _written_keys(op)  # and every key its new text cites: a replace that keeps a key's count still writes it
-        self._refuse_clash(folder, meta, inserted)
+        self._refuse_clash(doc, folder, meta, inserted)
         self.snapshot(folder, by)
         richdoc.ensure_ids(root)
         self._write(draft, richdoc.serialize(root))
@@ -1161,7 +1163,7 @@ class Documents:
                     self.cite(doc, citekey=key)
         return {"document": doc, "applied": applied, "stamp": self._stamp(draft)}
 
-    def _refuse_clash(self, folder: Path, meta: dict, inserted) -> None:
+    def _refuse_clash(self, doc: str, folder: Path, meta: dict, inserted) -> None:
         """An inserted [@key] that the document's refs.json gives to another wiki, while this wiki's corpus has a paper
         of that citekey with another DOI, is refused: the agent means this wiki's paper, the document names the other."""
         listed = {r.get("id"): r for r in self._refs(folder)}
@@ -1180,7 +1182,10 @@ class Documents:
         for key, row in rows.items():
             if row is not None and (row["doi"] or "").lower() != (listed[key].get("DOI") or "").lower():
                 other = self.wiki_of(listed[key], meta)
-                raise DocumentError(f"{key} in this document is a paper of wiki '{other}'; call cite with citekey {key} to get this wiki's key", 409)
+                # agents have no cite tool: the refusal adds this wiki's entry itself and names its key, so a retry works
+                mine = self.cite(doc, citekey=key)["key"]
+                raise DocumentError(f"{key} in this document is a paper of wiki '{other}'; this wiki's {key} is "
+                                    f"[@{mine}] in this document: cite it by that key", 409)
 
     def _edit_one(self, doc: str, root: richdoc.Node, op: dict) -> str:
         kind = str(op.get("op", ""))

@@ -699,12 +699,20 @@ def test_edit_refuses_clash() -> None:
     # a "cite" operation makes the citation itself; an inserted [@key] in Markdown becomes one only through Pandoc
     insert = {"op": "cite", "block": block, "after": "paper of b", "citation": "[@smith-2020]"}
     try:
-        b.edit(doc, [insert])
+        with no_lookup():
+            b.edit(doc, [insert])
         check(False, "edit from b refuses [@smith-2020] that names a's paper")
     except documents.DocumentError as exc:
-        want = "smith-2020 in this document is a paper of wiki 'a'; call cite with citekey smith-2020 to get this wiki's key"
-        check(exc.status == 409 and want in str(exc), f"edit from b is refused ({exc.status}: {exc})")
+        want = "smith-2020 in this document is a paper of wiki 'a'; this wiki's smith-2020 is [@smith-2020-2] in this document"
+        check(exc.status == 409 and want in str(exc), f"edit from b is refused and names b's key ({exc.status}: {exc})")
     check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was")
+    refs = a._refs(config.documents_root() / doc)
+    check([(r.get("id"), r.get("wiki")) for r in refs] == [("smith-2020", "a"), ("smith-2020-2", "b")],
+          f"the refusal added b's entry ({[(r.get('id'), r.get('wiki')) for r in refs]})")
+    # the agent retries with the key the refusal named: the citation is made, and it is b's paper
+    b.edit(doc, [dict(insert, citation="[@smith-2020-2]")])
+    check('data-cite="smith-2020-2"' in draft.read_text(encoding="utf-8"), "the retry with b's key is made")
+    before = draft.read_text(encoding="utf-8")
     a.edit(doc, [insert])
     check('data-cite="smith-2020"' in draft.read_text(encoding="utf-8"), "the same citation from a is made")
     # a citation taken out of one block and put into another keeps the document's count: it is still an insert
