@@ -4,6 +4,8 @@ Usage:
   litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES]
   litwik open [--print] [--port 8765]     (the app in the browser, which is given the service's token: servicetoken.py)
   litwik stop [--force] [--port 8765]     (stop it: refused while work is running, unless --force; stop.py)
+  litwik serve --release DIR --allow CIDR [--allow CIDR ...] [--host 0.0.0.0] [--port 8766]
+                                          (a release to lab members: reads, search and MCP only; serve_main)
 
 It serves, on this computer only (127.0.0.1):
   /api/...          JSON for the app: wikis, search, papers, passages, figures, wiki pages, citation checks,
@@ -36,6 +38,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -574,8 +577,14 @@ class HandedOver:
             self._timers.clear()
 
 
-def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inbox: bool = False):
-    """The ASGI app. Imports the query code here, after the process's first wiki is settled (common.py reads it)."""
+def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inbox: bool = False, published: str = "",
+               networks: list[str] | None = None, members_file: Path | None = None):
+    """The ASGI app. Imports the query code here, after the process's first wiki is settled (common.py reads it).
+
+    `published` (a release id) makes it the published service `litwik serve` runs: reads, search and MCP only, for
+    the lab members in `members_file` on `networks` (members.MembersOnly), and no folder of this computer in its answers."""
+    if published and (not networks or members_file is None):
+        raise ValueError("a published service needs the networks it answers and its members file")
     from starlette.applications import Starlette
     from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
     from starlette.routing import Mount, Route
@@ -590,6 +599,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     from . import builder as builder_mod
     from . import connections as connections_mod
     from . import jobs as jobs_mod
+    from . import members as members_mod
     from . import spend as spend_mod
     from . import updates as updates_mod
     from .documents import DocumentError, Documents
@@ -615,7 +625,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     updates = updates_mod.Updates(jobs)  # at most one update per wiki, each a chain of those steps (updates.py)
     # PDFs that land in a wiki's raw/inbox/ are filed as they arrive (pdfs.Watcher). Only the service started by
     # `litwik service` does this: an app made for a test, or by another program, files nothing unless it asks to.
-    inbox = pdfs.Watcher(wikis) if file_inbox else None
+    inbox = pdfs.Watcher(wikis) if file_inbox and not published else None
     handed = HandedOver(wikis, jobs)
 
     def adopt(name: str, wiki: config.Wiki) -> None:
@@ -702,11 +712,14 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             conn = kbs[name].conn()
             row = {"papers": conn.execute("SELECT count(*) FROM papers").fetchone()[0],
                    "passages": conn.execute(f"SELECT count(*) FROM passages WHERE {wiki.searched()}").fetchone()[0]}
-        return {"name": name, "title": wiki.title, "folder": str(wiki.root), "database": has,
-                "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/" if name in servers else None, **row,
-                "works": counted, "documents_dir": str(wiki.documents_dir), "has_wiki": wiki.builds_wiki(),
-                "started": bool(counted.get("candidates")) or pressed(wiki),
-                "chat": {k: v for k, v in wiki.seat("chat").items() if k in ("agent", "model")}}
+        out = {"name": name, "title": wiki.title, "folder": str(wiki.root), "database": has,
+               "embed_model": wiki.embed_model, "rerank_model": wiki.rerank_model, "mcp": f"/mcp/{name}/" if name in servers else None, **row,
+               "works": counted, "documents_dir": str(wiki.documents_dir), "has_wiki": wiki.builds_wiki(),
+               "started": bool(counted.get("candidates")) or pressed(wiki),
+               "chat": {k: v for k, v in wiki.seat("chat").items() if k in ("agent", "model")}}
+        if published:  # a member is told no folder of this computer
+            out = {k: v for k, v in out.items() if k not in ("folder", "documents_dir")} | {"published": True}
+        return out
 
     def pressed(wiki: config.Wiki) -> bool:
         """Whether the person pressed Build on this wiki (buildtools.mark_started). With candidates in, or this, a
@@ -720,11 +733,14 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     def health(request):
         # a model that was loaded and has since been let go (idle) is "idle": the next search loads it again
         states = {name: "idle" if state == "loaded" and not search_mod.is_loaded(name) else state for name, state in MODELS.items()}
-        return JSONResponse({"status": "ok", "version": __version__, "models": states, "wikis": list(wikis),
-                             "idle_minutes": search_mod.IDLE_MINUTES,
-                             # this service takes tool calls from the sessions' own servers (server.py), and how many it has
-                             # taken; a server finds its wiki here by its folder, not only by its name
-                             "tools": True, "tool_calls": TOOL_CALLS[0], "folders": {name: str(w.root) for name, w in wikis.items()}})
+        out = {"status": "ok", "version": __version__, "models": states, "wikis": list(wikis),
+               "idle_minutes": search_mod.IDLE_MINUTES,
+               # this service takes tool calls from the sessions' own servers (server.py), and how many it has
+               # taken; a server finds its wiki here by its folder, not only by its name
+               "tools": True, "tool_calls": TOOL_CALLS[0], "folders": {name: str(w.root) for name, w in wikis.items()}}
+        if published:  # the release served, and no folder of this computer
+            out = {k: v for k, v in out.items() if k != "folders"} | {"release": published}
+        return JSONResponse(out)
 
     def list_wikis(request):
         return JSONResponse([describe(name) for name in wikis])
@@ -921,7 +937,11 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
                 return fail(400, f'send JSON with "{field}"')
             k = data.get("k", default_k)
             k = k if isinstance(k, int) and 1 <= k <= 20 else default_k
-            return JSONResponse(await run_in_threadpool(getattr(kb, method), text, k))
+            try:
+                result = await run_in_threadpool(getattr(kb, method), text, k)
+            except ValueError as exc:  # a draft too long to check (Kb.check_draft)
+                return fail(400, str(exc))
+            return JSONResponse(result)
         return endpoint
 
     TOOL_CALLS = [0]
@@ -938,15 +958,16 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         kb = kb_of(request)
         if kb is None:
             return fail(404, f"no wiki '{name}'")
-        if tool not in FORWARDED:
-            return fail(404, f"no tool '{tool}' is run here for another server: {', '.join(FORWARDED)}")
+        allowed = (*Kb.TOOLS, *LibraryTools.TOOLS) if published else FORWARDED  # a member's litwik relays every read tool
+        if tool not in allowed:
+            return fail(404, f"no tool '{tool}' is run here for another server: {', '.join(allowed)}")
         if not ready(kb):
             return fail(409, f"wiki '{name}' has no knowledge base yet: run `litwik --wiki {name} build`")
         method = getattr(kb, tool, None) or getattr(LibraryTools(works[name]), tool)
         arguments = await body_of(request)
         try:
             result = await run_in_threadpool(lambda: method(**arguments))
-        except TypeError as exc:
+        except (TypeError, ValueError) as exc:
             return fail(400, f"bad arguments for {tool}: {exc}")
         TOOL_CALLS[0] += 1
         text = json.dumps({"result": result}, ensure_ascii=False, default=lambda o: o.item() if hasattr(o, "item") else str(o))
@@ -1302,7 +1323,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         if inbox is not None:
             inbox.start()
         async with contextlib.AsyncExitStack() as stack:
-            for server in (chat_server, *servers.values()):
+            # a published service mounts no chats' server, so it has no session manager to run
+            for server in (*(() if published else (chat_server,)), *servers.values()):
                 await stack.enter_async_context(server.session_manager.run())
             try:
                 yield
@@ -1543,11 +1565,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         stop_soon()
         return JSONResponse({"ok": True, "stopped": busy})
 
-    routes = [
-        Route("/api/health", health),
-        Route("/api/service/stop", stop_service, methods=["POST"]),
-        Route("/api/choose-folder", choose_folder, methods=["POST"]),
-        Route("/api/wikis", list_wikis),
+    read_routes = [
         Route(f"{base}/stats", stats),
         Route(f"{base}/search", search), Route(f"{base}/search/filters", search_filters),
         Route(f"{base}/papers", papers),
@@ -1573,6 +1591,26 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route(f"{base}/works/{{work}}/similar", work_similar),
         Route(f"{base}/works/{{work}}/citations", work_citations),
         Route(f"{base}/asset", asset),
+    ]
+    if published:
+        # `litwik serve`: reads, search and MCP only. Nothing that writes, runs a step, opens a chat, stops the service
+        # or opens a dialog on this computer; no map to lay out (/works/map makes one) and no lookup that goes online.
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        # the gate is the lab network and the member's token: the MCP mounts check no Host or Origin
+        security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+        routes = [Route("/api/health", health), Route("/api/wikis", list_wikis),
+                  *[r for r in read_routes if r.path != f"{base}/works/map"]]
+        routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/", transport_security=security))
+                   for name, server in servers.items()]
+        routes += [Route("/api/{rest:path}", lambda request: fail(404, "no such route"), methods=["GET", "HEAD", "POST", "DELETE"])]
+        return members_mod.MembersOnly(Starlette(routes=routes, lifespan=lifespan), networks, members_file)
+    routes = [
+        Route("/api/health", health),
+        Route("/api/service/stop", stop_service, methods=["POST"]),
+        Route("/api/choose-folder", choose_folder, methods=["POST"]),
+        Route("/api/wikis", list_wikis),
+        *read_routes,
         *document_routes,
         *connection_routes,
         *review_routes,
@@ -1675,6 +1713,64 @@ def main() -> int:
         threading.Thread(target=open_when_up, args=(args.port,), daemon=True).start()
     # an answer still streaming may hold the exit for 5 s at most
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning", timeout_graceful_shutdown=5))
+    SERVER[:] = [server]
+    server.run()
+    return 0
+
+
+def serve_main(argv: list[str] | None = None) -> int:
+    """`litwik serve`: serve the current release in DIR (`litwik release --to DIR`) to the lab members on the networks
+    given: reads, search and MCP only, each request with the member's own token (`litwik members`)."""
+    parser = argparse.ArgumentParser(prog="litwik serve", description=(
+        "Serve the current release of a wiki (made with `litwik release --to DIR`) to lab members: reads, search and "
+        "MCP only, from the networks given, each request with a member's token (`litwik members add NAME`)."))
+    parser.add_argument("--release", required=True, metavar="DIR", help="the release folder `litwik release --to` wrote")
+    parser.add_argument("--allow", required=True, action="append", metavar="CIDR",
+                        help="a network the members' computers are on, such as 10.230.10.192/27 (repeatable)")
+    parser.add_argument("--host", default="0.0.0.0", help="the address to listen on (default 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=8766)
+    args = parser.parse_args(argv)
+    to = Path(args.release).expanduser()
+    # The release becomes the active wiki before anything that reads the active wiki (common.py, which release.py
+    # imports) is imported: so `current` is read once here to name it, and release.current then checks that name.
+    try:
+        named = (to / "current").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        named = ""
+    toml = to / "releases" / named / "wiki.toml"
+    if not named or "/" in named or "\\" in named or not toml.is_file():
+        print(f"no release in {to}: run litwik release --to {to}", file=sys.stderr)
+        return 1
+    os.environ["LITWIK_WIKI"] = str(toml)
+    from . import members, release
+    from . import search as search_mod
+
+    rid = release.current(to)
+    if rid is None or rid != named:
+        print(f"no release in {to}: run litwik release --to {to}", file=sys.stderr)
+        return 1
+    try:
+        wiki = config.load(toml)
+    except config.ConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if not wiki.read_only:
+        print(f"{toml} is not a published release", file=sys.stderr)
+        return 1
+    fd, temp = tempfile.mkstemp(prefix=".serving.", suffix=".tmp", dir=to)  # so a later release keeps this one
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(rid + "\n")
+        os.replace(temp, to / "serving")
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+    search_mod.IDLE_MINUTES = 0  # the models stay loaded
+    import uvicorn
+
+    app = create_app({wiki.name: wiki}, args.port, published=rid, networks=args.allow, members_file=members.default_file())
+    print(f"serving {wiki.title} (release {rid}) on http://{args.host}:{args.port} to {', '.join(args.allow)}", flush=True)
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=5))
     SERVER[:] = [server]
     server.run()
     return 0

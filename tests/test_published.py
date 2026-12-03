@@ -1,21 +1,30 @@
-"""Tests for the published server's members: tokens stored only as their sha256, and the MembersOnly gate (lab
-networks only, read-only framing, a known member's token, a limit on each member's requests at once).
+"""Tests for the published server: its members' tokens stored only as their sha256, the MembersOnly gate (lab
+networks only, read-only framing, a known member's token, a limit on each member's requests at once), and published
+mode (`litwik serve`): read routes only, no paths in its answers, every read tool, bounded tool arguments.
 
 Run:  litwik's Python:  python tests/test_published.py   (or through tests/run_portable.py)
 
 Everything happens in a temp folder: the home folder (HOME), litwik's own folder (LITWIK_HOME, with the members file)
-and one small wiki. The gate is driven by calling the ASGI app directly with a hand-built scope; no model is loaded and
-nothing goes over the network. Exit code 0 when every check passes.
+and small wikis. The gate is driven by calling the ASGI app directly with a hand-built scope. A published service runs
+in a thread of this process (uvicorn.Server on a free port of 127.0.0.1) on a release made with release.publish; the
+search is a stand-in and no model is loaded. Exit code 0 when every check passes.
 """
 from __future__ import annotations
 
 import asyncio
 import atexit
 import hashlib
+import json
 import os
 import shutil
+import socket
+import sqlite3
 import sys
 import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -27,7 +36,7 @@ os.environ["USERPROFILE"] = str(T / "user")
 os.environ["LITWIK_HOME"] = str(T / "home")
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ["HF_HUB_OFFLINE"] = "1"
-for var in ("LITWIK_KB_DIR", "LITWIK_DB"):
+for var in ("LITWIK_KB_DIR", "LITWIK_DB", "HF_HOME"):
     os.environ.pop(var, None)
 
 root = T / "wikis" / "a"
@@ -35,7 +44,23 @@ root.mkdir(parents=True)
 (root / "wiki.toml").write_text(f'name = "a"\ntitle = "A"\n\n[kb]\ndir = "{(T / "kb" / "a").as_posix()}"\n', encoding="utf-8")
 os.environ["LITWIK_WIKI"] = str(root / "wiki.toml")
 
-from litwik import members  # noqa: E402
+import uvicorn  # noqa: E402
+
+from litwik import build, common, config, facets, members, release, search, service, servicetoken  # noqa: E402
+from litwik.kb import Kb  # noqa: E402
+
+# No model is loaded: the warm-up's loaders do nothing, and Kb.search is a stand-in that records the k it is given.
+search.embedder = lambda name: None
+search.reranker = lambda name: None
+SEARCHED: list = []
+
+
+def _search(self, query, **options):
+    SEARCHED.append(options.get("k"))
+    return []
+
+
+Kb.search = _search
 
 RESULTS: list[tuple[bool, str]] = []
 LAB = ["10.230.10.192/27"]
@@ -261,6 +286,167 @@ def test_concurrency_limit() -> None:
     check(after == 200, "the in-flight count drops: a later request gets 200")
 
 
+# ------------------------------------------------------------------ published mode (`litwik serve`)
+def released() -> tuple["config.Wiki", str]:
+    """A builder wiki `pub` (one paper smith-2020, one passage, one wiki page), released into T/rel; returns the
+    published wiki and the release id."""
+    source = T / "wikis" / "pub"
+    (source / "wiki" / "sources").mkdir(parents=True)
+    (source / "wiki.toml").write_text(f'name = "pub"\ntitle = "Pub"\n\n[kb]\ndir = "{(T / "kb" / "pub").as_posix()}"\n',
+                                      encoding="utf-8")
+    db = T / "kb" / "pub" / "pub.sqlite"
+    db.parent.mkdir(parents=True)
+    conn = common.connect(db)
+    conn.executescript(build.SCHEMA)
+    conn.executescript(facets.DDL)
+    conn.commit()
+    conn.close()
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO papers (citekey, title) VALUES ('smith-2020', 'A paper')")
+    conn.execute("INSERT INTO passages (pid, citekey, kind, text) VALUES ('smith-2020#p1', 'smith-2020', 'body', 'a passage')")
+    conn.commit()
+    conn.close()
+    (source / "wiki" / "sources" / "smith-2020.md").write_text("---\ntitle: Smith 2020\n---\n# Smith 2020\n", encoding="utf-8")
+    to = T / "rel"
+    release.publish(config.load(source / "wiki.toml"), to)
+    rid = release.current(to)
+    return config.load(to / "releases" / str(rid) / "wiki.toml"), str(rid)
+
+
+PUBLISHED: list = []  # (wiki, release id, member token), made once
+
+
+def published() -> tuple["config.Wiki", str, str]:
+    if not PUBLISHED:
+        wiki, rid = released()
+        PUBLISHED.append((wiki, rid, members.add("ana", members_file("served"))))
+    return PUBLISHED[0]
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def serve(local: bool = False):
+    """The published wiki served on a free port in a thread (local: as `litwik service` serves it); returns
+    (port, server, thread) once it answers."""
+    wiki, rid, token = published()
+    port = free_port()
+    app = (service.create_app({"pub": wiki}, port) if local else
+           service.create_app({"pub": wiki}, port, published=rid, networks=["127.0.0.0/8"], members_file=members_file("served")))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=5))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.time() + 60
+    while time.time() < deadline and request(port, "GET", "/api/health", local=local)[0] != 200:
+        time.sleep(0.2)
+    return port, server, thread
+
+
+def stopped(server, thread) -> None:
+    server.should_exit = True
+    thread.join(20)
+
+
+def request(port: int, method: str, path: str, body: dict | None = None, local: bool = False) -> tuple[int, str]:
+    """(status, body text) of one request: with the member's token, or (local) the service token."""
+    headers = {"Content-Type": "application/json"}
+    if local:
+        headers |= {"X-Litwik": "1", **servicetoken.header()}
+    else:
+        headers["Authorization"] = f"Bearer {published()[2]}"
+    data = json.dumps(body if body is not None else {}).encode("utf-8") if method == "POST" else None
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+    except OSError as exc:
+        return -1, str(exc)
+
+
+def test_published_routes_read_only() -> None:
+    print("test_published_routes_read_only")
+    port, server, thread = serve()
+    try:
+        for method, path in (("POST", "/api/wikis/pub/documents"), ("GET", "/api/wikis/pub/builder"),
+                             ("POST", "/api/service/stop"), ("POST", "/api/wikis/pub/agent/sessions")):
+            status, text = request(port, method, path)
+            check(status == 404, f"{method} {path} gets 404 ({status}, {text[:120]})")
+        status, text = request(port, "GET", "/api/wikis/pub/pages")
+        check(status == 200 and "smith-2020" in text, f"GET /api/wikis/pub/pages gets 200 ({status}, {text[:120]})")
+    finally:
+        stopped(server, thread)
+
+
+def test_health_has_no_paths() -> None:
+    print("test_health_has_no_paths")
+    rid = published()[1]
+    port, server, thread = serve()
+    try:
+        status, health = request(port, "GET", "/api/health")
+        check(status == 200, f"/api/health gets 200 ({status})")
+        check(str(T) not in health, f"/api/health holds no path of the temp folder ({health[:300]})")
+        status, listed = request(port, "GET", "/api/wikis")
+        check(status == 200, f"/api/wikis gets 200 ({status})")
+        check(str(T) not in listed, f"/api/wikis holds no path of the temp folder ({listed[:300]})")
+        got = json.loads(health)
+        check(got.get("release") == rid and "folders" not in got, f"health names the release {rid} and no folders ({got})")
+        wikis = json.loads(listed)
+        check(wikis and wikis[0].get("published") is True and "folder" not in wikis[0] and "documents_dir" not in wikis[0],
+              f"the wiki is described as published, without folder or documents_dir ({wikis})")
+    finally:
+        stopped(server, thread)
+
+
+def test_tool_call_all_read_tools() -> None:
+    print("test_tool_call_all_read_tools")
+    port, server, thread = serve()
+    try:
+        status, text = request(port, "POST", "/api/wikis/pub/tools/get_paper", {"citekey": "smith-2020"})
+        check(status == 200 and "A paper" in text, f"published: tools/get_paper gets 200 ({status}, {text[:160]})")
+        status, text = request(port, "POST", "/api/wikis/pub/tools/secret_tool", {})
+        check(status == 404, f"published: tools/secret_tool gets 404 ({status})")
+    finally:
+        stopped(server, thread)
+    port, server, thread = serve(local=True)
+    try:
+        status, text = request(port, "POST", "/api/wikis/pub/tools/get_paper", {"citekey": "smith-2020"}, local=True)
+        check(status == 404, f"local: tools/get_paper gets 404 ({status}, {text[:160]})")
+        status, text = request(port, "POST", "/api/wikis/pub/tools/secret_tool", {}, local=True)
+        check(status == 404, f"local: tools/secret_tool gets 404 ({status})")
+    finally:
+        stopped(server, thread)
+
+
+def test_k_clamped() -> None:
+    print("test_k_clamped")
+    port, server, thread = serve()
+    try:
+        SEARCHED.clear()
+        status, text = request(port, "POST", "/api/wikis/pub/tools/search_literature", {"query": "x", "k": 10000})
+        check(status == 200 and SEARCHED == [50], f"k 10000 is searched as 50 ({status}, {SEARCHED})")
+        SEARCHED.clear()
+        status, text = request(port, "POST", "/api/wikis/pub/tools/search_literature", {"query": "x", "k": "many"})
+        check(status == 400 and "bad arguments for search_literature" in text and not SEARCHED,
+              f'k "many" gets 400 and searches nothing ({status}, {text[:160]})')
+    finally:
+        stopped(server, thread)
+
+
+def test_serve_needs_allow() -> None:
+    print("test_serve_needs_allow")
+    code = None
+    try:
+        service.serve_main(["--release", str(T / "rel")])
+    except SystemExit as exc:
+        code = exc.code
+    check(code == 2, f"serve without --allow exits 2 ({code})")
+
+
 if __name__ == "__main__":
     test_member_token_stored_hashed()
     test_revoked_token_refused()
@@ -268,6 +454,11 @@ if __name__ == "__main__":
     test_bad_framing_refused()
     test_broken_members_file_refuses_all()
     test_concurrency_limit()
+    test_published_routes_read_only()
+    test_health_has_no_paths()
+    test_tool_call_all_read_tools()
+    test_k_clamped()
+    test_serve_needs_allow()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

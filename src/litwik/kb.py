@@ -49,6 +49,20 @@ def _brief(hit: dict, chars: int | None = None) -> dict:
     return out
 
 
+def _whole(value, low: int, high: int, name: str) -> int:
+    """`value` as a whole number held to low..high. A bool, or anything int() cannot read exactly (3.5, "many"), is
+    refused: the tools take their arguments from agents and from lab members, not only from litwik's own app."""
+    if isinstance(value, bool):
+        raise ValueError(f"{name} is a whole number")
+    try:
+        n = int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{name} is a whole number") from None
+    if not isinstance(value, str) and n != value:
+        raise ValueError(f"{name} is a whole number")
+    return max(low, min(high, n))
+
+
 def _sentences(text: str) -> list[str]:
     parts = re.split(r"(?<=[.!?])\s+(?=[A-Z(])", " ".join(text.split()))
     return [s for s in parts if len(s.split()) >= 5]
@@ -122,6 +136,9 @@ class Kb:
         filters={"in_wiki": true}; {"in_wiki": false} gives only the papers the wiki has not read.
         Absence here means absent from this corpus only.
         """
+        k = _whole(k, 1, 50, "k")
+        if papers is not None and len(papers) > 50:
+            raise ValueError("at most 50 papers")
         if layer not in ("both", "paper", "wiki"):
             return [{"error": "layer is 'both', 'paper' or 'wiki'"}]
         try:
@@ -215,6 +232,7 @@ class Kb:
         `in_wiki=true` keeps it to papers that have a source page, which is all a wiki page may cite; a result
         marked "in_wiki": false is from a paper indexed ahead of the wiki. Not given, every indexed paper counts.
         """
+        k = _whole(k, 1, 50, "k")
         hits = self.search(statement, k=40, rerank=True, filters=None if in_wiki is None else {"in_wiki": bool(in_wiki)})
         best: dict[str, dict] = {}
         for h in hits:
@@ -231,6 +249,8 @@ class Kb:
         not match. The caller must read the passages to judge support or contradiction; this tool
         retrieves, it does not decide.
         """
+        if len(text) > 20000:
+            raise ValueError("a draft of at most 20000 characters")
         conn = self.conn()
         papers = conn.execute("SELECT citekey, cite, authors, year FROM papers").fetchall()
         cutoff_row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()

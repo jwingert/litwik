@@ -38,6 +38,7 @@ TOOLS = {
     "calibrate": "set the cutoff for 'no close passage in the corpus'",
     "server": "MCP server (stdio) for agents",
     "release": "publish a read-only snapshot of a wiki for `litwik serve` (--to DIR, --no-pdfs)",
+    "serve": "serve a release to lab members (--release DIR --allow CIDR)",
     "members": "lab members of this computer's published server: add NAME (prints the token once), remove NAME, list",
     "service": "local HTTP service for the app and agents: every wiki, models kept loaded",
     "stop": "stop the running service (it says what is still running first; --force stops it anyway)",
@@ -173,6 +174,10 @@ def main() -> int:
         print("litwik does not update or remove itself. A newer release is a newer file to download and run; an installation is "
               "taken away by deleting its folder (`litwik doctor` shows where its Python is).", file=sys.stderr)
         return 2
+    if name == "serve":  # (service.py holds it: the published service is the same app, read routes only)
+        from . import service
+
+        return service.serve_main(rest)
     if name not in TOOLS:
         print(f"unknown tool '{argv[0]}'\n\n{usage()}", file=sys.stderr)
         return 2
