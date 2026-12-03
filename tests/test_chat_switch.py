@@ -347,6 +347,65 @@ def test_claude_cwd_stays() -> None:
     asyncio.run(go())
 
 
+def test_tool_switches() -> None:
+    print("test_tool_switches")
+
+    async def go():
+        session = open_session()
+        tools = session._runtime.tools
+        got = tools.switch_wiki("b")
+        check(got.get("note") == "Now searching B." and got.get("wiki") == "b" and got.get("title") == "B", f"the tool answers the new wiki ({got})")
+        check(session.wiki_name == "b", f"the chat is on wiki b ({session.wiki_name})")
+        check(session._runtime.tools.switcher == session.switch, "the new wiki's tools can change wiki too")
+        schema = [s["function"] for s in await session._runtime.tools.schemas("read") if s["function"]["name"] == "switch_wiki"]
+        check(schema and "on this computer: a, b." in schema[0]["description"], f"the description names the wikis ({schema[:1]})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_tool_switch_while_busy() -> None:
+    print("test_tool_switch_while_busy")
+
+    async def go():
+        session = open_session()
+        session.busy = True
+        got = session._runtime.tools.switch_wiki("b")
+        check(session.wiki_name == "b" and session.pending_wiki is None, f"an agent's switch is taken at once ({session.wiki_name}, {got})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_tool_unknown() -> None:
+    print("test_tool_unknown")
+
+    async def go():
+        session = open_session()
+        got = session._runtime.tools.switch_wiki("zz")
+        check(got == {"error": "no wiki 'zz' (known: a, b)"}, f"an unknown wiki: {got}")
+        check(session.wiki_name == "a", "the chat stays on wiki a")
+        alone = agents.WikiTools(served()["a"]).switch_wiki("b")
+        check(alone == {"error": "this chat cannot change wiki"}, f"tools with no chat: {alone}")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_tool_offered_read_mode() -> None:
+    print("test_tool_offered_read_mode")
+
+    async def go():
+        session = open_session()
+        check(session.mode == "read", "the chat is read-only")
+        tools = session._runtime.tools
+        check("switch_wiki" in tools.offered("auto"), "switch_wiki is offered in a read-only chat")
+        check(all("switch_wiki" in tools.offered(k) for k in ("wiki", "papers")), "and whichever knowledge system the message is put to")
+        await session.close()
+
+    asyncio.run(go())
+
+
 if __name__ == "__main__":
     test_switch_rebinds_tools()
     test_switch_emits_event()
@@ -358,6 +417,10 @@ if __name__ == "__main__":
     test_chat_server_follows_switch()
     test_chat_server_no_header()
     test_claude_cwd_stays()
+    test_tool_switches()
+    test_tool_switch_while_busy()
+    test_tool_unknown()
+    test_tool_offered_read_mode()
     failed = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

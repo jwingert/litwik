@@ -593,7 +593,7 @@ class WikiTools:
                                                *self.library.tools(),
                                                self.list_documents, self.read_document, self.document_outline,
                                                self.list_linked_files, self.read_linked_file, self.search_linked_files,
-                                               self.view_linked_image)}
+                                               self.view_linked_image, self.switch_wiki)}
         self.writes: dict[str, Callable[..., Any]] = {"edit_document": self.edit_document}  # offered only in a chat that may edit
         from .buildtools import BuildTools
 
@@ -601,12 +601,30 @@ class WikiTools:
         self.calls |= self.build.reads
         self.writes |= self.build.writes
         self.seen: dict | None = None  # the picture view_linked_image last looked at, for the runtime to show the model
-        self._schemas: dict[tuple[bool, str], list[dict]] = {}
+        self._schemas: dict[tuple, list[dict]] = {}
+        # the chat's own switch (Session.switch) and the wikis it may change to (the service's dict): set by the session,
+        # kept by rebind; without them switch_wiki refuses
+        self.switcher: Callable[..., dict] | None = None
+        self.wikis: dict | None = None
 
     def offered(self, knowledge: str = "auto") -> list[str]:
         """The read tools a turn gets: every tool when the model chooses, else one system's tools and the ones that
         belong to neither."""
         return [name for name in self.calls if knowledge == "auto" or TOOL_SYSTEM.get(name, knowledge) == knowledge]
+
+    def switch_wiki(self, wiki: str) -> dict:
+        """Change which wiki this chat searches and cites from, among the wikis on this computer: {names}. Do it when the user asks, or when the task needs another wiki's papers, without asking first; say in your reply which wiki you are now on. The open document stays the same."""
+        if self.switcher is None:
+            return {"error": "this chat cannot change wiki"}
+        try:
+            got = self.switcher(wiki, by="agent")
+        except KeyError as exc:
+            return {"error": exc.args[0] if exc.args else str(exc)}  # str() of a KeyError would add quotes around the message
+        return {"wiki": got["wiki"], "title": got["title"], "note": f"Now searching {got['title']}."}
+
+    def switch_description(self) -> str:
+        """switch_wiki's description, with the names of the wikis the chat may change to."""
+        return " ".join((WikiTools.switch_wiki.__doc__ or "").split()).replace("{names}", ", ".join(sorted(self.wikis or {})))
 
     def search_wiki(self, query: str, k: int = 8, page_types: list[str] | None = None) -> list[dict]:
         """THE WIKI. Search the wiki's own pages (overview, concept, debate, hub, synthesis and source pages) by
@@ -823,15 +841,17 @@ class WikiTools:
     async def schemas(self, mode: Any = "read", knowledge: str = "auto") -> list[dict]:
         """The tools a turn is offered, as Chat Completions tool definitions. `mode` is what the chat may do (MODES)."""
         mode = mode_of(mode)
-        if (mode, knowledge) not in self._schemas:
+        key = (mode, knowledge, tuple(sorted(self.wikis or {})))  # the wikis switch_wiki names: the service may add one
+        if key not in self._schemas:
             from mcp.server.mcpserver import MCPServer
 
             server = MCPServer("litwik-agent-tools")
             for fn in (*(self.calls[name] for name in self.offered(knowledge)), *self.writable(mode).values()):
-                server.add_tool(fn, description=" ".join((fn.__doc__ or "").split()))
-            self._schemas[mode, knowledge] = [{"type": "function", "function": {"name": t.name, "description": t.description,
+                told = self.switch_description() if fn == self.switch_wiki else " ".join((fn.__doc__ or "").split())
+                server.add_tool(fn, description=told)
+            self._schemas[key] = [{"type": "function", "function": {"name": t.name, "description": t.description,
                                                                                 "parameters": t.input_schema}} for t in await server.list_tools()]
-        return self._schemas[mode, knowledge]
+        return self._schemas[key]
 
     def call(self, name: str, arguments: dict, mode: Any = "read", knowledge: str = "auto") -> tuple[bool, str]:
         """Run one tool. Returns (ok, text for the model), cut to a sane length."""
@@ -868,7 +888,8 @@ class OpenAIRuntime:
 
     def rebind(self) -> None:
         """Follow the session to the wiki it now reads (Session.switch): that wiki's tools, and a system message naming it."""
-        self.tools = WikiTools(self.session.wiki)
+        old, self.tools = self.tools, WikiTools(self.session.wiki)
+        self.tools.switcher, self.tools.wikis = old.switcher, old.wikis
         self.messages[0]["content"] = self._system(self.knowledge_last)
 
     @property
@@ -1067,7 +1088,8 @@ class ClaudeRuntime:
         """Follow the session to the wiki it now reads (Session.switch): that wiki's tools, and a note at the head of
         the next message. Claude Code itself goes on as it is: its knowledge-base server (litwik-kb, /mcp/_chat/) answers
         from the wiki the chat is on, and its working folder stays the one it started in."""
-        self.tools = WikiTools(self.session.wiki)
+        old, self.tools = self.tools, WikiTools(self.session.wiki)
+        self.tools.switcher, self.tools.wikis = old.switcher, old.wikis
         self.wiki_note = f"(Now on the wiki {self.session.wiki.title}.) "
 
     async def _ledger(self, message: Any) -> None:
@@ -1372,7 +1394,12 @@ class ClaudeRuntime:
                 out["content"].append({"type": "image", "data": base64.b64encode(seen["data"]).decode("ascii"), "mimeType": seen["media"]})
             return out
 
-        return create_sdk_mcp_server(DOCS_SERVER, tools=[outline, change, linked_list, linked_read, linked_search, linked_view])
+        @tool("switch_wiki", self.tools.switch_description(),
+              {"type": "object", "properties": {"wiki": text}, "required": ["wiki"]})
+        async def switch(args: dict) -> dict:
+            return answer(await asyncio.to_thread(self.tools.switch_wiki, str(args.get("wiki", ""))))
+
+        return create_sdk_mcp_server(DOCS_SERVER, tools=[outline, change, linked_list, linked_read, linked_search, linked_view, switch])
 
     async def _setup_tools(self):
         """The wiki's setup tools as an in-process MCP server for Claude Code. Reading and trying a search are free
@@ -1514,7 +1541,7 @@ class ClaudeRuntime:
             # ToolSearch only loads the definitions of tools Claude Code holds back until they are needed (ours among them)
             # (with its full tools the guard allows each read inside those folders, and a read elsewhere is asked about)
             allowed_tools=[*([] if full else READ_TOOLS), "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
-                "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image")),
+                "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image", "switch_wiki")),
                 *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)],
             # its own tools by a list, all others taken away; CHAT_NEVER once more; and keys by name, which Claude
             # Code leaves out of every Grep and Glob
@@ -1635,6 +1662,7 @@ class Session:
         self._inbox: asyncio.Queue = asyncio.Queue()
         self._events: asyncio.Queue = asyncio.Queue()
         self._runtime = ClaudeRuntime(self) if spec["kind"] == "claude-code" else OpenAIRuntime(self)
+        self._runtime.tools.switcher, self._runtime.tools.wikis = self.switch, self.served  # the agent's switch_wiki
         self._task = asyncio.create_task(self._serve())
 
     def info(self) -> dict:

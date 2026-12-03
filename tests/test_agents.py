@@ -220,11 +220,11 @@ check(SEEN[0]["auth"] == f"Bearer {SECRET}" and SEEN[0]["body"]["model"] == "fak
 names = [t["function"]["name"] for t in SEEN[0]["body"]["tools"]]
 SETUP = {"setup_status", "read_scope", "read_questions", "try_search"}  # the wiki's setup, read by any chat (buildtools.py)
 SETUP_CHANGES = {"save_scope", "save_questions", "save_checks"}
-check(len(names) == 28 and {"search_papers", "search_wiki", "check_draft", "read_wiki_page", "search_works", "read_document", "document_outline",
+check(len(names) == 29 and {"search_papers", "search_wiki", "check_draft", "read_wiki_page", "search_works", "read_document", "document_outline",
                             "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image",
-                            "library_overview", "list_works", "get_work", "similar_works"} | SETUP <= set(names)
+                            "library_overview", "list_works", "get_work", "similar_works", "switch_wiki"} | SETUP <= set(names)
       and "get_figure" not in names and "search_literature" not in names and "edit_document" not in names and not SETUP_CHANGES & set(names),
-      "it was offered the 28 read-only tools, with one search for the papers and one for the wiki, the Library's five, the setup's four, and none that changes anything")
+      "it was offered the 29 read-only tools, with one search for the papers and one for the wiki, the Library's five, the setup's four, switch_wiki, and none that changes anything")
 check("cannot change anything" in SEEN[0]["body"]["messages"][0]["content"], "and told that this chat is read-only")
 check(SEEN[0]["body"]["messages"][0]["role"] == "system" and AC.title in SEEN[0]["body"]["messages"][0]["content"], "with a system prompt naming the wiki")
 check(events[-1].get("usage") == {"prompt_tokens": 11, "completion_tokens": 7}, "usage is reported at the end")
@@ -236,11 +236,11 @@ kt = agents.WikiTools(AC)
 wiki_set, paper_set = set(kt.offered("wiki")), set(kt.offered("papers"))
 LINKED = {"list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image"}
 check(wiki_set == {"search_wiki", "list_wiki_pages", "read_wiki_page", "corpus_stats", "library_overview", "list_documents", "read_document",
-                   "document_outline"} | LINKED | SETUP
+                   "document_outline", "switch_wiki"} | LINKED | SETUP
       and {"search_papers", "get_passage", "get_paper", "find_citations", "check_draft", "search_works", "list_works", "corpus_stats",
            "read_document"} <= paper_set
       and not paper_set & {"search_wiki", "read_wiki_page", "list_wiki_pages"} and set(kt.offered("auto")) == wiki_set | paper_set
-      and len(kt.offered("auto")) == 28, "each choice has its tools: the wiki's three, the papers' twelve, and thirteen that belong to neither")
+      and len(kt.offered("auto")) == 29, "each choice has its tools: the wiki's three, the papers' twelve, and fourteen that belong to neither")
 described = {t["function"]["name"]: t["function"]["description"] for t in asyncio.run(kt.schemas(False, "auto"))}
 check(described["search_wiki"].startswith("THE WIKI.") and described["search_papers"].startswith("THE PAPERS.")
       and all("Best for:" in described[n] for n in ("search_wiki", "search_papers", "read_wiki_page", "list_wiki_pages", "search_works")),
@@ -299,7 +299,7 @@ try:
     bad_status = 200
 except urllib.error.HTTPError as exc:
     bad_status = exc.code
-check(events[0]["knowledge"] == "auto" and len(sent["tools"]) == 28 and "Two knowledge systems" in sent["messages"][0]["content"] and bad_status == 400,
+check(events[0]["knowledge"] == "auto" and len(sent["tools"]) == 29 and "Two knowledge systems" in sent["messages"][0]["content"] and bad_status == 400,
       "with no choice the model gets every tool and is told what each system is best for; an unknown choice is refused")
 
 
@@ -589,6 +589,7 @@ check(served == {"mcpServers": {"litwik-kb": {"type": "http", "url": f"{BASE}/mc
 check(set(o.mcp_servers) == {"litwik-docs", "litwik-setup"} and o.strict_mcp_config
       and o.allowed_tools == ["Read", "Grep", "Glob", "ToolSearch", "mcp__litwik-kb", "mcp__litwik-docs__document_outline", "mcp__litwik-docs__list_linked_files",
                               "mcp__litwik-docs__read_linked_file", "mcp__litwik-docs__search_linked_files", "mcp__litwik-docs__view_linked_image",
+                              "mcp__litwik-docs__switch_wiki",
                               "mcp__litwik-setup__setup_status", "mcp__litwik-setup__read_scope", "mcp__litwik-setup__read_questions",
                               "mcp__litwik-setup__try_search"]
       and "mcp__litwik-docs__edit_document" not in o.allowed_tools and "mcp__litwik-setup__save_scope" not in o.allowed_tools,
