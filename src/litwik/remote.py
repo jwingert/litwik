@@ -14,7 +14,7 @@ made with follow_redirects=False, so the token goes only to the address it was s
 
 A Claude chat on a lab server wiki runs on the member's computer in a copy of the release's pages (`mirror`: index.md
 and wiki/**/*.md, one folder per release under ~/.litwik/remotes/<NAME>/), and reaches the server's MCP tools through
-the relay.
+the relay. The other chat agents (OpenAI-compatible ones) run the server's tools through `call`.
 """
 from __future__ import annotations
 
@@ -230,6 +230,27 @@ class RemoteContext:
     title: str
     release: str
     pages: Path
+
+
+def call(context: RemoteContext, name: str, arguments: dict) -> object:
+    """One tool of a lab server wiki, run on its server (its tools route) with the member's token: the tool's result,
+    or {"error": ...} when the server refuses it or does not answer."""
+    try:
+        with httpx.Client(follow_redirects=False, timeout=120.0) as client:
+            response = client.post(f"{context.url}/api/wikis/{context.wiki}/tools/{name}",
+                                   content=json.dumps(arguments, ensure_ascii=False).encode("utf-8"),
+                                   headers={"Authorization": f"Bearer {_token(context.alias)}", "Content-Type": "application/json"})
+    except httpx.HTTPError:  # (a timeout or a connection error)
+        return {"error": f"the lab server {context.url} did not answer"}
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if response.status_code == 200 and isinstance(data, dict) and "result" in data:
+        return data["result"]
+    if isinstance(data, dict) and isinstance(data.get("error"), str):
+        return {"error": data["error"]}
+    return {"error": f"HTTP {response.status_code}"}
 
 
 _HELD: dict[str, int] = {}  # the mirror folders the open chats of this service are in (mirror holds one), with how many chats hold each

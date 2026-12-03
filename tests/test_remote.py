@@ -627,6 +627,108 @@ def test_remote_chat_refuses_switch() -> None:
     member("DELETE", f"/api/agent/sessions/{opened['id']}")
 
 
+def remote_context() -> "remote.RemoteContext":
+    """lab-ac as a chat sees it, without a mirror (its pages folder is an empty temp folder)."""
+    pages = Path(tempfile.mkdtemp(dir=T))
+    return remote.RemoteContext(alias="lab-ac", url=URL, wiki="ac", title="AC wiki", release=RID, pages=pages)
+
+
+def tool_names(tools) -> list[str]:
+    import asyncio
+
+    return [s["function"]["name"] for s in asyncio.run(tools.schemas("read"))]
+
+
+def test_remote_call_unwraps_result() -> None:
+    print("test_remote_call_unwraps_result")
+    got = remote.call(remote_context(), "get_paper", {"citekey": "smith-2020"})
+    check(isinstance(got, dict) and got.get("citekey") == "smith-2020" and "result" not in got,
+          f"call(get_paper) returns the paper itself ({str(got)[:160]})")
+    got = remote.call(remote_context(), "no_such_tool", {})
+    check(isinstance(got, dict) and isinstance(got.get("error"), str) and "no_such_tool" in got["error"],
+          f"a tool the server refuses gives its error ({got})")
+    import dataclasses
+
+    gone = dataclasses.replace(remote_context(), url=f"http://127.0.0.1:{free_port()}")
+    got = remote.call(gone, "get_paper", {"citekey": "smith-2020"})
+    check(got == {"error": f"the lab server {gone.url} did not answer"}, f"a server that does not answer is said ({got})")
+
+
+def test_remote_tools_same_schemas() -> None:
+    print("test_remote_tools_same_schemas")
+    import asyncio
+
+    from litwik import agents
+
+    remote_tools = agents.RemoteWikiTools(remote_context())
+    local_tools = agents.WikiTools(config.load(local_root / "wiki.toml"))
+    theirs, ours = tool_names(remote_tools), tool_names(local_tools)
+    check(set(theirs) <= set(ours), f"RemoteWikiTools' tools are among WikiTools' ({sorted(set(theirs) - set(ours))})")
+    for name in ("search_wiki", "search_papers", "get_paper", "get_figure_legend", "list_wiki_pages", "read_wiki_page",
+                 "list_documents", "read_document", "document_outline", "library_overview"):
+        check(name in theirs, f"RemoteWikiTools offers {name}")
+
+    def schema(tools, name: str) -> dict:
+        return next(s for s in asyncio.run(tools.schemas("read")) if s["function"]["name"] == name)
+
+    check(schema(remote_tools, "search_papers") == schema(local_tools, "search_papers"), "search_papers' schema is the same in both")
+    check(schema(remote_tools, "get_paper") == schema(local_tools, "get_paper"), "get_paper's schema is the same in both")
+
+
+def test_remote_tools_no_writes() -> None:
+    print("test_remote_tools_no_writes")
+    from litwik import agents
+    from litwik.buildtools import BuildTools
+
+    tools = agents.RemoteWikiTools(remote_context())
+    build = BuildTools(config.load(local_root / "wiki.toml"))
+    banned = {"edit_document", "switch_wiki", "list_linked_files", "read_linked_file", "search_linked_files",
+              "view_linked_image", *build.reads, *build.writes, *build.frees}
+    offered = set(tool_names(tools)) | set(tools.calls) | set(tools.writable("edit"))
+    check(not offered & banned, f"RemoteWikiTools offers none of the writes, switch_wiki, linked files or setup tools ({sorted(offered & banned)})")
+    ok, text = tools.call("edit_document", {"document": "x", "operations": []}, "edit")
+    check(not ok, f"a call of edit_document is refused ({text})")
+
+
+def test_ollama_chat_on_remote() -> None:
+    print("test_ollama_chat_on_remote")
+    from litwik import agents
+
+    opened: list = []
+    real_open = agents.Sessions.open
+
+    def watched(self, *args, **kwargs):
+        session = real_open(self, *args, **kwargs)
+        opened.append(session)
+        return session
+
+    agents.Sessions.open = watched
+    try:
+        status, body, _ = member("POST", "/api/wikis/lab-ac/agent/sessions", {"agent": "ollama", "model": "m", "mode": "edit"})
+    finally:
+        agents.Sessions.open = real_open
+    info = json.loads(body) if status == 200 else {}
+    check(status == 200 and info.get("mode") == "read", f"an ollama chat opens on lab-ac, read-only ({status}, {body[:200]!r})")
+    if status != 200 or not opened:
+        return
+    try:
+        tools = opened[0]._runtime.tools
+        check(isinstance(tools, agents.RemoteWikiTools), f"its runtime's tools are a RemoteWikiTools ({type(tools).__name__})")
+        check('"AC wiki"' in opened[0]._runtime.messages[0]["content"], "its instructions name the server wiki's title")
+        route = "/api/wikis/ac/tools/search_literature"
+        before = LOG.count(route)
+        ok, text = tools.call("search_papers", {"query": "a passage"})
+        check(ok and LOG.count(route) - before == 1, f"its search_papers call reaches the server's tools route once ({ok}, {text[:120]})")
+        ok, text = tools.call("read_wiki_page", {"page": "a"})
+        check(ok and "PAGE-A-31" in text, f"read_wiki_page reads the mirrored page ({ok}, {text[:120]})")
+        ok, text = tools.call("list_documents", {})
+        check(ok and text == "[]", f"list_documents reads the member's documents folder ({ok}, {text[:120]})")
+        ok, text = tools.call("get_figure_legend", {"figure_id": "smith-2020#fig9"})
+        check(ok and "No figure smith-2020#fig9" in text, f"get_figure_legend gives the server's text ({ok}, {text[:120]})")
+    finally:
+        member("DELETE", f"/api/agent/sessions/{info['id']}")
+
+
 if __name__ == "__main__":
     try:
         test_connect_saves_token_privately()
@@ -640,6 +742,10 @@ if __name__ == "__main__":
         test_remote_chat_read_only()
         test_remote_chat_mcp_config()
         test_remote_chat_refuses_switch()
+        test_remote_call_unwraps_result()
+        test_remote_tools_same_schemas()
+        test_remote_tools_no_writes()
+        test_ollama_chat_on_remote()
         try:
             start_first_run()
             test_first_run_lists_remote()

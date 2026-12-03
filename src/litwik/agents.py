@@ -36,6 +36,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import functools
+import inspect
 import json
 import os
 import re
@@ -880,6 +882,90 @@ class WikiTools:
         return True, text
 
 
+class RemoteWikiTools(WikiTools):
+    """A lab server wiki's lookups for our own loop (remote.RemoteContext): the names and schemas of WikiTools, from the
+    same definitions, with the papers' tools run on the server (remote.call), the wiki's pages read from the mirrored
+    release, and the member's own documents read here. Read only: no edit_document, no switch_wiki, no linked files and
+    no setup tools."""
+
+    def __init__(self, context: Any):
+        from .kb import Kb
+        from .works import LibraryTools
+
+        self.context = context
+        # the pages are the mirror's; the documents folder is the member's own (as a chat of this computer has it); there
+        # is no database here
+        self.wiki = config.Wiki(name=context.alias, title=context.title, root=Path(context.pages),
+                                config_path=Path(context.pages) / "wiki.toml", kb_dir=Path(context.pages) / ".kb",
+                                db_path=Path(context.pages) / ".kb" / "none.sqlite", hf_home=Path(context.pages) / ".hf",
+                                embed_model="", rerank_model="", documents_dir=config.documents_root(), read_only=True)
+        self.kb = self.works = self.library = None
+        defined = Kb(self.wiki)  # (only for the tools' names, descriptions and arguments: they run on the server)
+        self.calls: dict[str, Callable[..., Any]] = {"search_wiki": self.search_wiki, "search_papers": self.search_papers}
+        self.calls |= {t.__name__: self._forwarded(t) for t in defined.tools() if t.__name__ not in ("get_figure", "search_literature")}
+        self.calls |= {f.__name__: f for f in (self.get_figure_legend, self.list_wiki_pages, self.read_wiki_page,
+                                               *(self._forwarded(t) for t in LibraryTools(None).tools()),
+                                               self.list_documents, self.read_document, self.document_outline)}
+        self.writes = {}
+        self.seen = None
+        self._schemas = {}
+        self.switcher = None
+        self.wikis = None
+
+    def _forwarded(self, tool: Callable[..., Any]) -> Callable[..., Any]:
+        """The tool, run on the server: its name, description and arguments are the tool's own."""
+        @functools.wraps(tool)
+        def run(**arguments):
+            inspect.signature(tool).bind(**arguments)  # arguments it does not take: TypeError, as a tool run here gives
+            from . import remote as remote_mod
+
+            return remote_mod.call(self.context, tool.__name__, arguments)
+        return run
+
+    def search_wiki(self, query: str, k: int = 8, page_types: list[str] | None = None) -> list[dict]:
+        from . import remote as remote_mod
+
+        return remote_mod.call(self.context, "search_literature",
+                               {"query": query, "k": max(1, min(k, 20)), "layer": "wiki", "page_types": page_types})
+
+    search_wiki.__doc__ = WikiTools.search_wiki.__doc__
+
+    def search_papers(self, query: str, k: int = 8, papers: list[str] | None = None, kinds: list[str] | None = None,
+                      filters: dict | None = None, boost: dict | None = None) -> list[dict]:
+        from . import remote as remote_mod
+
+        return remote_mod.call(self.context, "search_literature", {"query": query, "k": max(1, min(k, 20)), "papers": papers,
+                                                                  "kinds": kinds, "layer": "paper", "filters": filters, "boost": boost})
+
+    search_papers.__doc__ = WikiTools.search_papers.__doc__
+
+    def get_figure_legend(self, figure_id: str) -> dict:
+        from . import remote as remote_mod
+
+        got = remote_mod.call(self.context, "get_figure", {"figure_id": figure_id})
+        if not isinstance(got, list):
+            return got if isinstance(got, dict) else {"error": f"no figure {figure_id}"}
+        # its text parts only: a picture comes back as a placeholder string (these agents are not shown pictures)
+        text = [p for p in got if isinstance(p, str) and not re.fullmatch(r"<[\w.]+ object at 0x[0-9a-fA-F]+>", p)]
+        return {"figure": figure_id, "legend": "\n\n".join(text)}
+
+    get_figure_legend.__doc__ = WikiTools.get_figure_legend.__doc__
+
+    def writable(self, mode: Any) -> dict[str, Callable[..., Any]]:
+        return {}
+
+    def asks(self, name: str, mode: Any) -> bool:
+        return False
+
+    def refusal(self, name: str, arguments: dict, mode: Any = "edit") -> str:
+        return ""
+
+    def call(self, name: str, arguments: dict, mode: Any = "read", knowledge: str = "auto") -> tuple[bool, str]:
+        if name not in self.calls:
+            return False, f"no tool named {name} in a chat on a lab server wiki (it is read-only)"
+        return super().call(name, arguments, "read", knowledge)
+
+
 # ---------------------------------------------------------------------------------------------- runtimes
 Emit = Callable[[dict], None]
 
@@ -889,7 +975,9 @@ class OpenAIRuntime:
 
     def __init__(self, session: "Session"):
         self.session = session
-        self.tools = WikiTools(session.wiki)
+        # a chat on a lab server wiki (read only): the server's tools, the mirrored pages and the member's documents
+        remote = getattr(session, "remote", None)
+        self.tools = WikiTools(session.wiki) if remote is None else RemoteWikiTools(remote)
         self.knowledge_last = "auto"  # the knowledge choice of the last message, for a system message rebuilt by rebind()
         self.messages: list[dict] = [{"role": "system", "content": self._system("auto")}]
         self.stop = threading.Event()
@@ -913,7 +1001,9 @@ class OpenAIRuntime:
     def _system(self, knowledge: str) -> str:
         editing = {"read": READ_ONLY_NOTE, "edit": EDIT_NOTE, "setup": SETUP_RUN_NOTE}[self.mode]
         setup = {"read": SETUP_READ_NOTE, "edit": SETUP_EDIT_NOTE, "setup": SETUP_RUN_SETUP_NOTE}[self.mode]
-        return OPENAI_SYSTEM.format(title=self.session.wiki.title, editing=editing, knowledge=KNOWLEDGE_NOTE[knowledge], setup=setup)
+        remote = getattr(self.session, "remote", None)
+        title = self.session.wiki.title if remote is None else remote.title
+        return OPENAI_SYSTEM.format(title=title, editing=editing, knowledge=KNOWLEDGE_NOTE[knowledge], setup=setup)
 
     async def _permit(self, name: str, arguments: dict, emit: Emit, tools: WikiTools | None = None) -> bool:
         """Ask the user to allow one change (to a document, or to the wiki's setup); wait for the answer in the pane.
