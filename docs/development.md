@@ -60,6 +60,13 @@ left alone; and a PDF the browser extension handed over being taken in by the in
 403 stop at the first request with a message that names where the key is read from (never the key), a 503 is still
 retried, and `facets ask` and `dedupe score` stop there instead of after 25 failures.
 
+`tests/test_desktop.py` covers the browser's private way in and the desktop launcher (33 checks) with no browser and
+no service: the page `litwik open` writes on Linux and macOS (this account only, the token never in what the browser
+is given, an address that cannot break out of the page, deleted after its time or swept by the next one), the folder
+it goes in (a snap browser's own, `XDG_RUNTIME_DIR`, litwik's), the menu entry `litwik desktop` writes (Exec quoting,
+the icon, a file litwik did not write left alone, `--remove`), and `--launch` with a stand-in service (already up,
+started and waited for, stopping at its start, a port another program holds).
+
 `tests/test_get_xpdf.py` covers Xpdf 4 (59 checks) with no network, in a temp `LITWIK_HOME`: where `programs.xpdf()`
 looks (LITWIK_XPDF, then litwik's own folder, then Git for Windows' and PATH), `litwik get-xpdf` on a stand-in archive
 (the pinned hash, a second run that does nothing, `--force`), what is refused and leaves nothing behind (a hash

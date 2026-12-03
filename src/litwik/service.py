@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import html
 import json
 import os
 import re
@@ -364,8 +365,8 @@ UNAUTHORIZED = ("this litwik service answers its owner only. Open the app with `
 
 def entry(scope: dict, port: int, token: str) -> tuple[int, list, bytes] | None:
     """The browser's way in: a GET of one of the app's addresses carrying ?token=. With the right token the answer sets
-    the cookie named after the service's port and sends the browser on (303) to the same address without the token, so
-    that it leaves the address bar and the history; with a wrong one, 401. None for any other request. Only the app's
+    the cookie named after the service's port and sends the browser on (a page that moves it at once; X-Litwik-Next
+    names where) to the same address without the token, so that it leaves the address bar and the history; with a wrong one, 401. None for any other request. Only the app's
     own addresses take it: nothing under /api/ or /mcp/ is ever let through by a token in its address."""
     path = scope.get("path", "")
     if scope["type"] != "http" or scope.get("method", "GET").upper() not in ("GET", "HEAD") or path.startswith(("/api/", "/mcp/")):
@@ -378,9 +379,16 @@ def entry(scope: dict, port: int, token: str) -> tuple[int, list, bytes] | None:
         return 401, [(b"content-type", b"text/plain; charset=utf-8")], ("Wrong or old token. " + UNAUTHORIZED + "\n").encode()
     raw = (scope.get("raw_path") or path.encode("utf-8")).decode("latin-1").split("?", 1)[0]
     where = servicetoken.without_token(raw, query)
-    return 303, [(b"location", where.encode("latin-1")), (b"set-cookie", servicetoken.set_cookie(port, token).encode("latin-1")),
+    # A page that sends the browser on, not a redirect: a SameSite=Strict cookie is not sent on a redirect whose chain
+    # began on another site, and Linux's way in begins on a file:// page (servicetoken.handoff). The page's own move
+    # begins on this service, so the cookie goes with it.
+    target = html.escape(where, quote=True)
+    body = (f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={target}">'
+            f'<title>litwik</title><p>Opening litwik&hellip; <a href="{target}">continue</a></p>\n').encode("utf-8")
+    return 200, [(b"set-cookie", servicetoken.set_cookie(port, token).encode("latin-1")), (b"x-litwik-next", where.encode("latin-1")),
                  (b"cache-control", b"no-store"), (b"referrer-policy", b"no-referrer"),
-                 (b"content-type", b"text/plain; charset=utf-8")], b"Opening litwik.\n"
+                 (b"content-security-policy", b"default-src 'none'"),
+                 (b"content-type", b"text/html; charset=utf-8")], body
 
 
 def shown(scope: dict, port: int, token: str) -> tuple[int, list, bytes] | None:
@@ -1560,6 +1568,25 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     return LocalOnly(Starlette(routes=routes, lifespan=lifespan), port)
 
 
+def open_when_up(port: int, wait: float = 120.0) -> bool:
+    """`litwik service --open`: open the app in the default browser once this service answers with its token."""
+    token = servicetoken.ensure()
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        state = servicetoken.probe(port, token)
+        if state == "ok":
+            if servicetoken.open_in_browser(servicetoken.entry_url(port, token)):
+                return True
+            print("  --open: no private folder the browser can read was found: run `litwik open --print` and paste "
+                  "the address into your browser", flush=True)
+            return False
+        if state == "other":
+            print(f"  --open: {servicetoken.describe(state, port)}", flush=True)
+            return False
+        time.sleep(0.5)
+    return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Serve this machine's wikis to the app (JSON) and to agents (MCP).")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -1599,15 +1626,10 @@ def main() -> int:
     print(f"  every request needs the token in {servicetoken.path()}: open the app with `litwik open`"
           + ("" if args.port == DEFAULT_PORT else f" --port {args.port}")
           + " (`litwik open --print` for a browser on another computer, through an SSH tunnel)", flush=True)
-    if args.open and os.name == "posix":
-        # (not handed to the browser here: on Linux and macOS its command line, with the token in it, can be read by
-        # every account on the computer; nor printed: this output may go to a log)
-        print("  --open: on Linux and macOS run `litwik open` in another terminal, which prints the address to paste "
-              "into your browser", flush=True)
-    elif args.open:
-        import webbrowser
-
-        threading.Timer(1.5, webbrowser.open, args=(servicetoken.entry_url(args.port, servicetoken.ensure()),)).start()
+    if args.open:
+        # once the service answers: through a private page on Linux and macOS (servicetoken.handoff), never on a
+        # browser's command line, which every account can read; the address is not printed (this output may go to a log)
+        threading.Thread(target=open_when_up, args=(args.port,), daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
     return 0
 

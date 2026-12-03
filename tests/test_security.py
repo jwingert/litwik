@@ -331,12 +331,15 @@ def raw_get(path: str, headers: dict | None = None):
 status, headers, _ = raw_get(f"/paper/x?a=1&token={TOKEN}&b=two")
 cookie = headers.get("set-cookie", "")
 parts = [p.strip().lower() for p in cookie.split(";")]
-check(status == 303 and headers.get("location") == "/paper/x?a=1&b=two" and TOKEN not in headers.get("location", ""),
-      f"the browser's way in (?token=) sends it on to the same address without the token ({status}, {headers.get('location')})")
+body = _.decode("utf-8")
+check(status == 200 and headers.get("x-litwik-next") == "/paper/x?a=1&amp;b=two".replace("&amp;", "&") and TOKEN not in body
+      and 'content="0;url=/paper/x?a=1&amp;b=two"' in body and headers.get("content-security-policy") == "default-src 'none'",
+      f"the browser's way in (?token=) sends it on to the same address without the token, by a page of the service's own "
+      f"(a redirect would not carry a SameSite=Strict cookie on a chain begun on a file:// page) ({status}, {headers.get('x-litwik-next')})")
 check(cookie.startswith(f"{COOKIE}={TOKEN};") and "httponly" in parts and "samesite=strict" in parts and "path=/" in parts
       and headers.get("cache-control") == "no-store",
       "and gives it the cookie named after the service's port: HttpOnly, SameSite=Strict, for every path, not cached")
-check(raw_get(f"/?token={TOKEN}")[1].get("location") == "/" and raw_get(f"//evil.example/?token={TOKEN}")[1].get("location", "").startswith("/evil"),
+check(raw_get(f"/?token={TOKEN}")[1].get("x-litwik-next") == "/" and raw_get(f"//evil.example/?token={TOKEN}")[1].get("x-litwik-next", "").startswith("/evil"),
       "the address it sends the browser on to is always a path of this service (never //another-site)")
 status, headers, body = raw_get("/?token=" + "y" * 43)
 check(status == 401 and "set-cookie" not in headers and b"litwik open" in body, "a wrong token in the address is refused and sets nothing")
@@ -416,12 +419,14 @@ check(opened.returncode == 1 and TOKEN not in opened.stdout + opened.stderr and 
       and not any(TOKEN.encode() in s for s in SEEN),
       f"`litwik open` on a port another program holds gives the token to nobody and says why ({opened.returncode})")
 impostor.shutdown()
-main_src = (SRC / "litwik" / "servicetoken.py").read_text(encoding="utf-8").split("def main", 1)[1]
-service_src = (SRC / "litwik" / "service.py").read_text(encoding="utf-8").split("if args.open", 1)[1]
-check('args.show or os.name == "posix"' in main_src and 'and os.name == "posix"' in (SRC / "litwik" / "service.py").read_text(encoding="utf-8")
-      and service_src.index("posix") < service_src.index("webbrowser"),
-      "on Linux and macOS `litwik open` prints the address, and `litwik service --open` does not open it: a browser's "
-      "command line, with the token in it, can be read by every account")
+main_src = (SRC / "litwik" / "servicetoken.py").read_text(encoding="utf-8")
+opener_src = main_src.split("def open_in_browser", 1)[1].split("\ndef ", 1)[0]
+service_src = (SRC / "litwik" / "service.py").read_text(encoding="utf-8")
+check('if os.name != "posix":\n        return bool(opener(url))' in opener_src and "return handoff(url, opener) is not None" in opener_src
+      and "webbrowser" not in service_src.split("def open_when_up", 1)[1].split("\ndef ", 1)[0]
+      and "open_in_browser" in service_src.split("def open_when_up", 1)[1].split("\ndef ", 1)[0],
+      "on Linux and macOS `litwik open` and `litwik service --open` give the browser a private page, never the address "
+      "with the token: a browser's command line can be read by every account (tests/test_desktop.py checks the page)")
 if os.name == "posix":
     servicetoken.path().chmod(0o644)
     check(servicetoken.read() == "", "a token file others could read is not believed")

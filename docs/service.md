@@ -26,12 +26,17 @@ token: a random secret made at its first start in `~/.litwik/service_token` (`LI
 its owner only (0600, in a folder made 0700, on Linux and macOS). Without it, or with a wrong one, the answer is
 401 and nothing else; this holds for `/api/`, `/mcp/`, figures, PDFs, documents and the app's own pages.
 
-- The browser: `litwik open` opens `http://127.0.0.1:8765/?token=...` (on Windows; on Linux and macOS it prints the
-  address to paste, since other accounts can read a browser's command line). That one address answers with a cookie
+- The browser: `litwik open` opens `http://127.0.0.1:8765/?token=...`. On Windows it hands that address to the
+  browser. On Linux and macOS other accounts can read a browser's command line, so it writes the address into a page
+  only your account can read and opens that page instead: the command line shows the page's file name, not the token.
+  The page sends the browser on at once and is deleted a minute later. It goes in a folder the default browser can
+  read and no other account can write to: a snap browser's own `~/snap/<name>/common` (Ubuntu's Chromium and Firefox
+  cannot read hidden folders), else `$XDG_RUNTIME_DIR`, else litwik's own folder; on macOS the account's temp
+  folder. When there is none, it prints the address to paste. That one address answers with a cookie
   named after the service's port and a fingerprint of the token (`litwik_8765_1a2b3c4d`; HttpOnly, SameSite=Strict,
   kept 400 days) and sends the browser on to the same address without the token, so it leaves the address bar. Use
   the address with 127.0.0.1 as given: a browser keeps the cookie for that name, not for localhost. `litwik service
-  --open` does the same on Windows. For a browser on another computer, through an SSH tunnel
+  --open` does the same once the service answers, and so does the desktop launcher (`litwik desktop`, under Install). For a browser on another computer, through an SSH tunnel
   (`ssh -L 8766:127.0.0.1:8765 server`), run `litwik open --print` where the service runs, change the port in the
   address to the tunnel's local one, and open it: the browser sends the cookie back on any port, and the service looks
   for the one it gave. The fingerprint keeps that cookie apart from the one of a service on your own computer on the

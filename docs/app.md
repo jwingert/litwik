@@ -3,8 +3,8 @@
 Part of litwik's documentation; the short introduction is the [README](../README.md).
 
 `web/` is the app: React, Vite and TypeScript. The service serves the built app at its root address, so
-`litwik service --open` starts everything and opens it in the browser (on Windows; on Linux and macOS run
-`litwik open`, which prints the address to paste). A browser that has not been given the
+`litwik service --open` starts everything and opens it in the browser; on Linux, `litwik desktop` puts a launcher
+in the menu that does the same with one click. A browser that has not been given the
 service's token is turned away: `litwik open` gives it ([The local service](service.md#only-its-owner)). If the
 token changes while the app is open, the app shows one line saying to open it again with `litwik open`.
 
