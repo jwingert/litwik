@@ -25,7 +25,6 @@ import re
 import secrets
 import sys
 import tempfile
-import threading
 import tomllib
 from datetime import date
 from pathlib import Path
@@ -105,7 +104,7 @@ def _change(path: Path, edit) -> object:
 
 def add(name: str, path: Path | None = None) -> str:
     """Add a member and return their new token (stored only as its sha256)."""
-    if not isinstance(name, str) or not NAME.match(name):
+    if not isinstance(name, str) or not NAME.fullmatch(name):
         raise ValueError(f"a member name is a lowercase letter, then 1 to 30 lowercase letters, digits or '-': {name!r}")
     token = secrets.token_urlsafe(32)
 
@@ -136,9 +135,9 @@ def who(token: str, path: Path) -> str | None:
             raise ValueError(f"there is no members file {path}")
         members = _read(path)
         for name, entry in members.items():
-            if not isinstance(entry.get("hash"), str) or not HASH.match(entry["hash"]):
+            if not isinstance(entry.get("hash"), str) or not HASH.fullmatch(entry["hash"]):
                 raise ValueError(f"member {name} in {path} has no 64-hex hash; fix or remove the entry")
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:  # OSError: is_file() on a folder this account cannot enter
         print(f"litwik members: every token refused: {exc}", file=sys.stderr, flush=True)
         return None
     want = _hash(token).encode("ascii")
@@ -157,8 +156,7 @@ class MembersOnly:
         self.networks = [ipaddress.ip_network(net, strict=False) for net in networks]
         self.members_file = Path(members_file)
         self.limit = limit
-        self._in_flight: dict[str, int] = {}
-        self._lock = threading.Lock()
+        self._in_flight: dict[str, int] = {}  # changed only between awaits, so one event loop needs no lock
 
     async def __call__(self, scope, receive, send):
         kind = scope["type"]
@@ -178,25 +176,19 @@ class MembersOnly:
         if name is None:
             await self._answer(send, 401, "unknown or revoked member token")
             return
-        with self._lock:
-            if self._in_flight.get(name, 0) >= self.limit:
-                busy = True
-            else:
-                busy = False
-                self._in_flight[name] = self._in_flight.get(name, 0) + 1
-        if busy:
+        if self._in_flight.get(name, 0) >= self.limit:
             await self._answer(send, 429, "too many requests at once")
             return
+        self._in_flight[name] = self._in_flight.get(name, 0) + 1
         try:
             scope.setdefault("state", {})["member"] = name
             await self.app(scope, receive, send)
         finally:
-            with self._lock:
-                left = self._in_flight.get(name, 1) - 1
-                if left > 0:
-                    self._in_flight[name] = left
-                else:
-                    self._in_flight.pop(name, None)
+            left = self._in_flight.get(name, 1) - 1
+            if left > 0:
+                self._in_flight[name] = left
+            else:
+                self._in_flight.pop(name, None)
 
     def _allowed(self, client) -> bool:
         if not client:
@@ -222,7 +214,8 @@ class MembersOnly:
             return 411, "a POST needs a content-length"
         if len(lengths) > 1 or (lengths and not re.fullmatch(r"[0-9]+", lengths[0])):
             return 400, "the content-length is not one non-negative integer"
-        if lengths and int(lengths[0]) > MAX_BODY:
+        # compared as digits first: int() of a very long digit string raises (Python's 4300-digit limit)
+        if lengths and (len(lengths[0].lstrip("0")) > len(str(MAX_BODY)) or int(lengths[0]) > MAX_BODY):
             return 413, f"a request body is at most {MAX_BODY} bytes"
         if method == "POST":
             types = [v.decode("latin-1") for k, v in headers if k == b"content-type"]

@@ -112,7 +112,7 @@ def test_member_token_stored_hashed() -> None:
         check(False, "adding ana again is refused")
     except ValueError as exc:
         check(str(exc) == "member ana exists; remove it first", "adding ana again is refused with its message")
-    for bad in ("Ana", "a", "9lives", "ana_b", "a" * 32):
+    for bad in ("Ana", "a", "9lives", "ana_b", "a" * 32, "bob\n"):
         try:
             members.add(bad, members_file("badnames"))
             check(False, f"the name {bad!r} is refused")
@@ -126,6 +126,7 @@ def test_member_token_stored_hashed() -> None:
     except ValueError as exc:
         check(str(exc) == "members file is being changed; try again", "a held lock refuses the write with its message")
     check(not lock.with_name("members.toml").exists(), "a held lock leaves no members file written")
+    check(not members_file("badnames").exists(), "a refused name leaves no members file written")
 
 
 def test_revoked_token_refused() -> None:
@@ -176,6 +177,8 @@ def test_bad_framing_refused() -> None:
                                                                  json_type]))) == 400, "two content-lengths get 400")
     check(asyncio.run(call(app, scope(t, method="POST", headers=[(b"content-length", b"1000001"), json_type]))) == 413,
           "a body over 1_000_000 bytes gets 413")
+    check(asyncio.run(call(app, scope(t, method="POST", headers=[(b"content-length", b"1" + b"0" * 5000), json_type]))) == 413,
+          "a 5001-digit content-length gets 413")
     check(asyncio.run(call(app, scope(t, method="POST", headers=[(b"content-length", b"2"),
                                                                  (b"content-type", b"text/plain")]))) == 403,
           "a POST that is not application/json gets 403")
@@ -211,6 +214,18 @@ def test_broken_members_file_refuses_all() -> None:
     check(asyncio.run(call(app, scope("anything"))) == 401, "a request with any token gets 401")
     path.write_text('[members.ana]\nhash = "abc"\nadded = "2026-12-03"\n', encoding="utf-8")
     check(asyncio.run(call(app, scope(t))) == 401, "an entry without a 64-hex hash refuses everyone")
+    good = hashlib.sha256(t.encode()).hexdigest()
+    path.write_text(f'[members.ana]\nhash = "{good}"\n\n[members.bob]\nhash = "{"0" * 64}\\n"\n', encoding="utf-8")
+    check(asyncio.run(call(app, scope(t))) == 401, "a hash of 64 hex digits and a newline refuses everyone")
+    if os.name == "posix" and os.geteuid() != 0:
+        sealed = members_file("sealed")
+        members.add("ana", sealed)
+        sealed.parent.chmod(0o000)
+        try:
+            check(asyncio.run(call(members.MembersOnly(inner, LAB, sealed), scope(t))) == 401,
+                  "a members file in a folder this account cannot enter refuses everyone")
+        finally:
+            sealed.parent.chmod(0o700)
     missing = members.MembersOnly(inner, LAB, members_file("missing"))
     check(asyncio.run(call(missing, scope(t))) == 401, "a missing members file refuses everyone")
     check(inner.calls == 0, "the inner app was called 0 times")
