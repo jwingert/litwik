@@ -232,15 +232,8 @@ class RemoteContext:
     pages: Path
 
 
-_HELD: dict[str, int] = {}  # the mirror folders the open chats of this service are in, with how many chats hold each
+_HELD: dict[str, int] = {}  # the mirror folders the open chats of this service are in (mirror holds one), with how many chats hold each
 _HELD_LOCK = threading.Lock()
-
-
-def hold(pages: Path) -> None:
-    """A chat of this service works in `pages`: `mirror` does not delete it while it is held."""
-    with _HELD_LOCK:
-        key = str(pages)
-        _HELD[key] = _HELD.get(key, 0) + 1
 
 
 def let_go(pages: Path) -> None:
@@ -280,10 +273,38 @@ def _extract(archive: bytes, into: Path) -> None:
         raise ValueError(f"the lab server's page archive could not be read: {exc}") from None
 
 
+def _place(archive: bytes, folder: Path, final: Path) -> None:
+    """The archive extracted into a temp folder of `folder`, then renamed to the release folder `final` (another
+    process got there first: its folder is used)."""
+    temp = Path(tempfile.mkdtemp(dir=folder))
+    try:
+        _extract(archive, temp)
+        try:
+            os.rename(temp, final)
+        except OSError:
+            if not final.is_dir():
+                raise
+            shutil.rmtree(temp, ignore_errors=True)
+    except BaseException:
+        shutil.rmtree(temp, ignore_errors=True)
+        raise
+
+
+def _retire(old: Path) -> None:
+    """An older release's folder renamed out of the releases' names (.gone-*, deleted after), so a folder half deleted
+    is never taken for a release. One that cannot be renamed stays whole, for a later mirror."""
+    gone = old.with_name(f".gone-{old.name}-{os.urandom(4).hex()}")
+    try:
+        os.rename(old, gone)
+    except OSError as exc:
+        print(f"warning: could not retire {old}: {exc}", file=sys.stderr)
+
+
 def mirror(alias: str) -> RemoteContext:
     """The pages of the release a lab server serves now, in a folder of their own on this computer:
     ~/.litwik/remotes/<alias>/<release>. A folder already made for that release is used as it is; folders of older
-    releases are deleted when no chat of this service is in them (the rest go at a later mirror)."""
+    releases are deleted when no chat of this service is in them (the rest go at a later mirror).
+    The folder returned is held (`hold`): the caller passes it to the chat's Session, or lets it go (`let_go`)."""
     record = config.remotes().get(alias)
     if record is None:
         raise ValueError(f"no lab server wiki {alias}")
@@ -309,24 +330,26 @@ def mirror(alias: str) -> RemoteContext:
     folder = config.home() / "remotes" / alias
     folder.mkdir(parents=True, exist_ok=True)
     final = folder / rid
-    if not final.is_dir():
-        temp = Path(tempfile.mkdtemp(dir=folder))
+    for _ in range(3):  # (a mirror of a newer release in another thread may retire this one between the two steps)
+        if not final.is_dir():
+            _place(response.content, folder, final)
+        with _HELD_LOCK:  # held and the older releases retired as one step: no chat's folder is retired under it
+            if not final.is_dir():
+                continue
+            _HELD[str(final)] = _HELD.get(str(final), 0) + 1
+            for old in folder.iterdir():
+                if old.name != rid and RELEASE_ID.fullmatch(old.name) and str(old) not in _HELD:
+                    _retire(old)
+        break
+    else:
+        raise ValueError(f"the pages of release {rid} were deleted while they were mirrored")
+    for old in [p for p in folder.iterdir() if p.name.startswith(".gone-")]:  # (this mirror's, and any left before)
         try:
-            _extract(response.content, temp)
-            try:
-                os.rename(temp, final)
-            except OSError:
-                if not final.is_dir():
-                    raise
-                shutil.rmtree(temp, ignore_errors=True)  # another process got there first: its folder is used
-        except BaseException:
-            shutil.rmtree(temp, ignore_errors=True)
-            raise
-    with _HELD_LOCK:
-        held = set(_HELD)
-    for old in folder.iterdir():
-        if old.name != rid and RELEASE_ID.fullmatch(old.name) and str(old) not in held:
-            shutil.rmtree(old, ignore_errors=True)
+            shutil.rmtree(old)
+        except FileNotFoundError:  # (another mirror deleted it)
+            pass
+        except OSError as exc:  # it is out of the releases' names already: never taken for a release
+            print(f"warning: could not delete {old}: {exc}", file=sys.stderr)
     return RemoteContext(alias=alias, url=url, wiki=wiki, title=title, release=rid, pages=final)
 
 

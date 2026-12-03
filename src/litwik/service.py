@@ -1613,29 +1613,51 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route(f"{base}/works/{{work}}/citations", work_citations),
         Route(f"{base}/asset", asset),
     ]
+    class _Chunks(io.RawIOBase):
+        """What tarfile writes, kept until the stream takes it."""
+        def __init__(self) -> None:
+            self.parts: list[bytes] = []
+
+        def writable(self) -> bool:
+            return True
+
+        def write(self, data) -> int:
+            self.parts.append(bytes(data))
+            return len(data)
+
+        def take(self) -> bytes:
+            out, self.parts = b"".join(self.parts), []
+            return out
+
     def mirror(request):
         """The release's pages for a member's chat (remote.mirror): index.md and every wiki/**/*.md, regular files only,
-        as a tar.gz, with the release id in x-litwik-release."""
+        as a tar.gz stream (sent a file at a time), with the release id in x-litwik-release."""
         wiki = wikis.get(request.path_params["wiki"])
         if wiki is None:
             return fail(404, f"no wiki '{request.path_params['wiki']}'")
         root = Path(wiki.root)
-        found = [root / "index.md"]
-        pages = root / "wiki"
-        if pages.is_dir() and not pages.is_symlink():
-            for folder, subfolders, files in os.walk(pages):  # (links to folders are not followed)
-                found += [Path(folder) / f for f in sorted(files) if f.endswith(".md")]
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            for path in found:
-                if path.is_symlink() or not path.is_file():
-                    continue
-                info = tar.gettarinfo(str(path), arcname=path.relative_to(root).as_posix())
-                if not info.isreg():
-                    continue
-                with open(path, "rb") as fh:
-                    tar.addfile(info, fh)
-        return Response(buf.getvalue(), media_type="application/gzip", headers={"x-litwik-release": published})
+
+        def stream():
+            found = [root / "index.md"]
+            pages = root / "wiki"
+            if pages.is_dir() and not pages.is_symlink():
+                for folder, subfolders, files in os.walk(pages):  # (links to folders are not followed)
+                    found += [Path(folder) / f for f in sorted(files) if f.endswith(".md")]
+            out = _Chunks()
+            with tarfile.open(fileobj=out, mode="w:gz") as tar:
+                for path in found:
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    info = tar.gettarinfo(str(path), arcname=path.relative_to(root).as_posix())
+                    if not info.isreg():
+                        continue
+                    with open(path, "rb") as fh:
+                        tar.addfile(info, fh)
+                    if chunk := out.take():
+                        yield chunk
+            yield out.take()
+
+        return StreamingResponse(stream(), media_type="application/gzip", headers={"x-litwik-release": published})
 
     if published:
         # `litwik serve`: reads, search and MCP only. Nothing that writes, runs a step, opens a chat, stops the service

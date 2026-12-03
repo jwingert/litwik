@@ -7,7 +7,7 @@ import { api, type WikiInfo } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
 import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, switchPath, viewContext } from '../lib/chat';
-import { chatMoves } from '../lib/layout';
+import { chatMoves, isRemote } from '../lib/layout';
 
 const REMEMBER = 'litwik.chat'; // what was chosen in the pane, and only that
 const BEFORE = 'litwik.agent'; // earlier versions kept the whole choice here, chosen or not; its agent and model are not taken over
@@ -248,7 +248,8 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     setBusy(true);
     const knowledge = choice.knowledge;
     // (full tools are Claude Code's own: another agent, chosen while the switch was on, may make changes and no more)
-    const mode = run ? 'setup' : !agent.edits ? 'read' : choice.mode === 'full' && !agent.full ? 'edit' : choice.mode;
+    // (a chat on a lab server wiki is read-only: the service opens it read and refuses any other mode for its turns)
+    const mode = isRemote(infoOf(wiki)) ? 'read' : run ? 'setup' : !agent.edits ? 'read' : choice.mode === 'full' && !agent.full ? 'edit' : choice.mode;
     const on = onWiki.current ?? wiki;
     const said: Block = knowledge === 'auto' || run ? { kind: 'user', text, wiki: on } : { kind: 'user', text, asked: knowledge, wiki: on };
     setBlocks((b) => (fresh ? [said] : [...b, said]));

@@ -396,10 +396,55 @@ def test_mirror_has_pages_only() -> None:
               and got.wiki == "mi" and got.title == "Mirror wiki", f"the context names the release folder ({got})")
         again = remote.mirror("lab-mi")
         check(again.pages == got.pages, "a second mirror of the same release uses the same folder")
+        check(remote._HELD.get(str(got.pages)) == 2, f"each mirror returns its folder held ({remote._HELD})")
+        remote.let_go(got.pages)
+        remote.let_go(again.pages)
+        check(str(got.pages) not in remote._HELD, "let go twice, the folder is held no more")
+        with remote.httpx.Client(follow_redirects=False) as client:
+            answer = client.get(f"http://127.0.0.1:{port}/api/wikis/mi/mirror", headers={"Authorization": f"Bearer {TOKEN}"})
+        check(answer.status_code == 200 and "content-length" not in answer.headers
+              and answer.headers.get("transfer-encoding") == "chunked" and answer.headers.get("x-litwik-release") == rid,
+              f"the mirror route streams the archive ({answer.status_code}, {dict(answer.headers)})")
+        check_cleanup_spares_held(got)
     finally:
         remote.disconnect("lab-mi")
         server.should_exit = True
         thread.join(20)
+
+
+def check_cleanup_spares_held(current: remote.RemoteContext) -> None:
+    """(called by test_mirror_has_pages_only while its server runs)"""
+    print("  (cleanup spares held releases)")
+    folder = current.pages.parent
+    unheld, held = folder / "20200101-000000-aaaa", folder / "20200101-000000-bbbb"
+    for old in (unheld, held):
+        (old / "wiki").mkdir(parents=True)
+        for n in range(3):
+            (old / "wiki" / f"p{n}.md").write_text("# old\n", encoding="utf-8")
+    remote._HELD[str(held)] = 1  # a chat of this service is in it
+    real = remote.shutil.rmtree
+    calls: list = []
+
+    def half(path, *args, **kwargs):  # deletes one page, then fails, as a locked file would
+        calls.append(path)
+        next(Path(path).rglob("*.md")).unlink()
+        raise OSError("locked")
+
+    remote.shutil.rmtree = half
+    try:
+        got = remote.mirror("lab-mi")
+    finally:
+        remote.shutil.rmtree = real
+    check(not unheld.exists(), "an unheld older release whose deletion failed is no release folder any more")
+    check(calls and all(Path(c).name.startswith(".gone-") for c in calls), f"deletion runs only on retired folders ({calls})")
+    check(held.is_dir() and len(list(held.rglob("*.md"))) == 3, "a held older release is left whole")
+    check(remote._HELD.get(str(got.pages)) == 1, "the mirror returned is held")
+    remote.let_go(got.pages)
+    remote.let_go(held)
+    got = remote.mirror("lab-mi")
+    remote.let_go(got.pages)
+    left = sorted(p.name for p in folder.iterdir())
+    check(left == [current.release], f"a later mirror deletes the released hold and what was retired before ({left})")
 
 
 def bad_archive() -> bytes:
@@ -462,8 +507,15 @@ def test_remote_chat_read_only() -> None:
             except ValueError as exc:
                 check(str(exc) == "a chat on a lab server wiki is read-only", f"setting mode full later raises ValueError ({exc})")
             check(session.mode == "read", "the mode stays read")
+            check(remote._HELD.get(str(session.remote.pages)) == 1, f"the open chat holds its mirror once ({remote._HELD})")
         finally:
             await chats.close_all()
+        check(str(session.remote.pages) not in remote._HELD, "the closed chat holds its mirror no more")
+        try:
+            chats.open("lab-ac", "no-such-agent")
+            check(False, "a chat with an unknown agent is refused")
+        except KeyError:
+            check(str(session.remote.pages) not in remote._HELD, "a chat that failed to open holds no mirror")
 
     asyncio.run(run())
 

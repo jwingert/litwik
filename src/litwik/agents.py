@@ -1701,10 +1701,7 @@ class Session:
         self._runtime = ClaudeRuntime(self) if spec["kind"] == "claude-code" else OpenAIRuntime(self)
         if self._runtime.tools is not None:
             self._runtime.tools.switcher, self._runtime.tools.wikis = self.switch, self.served  # the agent's switch_wiki
-        if remote is not None:
-            from . import remote as remote_mod
-
-            remote_mod.hold(Path(remote.pages))  # its mirror stays while the chat is open
+        # (a remote's mirror folder comes held by remote.mirror: the chat lets it go when it closes)
         self._task = asyncio.create_task(self._serve())
 
     @property
@@ -1813,14 +1810,16 @@ class Session:
         await self._runtime.interrupt()
 
     async def close(self) -> None:
-        await self.stop()
-        await self._inbox.put(None)
-        with contextlib.suppress(asyncio.TimeoutError, Exception):
-            await asyncio.wait_for(self._task, 10)
-        if self.remote is not None:
-            from . import remote as remote_mod
+        try:
+            await self.stop()
+            await self._inbox.put(None)
+            with contextlib.suppress(asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(self._task, 10)
+        finally:
+            if self.remote is not None:  # its mirror folder may go at a later mirror
+                from . import remote as remote_mod
 
-            remote_mod.let_go(Path(self.remote.pages))
+                remote_mod.let_go(Path(self.remote.pages))
 
 
 class Sessions:
@@ -1833,11 +1832,23 @@ class Sessions:
     def open(self, wiki_name: str, agent: str, model: str = "", mode: str = "read", remote: Any = None) -> Session:
         """A new chat on `wiki_name`: a wiki this service serves, or a lab server wiki (config.remotes()), whose pages
         are mirrored first (`remote`: the remote.RemoteContext when the caller has mirrored them already)."""
-        specs = agents()
-        if wiki_name not in self.wikis and remote is None and wiki_name in config.remotes():
-            from . import remote as remote_mod
+        from . import remote as remote_mod
 
+        if wiki_name not in self.wikis and remote is None and wiki_name in config.remotes():
             remote = remote_mod.mirror(wiki_name)
+        # the mirror folder comes held (remote.mirror): the session takes it over, or it is let go here
+        try:
+            session = self._open(wiki_name, agent, model, mode, None if wiki_name in self.wikis else remote)
+        except BaseException:
+            if remote is not None:
+                remote_mod.let_go(Path(remote.pages))
+            raise
+        if remote is not None and session.remote is None:  # (a wiki of this computer by that name: no mirror needed)
+            remote_mod.let_go(Path(remote.pages))
+        return session
+
+    def _open(self, wiki_name: str, agent: str, model: str, mode: str, remote: Any) -> Session:
+        specs = agents()
         if wiki_name not in self.wikis and remote is None:
             raise KeyError(f"no wiki '{wiki_name}'")
         if agent not in specs:
@@ -1852,7 +1863,7 @@ class Sessions:
             mode = "edit"
         local = wiki_name in self.wikis
         session = Session(wiki_name, self.wikis[wiki_name] if local else None, agent, spec, model or spec.get("model", ""), mode,
-                          self.service_url, self.wikis, remote=None if local else remote)
+                          self.service_url, self.wikis, remote=remote)
         self.sessions[session.id] = session
         return session
 
