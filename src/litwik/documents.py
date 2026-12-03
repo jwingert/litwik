@@ -598,8 +598,9 @@ class Documents:
             doi, key = doi.strip().removeprefix("https://doi.org/").lower(), ""
         else:
             raise DocumentError("name a paper (citekey), a work or a DOI to cite")
-        # an entry is this paper only when it was cited from this wiki: by id and by DOI, the match is within this wiki
-        here = [r for r in refs if self.wiki_of(r, meta) == self.wiki.name]
+        # a citekey cite matches only entries cited from this wiki: the same citekey in another wiki is another paper;
+        # a DOI-only or work-only cite reads no passages, so the entry with its DOI is that paper whatever wiki it came from
+        here = [r for r in refs if not key or self.wiki_of(r, meta) == self.wiki.name]
         existing = next((r for r in here if (key and (r.get("citekey") or r.get("id")) == key)
                          or (doi and (r.get("DOI") or "").lower() == doi.lower())), None)
         if existing is None:
