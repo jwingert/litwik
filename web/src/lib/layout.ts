@@ -12,9 +12,11 @@ export function hasStarted(wiki: Pick<WikiInfo, 'started' | 'works'>): boolean {
   return wiki.started ?? wiki.works.candidates > 0;
 }
 
-/** The navigation of one wiki. Database exists once a build has begun, and Wiki too for a wiki that builds pages. */
-export function navItems(wiki: Pick<WikiInfo, 'started' | 'works' | 'has_wiki'> | undefined): NavItem[] {
+/** The navigation of one wiki. Database exists once a build has begun, and Wiki too for a wiki that builds pages. A lab
+    server wiki is read here only: Library, Wiki when it builds pages, and Agents. */
+export function navItems(wiki: Pick<WikiInfo, 'started' | 'works' | 'has_wiki' | 'remote'> | undefined): NavItem[] {
   if (!wiki) return ['library', 'write', 'agents', 'build'];
+  if (wiki.remote === true) return ['library', ...(wiki.has_wiki !== false ? (['wiki'] as const) : []), 'agents'];
   const started = hasStarted(wiki);
   return ['library', ...(started ? (['database'] as const) : []), ...(started && wiki.has_wiki !== false ? (['wiki'] as const) : []), 'write', 'agents', 'build'];
 }

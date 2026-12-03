@@ -88,14 +88,29 @@ export function Shell(): JSX.Element {
           <small>{health.data ? `v${health.data.version}` : ''}</small>
         </Link>
         {/* another wiki keeps the open document (or the document list, or Agents) and the chat; other views go to its home */}
+        {/* local wikis first, then the lab server wikis in their own group; a server that did not answer cannot be chosen */}
         <select aria-label="Wiki" value={wiki} onChange={(e) => navigate(e.target.value === NEW_WIKI ? NEW_WIKI : switchPath(location.pathname, e.target.value))}>
-          {(wikis.data ?? []).map((w) => (
-            <option key={w.name} value={w.name}>
-              {w.title}
-            </option>
-          ))}
+          {(wikis.data ?? [])
+            .filter((w) => w.remote !== true)
+            .map((w) => (
+              <option key={w.name} value={w.name}>
+                {w.title}
+              </option>
+            ))}
+          {(wikis.data ?? []).some((w) => w.remote === true) ? (
+            <optgroup label="Lab server">
+              {(wikis.data ?? [])
+                .filter((w) => w.remote === true)
+                .map((w) => (
+                  <option key={w.name} value={w.name} disabled={w.offline === true}>
+                    {w.offline === true ? `${w.title} (offline)` : w.title}
+                  </option>
+                ))}
+            </optgroup>
+          ) : null}
           <option value={NEW_WIKI}>New wiki…</option>
         </select>
+        {current?.remote === true ? <span className="remote-badge">Lab server · {current.server}</span> : null}
         <nav>
           {navItems(current).map((item) => {
             const Icon = NAV[item].icon;

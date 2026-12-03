@@ -36,6 +36,14 @@ export interface WikiInfo {
   started?: boolean;
   /** the wiki's chat seat: the agent and model the chat pane starts with when none was chosen there */
   chat?: { agent?: string; model?: string };
+  /** a lab server wiki this computer is connected to (litwik connect): its reads go to the server */
+  remote?: boolean;
+  /** whether the wiki can only be read here: a lab server wiki is read-only */
+  read_only?: boolean;
+  /** the host of the lab server that serves the wiki */
+  server?: string;
+  /** whether the lab server did not answer when the wikis were listed */
+  offline?: boolean;
 }
 
 export interface Health {

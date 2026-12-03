@@ -52,6 +52,11 @@
   --tag-cell: #be185d;
   --tag-mod: #4f46e5;
   --tag-other: #556070;
+
+  /* a lab server wiki: the chip beside the wiki drop-down */
+  --remote: #0e7490;
+  --remote-soft: #e0f2f7;
+  --remote-text: #0b5566;
 }
 
 /* Lights out: the dark ground. The root carries data-theme (index.html, lib/theme.ts): the person's choice, made with
@@ -100,6 +105,9 @@
   --tag-cell: #f58bbd;
   --tag-mod: #9aa2ff;
   --tag-other: #a0aabb;
+  --remote: #5cc8e0;
+  --remote-soft: #0f2a30;
+  --remote-text: #8fdcea;
 }
 
 * {
@@ -203,6 +211,21 @@ h4 {
   border-radius: var(--radius-sm);
   background: var(--rail-field);
   color: var(--rail-brand);
+}
+
+.remote-badge {
+  display: inline-block;
+  max-width: 100%;
+  margin: -4px 0 10px;
+  padding: 2px 8px;
+  overflow: hidden;
+  border: 1px solid var(--remote);
+  border-radius: 999px;
+  background: var(--remote-soft);
+  color: var(--remote-text);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rail nav {

@@ -22,6 +22,18 @@ describe('the navigation', () => {
     expect(navItems(wiki({ started: true, has_wiki: false }))).toEqual(['library', 'database', 'write', 'agents', 'build']);
   });
 
+  it('navItems remote wiki', () => {
+    expect(navItems({ ...wiki({ started: true }), remote: true })).toEqual(['library', 'wiki', 'agents']);
+  });
+
+  it('navItems remote search-only', () => {
+    expect(navItems({ ...wiki({ has_wiki: false }), remote: true })).toEqual(['library', 'agents']);
+  });
+
+  it('navItems local unchanged', () => {
+    expect(navItems(wiki({ started: true }))).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'build']);
+  });
+
   it('reads a service that does not say whether a build has started by its candidates', () => {
     expect(hasStarted(wiki({ candidates: 12 }))).toBe(true);
     expect(hasStarted(wiki({ candidates: 0 }))).toBe(false);
