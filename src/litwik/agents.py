@@ -1083,7 +1083,7 @@ class ClaudeRuntime:
         self.emit: Emit = lambda event: None
         self.streamed = False
         # a chat on a lab server wiki has no tools of this computer: the server's come through the relay (_connect)
-        self.tools = WikiTools(session.wiki) if session.remote is None else None
+        self.tools = WikiTools(session.wiki) if getattr(session, "remote", None) is None else None
         self.knowledge = "auto"
         self.told_mode = session.mode  # what Claude Code last knew about its permission to change things
         self.full = False         # whether Claude Code was started with its full tools: they are fixed when it starts
@@ -1092,6 +1092,11 @@ class ClaudeRuntime:
         self.billed = on_key(getattr(session, "spec", None) or {})
         self.totals = [0, 0, 0.0]  # the session's running totals when last logged: tokens in, tokens out, dollars
         self.wiki_note = ""  # told at the head of the next message: the chat changed wiki since the last one
+
+    @property
+    def _remote(self):
+        """The lab server wiki this chat is on (remote.RemoteContext), or None (a stand-in session may not name one)."""
+        return getattr(self.session, "remote", None)
 
     def rebind(self) -> None:
         """Follow the session to the wiki it now reads (Session.switch): that wiki's tools, and a note at the head of
@@ -1264,7 +1269,7 @@ class ClaudeRuntime:
                 return {} if str(args.get("pid", "")).startswith("wiki:") == (mode == "wiki") else deny(refused)
             return {} if tool in ("corpus_stats", "library_overview") or mode == "papers" else deny(refused)
         if name in READ_TOOLS:  # judged on what Claude Code will open, as the folder check above
-            root = _resolved(Path(self.session.wiki.root if self.session.wiki is not None else self.session.remote.pages))
+            root = _resolved(Path(self.session.wiki.root if self.session.wiki is not None else self._remote.pages))
             targets = self._read_targets(name, args, str(input_data.get("cwd") or ""))
             by_pattern = name == "Glob" and len(targets) > 1
             if by_pattern:  # a pattern with a folder of its own: Glob searches there, and `path` cannot narrow it
@@ -1335,7 +1340,7 @@ class ClaudeRuntime:
 
         wiki = self.session.wiki
         if wiki is None:  # a lab server wiki: the mirror of its pages only
-            return [_resolved(Path(self.session.remote.pages))]
+            return [_resolved(Path(self._remote.pages))]
         closed = self._closed()
 
         def fits(path: Path) -> bool:
@@ -1439,14 +1444,14 @@ class ClaudeRuntime:
     def _server_name(self) -> str:
         """The knowledge-base server's name for Claude Code: one for every chat, whichever wiki it is on; for a chat on
         a lab server wiki, its name here (the server's tools, through the relay)."""
-        return self.session.remote.alias if self.session.remote is not None else "litwik-kb"
+        return self._remote.alias if self._remote is not None else "litwik-kb"
 
     def _mcp_config(self) -> dict:
         """The knowledge-base server Claude Code is given by --mcp-config: the chats' server of this service, or, for a
         chat on a lab server wiki, the relay of this service to the server's MCP (/mcp/<alias>/). Both with this
         service's token, never the member's."""
         name = self._server_name()
-        if self.session.remote is not None:
+        if self._remote is not None:
             return {"mcpServers": {name: {"type": "http", "url": f"{self.session.service_url}/mcp/{name}/",
                                           "headers": {"X-Litwik": "1", **servicetoken.header()}}}}
         # the chats' server answers from the wiki this chat is on, named by the chat's id (server.make_chat_server)
@@ -1522,7 +1527,7 @@ class ClaudeRuntime:
     async def _connect(self) -> None:
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, HookMatcher
 
-        wiki, name, remote = self.session.wiki, self._server_name(), self.session.remote
+        wiki, name, remote = self.session.wiki, self._server_name(), self._remote
         # The wiki folder's own Claude Code settings are not loaded (setting_sources=[]): a wiki someone shared could
         # carry hooks that run commands, or allow rules, and the SDK asks no one whether to trust a folder. Its CLAUDE.md,
         # the instructions, is given to the chat here instead.
@@ -1555,7 +1560,7 @@ class ClaudeRuntime:
             # the wiki's own tools come from this service, so the chat shares the loaded models (`served`, below)
             extra_args={"append-system-prompt-file": str(instructions), "mcp-config": str(served)},
             # (a chat on a lab server wiki: none; the server's tools come by --mcp-config)
-            mcp_servers={} if remote is not None else {DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()},
+            mcp_servers={DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()} if remote is None else {},
             strict_mcp_config=True, setting_sources=[], include_partial_messages=True,
             max_turns=CLAUDE_SETUP_TURNS if mode == "setup" else CLAUDE_FULL_TURNS if full else CLAUDE_TURNS,
             # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
@@ -1572,10 +1577,9 @@ class ClaudeRuntime:
             # ToolSearch only loads the definitions of tools Claude Code holds back until they are needed (ours among them)
             # (with its full tools the guard allows each read inside those folders, and a read elsewhere is asked about)
             # (a chat on a lab server wiki: the read tools and the server's tools, nothing of this computer's)
-            allowed_tools=[*READ_TOOLS, "ToolSearch", f"mcp__{name}"] if remote is not None else [
-                *([] if full else READ_TOOLS), "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
-                    "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image", "switch_wiki")),
-                *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)],
+            allowed_tools=[*([] if full else READ_TOOLS), "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
+                "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image", "switch_wiki")),
+                *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)] if remote is None else [*READ_TOOLS, "ToolSearch", f"mcp__{name}"],
             # its own tools by a list, all others taken away; CHAT_NEVER once more; and keys by name, which Claude
             # Code leaves out of every Grep and Glob
             disallowed_tools=[*(FULL_NEVER if full else CHAT_NEVER), *_deny_rules(wiki)],
