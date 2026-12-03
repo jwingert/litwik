@@ -60,6 +60,10 @@ left alone; and a PDF the browser extension handed over being taken in by the in
 403 stop at the first request with a message that names where the key is read from (never the key), a 503 is still
 retried, and `facets ask` and `dedupe score` stop there instead of after 25 failures.
 
+`tests/test_stop_service.py` covers stopping the service (15 checks) with services in threads of the test: `POST
+/api/service/stop` refused without the token, refused (409, naming it) while a chat answers unless `force` is true,
+`litwik stop` refusing, stopping, `--force`, and nothing to stop, the first-run service, and the port free after.
+
 `tests/test_desktop.py` covers the browser's private way in and the desktop launcher (33 checks) with no browser and
 no service: the page `litwik open` writes on Linux and macOS (this account only, the token never in what the browser
 is given, an address that cannot break out of the page, deleted after its time or swept by the next one), the folder

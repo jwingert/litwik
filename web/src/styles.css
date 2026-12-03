@@ -265,6 +265,59 @@ h4 {
   line-height: 1.45;
 }
 
+.stop-service {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 3px 8px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--rail-text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.stop-service:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.stop-service:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.stop-service__error {
+  margin-top: 4px;
+  color: var(--accent);
+}
+
+.stopped {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.stopped__card {
+  max-width: 420px;
+  text-align: center;
+}
+
+.stopped__card h1 {
+  margin: 12px 0 6px;
+  font-size: 22px;
+}
+
+.stopped__card p {
+  color: var(--text-2);
+}
+
 .dot {
   display: inline-block;
   width: 7px;

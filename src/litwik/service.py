@@ -3,6 +3,7 @@
 Usage:
   litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES]
   litwik open [--print] [--port 8765]     (the app in the browser, which is given the service's token: servicetoken.py)
+  litwik stop [--force] [--port 8765]     (stop it: refused while work is running, unless --force; stop.py)
 
 It serves, on this computer only (127.0.0.1):
   /api/...          JSON for the app: wikis, search, papers, passages, figures, wiki pages, citation checks,
@@ -173,6 +174,10 @@ class FirstRun:
         def health(request):
             return JSONResponse({"status": "ok", "version": __version__, "models": {}, "wikis": [], "first_run": True})
 
+        async def stop_first(request):
+            stop_soon()
+            return JSONResponse({"ok": True, "stopped": []})
+
         def wiki_list(request):
             return JSONResponse({"wikis": builder_mod.overview({}), "registry": str(config.home() / "wikis.toml"),
                                  "default_kb": str(config.home() / "kb"), "default_root": str(builder_mod.default_root())})
@@ -219,6 +224,7 @@ class FirstRun:
             Route("/api/builder/wikis", first(create), methods=["POST"]),
             Route("/api/builder/wikis/register", first(register), methods=["POST"]),
             Route("/api/choose-folder", choose_folder, methods=["POST"]),
+            Route("/api/service/stop", stop_first, methods=["POST"]),
             Route("/api/{rest:path}", lambda request: fail(404, "this machine has no wiki yet: make the first one in the app")),
             Route("/{path:path}", lambda request: app_page(request.path_params.get("path", ""))),
         ])
@@ -1516,8 +1522,30 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route("/api/jobs/{job}/stop", job_route(jobs.stop), methods=["POST"]),
     ]
 
+    def busy_now() -> list[str]:
+        """What stopping the service now would cut off, in words for the app and `litwik stop`."""
+        busy = []
+        for name in wikis:
+            job = jobs.running(name)
+            if updates.running(name):
+                busy.append(f"an update of '{name}'" + (f" ({job['label']})" if job else ""))
+            elif job:
+                busy.append(f"{job['label']} in '{name}'")
+        busy += [f"a chat answering in '{s.wiki_name}'" for s in list(chats.sessions.values()) if s.busy]
+        return busy
+
+    async def stop_service(request):
+        """Stop the service: refused (409, with what is running) while work is running, unless "force" is true."""
+        data = await body_of(request)
+        busy = busy_now()
+        if busy and data.get("force") is not True:
+            return JSONResponse({"ok": False, "busy": busy, "error": "still running: " + "; ".join(busy)}, status_code=409)
+        stop_soon()
+        return JSONResponse({"ok": True, "stopped": busy})
+
     routes = [
         Route("/api/health", health),
+        Route("/api/service/stop", stop_service, methods=["POST"]),
         Route("/api/choose-folder", choose_folder, methods=["POST"]),
         Route("/api/wikis", list_wikis),
         Route(f"{base}/stats", stats),
@@ -1587,6 +1615,21 @@ def open_when_up(port: int, wait: float = 120.0) -> bool:
     return False
 
 
+SERVER: list = []  # the uvicorn server main() runs, so the stop route can ask it to exit
+
+
+def stop_soon(delay: float = 0.3) -> None:
+    """Ask the running service to exit once the current answer has gone out: the way Ctrl+C does, so open chats end,
+    running steps are stopped and the inbox watcher closes (the lifespan's shutdown)."""
+    loop = asyncio.get_running_loop()
+    if SERVER:
+        loop.call_later(delay, setattr, SERVER[0], "should_exit", True)
+    else:  # served by something other than main() (a test's server): the signal that server takes as Ctrl+C
+        import signal
+
+        loop.call_later(delay, os.kill, os.getpid(), signal.SIGINT)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Serve this machine's wikis to the app (JSON) and to agents (MCP).")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -1630,7 +1673,10 @@ def main() -> int:
         # once the service answers: through a private page on Linux and macOS (servicetoken.handoff), never on a
         # browser's command line, which every account can read; the address is not printed (this output may go to a log)
         threading.Thread(target=open_when_up, args=(args.port,), daemon=True).start()
-    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+    # an answer still streaming may hold the exit for 5 s at most
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning", timeout_graceful_shutdown=5))
+    SERVER[:] = [server]
+    server.run()
     return 0
 
 

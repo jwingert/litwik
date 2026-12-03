@@ -12,6 +12,7 @@ import { ErrorNote, Spinner } from './common';
 import { Lamp } from './Flame';
 import { Logo } from './Logo';
 import { Splitter } from './Splitter';
+import { StopService } from './StopService';
 
 /** Where the form that makes a wiki lives. No wiki can have this name: a wiki's name starts with a letter. */
 export const NEW_WIKI = '/_new';
@@ -124,6 +125,7 @@ export function Shell(): JSX.Element {
               </div>
             ) : null}
           </span>
+          <StopService />
         </div>
       </aside>
       <div className="main">

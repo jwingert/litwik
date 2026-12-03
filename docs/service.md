@@ -5,6 +5,7 @@ Part of litwik's documentation; the short introduction is the [README](../README
 ```
 litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES]
 litwik open [--print] [--port 8765]
+litwik stop [--force] [--port 8765]
 ```
 
 One process holds the embedding and reranking models and serves every wiki registered on this machine, on this
@@ -20,6 +21,11 @@ computer only (127.0.0.1):
   agent that connects here shares the loaded models instead of starting its own copy.
 
 - `/`: the app ([The app](app.md)), when it has been built.
+
+**Stopping it.** Closing the browser leaves the service running. `litwik stop`, or **Stop litwik** at the foot of the
+app's side bar, asks it to exit (`POST /api/service/stop`): open chats end and the inbox watcher closes, as with Ctrl+C.
+While a step, an update or a chat answer is running it is not stopped and what is running is listed; `litwik stop
+--force` (or confirming a second time in the app) stops it anyway, and that work is stopped.
 
 **Only its owner.** Every account on the computer can reach 127.0.0.1, so every request must show the service's
 token: a random secret made at its first start in `~/.litwik/service_token` (`LITWIK_HOME` moves it), readable by
