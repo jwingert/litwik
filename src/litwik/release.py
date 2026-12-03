@@ -65,55 +65,56 @@ def strip(src: Path, dest: Path) -> dict:
     src_conn = staging_conn = dest_conn = None
     writing_dest = False
     try:
-        src_conn = sqlite3.connect(f"file:{quote(src.as_posix())}?mode=ro", uri=True)
-        staging_conn = sqlite3.connect(staging)
-        _load_vec(staging_conn)
-        src_conn.backup(staging_conn)
+        try:
+            src_conn = sqlite3.connect(f"file:{quote(src.as_posix())}?mode=ro", uri=True)
+            staging_conn = sqlite3.connect(staging)
+            _load_vec(staging_conn)
+            src_conn.backup(staging_conn)
 
-        removed: dict[str, int] = {}
-        for name in BUILDER_ROWS:
-            if not _exists(staging_conn, name):
-                continue
-            removed[name] = staging_conn.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
-            staging_conn.execute(f'DELETE FROM "{name}"')
+            removed: dict[str, int] = {}
+            for name in BUILDER_ROWS:
+                if not _exists(staging_conn, name):
+                    continue
+                removed[name] = staging_conn.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
+                staging_conn.execute(f'DELETE FROM "{name}"')
 
-        virtual = list(BUILDER_VIRTUAL)
-        if staging_conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'passage_codes'").fetchone():
-            virtual.append("passages_vec")
-        for name in virtual:
-            row = staging_conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (name,)).fetchone()
-            if row is None:
-                continue
-            staging_conn.execute(f'DROP TABLE "{name}"')
-            staging_conn.execute(row[0])
+            virtual = list(BUILDER_VIRTUAL)
+            if staging_conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'passage_codes'").fetchone():
+                virtual.append("passages_vec")
+            for name in virtual:
+                row = staging_conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (name,)).fetchone()
+                if row is None:
+                    continue
+                staging_conn.execute(f'DROP TABLE "{name}"')
+                staging_conn.execute(row[0])
 
-        marks = ", ".join("?" for _ in META_KEPT)
-        staging_conn.execute(f"DELETE FROM meta WHERE key NOT IN ({marks})", META_KEPT)
-        kept = sorted(r[0] for r in staging_conn.execute("SELECT key FROM meta"))
+            marks = ", ".join("?" for _ in META_KEPT)
+            staging_conn.execute(f"DELETE FROM meta WHERE key NOT IN ({marks})", META_KEPT)
+            kept = sorted(r[0] for r in staging_conn.execute("SELECT key FROM meta"))
 
-        for table in ("passages_fts", "wiki_fts"):
-            if _exists(staging_conn, table):
-                staging_conn.execute(f'INSERT INTO "{table}"("{table}") VALUES(\'optimize\')')
+            for table in ("passages_fts", "wiki_fts"):
+                if _exists(staging_conn, table):
+                    staging_conn.execute(f'INSERT INTO "{table}"("{table}") VALUES(\'optimize\')')
 
-        staging_conn.commit()
-        writing_dest = True
-        staging_conn.execute("VACUUM INTO ?", (str(dest),))
+            staging_conn.commit()
+            writing_dest = True
+            staging_conn.execute("VACUUM INTO ?", (str(dest),))
 
-        dest_conn = sqlite3.connect(f"file:{quote(dest.as_posix())}?mode=ro", uri=True)
-        _load_vec(dest_conn)
-        result = _quick_check(dest_conn)
-        if result != "ok":
-            raise ReleaseError(f"quick_check failed on {dest}")
-        return {"bytes": dest.stat().st_size, "removed": removed, "meta": kept}
+            dest_conn = sqlite3.connect(f"file:{quote(dest.as_posix())}?mode=ro", uri=True)
+            _load_vec(dest_conn)
+            result = _quick_check(dest_conn)
+            if result != "ok":
+                raise ReleaseError(f"quick_check failed on {dest}")
+            return {"bytes": dest.stat().st_size, "removed": removed, "meta": kept}
+        finally:
+            try:
+                for conn in (dest_conn, staging_conn, src_conn):
+                    if conn is not None:
+                        conn.close()
+            finally:
+                staging.unlink(missing_ok=True)
     except BaseException:
+        # Also reached when the cleanup above fails, so a rerun is never refused by a half-made dest.
         if writing_dest:
-            if dest_conn is not None:
-                dest_conn.close()
-                dest_conn = None
             dest.unlink(missing_ok=True)
         raise
-    finally:
-        for conn in (dest_conn, staging_conn, src_conn):
-            if conn is not None:
-                conn.close()
-        staging.unlink(missing_ok=True)

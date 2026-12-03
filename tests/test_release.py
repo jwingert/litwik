@@ -221,6 +221,33 @@ def test_strip_failure_leaves_nothing() -> None:
     check(not left, f"no *.staging file remains ({left})")
 
 
+def test_strip_cleanup_failure_removes_dest() -> None:
+    print("test_strip_cleanup_failure_removes_dest")
+    src = make_source("cleanup")
+    dest = T / "strip" / "cleanup" / "out" / "dest.sqlite"
+    real = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self.name.endswith(".staging"):
+            raise OSError("staging file held open")
+        return real(self, missing_ok=missing_ok)
+
+    Path.unlink = unlink
+    try:
+        release.strip(src, dest)
+        error = None
+    except OSError as exc:
+        error = exc
+    finally:
+        Path.unlink = real
+    check(error is not None, f"the staging unlink failure raises ({error!r})")
+    check(not dest.exists(), "dest does not remain after a cleanup failure")
+    for leftover in dest.parent.glob("*.staging"):
+        leftover.unlink()
+    result = release.strip(src, dest)
+    check(dest.exists() and result.get("bytes") == dest.stat().st_size, "a rerun writes dest")
+
+
 if __name__ == "__main__":
     test_published_db_refuses_writes()
     test_builder_db_still_writes()
@@ -230,6 +257,7 @@ if __name__ == "__main__":
     test_strip_leaves_source_unchanged()
     test_strip_refuses_existing_dest()
     test_strip_failure_leaves_nothing()
+    test_strip_cleanup_failure_removes_dest()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
