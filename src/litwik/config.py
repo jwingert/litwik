@@ -290,6 +290,62 @@ def registry() -> dict[str, Path]:
         return {name: _expand(value) for name, value in tomllib.load(f).get("wikis", {}).items()}
 
 
+REMOTE_NAME = re.compile(r"^[a-z][a-z0-9-]{1,30}$")  # a lab server wiki's alias here, and its name on the server
+
+
+def remote_url_problem(url: object) -> str:
+    """Why `url` cannot be a lab server's address ("" when it can): http or https, a host, no user info, no path,
+    query or fragment, and a port that parses (absent or 1-65535)."""
+    import urllib.parse
+
+    if not isinstance(url, str):
+        return "the address is not text"
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return "the address's port is not a number from 1 to 65535"
+    if parts.scheme not in ("http", "https"):
+        return "the address must start with http:// or https://"
+    if "@" in parts.netloc:
+        return "the address may not hold a user name or password"
+    if not parts.hostname:
+        return "the address names no host"
+    if parts.path != "" or parts.query or parts.fragment or "?" in url or "#" in url:
+        return "the address is the server only, such as http://hyena:8766 (no path, query or fragment)"
+    if port is not None and not 1 <= port <= 65535:
+        return "the address's port is not a number from 1 to 65535"
+    return ""
+
+
+def remotes() -> dict[str, dict]:
+    """Lab server wikis this litwik relays to (`litwik connect`): [remotes.<alias>] in ~/.litwik/wikis.toml, alias ->
+    {"url", "wiki"}. A record that is not valid is skipped with one line on stderr."""
+    import sys
+
+    path = home() / "wikis.toml"
+    if not path.exists():
+        return {}
+    with path.open("rb") as f:
+        tables = tomllib.load(f).get("remotes", {})
+    out: dict[str, dict] = {}
+    if not isinstance(tables, dict):
+        print(f"{path}: [remotes] is not a table of lab server wikis; skipped", file=sys.stderr)
+        return out
+    for alias, record in tables.items():
+        url = record.get("url") if isinstance(record, dict) else None
+        wiki = record.get("wiki") if isinstance(record, dict) else None
+        why = ("its name is not a lowercase letter then 1 to 30 lowercase letters, digits or '-'"
+               if not REMOTE_NAME.fullmatch(alias) else
+               "its wiki is not a lowercase letter then 1 to 30 lowercase letters, digits or '-'"
+               if not isinstance(wiki, str) or not REMOTE_NAME.fullmatch(wiki) else remote_url_problem(url))
+        if why:
+            print(f"{path}: lab server wiki [remotes.{alias}] skipped: {why}", file=sys.stderr)
+            continue
+        out[alias] = {"url": url, "wiki": wiki}
+    return out
+
+
 def _expand(value: str, base: Path | None = None) -> Path:
     path = Path(os.path.expandvars(value)).expanduser()
     return path if path.is_absolute() or base is None else base / path

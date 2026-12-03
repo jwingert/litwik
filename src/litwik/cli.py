@@ -39,6 +39,8 @@ TOOLS = {
     "server": "MCP server (stdio) for agents",
     "release": "publish a read-only snapshot of a wiki for `litwik serve` (--to DIR, --no-pdfs)",
     "serve": "serve a release to lab members (--release DIR --allow CIDR)",
+    "connect": "add a lab server's wiki to this litwik (URL --as NAME [--wiki W]; asks for the token)",
+    "disconnect": "remove a lab server wiki (NAME)",
     "members": "lab members of this computer's published server: add NAME (prints the token once), remove NAME, list",
     "service": "local HTTP service for the app and agents: every wiki, models kept loaded",
     "stop": "stop the running service (it says what is still running first; --force stops it anyway)",
@@ -178,6 +180,10 @@ def main() -> int:
         from . import service
 
         return service.serve_main(rest)
+    if name in ("connect", "disconnect"):  # (remote.py holds both: a lab server's wiki in this litwik)
+        from . import remote
+
+        return remote.main(name, rest)
     if name not in TOOLS:
         print(f"unknown tool '{argv[0]}'\n\n{usage()}", file=sys.stderr)
         return 2

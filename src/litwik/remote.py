@@ -1,0 +1,385 @@
+"""A lab server's wiki in a member's litwik: `litwik connect` saves it, and the member's service relays to it.
+
+  litwik connect URL --as NAME [--wiki W]   (asks for the member token `litwik members add` printed on the server)
+  litwik disconnect NAME
+
+`connect` asks the server (`litwik serve`) for its wikis with the member's token, and saves the one chosen as
+[remotes.<NAME>] in ~/.litwik/wikis.toml (its url and its name on the server). The token goes only to its own file,
+~/.litwik/keys/remote-<NAME>.txt, readable by this account alone; wikis.toml never holds it.
+
+The member's local service (service.create_app) wraps its app in `Relay`: reads, search and MCP of /api/wikis/<NAME>/
+and /mcp/<NAME>/ go to the server with the token, anything that would write is refused here, and the app's own wiki
+list adds each server wiki (`entries`), marked offline when its server does not answer. Every request to the server is
+made with follow_redirects=False, so the token goes only to the address it was saved with.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import getpass
+import json
+import os
+import sys
+import tempfile
+import tomllib
+import urllib.parse
+from pathlib import Path
+
+import httpx2 as httpx  # (the HTTP client mcp>=2.3 installs; the package `httpx` is not installed)
+
+from . import config, keyfiles, tomlfile
+
+MAX_BODY = 1_000_000  # bytes of a relayed request body; the server takes no more (members.MAX_BODY)
+# request headers passed on to the server, besides the member's token and accept-encoding: identity
+PASSED = ("range", "accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id")
+# response headers passed back
+RETURNED = (b"content-type", b"content-length", b"content-range", b"accept-ranges", b"mcp-session-id")
+POSTED = ("citations", "check-draft")  # the read routes a POST reaches, besides tools/<tool>
+WORK_KEYS = ("included", "ingested", "with_embedding", "candidates")  # web/src/api.ts WorkCounts
+
+
+def token_file(alias: str) -> Path:
+    return config.home() / "keys" / f"remote-{alias}.txt"
+
+
+def _wikis_toml() -> Path:
+    return config.home() / "wikis.toml"
+
+
+def _token(alias: str) -> str:
+    try:
+        return token_file(alias).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""  # the server then refuses the request as it refuses any unknown token
+
+
+def _check(url: str, alias: str) -> None:
+    if not isinstance(alias, str) or not config.REMOTE_NAME.fullmatch(alias):
+        raise ValueError(f"a lab server wiki's name is a lowercase letter, then 1 to 30 lowercase letters, digits or '-': {alias!r}")
+    why = config.remote_url_problem(url)
+    if why:
+        raise ValueError(f"{url!r}: {why}")
+
+
+@contextlib.contextmanager
+def _locked():
+    """wikis.toml's lock (`wikis.toml.lock`, made with O_CREAT|O_EXCL so it holds across processes)."""
+    config.home().mkdir(parents=True, exist_ok=True)
+    lock = _wikis_toml().with_name("wikis.toml.lock")
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise ValueError(f"{_wikis_toml()} is being changed; try again") from None
+    try:
+        os.close(fd)
+        yield
+    finally:
+        os.unlink(lock)
+
+
+def _read() -> str:
+    try:
+        return _wikis_toml().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+
+
+def _write(text: str) -> None:
+    """wikis.toml replaced whole, through a temp file beside it."""
+    path = _wikis_toml()
+    fd, temp = tempfile.mkstemp(prefix=".wikis.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+def _without_table(text: str, table: str) -> str:
+    """`text` without the table `[table]`: its header and every line up to the next table."""
+    lines = text.split("\n")
+    out: list[str] = []
+    skipping = False
+    for line in lines:
+        header = tomlfile.HEADER.match(line.rstrip("\r"))
+        if header:
+            name = ".".join(p.strip().strip("\"'") for p in header.group(1).split("."))
+            skipping = name == table
+            if skipping:
+                while out and not out[-1].strip():  # the blank lines before it go with it
+                    out.pop()
+                continue
+        elif line.lstrip().startswith("["):
+            skipping = False
+        if not skipping:
+            out.append(line)
+    new = "\n".join(out)
+    if new and not new.endswith("\n") and text.endswith("\n"):
+        new += "\n"
+    data = tomllib.loads(new)
+    head, _, key = table.rpartition(".")
+    if key in (data.get(head, {}) if head else data):
+        raise ValueError(f"[{table}] could not be removed from {_wikis_toml()}; remove it by hand")
+    return new
+
+
+def _listing(response: httpx.Response) -> list[dict]:
+    try:
+        listed = response.json()
+    except ValueError:
+        listed = None
+    if not isinstance(listed, list) or not all(isinstance(w, dict) and isinstance(w.get("name"), str) for w in listed):
+        raise ValueError("the server's answer is not a litwik wiki list")
+    return listed
+
+
+def _error_of(response: httpx.Response) -> str:
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("error"), str):
+        return data["error"]
+    return response.text.strip()[:200]
+
+
+def connect(url: str, alias: str, token: str, wiki: str | None = None) -> dict:
+    """Save a lab server's wiki as `alias`: ask the server for its wikis with `token`, choose one, add [remotes.<alias>]
+    to wikis.toml and write the token to its private file. Returns {"alias", "url", "wiki", "title"}."""
+    _check(url, alias)
+    if alias in config.registry() or alias in config.remotes():
+        raise ValueError(f"the name {alias} is taken by a wiki of this litwik; choose another with --as")
+    try:
+        with httpx.Client(follow_redirects=False, timeout=10.0) as client:
+            response = client.get(f"{url}/api/wikis", headers={"Authorization": f"Bearer {token}"})
+    except httpx.HTTPError:  # (a timeout or a connection error)
+        raise ValueError(f"the server {url} did not answer") from None
+    if response.status_code != 200:
+        raise ValueError(f"the server answered HTTP {response.status_code}: {_error_of(response)}")
+    listed = _listing(response)
+    names = [w["name"] for w in listed]
+    if len(listed) == 1:
+        chosen = listed[0]
+    elif wiki is not None and wiki in names:
+        chosen = listed[names.index(wiki)]
+    else:
+        raise ValueError(f"choose the wiki with --wiki; the server has: {', '.join(names) or 'none'}")
+    name = chosen["name"]
+    if not config.REMOTE_NAME.fullmatch(name):
+        raise ValueError(f"the server's wiki name {name!r} is not one litwik can save")
+    table = f"remotes.{alias}"
+    with _locked():
+        text = _read()
+        if alias in tomllib.loads(text).get("remotes", {}) or alias in tomllib.loads(text).get("wikis", {}):
+            raise ValueError(f"the name {alias} is taken by a wiki of this litwik; choose another with --as")
+        _write(tomlfile.set_values(text, [(table, "url", url), (table, "wiki", name)]))
+        try:
+            keyfiles.write_private(token_file(alias), token)
+        except BaseException:
+            _write(_without_table(_read(), table))
+            raise
+    return {"alias": alias, "url": url, "wiki": name, "title": str(chosen.get("title") or name)}
+
+
+def disconnect(alias: str) -> None:
+    """Remove a lab server wiki: its [remotes.<alias>] table, then its token file."""
+    with _locked():
+        text = _read()
+        if not text or alias not in tomllib.loads(text).get("remotes", {}):
+            raise ValueError(f"no lab server wiki {alias}")
+        _write(_without_table(text, f"remotes.{alias}"))
+        token_file(alias).unlink(missing_ok=True)
+
+
+def env_name(alias: str) -> str:
+    return "LITWIK_" + alias.upper().replace("-", "_") + "_TOKEN"
+
+
+def mcp_entry(alias: str) -> dict:
+    """The .mcp.json entry for an outside MCP client: the server's MCP address, the token named by an environment
+    variable (never the token itself)."""
+    record = config.remotes().get(alias)
+    if record is None:
+        raise ValueError(f"no lab server wiki {alias}")
+    return {"mcpServers": {alias: {"type": "http", "url": f"{record['url']}/mcp/{record['wiki']}/",
+                                   "headers": {"Authorization": "Bearer ${" + env_name(alias) + "}"}}}}
+
+
+def _offline(alias: str, host: str) -> dict:
+    return {"name": alias, "title": alias, "folder": "", "database": True, "embed_model": "", "rerank_model": "", "mcp": "",
+            "documents_dir": "", "works": {k: 0 for k in WORK_KEYS}, "started": False, "has_wiki": False, "remote": True,
+            "read_only": True, "server": host, "offline": True}
+
+
+async def entries() -> list[dict]:
+    """One wiki-list entry per lab server wiki: the server's own entry (asked for at once, 3 s each), or an offline one."""
+    found = config.remotes()
+
+    async def one(client: httpx.AsyncClient, alias: str, record: dict) -> dict:
+        host = urllib.parse.urlsplit(record["url"]).hostname or ""
+        try:
+            response = await client.get(f"{record['url']}/api/wikis", headers={"Authorization": f"Bearer {_token(alias)}"})
+            listed = _listing(response) if response.status_code == 200 else []
+        except (httpx.HTTPError, ValueError):
+            listed = []
+        entry = next((w for w in listed if w.get("name") == record["wiki"]), None)
+        if entry is None:
+            return _offline(alias, host)
+        return {**entry, "name": alias, "remote": True, "read_only": True, "server": host, "offline": False}
+
+    if not found:
+        return []
+    async with httpx.AsyncClient(follow_redirects=False, timeout=3.0) as client:
+        return list(await asyncio.gather(*(one(client, alias, record) for alias, record in found.items())))
+
+
+async def _json(send, status: int, data: dict) -> None:
+    body = json.dumps(data).encode("utf-8")
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode("ascii"))]})
+    await send({"type": "http.response.body", "body": body})
+
+
+class Relay:
+    """ASGI wrapper of the member's local app: requests for a lab server wiki go to its server.
+
+    /api/wikis/<alias>/agent/... stays here (chats run on this computer). GET and HEAD under /api/wikis/<alias>/, POST
+    to its tools/<tool>, citations and check-draft, and GET, POST and DELETE under /mcp/<alias>/ are forwarded with the
+    member's token; anything else on a lab server wiki is refused (403). Every other path goes to `app`."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        raw = scope.get("raw_path") or urllib.parse.quote(scope.get("path", "")).encode("ascii")
+        target = raw.decode("latin-1").split("?", 1)[0]
+        if target.startswith("/api/wikis/"):
+            kind, alias, sep, rest = "api", *target[len("/api/wikis/"):].partition("/")
+        elif target.startswith("/mcp/"):
+            kind, alias, sep, rest = "mcp", *target[len("/mcp/"):].partition("/")
+        else:
+            await self.app(scope, receive, send)
+            return
+        if not sep or not config.REMOTE_NAME.fullmatch(alias):
+            await self.app(scope, receive, send)
+            return
+        record = config.remotes().get(alias)
+        if record is None or (kind == "api" and rest.startswith("agent/")):
+            await self.app(scope, receive, send)
+            return
+        method = scope.get("method", "GET").upper()
+        tool = rest.split("/")
+        if kind == "api":
+            allowed = method in ("GET", "HEAD") or (method == "POST" and (
+                rest in POSTED or (len(tool) == 2 and tool[0] == "tools" and tool[1] != "")))
+        else:
+            allowed = method in ("GET", "POST", "DELETE")
+        if not allowed:
+            await _json(send, 403, {"error": "a lab server wiki is read-only"})
+            return
+        await self._forward(scope, receive, send, record, kind, rest, method, alias)
+
+    async def _forward(self, scope, receive, send, record: dict, kind: str, rest: str, method: str, alias: str) -> None:
+        body, more = b"", True
+        while more:
+            message = await receive()
+            if message["type"] != "http.request":
+                return  # the client went away
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+            if len(body) > MAX_BODY:
+                await _json(send, 413, {"error": f"a request to a lab server wiki is at most {MAX_BODY} bytes"})
+                return
+        query = scope.get("query_string", b"").decode("latin-1")
+        url = f"{record['url']}/{'api/wikis' if kind == 'api' else 'mcp'}/{record['wiki']}/{rest}" + (f"?{query}" if query else "")
+        given = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        headers = {"Authorization": f"Bearer {_token(alias)}", "accept-encoding": "identity",
+                   **{name: given[name] for name in PASSED if name in given}}
+        async with httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(10.0, read=300.0)) as client:
+            request = client.build_request(method, url, headers=headers, content=body if body or method == "POST" else None)
+            try:
+                upstream = await client.send(request, stream=True)
+            except httpx.HTTPError:
+                await _json(send, 502, {"error": f"the lab server {record['url']} did not answer"})
+                return
+            try:
+                if upstream.status_code == 401:
+                    await _json(send, 403, {"error": "the lab server refused this member token", "remote_auth": True})
+                    return
+                await send({"type": "http.response.start", "status": upstream.status_code,
+                            "headers": [(k.lower(), v) for k, v in upstream.headers.raw if k.lower() in RETURNED]})
+
+                async def pump() -> None:
+                    async for chunk in upstream.aiter_raw():
+                        if chunk:
+                            await send({"type": "http.response.body", "body": chunk, "more_body": True})
+                    await send({"type": "http.response.body", "body": b""})
+
+                async def gone() -> None:  # the browser went away: the stream from the server stops too
+                    while (await receive())["type"] != "http.disconnect":
+                        pass
+
+                pumping, watching = asyncio.create_task(pump()), asyncio.create_task(gone())
+                try:
+                    done, _ = await asyncio.wait({pumping, watching}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for task in (pumping, watching):
+                        task.cancel()
+                    for task in (pumping, watching):
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await task
+                if pumping in done and not pumping.cancelled() and pumping.exception() is not None:
+                    raise pumping.exception()
+            finally:
+                await upstream.aclose()
+
+
+def _shown(path: Path) -> str:
+    """A path as typed in a shell: ~ for the home folder."""
+    with contextlib.suppress(ValueError):
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    return str(path)
+
+
+def main(tool: str, argv: list[str]) -> int:
+    """`litwik connect` and `litwik disconnect`."""
+    if tool == "disconnect":
+        parser = argparse.ArgumentParser(prog="litwik disconnect", description="Remove a lab server wiki from this litwik.")
+        parser.add_argument("name", help="the name it was connected as (--as)")
+        args = parser.parse_args(argv)
+        try:
+            disconnect(args.name)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(f"disconnected {args.name}")
+        return 0
+    parser = argparse.ArgumentParser(prog="litwik connect", description=(
+        "Add a lab server's wiki (`litwik serve`) to this litwik. It asks for the member token the server's owner gave "
+        "you (`litwik members add`), and keeps it in a file only you can read."))
+    parser.add_argument("url", help="the server, such as http://hyena:8766")
+    parser.add_argument("--as", dest="alias", required=True, metavar="NAME", help="the name it has in this litwik")
+    parser.add_argument("--wiki", help="the server's wiki, when it serves more than one")
+    args = parser.parse_args(argv)
+    token = getpass.getpass("member token: ").strip()
+    if not token:
+        print("no token given", file=sys.stderr)
+        return 1
+    try:
+        got = connect(args.url, args.alias, token, args.wiki)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    alias = got["alias"]
+    print(f'connected {got["title"]} as {alias}; it is listed under "Lab server"')
+    print("for Claude Code, Codex or Cursor, add to .mcp.json:")
+    print(json.dumps(mcp_entry(alias), indent=2))
+    print(f'export {env_name(alias)}="$(cat {_shown(token_file(alias))})"')
+    return 0

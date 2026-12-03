@@ -238,7 +238,7 @@ class FirstRun:
         from starlette.concurrency import run_in_threadpool
 
         full = await run_in_threadpool(create_app, {name: wiki}, self.port, self.file_inbox)
-        inner = full.app  # the Starlette app inside LocalOnly
+        inner = full.app.app  # the Starlette app inside LocalOnly and remote.Relay
         started, self._stop = asyncio.Event(), asyncio.Event()
 
         async def hold() -> None:
@@ -600,6 +600,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     from . import connections as connections_mod
     from . import jobs as jobs_mod
     from . import members as members_mod
+    from . import remote as remote_mod
     from . import spend as spend_mod
     from . import updates as updates_mod
     from .documents import DocumentError, Documents
@@ -742,8 +743,13 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             out = {k: v for k, v in out.items() if k != "folders"} | {"release": published}
         return JSONResponse(out)
 
-    def list_wikis(request):
-        return JSONResponse([describe(name) for name in wikis])
+    async def list_wikis(request):
+        from starlette.concurrency import run_in_threadpool
+
+        listed = await run_in_threadpool(lambda: [describe(name) for name in list(wikis)])
+        if not published:  # a member's litwik lists the lab server wikis it relays to (remote.py)
+            listed += await remote_mod.entries()
+        return JSONResponse(listed)
 
     def with_kb(handler, empty=None):
         """A route on one wiki's knowledge base. A wiki that has none yet answers `empty(request, kb)` when the
@@ -1631,7 +1637,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     routes += lookup.routes(wikis)  # a work found by its PMID, DOI, PMC id or OpenAlex id, as typed in a search (lookup.py)
     routes += [Route("/api/{rest:path}", lambda request: fail(404, "no such route")),
                Route("/{path:path}", app_file)]
-    return LocalOnly(Starlette(routes=routes, lifespan=lifespan), port)
+    # the local token check first; then the lab server wikis' reads, search and MCP go to their servers (remote.Relay)
+    return LocalOnly(remote_mod.Relay(Starlette(routes=routes, lifespan=lifespan)), port)
 
 
 def open_when_up(port: int, wait: float = 120.0) -> bool:

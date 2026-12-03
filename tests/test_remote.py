@@ -1,0 +1,303 @@
+"""Tests for `litwik connect` and the member's relay: a lab server's wiki saved as a remote (its token in a private file
+only), the member's litwik relaying reads, ranges, search and MCP to the server and refusing writes, a revoked member
+token kept apart from the local token, an offline server still listed, and the MCP entry that names no token.
+
+Run:  litwik's Python:  python tests/test_remote.py   (or through tests/run_portable.py)
+
+Everything happens in a temp folder: the home folder (HOME), the member's litwik folder (LITWIK_HOME), a builder wiki
+released with release.publish, and the member's own small wiki. Two services run in threads of this process
+(uvicorn.Server on free ports of 127.0.0.1): the published server (create_app with published=, its members file
+passed in) and the member's local service. No model is loaded. Exit code 0 when every check passes.
+"""
+from __future__ import annotations
+
+import atexit
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+T = Path(os.path.realpath(tempfile.mkdtemp(prefix="litwik_remote_test_")))
+atexit.register(shutil.rmtree, T, ignore_errors=True)
+os.environ["HOME"] = str(T / "user")
+os.environ["USERPROFILE"] = str(T / "user")
+os.environ["LITWIK_HOME"] = str(T / "member")
+os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
+os.environ["HF_HUB_OFFLINE"] = "1"
+for var in ("LITWIK_KB_DIR", "LITWIK_DB", "HF_HOME"):
+    os.environ.pop(var, None)
+
+
+def make_wiki(name: str, title: str) -> Path:
+    """A builder wiki `name` with an empty database (build.SCHEMA plus facets.DDL); returns its folder."""
+    root = T / "wikis" / name
+    (root / "wiki" / "sources").mkdir(parents=True)
+    (root / "wiki.toml").write_text(f'name = "{name}"\ntitle = "{title}"\n\n[kb]\ndir = "{(T / "kb" / name).as_posix()}"\n',
+                                    encoding="utf-8")
+    return root
+
+
+local_root = make_wiki("loc", "Loc")
+os.environ["LITWIK_WIKI"] = str(local_root / "wiki.toml")
+(T / "member").mkdir()
+WIKIS_TOML = T / "member" / "wikis.toml"
+WIKIS_TOML.write_text(f'[wikis]\nloc = "{(local_root / "wiki.toml").as_posix()}"\n', encoding="utf-8")
+
+import uvicorn  # noqa: E402
+
+from litwik import build, common, config, facets, members, release, remote, search, service, servicetoken  # noqa: E402
+from litwik.kb import Kb  # noqa: E402
+
+search.embedder = lambda name: None
+search.reranker = lambda name: None
+Kb.search = lambda self, query, **options: []
+
+RESULTS: list[tuple[bool, str]] = []
+
+
+def check(cond, msg: str) -> None:
+    RESULTS.append((bool(cond), msg))
+    print(("  ok    " if cond else "  FAIL  ") + msg, flush=True)
+
+
+def with_database(root: Path, name: str) -> None:
+    db = T / "kb" / name / f"{name}.sqlite"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = common.connect(db)
+    conn.executescript(build.SCHEMA)
+    conn.executescript(facets.DDL)
+    conn.commit()
+    conn.close()
+
+
+with_database(local_root, "loc")
+
+# the server's wiki: one paper smith-2020 with a PDF, one page a.md, released into T/rel
+source = make_wiki("ac", "AC wiki")
+with_database(source, "ac")
+conn = sqlite3.connect(T / "kb" / "ac" / "ac.sqlite")
+conn.execute("INSERT INTO papers (citekey, title) VALUES ('smith-2020', 'A paper')")
+conn.execute("INSERT INTO passages (pid, citekey, kind, text) VALUES ('smith-2020#p1', 'smith-2020', 'body', 'a passage')")
+conn.commit()
+conn.close()
+(source / "wiki" / "sources" / "smith-2020.md").write_text("---\ntitle: Smith 2020\n---\n# Smith 2020\n", encoding="utf-8")
+(source / "wiki" / "a.md").write_text("---\ntitle: A\n---\n# A\n\nPAGE-A-31\n", encoding="utf-8")
+(source / "raw" / "papers").mkdir(parents=True)
+(source / "raw" / "papers" / "smith-2020.pdf").write_bytes(b"%PDF-1.4\n" + b"0123456789" * 20)
+release.publish(config.load(source / "wiki.toml"), T / "rel")
+RID = str(release.current(T / "rel"))
+PUBLISHED = config.load(T / "rel" / "releases" / RID / "wiki.toml")
+MEMBERS = T / "server" / "members.toml"
+TOKEN = members.add("ana", MEMBERS)
+LOG: list[str] = []  # the paths the published server was asked for
+
+
+class Logged:
+    """The published server's request log: every path that reaches it."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            LOG.append(scope["path"])
+        await self.app(scope, receive, send)
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def started(app, port: int):
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=5))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.time() + 60
+    while time.time() < deadline and not server.started:
+        time.sleep(0.1)
+    return server, thread
+
+
+SERVER_PORT = free_port()
+SERVER = started(Logged(service.create_app({"ac": PUBLISHED}, SERVER_PORT, published=RID, networks=["127.0.0.0/8"],
+                                           members_file=MEMBERS)), SERVER_PORT)
+URL = f"http://127.0.0.1:{SERVER_PORT}"
+MEMBER_PORT = free_port()
+MEMBER = started(service.create_app({"loc": config.load(local_root / "wiki.toml")}, MEMBER_PORT), MEMBER_PORT)
+
+
+def member(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, bytes, dict]:
+    """(status, body, headers) of one request to the member's service, with its local token."""
+    sent = {"X-Litwik": "1", "Content-Type": "application/json", **servicetoken.header(), **(headers or {})}
+    data = json.dumps(body if body is not None else {}).encode("utf-8") if method == "POST" else None
+    req = urllib.request.Request(f"http://127.0.0.1:{MEMBER_PORT}{path}", data=data, method=method, headers=sent)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, r.read(), dict(r.headers)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(), dict(exc.headers)
+
+
+def test_connect_saves_token_privately() -> None:
+    print("test_connect_saves_token_privately")
+    got = remote.connect(URL, "lab-ac", TOKEN)
+    check(got == {"alias": "lab-ac", "url": URL, "wiki": "ac", "title": "AC wiki"}, f"connect returns the record ({got})")
+    path = remote.token_file("lab-ac")
+    check(path == config.home() / "keys" / "remote-lab-ac.txt", f"the token file is keys/remote-lab-ac.txt ({path})")
+    check(path.read_text(encoding="utf-8") == TOKEN, "the token file holds the token")
+    if os.name == "posix":
+        check((path.stat().st_mode & 0o777) == 0o600, "the token file has mode 0600")
+    text = WIKIS_TOML.read_text(encoding="utf-8")
+    check(URL in text and TOKEN not in text, "wikis.toml holds the url and not the token")
+    check(config.remotes() == {"lab-ac": {"url": URL, "wiki": "ac"}}, f"remotes() reads it back ({config.remotes()})")
+    check("lab-ac" not in config.registry() and "loc" in config.registry(), "registry() still lists the local wikis only")
+    check(not WIKIS_TOML.with_name("wikis.toml.lock").exists(), "the lock is dropped after the write")
+
+
+def test_relay_reads_remote_page() -> None:
+    print("test_relay_reads_remote_page")
+    status, body, _ = member("GET", "/api/wikis/lab-ac/pages")
+    slugs = [p.get("slug") for p in json.loads(body)] if status == 200 else []
+    check(status == 200 and "a" in slugs, f"GET /api/wikis/lab-ac/pages gets 200 with page a ({status}, {body[:160]!r})")
+    status, body, _ = member("GET", "/api/wikis/lab-ac/pages/a")
+    check(status == 200 and b"PAGE-A-31" in body, f"GET /api/wikis/lab-ac/pages/a holds PAGE-A-31 ({status}, {body[:160]!r})")
+    status, body, _ = member("POST", "/api/wikis/lab-ac/tools/get_paper", {"citekey": "smith-2020"})
+    check(status == 200 and b"A paper" in body, f"POST tools/get_paper is relayed ({status}, {body[:160]!r})")
+    status, body, _ = member("GET", "/api/wikis/lab-ac/pages?x=1")
+    check(status == 200, f"a query string is kept ({status})")
+
+
+def test_relay_refuses_writes() -> None:
+    print("test_relay_refuses_writes")
+    before = len(LOG)
+    status, body, _ = member("POST", "/api/wikis/lab-ac/documents")
+    check(status == 403 and json.loads(body).get("error") == "a lab server wiki is read-only",
+          f"POST /api/wikis/lab-ac/documents gets 403 ({status}, {body[:160]!r})")
+    status, body, _ = member("DELETE", "/api/wikis/lab-ac/pages/a")
+    check(status == 403, f"DELETE /api/wikis/lab-ac/pages/a gets 403 ({status})")
+    check(LOG[before:].count("/api/wikis/ac/documents") == 0 and len(LOG) == before,
+          f"the server's log counts 0 requests for them ({LOG[before:]})")
+
+
+def test_relay_passes_range() -> None:
+    print("test_relay_passes_range")
+    status, body, headers = member("GET", "/api/wikis/lab-ac/papers/smith-2020/pdf", headers={"Range": "bytes=0-9"})
+    check(status == 206 and len(body) == 10, f"a range of 10 bytes gets 206 and 10 bytes ({status}, {len(body)})")
+    check(body == b"%PDF-1.4\n0", f"the bytes are the PDF's first ten ({body!r})")
+    check({k.lower(): v for k, v in headers.items()}.get("content-range", "").startswith("bytes 0-9/"),
+          f"the content-range comes back ({headers})")
+
+
+def test_mcp_entry_has_no_token() -> None:
+    print("test_mcp_entry_has_no_token")
+    entry = remote.mcp_entry("lab-ac")
+    text = json.dumps(entry)
+    check(TOKEN not in text and "LITWIK_LAB_AC_TOKEN" in text, f"the entry names LITWIK_LAB_AC_TOKEN, not the token ({text})")
+    check(entry["mcpServers"]["lab-ac"]["url"] == f"{URL}/mcp/ac/", f"the entry's url is the server's MCP ({text})")
+
+
+def test_revoked_token_is_not_401() -> None:
+    print("test_revoked_token_is_not_401")
+    members.remove("ana", MEMBERS)
+    status, body, _ = member("GET", "/api/wikis/lab-ac/pages")
+    got = json.loads(body) if body else {}
+    check(status == 403 and got.get("remote_auth") is True, f"a revoked member token gets 403 with remote_auth ({status}, {got})")
+
+
+def test_alias_collision_refused() -> None:
+    print("test_alias_collision_refused")
+    before = WIKIS_TOML.read_bytes()
+    for alias in ("loc", "lab-ac"):
+        try:
+            remote.connect(URL, alias, "x")
+            check(False, f"the alias {alias} is refused")
+        except ValueError as exc:
+            check(True, f"the alias {alias} is refused ({exc})")
+    check(WIKIS_TOML.read_bytes() == before, "wikis.toml is unchanged")
+
+
+def test_bad_url_refused() -> None:
+    print("test_bad_url_refused")
+    for url in ("http://user@hyena:8766/x", "http://user@hyena:8766", "ftp://hyena", "http://hyena:8766/", "http://hyena:99999",
+                "http://hyena?x=1", "http://"):
+        try:
+            remote.connect(url, "lab-b", "t")
+            check(False, f"{url} is refused")
+        except ValueError:
+            check(True, f"{url} is refused")
+    check(not remote.token_file("lab-b").exists(), "no token file exists for lab-b")
+    try:
+        remote.connect(URL, "Lab_B", "t")
+        check(False, "the alias Lab_B is refused")
+    except ValueError:
+        check(True, "the alias Lab_B is refused")
+
+
+def test_offline_server_listed() -> None:
+    print("test_offline_server_listed")
+    server, thread = SERVER
+    server.should_exit = True
+    thread.join(20)
+    status, body, _ = member("GET", "/api/wikis")
+    listed = json.loads(body) if status == 200 else []
+    entry = next((w for w in listed if w.get("name") == "lab-ac"), {})
+    check(status == 200 and any(w.get("name") == "loc" for w in listed), f"/api/wikis still lists the local wiki ({status})")
+    check(entry.get("offline") is True and entry.get("works", {}).get("included") == 0 and entry.get("remote") is True,
+          f"the lab-ac entry is offline with 0 works ({entry})")
+    status, body, _ = member("GET", "/api/wikis/lab-ac/pages")
+    check(status == 502, f"a read of an offline server gets 502 ({status}, {body[:160]!r})")
+
+
+def test_disconnect() -> None:
+    print("test_disconnect")
+    remote.disconnect("lab-ac")
+    check(config.remotes() == {} and not remote.token_file("lab-ac").exists(), "disconnect drops the table and the token file")
+    check("[remotes" not in WIKIS_TOML.read_text(encoding="utf-8"), "no remotes table is left in wikis.toml")
+    try:
+        remote.disconnect("lab-ac")
+        check(False, "an unknown alias is refused")
+    except ValueError:
+        check(True, "an unknown alias is refused")
+
+
+def test_listed_while_online() -> None:
+    print("test_listed_while_online")
+    status, body, _ = member("GET", "/api/wikis")
+    listed = json.loads(body) if status == 200 else []
+    entry = next((w for w in listed if w.get("name") == "lab-ac"), {})
+    check(entry.get("offline") is False and entry.get("read_only") is True and entry.get("server") == "127.0.0.1"
+          and entry.get("title") == "AC wiki", f"/api/wikis lists lab-ac from the server ({entry})")
+
+
+if __name__ == "__main__":
+    try:
+        test_connect_saves_token_privately()
+        test_listed_while_online()
+        test_relay_reads_remote_page()
+        test_relay_refuses_writes()
+        test_relay_passes_range()
+        test_mcp_entry_has_no_token()
+        test_revoked_token_is_not_401()
+        test_alias_collision_refused()
+        test_bad_url_refused()
+        test_offline_server_listed()
+        test_disconnect()
+    finally:
+        for server, thread in (MEMBER, SERVER):
+            server.should_exit = True
+            thread.join(20)
+    failed = [m for ok, m in RESULTS if not ok]
+    print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
+    sys.exit(1 if failed else 0)
