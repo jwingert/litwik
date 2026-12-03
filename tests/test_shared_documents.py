@@ -582,6 +582,33 @@ def test_edit_refuses_clash() -> None:
     check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was")
     a.edit(doc, [insert])
     check('data-cite="smith-2020"' in draft.read_text(encoding="utf-8"), "the same citation from alpha is made")
+    # a citation taken out of one block and put into another keeps the document's count: it is still an insert
+    a.edit(doc, [{"op": "insert", "after": "end", "markdown": "Another sentence about beta's paper."}])
+    blocks = [x["id"] for x in a.outline(doc)["blocks"]]
+    before = draft.read_text(encoding="utf-8")
+    moved = [{"op": "replace", "block": block, "markdown": "A sentence that cites a paper of beta."},
+             {"op": "cite", "block": blocks[-1], "after": "beta's paper", "citation": "[@smith-2020]"}]
+    try:
+        b.edit(doc, moved)
+        check(False, "edit from beta refuses [@smith-2020] moved to another block")
+    except documents.DocumentError as exc:
+        check(exc.status == 409, f"edit from beta that moves [@smith-2020] is refused ({exc.status}: {exc})")
+    check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was after the moved citation")
+    # a knowledge base that cannot be read refuses the edit: the clash guard is never skipped
+    held = documents.connect
+
+    def locked(*args, **kwargs):
+        raise documents.sqlite3.OperationalError("database is locked")
+
+    documents.connect = locked
+    try:
+        b.edit(doc, [{"op": "cite", "block": blocks[-1], "after": "beta's paper", "citation": "[@smith-2020]"}])
+        check(False, "edit from beta refuses when beta's knowledge base cannot be read")
+    except (documents.DocumentError, documents.sqlite3.OperationalError) as exc:
+        check(True, f"edit from beta is refused when its knowledge base cannot be read ({exc})")
+    finally:
+        documents.connect = held
+    check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was when the knowledge base cannot be read")
 
 
 if __name__ == "__main__":

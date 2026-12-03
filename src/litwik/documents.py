@@ -1103,14 +1103,18 @@ class Documents:
         draft = self.draft(folder)
         root = richdoc.parse(draft.read_text(encoding="utf-8"))
         richdoc.ensure_ids(root)
-        before = collections.Counter(k for g in richdoc.citation_groups(root) for k, _ in g)
-        applied = []
+        def counts() -> collections.Counter:
+            return collections.Counter(k for g in richdoc.citation_groups(root) for k, _ in g)
+
+        applied, inserted = [], set()
         for n, op in enumerate(operations, 1):
+            before = counts()
             try:
                 applied.append(self._edit_one(doc, root, dict(op)))
             except DocumentError as exc:
                 raise DocumentError(f"operation {n}: {exc}; nothing was changed", exc.status)
-        self._refuse_clash(folder, meta, collections.Counter(k for g in richdoc.citation_groups(root) for k, _ in g) - before)
+            inserted |= set(counts() - before)  # each operation's own new citations: a delete in one cannot hide an insert in another
+        self._refuse_clash(folder, meta, inserted)
         self.snapshot(folder, by)
         richdoc.ensure_ids(root)
         self._write(draft, richdoc.serialize(root))
@@ -1129,11 +1133,16 @@ class Documents:
         clashing = [k for k in sorted(inserted) if k in listed and self.wiki_of(listed[k], meta) != self.wiki.name]
         if not clashing or not self.wiki.db_path.is_file():
             return
-        for key in clashing:
+        try:  # a knowledge base that cannot be read refuses the edit: the guard is never skipped
+            conn = connect(self.wiki.db_path)
             try:
-                row = connect(self.wiki.db_path).execute("SELECT doi FROM papers WHERE citekey = ?", (key,)).fetchone()
-            except sqlite3.OperationalError:  # a database with no tables yet
-                return
+                rows = {key: conn.execute("SELECT doi FROM papers WHERE citekey = ?", (key,)).fetchone() for key in clashing}
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            raise DocumentError(f"the knowledge base of wiki '{self.wiki.name}' could not be read ({exc}), so the citations "
+                                f"{', '.join(clashing)} could not be checked; nothing was changed", 503)
+        for key, row in rows.items():
             if row is not None and (row["doi"] or "").lower() != (listed[key].get("DOI") or "").lower():
                 other = self.wiki_of(listed[key], meta)
                 raise DocumentError(f"{key} in this document is a paper of wiki '{other}'; call cite with citekey {key} to get this wiki's key", 409)
