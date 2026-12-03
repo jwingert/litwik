@@ -263,7 +263,7 @@ export const documentsApi = {
   /** The system's own dialog to choose a folder, opened on this computer by the service. '' when it is cancelled. */
   chooseFolder: (start = '') => send<{ path: string }>('/api/choose-folder', 'POST', { start }),
   cite: (wiki: string, doc: string, source: { citekey?: string; work?: string; doi?: string }) =>
-    send<RefEntry>(`${one(wiki, doc)}/cite`, 'POST', source),
+    send<Omit<RefEntry, 'wiki' | 'citekey'>>(`${one(wiki, doc)}/cite`, 'POST', source),
   addFigure: (wiki: string, doc: string, source: { figure?: string; name?: string; data?: string; linked?: string }) =>
     send<{ file: string; caption: string }>(`${one(wiki, doc)}/figures`, 'POST', source),
   /** Check the draft's sentences against the corpus: all of them, or those of `part` (blocks by id, and the selected text). */

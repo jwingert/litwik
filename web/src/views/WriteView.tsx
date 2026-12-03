@@ -366,13 +366,17 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     };
   }, [setPanel]);
 
-  // leaving the page: write what is not saved yet
+  // leaving the page: write what is not saved yet. A wiki switch keeps the page (the document is the same), so this
+  // runs on a document change or on leaving only; it reads the wiki at that moment, and a switch leaves the text to the
+  // autosave, which holds the stamp (a save here would change the file under that stamp: a false conflict).
+  const wikiName = useRef(wiki.name);
+  wikiName.current = wiki.name;
   useEffect(
     () => () => {
-      if (live.current.state === 'unsaved') void documentsApi.save(wiki.name, doc, live.current.text, live.current.stamp).catch(() => undefined);
-      void queryClient.invalidateQueries({ queryKey: ['documents', wiki.name] });
+      if (live.current.state === 'unsaved') void documentsApi.save(wikiName.current, doc, live.current.text, live.current.stamp).catch(() => undefined);
+      void queryClient.invalidateQueries({ queryKey: ['documents', wikiName.current] });
     },
-    [wiki.name, doc, queryClient],
+    [doc, queryClient],
   );
 
   // the draft after a reviewer's change was merged into it on disk
