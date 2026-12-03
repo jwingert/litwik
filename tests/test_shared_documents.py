@@ -417,6 +417,47 @@ def test_reads_hold_the_lock() -> None:
     check((old / "draft.html").read_text(encoding="utf-8") == "<p>newer</p>\n", "a draft written meanwhile is kept")
 
 
+def test_parallel_creates() -> None:
+    """Two creates of one title at once each get a folder of their own; a fill (as import_word gives) runs under the
+    new folder's lock, so a reader of that document waits for it."""
+    print("test_parallel_creates")
+    import threading
+    import time
+
+    a, b = documents.Documents(config.load(WIKI_A)), documents.Documents(config.load(WIKI_B))
+    made: list = []
+    errors: list = []
+
+    def run(docs):
+        try:
+            made.append(docs.create("Same title at once")["id"])
+        except Exception as exc:  # noqa: BLE001 - reported as a failed check
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(d,)) for d in (a, b, a, b)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    check(not errors, f"every create ran ({errors})")
+    check(len(set(made)) == 4, f"each create has its own document ({sorted(made)})")
+
+    seen: list = []
+    readers: list = []
+
+    def fill(folder):
+        reader = threading.Thread(target=lambda: seen.append(b.get(folder.name)["html"]))
+        reader.start()
+        readers.append(reader)
+        time.sleep(0.3)  # the reader is blocked on the lock while the draft is filled
+        a._write(folder / "draft.html", "<p>filled</p>\n")
+
+    a.create("Filled while locked", fill=fill)
+    for reader in readers:
+        reader.join()
+    check(seen == ["<p>filled</p>\n"], f"a reader waits for the fill and sees the whole document ({seen})")
+
+
 if __name__ == "__main__":
     test_root_default()
     test_root_from_settings()
@@ -428,6 +469,7 @@ if __name__ == "__main__":
     test_bad_refs_refuses()
     test_parallel_cites_both_kept()
     test_reads_hold_the_lock()
+    test_parallel_creates()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

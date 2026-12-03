@@ -39,6 +39,7 @@ import contextlib
 import functools
 import mimetypes
 import html
+import itertools
 import json
 import os
 import re
@@ -341,23 +342,31 @@ class Documents:
                             "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(draft.stat().st_mtime))})
         return sorted(out, key=lambda d: d["updated"], reverse=True)
 
-    def create(self, title: str) -> dict:
+    def create(self, title: str, fill=None) -> dict:
+        """A new, empty document. Its folder is claimed by mkdir, which only one caller (thread or process) can win for a
+        name: the losers take the next free name. The folder's lock is held from the claim until the document is whole,
+        and through `fill(folder)` when given (import_word), so no other writer meets a half-made document."""
         title = " ".join(title.split()) or "Untitled document"
-        slug, n = slugify(title), 1
-        base = slug
-        while (self.root / slug).exists():
-            n += 1
-            slug = f"{base}-{n}"
-        folder = self.root / slug
-        with lock_for(folder):
-            for sub in ("figures", "context", "exports"):
-                (folder / sub).mkdir(parents=True)
-            self._write(folder / "draft.html", f'<p data-style="title" data-id="{richdoc.new_id()}">{html.escape(title, quote=False)}</p>\n'
-                                               f'<p data-id="{richdoc.new_id()}"></p>\n')
-            self._write(folder / "document.json", json.dumps({"title": title, "created": time.strftime("%Y-%m-%d"), "wiki": self.wiki.name,
-                                                              "style": "", "template": "", "page": PAGE}, indent=2) + "\n")
-            self._write(folder / "refs.json", "[]\n")
-            return self.get(slug)
+        base = slugify(title)
+        self.root.mkdir(parents=True, exist_ok=True)
+        for n in itertools.count(1):
+            slug = base if n == 1 else f"{base}-{n}"
+            folder = self.root / slug
+            with lock_for(folder):
+                try:
+                    folder.mkdir()
+                except FileExistsError:
+                    continue
+                for sub in ("figures", "context", "exports"):
+                    (folder / sub).mkdir()
+                self._write(folder / "draft.html", f'<p data-style="title" data-id="{richdoc.new_id()}">{html.escape(title, quote=False)}</p>\n'
+                                                   f'<p data-id="{richdoc.new_id()}"></p>\n')
+                self._write(folder / "document.json", json.dumps({"title": title, "created": time.strftime("%Y-%m-%d"), "wiki": self.wiki.name,
+                                                                  "style": "", "template": "", "page": PAGE}, indent=2) + "\n")
+                self._write(folder / "refs.json", "[]\n")
+                if fill is not None:
+                    fill(folder)
+                return self.get(slug)
 
     def import_word(self, name: str, data: bytes) -> dict:
         """A new document made from a Word file (docxread.py): its text and formatting as the draft, its pictures in
@@ -372,9 +381,7 @@ class Documents:
             raise DocumentError(str(exc)) from None
         except Exception as exc:  # noqa: BLE001 - a damaged file, or XML this does not expect: said, with what went wrong
             raise DocumentError(f"this Word file could not be read ({type(exc).__name__}: {exc})") from None
-        made = self.create(read["title"] or Path(clean).stem)
-        folder = self.root / made["id"]
-        with lock_for(folder):
+        def fill(folder: Path) -> None:  # runs inside create, under the new folder's lock, before anyone can open it
             self._write(folder / "draft.html", read["html"] + "\n")
             for file, picture in read["pictures"].items():
                 (folder / "figures" / file).write_bytes(picture)
@@ -388,7 +395,9 @@ class Documents:
                 page[key] = (page[key] | value) if key in NESTED and isinstance(value, dict) else value
             meta |= {"page": self._page(page), "imported_from": clean}
             self._write(folder / "document.json", json.dumps(meta, indent=2) + "\n")
-        return self.get(made["id"]) | {"imported": {"file": clean, "notes": read["notes"], "pictures": len(read["pictures"])}}
+
+        made = self.create(read["title"] or Path(clean).stem, fill=fill)
+        return made | {"imported": {"file": clean, "notes": read["notes"], "pictures": len(read["pictures"])}}
 
     @_holding  # the HTML and its stamp are of the same version
     def get(self, doc: str) -> dict:
