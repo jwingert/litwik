@@ -584,7 +584,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     kbs = {name: Kb(wiki) for name, wiki in wikis.items()}
     works = {name: Works(wiki) for name, wiki in wikis.items()}
     chats = agent_mod.Sessions(wikis, f"http://127.0.0.1:{port}")
-    docs = {name: Documents(wiki) for name, wiki in wikis.items()}
+    docs = {name: Documents(wiki, wikis) for name, wiki in wikis.items()}  # a citation is read in the wiki it came from
     servers = {name: make_server(wiki, works[name]) for name, wiki in wikis.items()}
     jobs = jobs_mod.Jobs()
     updates = updates_mod.Updates(jobs)  # at most one update per wiki, each a chain of those steps (updates.py)
@@ -597,7 +597,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         """Serve a wiki made or registered while the service runs, or one whose settings changed. Its MCP server
         is mounted when the service starts, so agents get its tools after a restart."""
         wikis[name] = wiki
-        kbs[name], works[name], docs[name] = Kb(wiki), Works(wiki), Documents(wiki)
+        kbs[name], works[name], docs[name] = Kb(wiki), Works(wiki), Documents(wiki, wikis)
 
     def ready(kb: Kb) -> bool:
         """Whether the wiki has a knowledge base to query: a new wiki has none until its first build."""

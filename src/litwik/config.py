@@ -66,6 +66,7 @@ import re
 import tempfile
 import threading
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -359,6 +360,25 @@ def load(config_path: Path) -> Wiki:
                 files=files, keys=keys,
                 seats={job: dict(v) for job, v in cfg.get("seats", {}).items() if isinstance(v, dict)},
                 layers=dict(cfg["layers"]) if isinstance(cfg.get("layers"), dict) else {}, left_out=tuple(left_out))
+
+
+def wiki_named(name: str, served: Mapping[str, Wiki] | None = None) -> Wiki | None:
+    """The wiki whose name is `name` (exact): one of `served` (the wikis the app serves), else one registered in
+    ~/.litwik/wikis.toml whose wiki.toml loads; None when this computer has none of that name."""
+    for wiki in (served or {}).values():
+        if wiki.name == name:
+            return wiki
+    for path in registry().values():
+        found = _config_file(path)
+        if found is None:
+            continue
+        try:
+            wiki = load(found)
+        except ConfigError:
+            continue
+        if wiki.name == name:
+            return wiki
+    return None
 
 
 def active() -> Wiki:

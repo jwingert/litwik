@@ -254,11 +254,12 @@ def test_document_seen_from_both() -> None:
     check(made["id"] in seen, f"a document made in one wiki is listed in the other ({made['id']} in {seen})")
 
 
-def add_paper(path: Path, citekey: str, family: str, year: int) -> None:
-    """A paper in a wiki's knowledge base, with no DOI: cite builds its entry from the row and looks nothing up."""
+def add_paper(path: Path, citekey: str, family: str, year: int, doi: str = "") -> None:
+    """A paper in a wiki's knowledge base, by default with no DOI: cite builds its entry from the row and looks nothing
+    up. With a DOI, the tests that give one replace the lookup (documents.csl_by_doi) by one that finds nothing."""
     conn = common.connect(config.load(path).db_path)
     conn.execute("INSERT OR REPLACE INTO papers (citekey, title, authors, year, journal, doi) VALUES (?, ?, ?, ?, ?, ?)",
-                 (citekey, f"A paper by {family}", f"[{family} A]", year, "Journal", ""))
+                 (citekey, f"A paper by {family}", f"[{family} A]", year, "Journal", doi))
     conn.commit()
     conn.close()
 
@@ -458,6 +459,131 @@ def test_parallel_creates() -> None:
     check(seen == ["<p>filled</p>\n"], f"a reader waits for the fill and sees the whole document ({seen})")
 
 
+@contextlib.contextmanager
+def no_lookup():
+    """documents.csl_by_doi finds nothing while this runs: no network, and the entry is built from the wiki's row."""
+    held = documents.csl_by_doi
+    documents.csl_by_doi = lambda doi: None
+    try:
+        yield
+    finally:
+        documents.csl_by_doi = held
+
+
+def add_passage(path: Path, pid: str, text: str) -> None:
+    conn = common.connect(config.load(path).db_path)
+    conn.execute("INSERT OR REPLACE INTO passages (pid, citekey, kind, section, label, text, ord) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (pid, pid.split("#")[0], "body", "Results", "", text, 1))
+    conn.commit()
+    conn.close()
+
+
+def two_wiki_document(title: str) -> tuple[str, "documents.Documents", "documents.Documents"]:
+    """A document made in alpha that cites smith-2020 from alpha (DOI 10.1/a), then from beta (DOI 10.1/b)."""
+    add_paper(WIKI_A, "smith-2020", "Smith", 2020, "10.1/a")
+    add_paper(WIKI_B, "smith-2020", "Smith", 2021, "10.1/b")
+    a, b = documents.Documents(config.load(WIKI_A)), documents.Documents(config.load(WIKI_B))
+    doc = a.create(title)["id"]
+    with no_lookup():
+        a.cite(doc, citekey="smith-2020")
+        b.cite(doc, citekey="smith-2020")
+    return doc, a, b
+
+
+def test_cite_tags_wiki() -> None:
+    print("test_cite_tags_wiki")
+    add_paper(WIKI_A, "smith-2020", "Smith", 2020, "10.1/a")
+    docs = documents.Documents(config.load(WIKI_A))
+    doc = docs.create("Cite tags wiki")["id"]
+    with no_lookup():
+        got = docs.cite(doc, citekey="smith-2020")
+        again = docs.cite(doc, citekey="smith-2020")
+    refs = docs._refs(config.documents_root() / doc)
+    check(len(refs) == 1 and refs[0].get("wiki") == "alpha" and refs[0].get("citekey") == "smith-2020",
+          f"the entry has wiki 'alpha' and citekey 'smith-2020' ({refs})")
+    check(got["key"] == "smith-2020" and again["key"] == "smith-2020", f"a second cite from the same wiki finds the entry ({got['key']}, {again['key']})")
+    shown = docs.get(doc)["refs"]
+    check(shown and shown[0].get("wiki") == "alpha" and shown[0].get("citekey") == "smith-2020", f"get gives each ref its wiki and citekey ({shown})")
+
+
+def test_cite_key_taken_by_other_wiki() -> None:
+    print("test_cite_key_taken_by_other_wiki")
+    doc, a, b = two_wiki_document("Key taken by other wiki")
+    refs = a._refs(config.documents_root() / doc)
+    check([r.get("id") for r in refs] == ["smith-2020", "smith-2020-2"], f"ids ({[r.get('id') for r in refs]})")
+    check([r.get("wiki") for r in refs] == ["alpha", "beta"], f"wikis ({[r.get('wiki') for r in refs]})")
+    check([r.get("citekey") for r in refs] == ["smith-2020", "smith-2020"], f"each keeps its wiki's citekey ({[r.get('citekey') for r in refs]})")
+    with no_lookup():
+        again = b.cite(doc, citekey="smith-2020")
+    check(again["key"] == "smith-2020-2" and len(a._refs(config.documents_root() / doc)) == 2,
+          f"citing it again from beta finds beta's entry ({again['key']})")
+
+
+def test_check_uses_entry_wiki() -> None:
+    print("test_check_uses_entry_wiki")
+    doc, _, b = two_wiki_document("Check uses entry wiki")
+    a = documents.Documents(config.load(WIKI_A), {"alpha": config.load(WIKI_A), "beta": b.wiki})  # the wikis the app serves
+    add_passage(WIKI_B, "smith-2020#p1", "Neurons in auditory cortex respond to sounds during running.")
+    a.edit(doc, [{"op": "insert", "after": "end", "markdown": "Auditory cortex neurons respond to sounds while animals run [@smith-2020-2#p1]."}])
+    got = a.check(doc)
+    cited = [c for s in got["sentences"] for c in s["citations"]]
+    flags = [f for s in got["sentences"] for f in s["flags"]]
+    check(not any("no such passage" in f for f in flags), f"no 'no such passage' flag ({flags})")
+    check(len(cited) == 1 and cited[0].get("pid") == "smith-2020#p1" and cited[0].get("wiki") == "beta",
+          f"the citation is read in beta's knowledge base ({cited})")
+    check(cited and cited[0].get("in_corpus") is True and "cutoff" in cited[0], f"the citation has in_corpus and cutoff ({cited})")
+
+
+def test_legacy_entry_uses_document_wiki() -> None:
+    print("test_legacy_entry_uses_document_wiki")
+    docs = documents.Documents(config.load(WIKI_A))
+    check(docs.wiki_of({"id": "smith-2020"}, {"wiki": "beta"}) == "beta", "an entry without wiki takes the document's")
+    check(docs.wiki_of({"id": "smith-2020"}, {}) == "alpha", "with neither, the wiki that opened it")
+    check(docs.wiki_of({"id": "smith-2020", "wiki": "beta"}, {"wiki": "alpha"}) == "beta", "the entry's own wiki comes first")
+
+
+def test_unknown_wiki_named() -> None:
+    print("test_unknown_wiki_named")
+    add_paper(WIKI_A, "smith-2020", "Smith", 2020, "10.1/a")
+    add_passage(WIKI_A, "smith-2020#p1", "Neurons in auditory cortex respond to sounds during running.")
+    docs = documents.Documents(config.load(WIKI_A))
+    doc = docs.create("Unknown wiki")["id"]
+    docs.edit(doc, [{"op": "insert", "after": "end", "markdown": "Auditory cortex neurons respond to sounds while animals run [@smith-2020#p1]."}])
+    folder = config.documents_root() / doc
+    documents.Documents._write(folder / "refs.json", '[{"id": "smith-2020", "wiki": "gone", "citekey": "smith-2020", "title": "A paper"}]\n')
+    got = docs.check(doc)
+    flags = [f for s in got["sentences"] for f in s["flags"]]
+    want = "smith-2020: cited from wiki 'gone', which is not on this computer"
+    check(want in flags, f"the wiki is named ({flags})")
+    cited = [c for s in got["sentences"] for c in s["citations"]]
+    check(cited and "relevance" not in cited[0] and cited[0].get("wiki") == "gone", f"nothing is scored ({cited})")
+
+
+def test_edit_refuses_clash() -> None:
+    print("test_edit_refuses_clash")
+    add_paper(WIKI_A, "smith-2020", "Smith", 2020, "10.1/a")
+    add_paper(WIKI_B, "smith-2020", "Smith", 2021, "10.1/b")
+    a, b = documents.Documents(config.load(WIKI_A)), documents.Documents(config.load(WIKI_B))
+    doc = a.create("Edit refuses clash")["id"]
+    with no_lookup():
+        a.cite(doc, citekey="smith-2020")
+    a.edit(doc, [{"op": "insert", "after": "end", "markdown": "A sentence that cites a paper of beta."}])
+    block = a.outline(doc)["blocks"][-1]["id"]
+    draft = config.documents_root() / doc / "draft.html"
+    before = draft.read_text(encoding="utf-8")
+    # a "cite" operation makes the citation itself; an inserted [@key] in Markdown becomes one only through Pandoc
+    insert = {"op": "cite", "block": block, "after": "paper of beta", "citation": "[@smith-2020]"}
+    try:
+        b.edit(doc, [insert])
+        check(False, "edit from beta refuses [@smith-2020] that names alpha's paper")
+    except documents.DocumentError as exc:
+        want = "smith-2020 in this document is a paper of wiki 'alpha'; call cite with citekey smith-2020 to get this wiki's key"
+        check(exc.status == 409 and want in str(exc), f"edit from beta is refused ({exc.status}: {exc})")
+    check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was")
+    a.edit(doc, [insert])
+    check('data-cite="smith-2020"' in draft.read_text(encoding="utf-8"), "the same citation from alpha is made")
+
+
 if __name__ == "__main__":
     test_root_default()
     test_root_from_settings()
@@ -470,6 +596,12 @@ if __name__ == "__main__":
     test_parallel_cites_both_kept()
     test_reads_hold_the_lock()
     test_parallel_creates()
+    test_cite_tags_wiki()
+    test_cite_key_taken_by_other_wiki()
+    test_check_uses_entry_wiki()
+    test_legacy_entry_uses_document_wiki()
+    test_unknown_wiki_named()
+    test_edit_refuses_clash()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

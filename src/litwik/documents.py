@@ -35,6 +35,7 @@ it is.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import functools
 import mimetypes
@@ -44,6 +45,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -52,10 +54,12 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 
 from . import docxread, docxwrite, linked, review, richdoc
 from .common import connect, figure_path
+from . import config
 from .config import Wiki, home
 from .kb import Kb, _brief, _sentences
 from .search import coverage  # a statement against a passage's own text: what the calibrated cutoff is set on
@@ -232,11 +236,25 @@ def _touches(sentence: str, selected: list[str]) -> bool:
 
 
 class Documents:
-    def __init__(self, wiki: Wiki):
+    def __init__(self, wiki: Wiki, wikis: Mapping[str, Wiki] | None = None):
         self.wiki = wiki
+        self.wikis = wikis  # the wikis the app serves: where a citation from another wiki is looked up first (_other)
         self.root = wiki.documents_dir
         self.kb, self.works = Kb(wiki), Works(wiki)
         self._previews: dict[tuple, dict] = {}  # the last few citation previews: the same citations in the same style are not set twice
+
+    # -- the wiki each citation comes from
+    def _other(self, name: str) -> Wiki | None:
+        """The wiki of that name: this one, one the app serves, or one registered on this computer; None when absent."""
+        return self.wiki if name == self.wiki.name else config.wiki_named(name, self.wikis)
+
+    def wiki_of(self, entry: dict, meta: dict) -> str:
+        """The wiki a refs.json entry was cited from: its own "wiki"; for an entry saved before entries had one, the
+        wiki that made the document (document.json "wiki"); else this one."""
+        for value in (entry.get("wiki"), meta.get("wiki")):
+            if isinstance(value, str) and value:
+                return value
+        return self.wiki.name
 
     # -- folders and files
     def folder(self, doc: str) -> Path:
@@ -404,12 +422,14 @@ class Documents:
         folder = self.folder(doc)
         draft = self.draft(folder)
         refs = self._refs(folder)
-        return {"id": doc, **self._meta(folder), "path": str(folder), "html": draft.read_text(encoding="utf-8"),
+        meta = self._meta(folder)
+        return {"id": doc, **meta, "path": str(folder), "html": draft.read_text(encoding="utf-8"),
                 "stamp": self._stamp(draft),
-                "refs": [{"key": r.get("id", ""), "label": label(r), "title": r.get("title", ""), "incomplete": bool(r.get("note"))} for r in refs],
+                "refs": [{"key": r.get("id", ""), "label": label(r), "title": r.get("title", ""), "incomplete": bool(r.get("note")),
+                          "wiki": self.wiki_of(r, meta), "citekey": r.get("citekey") or r.get("id", "")} for r in refs],
                 "figures": sorted(p.name for p in (folder / "figures").glob("*") if p.suffix.lower() in IMAGE_EXT) if (folder / "figures").is_dir() else [],
                 "context": sorted(p.name for p in (folder / "context").glob("*") if p.is_file()) if (folder / "context").is_dir() else [],
-                "folders": linked.stored(self._meta(folder)),
+                "folders": linked.stored(meta),
                 "can_export": {"docx": True, "pdf": os.name == "nt"}, "citation_styles": pandoc() is not None,
                 "cutoff": self._cutoff(self.kb.conn()) if self.wiki.db_path.is_file() else 0.5}
 
@@ -537,7 +557,7 @@ class Documents:
         """Make sure refs.json has an entry for a paper of the corpus (citekey), a work in scope (work) or any DOI,
         and return its key and label. The entry comes from a lookup by DOI."""
         folder = self.folder(doc)
-        self._readable(folder)
+        meta = self._readable(folder)
         refs = self._refs(folder)
         known: dict = {}
         if citekey:
@@ -561,14 +581,22 @@ class Documents:
             doi, key = doi.strip().removeprefix("https://doi.org/").lower(), ""
         else:
             raise DocumentError("name a paper (citekey), a work or a DOI to cite")
-        existing = next((r for r in refs if (key and r.get("id") == key) or (doi and (r.get("DOI") or "").lower() == doi.lower())), None)
+        # an entry is this paper only when it was cited from this wiki: the same citekey in another wiki is another paper
+        here = [r for r in refs if self.wiki_of(r, meta) == self.wiki.name]
+        existing = next((r for r in here if (key and (r.get("citekey") or r.get("id")) == key)
+                         or (doi and (r.get("DOI") or "").lower() == doi.lower())), None)
         if existing is None:
             entry = (csl_by_doi(doi) if doi else None)
             if entry is None:
                 if not known:
                     raise DocumentError(f"the DOI {doi} could not be looked up, so there is nothing to cite it by", 502)
                 entry = {k: v for k, v in known.items() if v} | {"note": "incomplete: the lookup by DOI could not be made"}
-            entry["id"] = key or self._new_key(entry, {r.get("id") for r in refs})
+            taken = {r.get("id") for r in refs}
+            if key:  # a paper of this wiki's corpus: tagged with the wiki, and its id is its citekey unless another wiki's entry has it
+                entry["id"] = self._free(key, taken)
+                entry |= {"wiki": self.wiki.name, "citekey": key}
+            else:
+                entry["id"] = self._new_key(entry, taken)
             refs.append(entry)
             self._write(folder / "refs.json", json.dumps(refs, indent=1, ensure_ascii=False) + "\n")
             existing = entry
@@ -580,7 +608,11 @@ class Documents:
         family = slugify(author.get("family") or author.get("literal", "").split()[-1] if author else "") or "anon"
         year = ((entry.get("issued") or {}).get("date-parts") or [[""]])[0][0] or "nd"
         words = [w for w in re.findall(r"[a-z]+", slugify(str(entry.get("title", ""))).replace("-", " ")) if len(w) > 3]
-        base = f"{family}-{year}-{words[0] if words else 'work'}"
+        return Documents._free(f"{family}-{year}-{words[0] if words else 'work'}", taken)
+
+    @staticmethod
+    def _free(base: str, taken: set) -> str:
+        """`base`, or the first of base-2, base-3, ... that no entry has."""
         key, n = base, 1
         while key in taken:
             n += 1
@@ -649,7 +681,32 @@ class Documents:
         cutoff_row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()
         cutoff = float(cutoff_row[0]) if cutoff_row else 0.5
         corpus = {r[0] for r in conn.execute("SELECT citekey FROM papers")}
-        refs = {r.get("id") for r in self._refs(folder)}
+        meta = self._meta(folder)
+        listed = {r.get("id"): r for r in self._refs(folder)}
+        refs = set(listed)
+        import sqlite3
+
+        # each cited paper is read in the wiki it was cited from: that wiki's knowledge base, reranker and cutoff
+        here = {"wiki": self.wiki, "kb": self.kb, "conn": conn, "corpus": corpus, "cutoff": cutoff}
+        opened: dict[str, dict | None] = {self.wiki.name: here}
+
+        def source(name: str) -> dict | None:
+            if name not in opened:
+                wiki = self._other(name)
+                if wiki is None:
+                    opened[name] = None
+                elif not wiki.db_path.is_file():  # a wiki whose knowledge base is not built yet has no papers
+                    opened[name] = {"wiki": wiki, "kb": Kb(wiki), "conn": None, "corpus": set(), "cutoff": 0.5}
+                else:
+                    kb = Kb(wiki)
+                    other = kb.conn()
+                    try:
+                        papers = {r[0] for r in other.execute("SELECT citekey FROM papers")}
+                    except sqlite3.OperationalError:  # a database with no tables yet
+                        papers = set()
+                    opened[name] = {"wiki": wiki, "kb": kb, "conn": other, "corpus": papers, "cutoff": self._cutoff(other)}
+            return opened[name]
+
         out = []
         for unit in richdoc.units(root):
             if unit["kind"] != "footnote":
@@ -668,25 +725,37 @@ class Documents:
                     continue
                 item: dict = {"sentence": plain, "citations": [], "flags": [], "suggestion": None}
                 for key, pid in cited:
-                    entry: dict = {"key": key, "in_corpus": key in corpus, "in_bibliography": key in refs}
+                    if key in listed:
+                        name = self.wiki_of(listed[key], meta)
+                        corpus_key = listed[key].get("citekey") or key
+                    else:
+                        name, corpus_key = self.wiki.name, key
+                    src = source(name)
+                    if src is None:
+                        item["flags"].append(f"{key}: cited from wiki '{name}', which is not on this computer")
+                        item["citations"].append({"key": key, "in_corpus": False, "in_bibliography": key in refs, "wiki": name, "cutoff": None})
+                        continue
+                    wiki, kb, wconn, wcutoff = src["wiki"], src["kb"], src["conn"], src["cutoff"]
+                    entry: dict = {"key": key, "in_corpus": corpus_key in src["corpus"], "in_bibliography": key in refs,
+                                   "wiki": name, "cutoff": wcutoff}
                     if key not in refs:
                         item["flags"].append(f"{key}: not in this document's bibliography yet")
-                    if key in corpus:
-                        full_pid = f"{key}#{pid}" if pid else None
-                        row = conn.execute("SELECT text FROM passages WHERE pid = ?", (full_pid,)).fetchone() if full_pid else None
+                    if corpus_key in src["corpus"]:
+                        full_pid = f"{corpus_key}#{pid}" if pid else None
+                        row = wconn.execute("SELECT text FROM passages WHERE pid = ?", (full_pid,)).fetchone() if full_pid else None
                         if full_pid and row is None:
                             item["flags"].append(f"{full_pid}: no such passage")
                         if row is not None:
-                            entry |= {"pid": full_pid, "relevance": round(coverage(plain, [{"text": row["text"]}], self.wiki.rerank_model)[0], 3)}
+                            entry |= {"pid": full_pid, "relevance": round(coverage(plain, [{"text": row["text"]}], wiki.rerank_model)[0], 3)}
                         else:
-                            inner = self.kb.search(f"{previous} {plain}".strip(), k=3, paper=[key], rerank=False, conn=conn)
+                            inner = kb.search(f"{previous} {plain}".strip(), k=3, paper=[corpus_key], rerank=False, conn=wconn)
                             if inner:
-                                scores = coverage(plain, inner, self.wiki.rerank_model)
+                                scores = coverage(plain, inner, wiki.rerank_model)
                                 best = max(zip(inner, scores), key=lambda x: x[1])
                                 entry |= {"pid": best[0]["pid"], "relevance": round(float(best[1]), 3), "suggested": True}
-                        if entry.get("relevance", 1.0) < cutoff:
+                        if entry.get("relevance", 1.0) < wcutoff:
                             what = "the cited passage" if pid and row is not None else "any passage of the cited paper"
-                            item["flags"].append(f"{key}: this sentence does not clearly match {what} (relevance {entry['relevance']:.2f} < {cutoff:.2f})")
+                            item["flags"].append(f"{key}: this sentence does not clearly match {what} (relevance {entry['relevance']:.2f} < {wcutoff:.2f})")
                     else:
                         entry["note"] = "not read in full text, so it cannot be checked here"
                     item["citations"].append(entry)
@@ -1030,16 +1099,18 @@ class Documents:
         if len(operations) > 40:
             raise DocumentError("at most 40 operations in one call")
         folder = self.folder(doc)
-        self._readable(folder)
+        meta = self._readable(folder)
         draft = self.draft(folder)
         root = richdoc.parse(draft.read_text(encoding="utf-8"))
         richdoc.ensure_ids(root)
+        before = collections.Counter(k for g in richdoc.citation_groups(root) for k, _ in g)
         applied = []
         for n, op in enumerate(operations, 1):
             try:
                 applied.append(self._edit_one(doc, root, dict(op)))
             except DocumentError as exc:
                 raise DocumentError(f"operation {n}: {exc}; nothing was changed", exc.status)
+        self._refuse_clash(folder, meta, collections.Counter(k for g in richdoc.citation_groups(root) for k, _ in g) - before)
         self.snapshot(folder, by)
         richdoc.ensure_ids(root)
         self._write(draft, richdoc.serialize(root))
@@ -1050,6 +1121,22 @@ class Documents:
                 with contextlib.suppress(DocumentError):
                     self.cite(doc, citekey=key)
         return {"document": doc, "applied": applied, "stamp": self._stamp(draft)}
+
+    def _refuse_clash(self, folder: Path, meta: dict, inserted) -> None:
+        """An inserted [@key] that the document's refs.json gives to another wiki, while this wiki's corpus has a paper
+        of that citekey with another DOI, is refused: the agent means this wiki's paper, the document names the other."""
+        listed = {r.get("id"): r for r in self._refs(folder)}
+        clashing = [k for k in sorted(inserted) if k in listed and self.wiki_of(listed[k], meta) != self.wiki.name]
+        if not clashing or not self.wiki.db_path.is_file():
+            return
+        for key in clashing:
+            try:
+                row = connect(self.wiki.db_path).execute("SELECT doi FROM papers WHERE citekey = ?", (key,)).fetchone()
+            except sqlite3.OperationalError:  # a database with no tables yet
+                return
+            if row is not None and (row["doi"] or "").lower() != (listed[key].get("DOI") or "").lower():
+                other = self.wiki_of(listed[key], meta)
+                raise DocumentError(f"{key} in this document is a paper of wiki '{other}'; call cite with citekey {key} to get this wiki's key", 409)
 
     def _edit_one(self, doc: str, root: richdoc.Node, op: dict) -> str:
         kind = str(op.get("op", ""))

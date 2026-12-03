@@ -61,7 +61,8 @@ What it has so far:
   in a row at the foot of the sheet, written in place; a click on a number goes to its note, a click on the note's
   number goes back, and Enter leaves the note. A panel finds passages for a claim and puts the
   citation in, a check scores each sentence against the corpus, and the document exports to Word and PDF as it
-  looks. Citations and the reference list show as the citation style chosen in the document's header sets them
+  looks. There is one documents folder for every wiki: any wiki opens any document. The wiki picked in the switcher
+  is the one new citations come from, and each cited paper is checked and opened in the wiki it came from. Citations and the reference list show as the citation style chosen in the document's header sets them
   (the switch beside it, As in the style, shows short labels instead). Selected text gets a small bubble beside it with four actions, each also on a key held with Alt:
   **Find citations** (Alt+C) shows what could be cited for that claim and how well each passage fits, and a pick
   goes in at the end of the claim; **Verify** (Alt+V) scores the selected sentences against what they cite and
