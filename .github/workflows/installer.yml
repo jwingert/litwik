@@ -43,7 +43,9 @@ jobs:
           foreach ($b in 'cpu', 'cu126', 'cu128') {
             [IO.File]::WriteAllBytes("$PWD\fake\litwik-0.0.0-x86_64-pc-windows-msvc-$b.exe", [byte[]](1..64))
           }
-          cmd /c "makensis /V2 /DVERSION=0.0.0 /DLAUNCHERS=$PWD\fake /DOUT=$PWD\out-direct\setup.exe packaging\windows\litwik.nsi > nsis.log 2>&1"
+          # the script by its full path, as make_installers.py gives it: with a relative one, ${__FILEDIR__} is relative
+          # too and makensis looks for pick_build.ps1 under packaging\windows\packaging\windows
+          cmd /c "makensis /V2 /DVERSION=0.0.0 /DLAUNCHERS=$PWD\fake /DOUT=$PWD\out-direct\setup.exe $PWD\packaging\windows\litwik.nsi > nsis.log 2>&1"
           $code = $LASTEXITCODE
           $log = Get-Content nsis.log -Raw
           Send-Summary "makensis /V2 litwik.nsi: exit $code" $log

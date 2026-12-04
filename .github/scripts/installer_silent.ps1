@@ -32,8 +32,21 @@ function Wait-Setup($Process, [int]$Seconds) {
   $Process.ExitCode
 }
 function Read-SetupFile([string]$Folder) {
+  # the file's lines joined with " | ", and $script:setupEncoding: the installer writes UTF-16LE (FileWriteUTF16LE)
   $file = Join-Path $Folder 'litwik-setup.txt'
-  if (Test-Path $file) { (Get-Content $file) -join ' | ' } else { '(no litwik-setup.txt)' }
+  if (-not (Test-Path $file)) { $script:setupEncoding = 'no file'; return '(no litwik-setup.txt)' }
+  $bytes = [IO.File]::ReadAllBytes($file)
+  if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+    $script:setupEncoding = 'UTF-16LE with a byte-order mark'
+    $text = [Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+  } elseif ($bytes -contains 0) {
+    $script:setupEncoding = 'UTF-16LE without a byte-order mark'
+    $text = [Text.Encoding]::Unicode.GetString($bytes)
+  } else {
+    $script:setupEncoding = 'UTF-8 or ASCII'
+    $text = [Text.Encoding]::UTF8.GetString($bytes)
+  }
+  (($text -split "`r?`n") | Where-Object { $_ -ne '' }) -join ' | '
 }
 function Get-Value([string]$Joined, [string]$Key) {
   foreach ($part in ($Joined -split ' \| ')) { if ($part.StartsWith("$Key=")) { return $part.Substring($Key.Length + 1) } }
@@ -82,7 +95,7 @@ $code = Wait-Setup $first 3000
 $took = [int]((Get-Date) - $started).TotalSeconds
 Check ($code -eq 0) "setup.exe /S /BUILD=cpu /NOMODELS /MODELS= /D=: exit 0 (got $code, after $took s)"
 $setupTxt = Read-SetupFile $program
-Info "litwik-setup.txt: $setupTxt"
+Info "litwik-setup.txt ($script:setupEncoding): $setupTxt"
 Check ((Get-Value $setupTxt 'build') -eq 'cpu') 'litwik-setup.txt: build=cpu'
 Check ((Get-Value $setupTxt 'done') -eq '1') 'litwik-setup.txt: done=1'
 Check ([bool](Get-Value $setupTxt 'version')) "litwik-setup.txt: version= is set ($(Get-Value $setupTxt 'version'))"
