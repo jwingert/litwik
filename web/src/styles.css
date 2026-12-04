@@ -3857,6 +3857,17 @@ mark {
   line-height: 1.4;
 }
 
+/* auto mode sits under the full-tools switch it belongs to */
+.agent__may--sub {
+  padding-left: 18px;
+}
+
+/* the effort picker beside the model's: as wide as its words, so the model keeps the room */
+.agent__head .input.agent__effort {
+  flex: 0 1 auto;
+  max-width: 9.5em;
+}
+
 .sheet .kept-selection {
   background: rgb(255 214 10 / 45%);
 }

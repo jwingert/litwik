@@ -2,12 +2,28 @@
 
 import { headersFor } from './lib/request';
 
+/** One model a Claude agent's Claude Code lists, as its own model picker shows it. */
+export interface ModelChoice {
+  /** what is sent ('' for Claude Code's own default) */
+  value: string;
+  label: string;
+  about: string;
+  /** the effort levels it takes; [] when it takes none */
+  efforts: string[];
+  /** whether Claude Code's auto mode is open to it */
+  auto: boolean;
+  /** listed under more models in Claude Code's picker */
+  more: boolean;
+}
+
 export interface AgentInfo {
   id: string;
   kind: 'claude-code' | 'openai-compatible';
   label: string;
   model: string;
   models: string[];
+  /** Claude only: the models its Claude Code lists (absent or [] when it could not be asked) */
+  choices?: ModelChoice[];
   edits: boolean;
   /** whether a chat with it can be given its full tools (Claude only; absent from a service older than the app) */
   full?: boolean;
@@ -25,11 +41,13 @@ export interface ChatInfo {
   agent: string;
   model: string;
   mode: ChatMode;
+  effort?: string;
 }
 
 /** What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run that
-    asks nothing; or, with Claude, work with its full tools (commands, code, the web), asking before each. */
-export type ChatMode = 'read' | 'edit' | 'setup' | 'full';
+    asks nothing; or, with Claude, work with its full tools (commands, code, the web), asking before each, or in Claude
+    Code's auto mode, where its safety check decides instead of the person. */
+export type ChatMode = 'read' | 'edit' | 'setup' | 'full' | 'auto';
 
 /** Which knowledge system a message is put to: the wiki's pages, the papers' text, or the agent's own choice. */
 export type Knowledge = 'auto' | 'wiki' | 'papers';
@@ -113,11 +131,13 @@ export const agentApi = {
     knowledge: Knowledge = 'auto',
     /** what the chat may do, from this message on; left out, it stays as it was opened */
     mode?: ChatMode,
+    /** a Claude chat's effort level from this message on ('' the model's default); left out, it stays */
+    effort?: string,
   ): Promise<void> {
     const response = await fetch(`/api/agent/sessions/${chat}/turn`, {
       method: 'POST',
       headers: headersFor({}, { Accept: 'text/event-stream' }),
-      body: JSON.stringify(mode ? { text, knowledge, mode } : { text, knowledge }),
+      body: JSON.stringify({ text, knowledge, ...(mode ? { mode } : {}), ...(effort !== undefined ? { effort } : {}) }),
       signal: signal ?? null,
     });
     if (!response.ok || !response.body) {

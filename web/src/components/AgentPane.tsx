@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 
 import type { Answers } from '../agentApi';
 import { api } from '../api';
+import { autoOpen, chosenModel, EFFORT_LABEL, modelChoices, sentEffort } from '../lib/agentChoice';
 import { bridge, usePlace } from '../lib/bridge';
 import { type Block, KNOWLEDGE, lastAnswer, questionAnswers, reportsChange, selectionNote, toolName, toolSummary, WRITING_ACTIONS } from '../lib/chat';
 import { linkPassageIds, renderPage } from '../lib/markdown';
@@ -76,6 +77,9 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
     return new Set((read ?? []).map((p) => p.slug));
   };
   const models = agent?.models ?? [];
+  const choices = modelChoices(agent);
+  const picked = chosenModel(agent, choice.model);
+  const efforts = picked?.efforts ?? [];
   const reports = useMemo(() => reportsChange(blocks), [blocks]);
   const keyed = useMemo(() => lastAnswer(blocks), [blocks]); // the answer Alt+Enter puts into the page
   const told = chat.writing && chat.withView; // the agent is told which document is open and what is selected in it
@@ -94,13 +98,44 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
           ))}
         </select>
         {agent?.kind === 'claude-code' ? (
-          <select className="input" aria-label="Model" value={choice.model} onChange={(e) => chat.choose({ model: e.target.value })}>
-            {models.map((m) => (
-              <option key={m} value={m}>
-                {m || 'Default model'}
-              </option>
-            ))}
-          </select>
+          <>
+            <select className="input" aria-label="Model" title={picked?.about ?? ''} value={choice.model} onChange={(e) => chat.choose({ model: e.target.value })}>
+              {choices
+                .filter((c) => !c.more)
+                .map((c) => (
+                  <option key={c.value} value={c.value} title={c.about}>
+                    {c.label}
+                  </option>
+                ))}
+              {choices.some((c) => c.more) ? (
+                <optgroup label="More models">
+                  {choices
+                    .filter((c) => c.more)
+                    .map((c) => (
+                      <option key={c.value} value={c.value} title={c.about}>
+                        {c.label}
+                      </option>
+                    ))}
+                </optgroup>
+              ) : null}
+            </select>
+            {efforts.length ? (
+              <select
+                className="input agent__effort"
+                aria-label="Effort"
+                title="How long the model thinks before it answers. Higher takes longer and uses more of your plan or key. It can change between two messages."
+                value={sentEffort(picked, choice.effort)}
+                onChange={(e) => chat.choose({ effort: e.target.value })}
+              >
+                <option value="">Default effort</option>
+                {efforts.map((e) => (
+                  <option key={e} value={e}>
+                    {EFFORT_LABEL[e] ?? e} effort
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </>
         ) : agent ? (
           <>
             <input
@@ -214,7 +249,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
             <input
               type="checkbox"
               checked={choice.mode !== 'read'}
-              disabled={choice.mode === 'full' && agent.full === true}
+              disabled={(choice.mode === 'full' || choice.mode === 'auto') && agent.full === true}
               onChange={(e) => chat.choose({ mode: e.target.checked ? 'edit' : 'read' })}
             />{' '}
             Let it change {agent.edit_scope || 'your documents'} <span className="muted">(it asks before each change)</span>
@@ -225,8 +260,30 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
             className="agent__may"
             title="Off: the chat reads the wiki's folders and uses the wiki's tools. On: Claude also has its full set of tools in the wiki's folder, with commands, code, the web and agents of its own. It asks before a change to a file, reading outside the wiki's folders, and a command (a few harmless ones, such as a version check, run unasked), and never reads a key file. What a command you allow does is yours to judge. You can switch between two messages."
           >
-            <input type="checkbox" checked={choice.mode === 'full'} onChange={(e) => chat.choose({ mode: e.target.checked ? 'full' : 'edit' })} /> Full tools{' '}
-            <span className="muted">(commands, code, the web; it asks first)</span>
+            <input
+              type="checkbox"
+              checked={choice.mode === 'full' || choice.mode === 'auto'}
+              onChange={(e) => chat.choose({ mode: e.target.checked ? 'full' : 'edit' })}
+            />{' '}
+            Full tools <span className="muted">(commands, code, the web; {choice.mode === 'auto' ? 'auto mode decides' : 'it asks first'})</span>
+          </label>
+        ) : null}
+        {agent?.edits && agent.full && (choice.mode === 'full' || choice.mode === 'auto') ? (
+          <label
+            className="agent__may agent__may--sub"
+            title={
+              autoOpen(agent, picked)
+                ? "Off: the chat asks you before each command, change to a file, and read outside the wiki's folders. On: Claude Code's auto mode decides each of these with its own safety check, and asks you only about a few. Keys, sign-in files and scheduled tasks stay closed either way. You can switch between two messages."
+                : 'Claude Code does not offer auto mode for this model.'
+            }
+          >
+            <input
+              type="checkbox"
+              checked={choice.mode === 'auto' && autoOpen(agent, picked)}
+              disabled={!autoOpen(agent, picked)}
+              onChange={(e) => chat.choose({ mode: e.target.checked ? 'auto' : 'full' })}
+            />{' '}
+            Auto mode <span className="muted">(Claude Code's safety check decides instead of asking you)</span>
           </label>
         ) : null}
         <div className="agent__actions">

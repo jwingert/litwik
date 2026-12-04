@@ -167,6 +167,17 @@ one interface:
   litwik's or the knowledge base's folder, schedules nothing and loads no Claude Code settings from the wiki's
   folder. What a command you allow does is yours to judge: text the chat has read (a paper, a page, a linked file)
   can ask it for a command, and the prompt is where you see it.
+  **Auto mode** is a third switch, under Full tools, for a model Claude Code offers it to. The chat then runs in
+  Claude Code's own auto mode: its safety check decides each command, change to a file, read outside the wiki's
+  folders and agent of its own, and puts only a few to you. What Full tools never allows (keys and sign-in files,
+  the folders of Claude Code, litwik and the knowledge base, network shares, scheduling) stays refused. If your
+  account or model has no auto mode, Claude Code starts in its default mode, the chat says so, and it asks as with
+  Full tools.
+  **Model and effort.** The model menu is the list your installed Claude Code offers (its own `/model` list: the
+  default, the current models, and older ones under "More models"), read once per installed version and kept in
+  `~/.litwik/claude_models.json`. A model that takes an effort level shows an effort menu beside it; the effort can
+  change between two messages, and the chat goes on. When the list cannot be read (not signed in, an old program),
+  the menu shows Default, opus, sonnet and haiku.
 - **OpenAI-compatible endpoints**: OpenRouter, Ollama, a llama-server such as the one Unsloth starts, or any
   other. litwik runs the tool loop and offers 24 read-only tools (the knowledge base's lookups, the wiki's
   pages, the Library, the documents you are writing and the files linked to them). These agents never edit the

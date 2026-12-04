@@ -7,6 +7,7 @@ import { api, type WikiInfo } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
 import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, switchPath, viewContext } from '../lib/chat';
+import { chosenModel, sentEffort, sentMode } from '../lib/agentChoice';
 import { chatMoves, isRemote } from '../lib/layout';
 
 const REMEMBER = 'litwik.chat'; // what was chosen in the pane, and only that
@@ -15,8 +16,10 @@ const BEFORE = 'litwik.agent'; // earlier versions kept the whole choice here, c
 export interface Choice {
   agent: string;
   model: string;
-  /** whether the agent may change things (it asks before each change); it can be switched between two messages */
-  mode: 'read' | 'edit' | 'full';
+  /** whether the agent may change things (it asks before each change, or in auto mode Claude Code's check decides); it can be switched between two messages */
+  mode: 'read' | 'edit' | 'full' | 'auto';
+  /** a Claude model's effort level ('' its default); it can change between two messages */
+  effort: string;
   /** which knowledge system the next message is put to; it can change from one message to the next */
   knowledge: 'auto' | 'wiki' | 'papers';
 }
@@ -104,7 +107,8 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const unchosen = useRef(typeof remembered().agent !== 'string'); // no agent was chosen in the pane yet: the seat decides
   const [choice, setChoice] = useState<Choice>(() => {
     const kept = remembered();
-    return { agent: 'claude', model: '', ...kept, mode: kept.mode === 'edit' || kept.mode === 'full' ? kept.mode : 'read', knowledge: knowledgeOf(kept.knowledge) };
+    const mode = kept.mode === 'edit' || kept.mode === 'full' || kept.mode === 'auto' ? kept.mode : 'read';
+    return { agent: 'claude', model: '', ...kept, mode, effort: typeof kept.effort === 'string' ? kept.effort : '', knowledge: knowledgeOf(kept.knowledge) };
   });
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [session, setSession] = useState<string | null>(null);
@@ -249,7 +253,10 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     const knowledge = choice.knowledge;
     // (full tools are Claude Code's own: another agent, chosen while the switch was on, may make changes and no more)
     // (a chat on a lab server wiki is read-only: the service opens it read and refuses any other mode for its turns)
-    const mode = isRemote(infoOf(wiki)) ? 'read' : run ? 'setup' : !agent.edits ? 'read' : choice.mode === 'full' && !agent.full ? 'edit' : choice.mode;
+    // (auto mode needs a model Claude Code opens it to: on another, full tools)
+    const picked = chosenModel(agent, model || agent.model);
+    const mode = sentMode(choice.mode, agent, picked, isRemote(infoOf(wiki)), Boolean(run));
+    const effort = agent.kind === 'claude-code' ? sentEffort(picked, choice.effort) : undefined;
     const on = onWiki.current ?? wiki;
     const said: Block = knowledge === 'auto' || run ? { kind: 'user', text, wiki: on } : { kind: 'user', text, asked: knowledge, wiki: on };
     setBlocks((b) => (fresh ? [said] : [...b, said]));
@@ -289,6 +296,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
         undefined,
         run ? 'auto' : knowledge,
         mode,
+        effort,
       );
     } catch (error) {
       if (current()) setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error), wiki: onWiki.current ?? wiki }]);

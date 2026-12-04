@@ -411,6 +411,8 @@ def test_first_run_agents() -> None:
     check(status == 200 and got.get("id") and got.get("mode") == "read",
           f"first-run opens a chat on lab-ac, read only ({status}, {body[:200]!r})")
     FIRST_CHAT[:] = [got.get("id", "")]
+    status, body = first_run("POST", f"/api/agent/sessions/{FIRST_CHAT[0]}/turn", {"text": "hi", "effort": "extreme"})
+    check(status == 400 and b"effort" in body, f"a turn with an effort Claude Code does not take is refused ({status}, {body[:160]!r})")
     status, body = first_run("POST", "/api/wikis/nowhere/agent/sessions", {"agent": "claude"})
     check(status == 404, f"a chat on a wiki that is neither here nor connected is refused ({status}, {body[:160]!r})")
     status, body = first_run("GET", "/api/wikis/any/builder")

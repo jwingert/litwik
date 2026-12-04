@@ -208,11 +208,14 @@ def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{w
             return fail(400, f"knowledge is one of {', '.join(agent_mod.KNOWLEDGE)}")
         mode = data.get("mode")  # optional: whether the chat may change things, from this message on
         if mode not in (None, *agent_mod.MODES):
-            return fail(400, "mode is read, edit, setup or full")
+            return fail(400, f"mode is one of {', '.join(agent_mod.MODES)}")
+        effort = data.get("effort")  # optional: a Claude chat's effort level from this message on ("" the default)
+        if effort not in (None, "", *agent_mod.EFFORTS):
+            return fail(400, f"effort is one of {', '.join(agent_mod.EFFORTS)}, or empty")
 
         async def stream():
             try:
-                async for event in session.turn(text, knowledge, mode):
+                async for event in session.turn(text, knowledge, mode, effort):
                     yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
             except asyncio.CancelledError:  # the reader went away: stop the agent too
                 await session.stop()
