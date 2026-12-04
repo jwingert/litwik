@@ -151,7 +151,7 @@ def who(token: str, path: Path) -> str | None:
 class MembersOnly:
     """ASGI gate: lab networks only, read-only framing, a known member's token, at most `limit` requests at once each."""
 
-    def __init__(self, app, networks: list[str], members_file: Path, limit: int = 2):
+    def __init__(self, app, networks: list[str], members_file: Path, limit: int = 8):
         self.app = app
         self.networks = [ipaddress.ip_network(net, strict=False) for net in networks]
         self.members_file = Path(members_file)

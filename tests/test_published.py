@@ -284,6 +284,8 @@ def test_concurrency_limit() -> None:
     check(third == 429, "the third request at once gets 429")
     check(one == 200 and two == 200, "after the event is set, the first two return 200")
     check(after == 200, "the in-flight count drops: a later request gets 200")
+    check(members.MembersOnly(Inner(asyncio.Event()), LAB, path).limit == 8,
+          "the default is 8 in flight: a held MCP stream leaves room for the Library's parallel reads")
 
 
 # ------------------------------------------------------------------ published mode (`litwik serve`)
