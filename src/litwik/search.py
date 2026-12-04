@@ -143,11 +143,16 @@ def _load(key: tuple[str, str], make):
     _use()
     if key not in _MODELS:
         on = "cpu" if key in _ON_CPU else device()
+        full = False
         try:
             _MODELS[key] = make(on)
         except RuntimeError as exc:
             if on == "cpu" or not _card_full(exc):
                 raise
+            full = True
+        # Outside the except block: while the error is alive, its traceback keeps the half-loaded model's frames, and
+        # the card memory they hold can't be given back (1.2 GB kept on hyena, 2026-12-03).
+        if full:
             gc.collect()
             _empty_cache()
             _ON_CPU.add(key)
@@ -223,8 +228,9 @@ def embed_query(query: str, model: str = EMBED_MODEL):
         except RuntimeError as exc:
             if not _card_full(exc) or ("embed", model) in _ON_CPU:
                 raise
-            _to_cpu(("embed", model))
-            return run()
+        # after the except block, so the error's traceback no longer holds the card memory (_load)
+        _to_cpu(("embed", model))
+        return run()
 
 
 def _card_full(exc: BaseException) -> bool:
@@ -245,8 +251,8 @@ def _when_there_is_room(work):
         except RuntimeError as exc:
             if wait is None or not _card_full(exc):
                 raise
-            _empty_cache()
-            _pause(wait)
+        _empty_cache()  # after the except block (_load)
+        _pause(wait)
 
 
 def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
@@ -267,6 +273,8 @@ def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
             except RuntimeError as exc:
                 if not _card_full(exc):
                     raise
+                made = None
+            if made is None:  # after the except block: the error's traceback no longer holds the batch's memory
                 _empty_cache()
                 made = np.vstack([_when_there_is_room(lambda i=i: embedder(model).encode([texts[i]], normalize_embeddings=True, show_progress_bar=False))
                                   for i in batch])
@@ -282,20 +290,21 @@ def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch
         batch_size = install.rerank_batch(device(), RERANK_BATCH)
     with _GPU:
         try:
+            # Each card-full error is let go before the cache is emptied (_load): its traceback holds what the batch used.
             for size in sorted({s for s in (batch_size, RERANK_BATCH, 2) if s <= batch_size}, reverse=True):
                 try:
                     return reranker(model).predict(pairs, batch_size=size, show_progress_bar=False)
                 except RuntimeError as exc:
                     if not _card_full(exc):
                         raise
-                    _empty_cache()
+                _empty_cache()
             try:
                 return reranker(model).predict(pairs, batch_size=1, show_progress_bar=False)
             except RuntimeError as exc:  # no room even for one pair: the processor does them
                 if not _card_full(exc) or ("rerank", model) in _ON_CPU:
                     raise
-                _to_cpu(("rerank", model))
-                return reranker(model).predict(pairs, batch_size=batch_size, show_progress_bar=False)
+            _to_cpu(("rerank", model))
+            return reranker(model).predict(pairs, batch_size=batch_size, show_progress_bar=False)
         finally:
             # what the batches used is given back to the card at once: other processes share it (the members' server
             # held 4.4 of 6 GB between searches, 2026-12-03). The model itself stays.

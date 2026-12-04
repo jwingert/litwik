@@ -128,6 +128,71 @@ except RuntimeError as exc:
 fresh()
 
 
+# 8. the cache is emptied only after the error is let go: the frame that failed held the card memory (its traceback
+#    keeps it alive inside the except block), so it must be gone when _empty_cache runs
+import gc  # noqa: E402
+import weakref  # noqa: E402
+
+
+class _Card:
+    """Stands for the card memory a half-done load or batch holds in its frame."""
+
+
+HELD: list[weakref.ref] = []
+SEEN: list[bool] = []  # at each _empty_cache: was every held piece already freed?
+
+
+def _hold_and_fail():
+    memory = _Card()  # noqa: F841 (kept alive only by this frame, then by the traceback)
+    HELD.append(weakref.ref(memory))
+    raise RuntimeError(OOM)
+
+
+real_init, real_run, real_empty = _Fake.__init__, _Fake._run, search._empty_cache
+
+
+def _init(self, model, device="cpu", **_):
+    MADE.append(device)
+    if device == "cuda" and FAIL["load"]:
+        _hold_and_fail()
+    self.device = device
+
+
+def _run(self, n):
+    if self.device == "cuda" and FAIL["use"]:
+        _hold_and_fail()
+    return [float(i) for i in range(n)]
+
+
+def _empty():
+    gc.collect()
+    SEEN.append(all(ref() is None for ref in HELD))
+
+
+_Fake.__init__, _Fake._run, search._empty_cache = _init, _run, _empty
+for what, fail, go in (
+        ("load on the card", dict(load=True, use=False), lambda: search.embed_query("q", EMBED)),
+        ("embedding on the card", dict(load=False, use=True), lambda: search.embed_query("q", EMBED)),
+        ("reranking on the card", dict(load=False, use=True),
+         lambda: search.rerank_scores([("q", "a")], batch_size=8)),
+        ("passages on the card", dict(load=False, use=True), None)):
+    fresh()
+    HELD.clear()
+    SEEN.clear()
+    FAIL.update(fail)
+    with quiet:
+        if go is None:  # every batch and every single text fails: the long run gives up after its waits
+            search._pause = lambda s: None
+            with contextlib.suppress(RuntimeError):
+                search.encode_passages(["a", "b"], EMBED)
+        else:
+            go()
+    check(HELD and SEEN and all(SEEN), f"{what}: the failed frame's memory is freed before each cache empty ({SEEN})")
+_Fake.__init__, _Fake._run, search._empty_cache = real_init, real_run, real_empty
+FAIL.update(load=False, use=False)
+fresh()
+
+
 # 7. server.told: a full card is named in the tool's error; other errors are left to MCP to hide
 def full_tool(query: str) -> str:
     """Search."""
