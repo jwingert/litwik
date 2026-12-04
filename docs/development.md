@@ -64,6 +64,25 @@ retried, and `facets ask` and `dedupe score` stop there instead of after 25 fail
 /api/service/stop` refused without the token, refused (409, naming it) while a chat answers unless `force` is true,
 `litwik stop` refusing, stopping, `--force`, and nothing to stop, the first-run service, and the port free after.
 
+`tests/test_release.py` covers published wikis and releases (65 checks) on small wikis in a temp folder, with no model:
+a `mode = "published"` wiki opens its database read-only (and a bad mode is refused), `release.strip` copies a
+database without the builder's own rows (paid facet answers, spend data) and never writes the source, and
+`litwik release` writes a release folder (the stripped database, the pages, only the figures they use, the PDFs),
+keeps the previous release current when it fails, is refused while a run is going or in a folder litwik does not
+own, holds its lock, and keeps the current, previous and serving releases when it prunes.
+
+`tests/test_published.py` covers the lab server (67 checks) with a published service in a thread of the test and a
+stand-in search: member tokens stored only as their sha256, a removed token refused from its next request, requests
+from outside the allowed networks, with bad framing or past a member's limit refused by the gate, a broken members
+file refusing everyone, read routes only, no paths in `/api/health`, every read tool, bounded tool arguments, and
+`litwik serve` refused without `--allow`.
+
+`tests/test_remote.py` covers `litwik connect` and the member's relay (116 checks) with two services in threads of the
+test, a published server and the member's own: the token kept in a private file only, reads, ranges, search and MCP
+relayed and writes refused, the `.mcp.json` entry that names no token, a member with no local wiki (first-run mode),
+a revoked token kept apart from the local one, name collisions, an offline server still listed, `litwik disconnect`,
+the mirrored pages a Claude chat runs in, and the read-only chats of every agent kind on a server wiki.
+
 `tests/test_desktop.py` covers the browser's private way in and the desktop launcher (33 checks) with no browser and
 no service: the page `litwik open` writes on Linux and macOS (this account only, the token never in what the browser
 is given, an address that cannot break out of the page, deleted after its time or swept by the next one), the folder

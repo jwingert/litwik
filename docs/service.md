@@ -6,7 +6,15 @@ Part of litwik's documentation; the short introduction is the [README](../README
 litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES]
 litwik open [--print] [--port 8765]
 litwik stop [--force] [--port 8765]
+
+litwik release --to DIR [--no-pdfs]
+litwik members add NAME | remove NAME | list
+litwik serve --release DIR --allow CIDR [--allow CIDR ...] [--host 0.0.0.0] [--port 8766]
+litwik connect URL --as NAME [--wiki W]
+litwik disconnect NAME
 ```
+
+The last five publish a wiki to the lab network and connect to it: see [The lab server](lan-server.md).
 
 One process holds the embedding and reranking models and serves every wiki registered on this machine, on this
 computer only (127.0.0.1):

@@ -167,5 +167,6 @@ lookups; everything in the knowledge base is derived from it.
 
 - Search returns verbatim passages with their IDs, never a paraphrase alone.
 - Agents reach it through the `{{name}}-kb` MCP server (`litwik server`, registered in `.mcp.json`).
-- Full text and figures stay local. Only bibliographic data (titles, abstracts, journal names, publication types)
-  goes to the services named in `wiki.toml`.
+- Full text and figures stay local. The one exception is the lab server this wiki is published to (`litwik release`,
+  `litwik serve`), which gives them to the lab's members. Only bibliographic data (titles, abstracts, journal names,
+  publication types) goes to the services named in `wiki.toml`.
