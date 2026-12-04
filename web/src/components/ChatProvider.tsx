@@ -7,7 +7,7 @@ import { api, type WikiInfo } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
 import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, switchPath, viewContext } from '../lib/chat';
-import { chosenModel, sentEffort, sentMode } from '../lib/agentChoice';
+import { chosenModel, keptMode, sentEffort, sentMode } from '../lib/agentChoice';
 import { chatMoves, isRemote } from '../lib/layout';
 
 const REMEMBER = 'litwik.chat'; // what was chosen in the pane, and only that
@@ -16,8 +16,9 @@ const BEFORE = 'litwik.agent'; // earlier versions kept the whole choice here, c
 export interface Choice {
   agent: string;
   model: string;
-  /** whether the agent may change things (it asks before each change, or in auto mode Claude Code's check decides); it can be switched between two messages */
-  mode: 'read' | 'edit' | 'full' | 'auto';
+  /** how it works, with every tool either way: 'auto' (Claude Code's auto mode decides each action; the default) or
+      'full' (Manual: it asks before each change and command); it can be switched between two messages */
+  mode: 'full' | 'auto';
   /** a Claude model's effort level ('' its default); it can change between two messages */
   effort: string;
   /** which knowledge system the next message is put to; it can change from one message to the next */
@@ -37,8 +38,6 @@ export interface Chat {
   busy: boolean;
   draft: string;
   setDraft: (text: string) => void;
-  withView: boolean;
-  setWithView: (on: boolean) => void;
   /** what the user has open, as a sentence for the agent; '' when it is nothing specific */
   view: string;
   /** a document is open in the writer */
@@ -107,14 +106,13 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const unchosen = useRef(typeof remembered().agent !== 'string'); // no agent was chosen in the pane yet: the seat decides
   const [choice, setChoice] = useState<Choice>(() => {
     const kept = remembered();
-    const mode = kept.mode === 'edit' || kept.mode === 'full' || kept.mode === 'auto' ? kept.mode : 'read';
+    const mode = keptMode(kept.mode);
     return { agent: 'claude', model: '', ...kept, mode, effort: typeof kept.effort === 'string' ? kept.effort : '', knowledge: knowledgeOf(kept.knowledge) };
   });
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [session, setSession] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState('');
-  const [withView, setWithView] = useState(true);
   const [attention, setAttention] = useState(0);
   const [taken, setTaken] = useState(-1);
   const attended = useRef(0);
@@ -273,7 +271,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
         setSession(id);
       }
       await bridge.flush(); // what is typed in an open document is saved before the agent reads or changes it
-      const seen = withView && !run ? [view, bridge.context()].filter(Boolean).join(' Also: ') : '';
+      const seen = !run ? [view, bridge.context()].filter(Boolean).join(' Also: ') : '';
       const tools = new Map<string, string>();
       await agentApi.turn(
         id,
@@ -374,8 +372,6 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     busy,
     draft,
     setDraft,
-    withView,
-    setWithView,
     view,
     writing,
     send,

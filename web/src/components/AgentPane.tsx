@@ -7,7 +7,7 @@ import type { Answers } from '../agentApi';
 import { api } from '../api';
 import { autoOpen, chosenModel, EFFORT_LABEL, modelChoices, sentEffort } from '../lib/agentChoice';
 import { bridge, usePlace } from '../lib/bridge';
-import { type Block, KNOWLEDGE, lastAnswer, questionAnswers, reportsChange, selectionNote, toolName, toolSummary, WRITING_ACTIONS } from '../lib/chat';
+import { type Block, KNOWLEDGE, lastAnswer, questionAnswers, reportsChange, selectionNote, toolName, toolSummary } from '../lib/chat';
 import { linkPassageIds, renderPage } from '../lib/markdown';
 import { useChat } from './ChatProvider';
 import { Spinner } from './common';
@@ -82,9 +82,8 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
   const efforts = picked?.efforts ?? [];
   const reports = useMemo(() => reportsChange(blocks), [blocks]);
   const keyed = useMemo(() => lastAnswer(blocks), [blocks]); // the answer Alt+Enter puts into the page
-  const told = chat.writing && chat.withView; // the agent is told which document is open and what is selected in it
+  const told = chat.writing; // the agent is told which document is open and what is selected in it
   const selected = told ? (place?.selected ?? '') : '';
-  const actions = told ? WRITING_ACTIONS.filter((a) => a.selection === (selected !== '')) : [];
 
   return (
     <aside className={`agent${embedded ? ' agent--embedded' : ''}`} aria-label="Chat with an agent">
@@ -179,7 +178,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
             {chat.writing
               ? 'Ask for help with this document: draft or rewrite a passage, find support for a claim, check what you wrote, or just talk it through. The agent sees the document and what you have selected in it, and can put its text into the page.'
               : chat.view.startsWith('The user has Build open')
-                ? 'Ask for help setting this wiki up: the scope rules, the searches of each source, the tags and their questions. The agent reads the setup, tries searches, and proposes; with the switch below on, it fills the forms in, asking before each change.'
+                ? 'Ask for help setting this wiki up: the scope rules, the searches of each source, the tags and their questions. The agent reads the setup, tries searches, and proposes; it fills the forms in (in Manual, asking before each change).'
                 : 'Ask about the papers, a claim you want to cite, or the page you have open. Answers quote passages with their IDs, which open in the reader.'}
           </p>
         ) : null}
@@ -212,30 +211,18 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
             <Quote size={12} /> <span>{selectionNote(selected)}</span>
           </div>
         ) : null}
-        {actions.length ? (
-          <div className="agent__quick" aria-label="Requests about this document">
-            {actions.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                title={a.prompt}
-                disabled={!agent?.available}
-                onClick={() => {
-                  chat.setDraft(a.prompt);
-                  box.current?.focus();
-                }}
-              >
-                {a.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
         <textarea
           ref={box}
           className="input"
           rows={3}
           placeholder={
-            !agent?.available ? 'This agent is not ready yet' : chat.writing ? 'Ask about your document, or for a change to it (Enter to send)' : 'Ask the agent (Enter to send, Shift+Enter for a new line)'
+            !agent?.available
+              ? 'This agent is not ready yet'
+              : chat.writing && selected
+                ? 'Ask about the selected text, or to improve, shorten, expand or check its claims (Enter to send)'
+                : chat.writing
+                  ? 'Ask about your document, or to continue it, review it, outline it or check its claims (Enter to send)'
+                  : 'Ask the agent (Enter to send, Shift+Enter for a new line)'
           }
           value={chat.draft}
           disabled={!agent?.available}
@@ -244,53 +231,27 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
           onFocus={() => bridge.refresh()}
           aria-label="Message"
         />
-        {agent?.edits ? (
-          <label className="agent__may" title="Off: the agent only reads, and answers in the chat. On: it may make changes itself, and each one is put to you first. You can switch between two messages.">
-            <input
-              type="checkbox"
-              checked={choice.mode !== 'read'}
-              disabled={(choice.mode === 'full' || choice.mode === 'auto') && agent.full === true}
-              onChange={(e) => chat.choose({ mode: e.target.checked ? 'edit' : 'read' })}
-            />{' '}
-            Let it change {agent.edit_scope || 'your documents'} <span className="muted">(it asks before each change)</span>
-          </label>
-        ) : null}
-        {agent?.edits && agent.full ? (
-          <label
-            className="agent__may"
-            title="Off: the chat reads the wiki's folders and uses the wiki's tools. On: Claude also has its full set of tools in the wiki's folder, with commands, code, the web and agents of its own. It asks before a change to a file, reading outside the wiki's folders, and a command (a few harmless ones, such as a version check, run unasked), and never reads a key file. What a command you allow does is yours to judge. You can switch between two messages."
-          >
-            <input
-              type="checkbox"
-              checked={choice.mode === 'full' || choice.mode === 'auto'}
-              onChange={(e) => chat.choose({ mode: e.target.checked ? 'full' : 'edit' })}
-            />{' '}
-            Full tools <span className="muted">(commands, code, the web; {choice.mode === 'auto' ? 'auto mode decides' : 'it asks first'})</span>
-          </label>
-        ) : null}
-        {agent?.edits && agent.full && (choice.mode === 'full' || choice.mode === 'auto') ? (
-          <label
-            className="agent__may agent__may--sub"
-            title={
-              autoOpen(agent, picked)
-                ? "Off: the chat asks you before each command, change to a file, and read outside the wiki's folders. On: Claude Code's auto mode decides each of these with its own safety check, and asks you only about a few. Keys, sign-in files and scheduled tasks stay closed either way. You can switch between two messages."
-                : 'Claude Code does not offer auto mode for this model.'
-            }
-          >
-            <input
-              type="checkbox"
-              checked={choice.mode === 'auto' && autoOpen(agent, picked)}
-              disabled={!autoOpen(agent, picked)}
-              onChange={(e) => chat.choose({ mode: e.target.checked ? 'auto' : 'full' })}
-            />{' '}
-            Auto mode <span className="muted">(Claude Code's safety check decides instead of asking you)</span>
-          </label>
-        ) : null}
         <div className="agent__actions">
-          <label className="muted" title={chat.view || 'Nothing specific is open'}>
-            <input type="checkbox" checked={chat.withView && chat.view !== ''} disabled={chat.view === ''} onChange={(e) => chat.setWithView(e.target.checked)} /> Tell it what I
-            have open
-          </label>
+          {agent?.edits && agent.full ? (
+            <label
+              className="agent__access muted"
+              title={
+                "Auto: Claude Code's auto mode decides each command, change and read outside the wiki's folders with its own safety check, and asks you only about a few. " +
+                "Manual: it asks you before each of these. Either way it has every tool, can change the open document and the wiki, and keys, sign-in files and scheduled tasks stay closed. You can switch between two messages." +
+                (autoOpen(agent, picked) ? '' : ' Claude Code does not offer auto mode for this model: it works in Manual.')
+              }
+            >
+              Permissions{' '}
+              <select className="input" value={choice.mode === 'auto' && autoOpen(agent, picked) ? 'auto' : 'full'} onChange={(e) => chat.choose({ mode: e.target.value === 'auto' ? 'auto' : 'full' })}>
+                <option value="auto" disabled={!autoOpen(agent, picked)}>
+                  Auto
+                </option>
+                <option value="full">Manual</option>
+              </select>
+            </label>
+          ) : (
+            <span />
+          )}
           {busy ? (
             <button type="button" className="btn" onClick={chat.stop}>
               <Square size={13} /> Stop
