@@ -4,7 +4,7 @@ Usage:
   litwik desktop [--port N] [--no-desktop-icon] [--no-command]
                                                   put the launcher in the menu (and a copy on the Desktop), and
                                                   the `litwik` command in ~/.local/bin
-  litwik desktop --remove                         take them away again
+  litwik desktop --remove [--no-command]          take them away again (with --no-command: not the command's link)
   litwik desktop --launch [--port N]              what the launcher runs
 
 The launcher runs this same Python (sys.executable), so run `litwik desktop` with the litwik the launcher should
@@ -264,7 +264,7 @@ def main() -> int:
         "the app. It runs this same Python, so run this with the litwik the launcher should use."))
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"the service's port (default {DEFAULT_PORT})")
     parser.add_argument("--no-desktop-icon", action="store_true", help="the menu entry only, no copy on the Desktop")
-    parser.add_argument("--no-command", action="store_true", help="do not link the `litwik` command in ~/.local/bin")
+    parser.add_argument("--no-command", action="store_true", help="do not link the `litwik` command in ~/.local/bin (with --remove: leave its link)")
     parser.add_argument("--remove", action="store_true", help="take the launcher (and the command's link) away")
     parser.add_argument("--launch", action="store_true", help="what the launcher runs: start the service if needed, open the app")
     args = parser.parse_args()
@@ -278,7 +278,8 @@ def main() -> int:
               file=sys.stderr)
         return 2
     if args.remove:
-        gone = remove_launcher() + ([command_link()] if unlink_command() else [])
+        # (--no-command: the `litwik` command stays, as the installer's own command does when it runs this)
+        gone = remove_launcher() + ([command_link()] if not args.no_command and unlink_command() else [])
         print("\n".join(f"removed {p}" for p in gone) or "no launcher of litwik's to remove")
         return 0
     try:

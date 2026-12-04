@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# litwik @VERSION@ setup for Linux: installs litwik for this user, with no sudo.
+#
+# Usage:  setup.run [--prefix DIR] [--models DIR] [--build cpu|cu126|cu128] [--bin DIR] [--yes] [--no-models]
+#                   [--uninstall] [--print-build]
+#
+# packaging/make_installers.py writes this script with @VERSION@ filled in, then a line __LITWIK_PAYLOAD__, then a
+# gzip tar of the three PyApp launchers (cpu, cu126, cu128). The setup puts the chosen one in <prefix>/litwik, writes
+# the `litwik` command in <bin> (a script with the line "# litwik installer" that runs the launcher with its Python in
+# <prefix>/python), downloads the search models into <models> (`litwik get-models`) and puts litwik in the desktop's
+# menu (`litwik desktop --no-command`). <prefix>/litwik-setup.txt says which build and version are there, and done=1
+# only once the whole install has finished: a run that finds anything else installs Python again.
+#
+# Without --yes it asks: with zenity on a desktop, else in the terminal. --print-build prints the build it picks for
+# this computer's NVIDIA cards, then the cards, and exits. --uninstall removes the program and the command; the models
+# folder, the wikis and ~/.litwik stay. Exit code: 0 done, 1 not finished (run it again), 2 refused (nothing written).
+set -euo pipefail
+
+VERSION='@VERSION@'
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+DEFAULT_PREFIX="$DATA/litwik/program"
+DEFAULT_MODELS="$DATA/litwik/models"
+DEFAULT_BIN="$HOME/.local/bin"
+MARKER='# litwik installer'
+SETUP_FILE='litwik-setup.txt'
+case $0 in /*) SELF=$0 ;; *) SELF=$PWD/$0 ;; esac
+
+refuse() {  # a refusal: one line on stderr, exit 2, nothing written
+    printf '%s\n' "$1" >&2
+    exit 2
+}
+
+# The PyTorch build for this computer's NVIDIA cards, then each card as "<name> (<cap>)". The same rule as
+# install.build_for: cards below capability 5.0 are ignored; none left -> cpu; the lowest below 7.5 -> cu126; else cu128.
+pick_build() {
+    local out='' line name cap major minor lowest=''
+    local -a cards=()
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        out=$(nvidia-smi --query-gpu=name,compute_cap --format=csv,noheader 2>/dev/null) || out=''
+    fi
+    while IFS= read -r line; do
+        [[ $line == *,* ]] || continue
+        name=${line%,*}
+        cap=${line##*,}
+        name=${name#"${name%%[![:space:]]*}"}; name=${name%"${name##*[![:space:]]}"}
+        cap=${cap#"${cap%%[![:space:]]*}"}; cap=${cap%"${cap##*[![:space:]]}"}
+        [[ -n $name && $cap =~ ^([0-9]+)\.([0-9]+)$ ]] || continue
+        major=$((10#${BASH_REMATCH[1]}))
+        minor=$((10#${BASH_REMATCH[2]}))
+        cards+=("$name ($cap)")
+        if (( major >= 5 )) && { [[ -z $lowest ]] || (( major * 1000 + minor < lowest )); }; then
+            lowest=$(( major * 1000 + minor ))
+        fi
+    done <<<"$out"
+    if [[ -z $lowest ]]; then
+        echo cpu
+    elif (( lowest < 7005 )); then
+        echo cu126
+    else
+        echo cu128
+    fi
+    if (( ${#cards[@]} )); then
+        printf '%s\n' "${cards[@]}"
+    fi
+}
+
+valid_build() {
+    case $1 in cpu | cu126 | cu128) return 0 ;; *) return 1 ;; esac
+}
+
+# --- options -------------------------------------------------------------------------------------------------------
+PREFIX='' MODELS='' BUILD='' BIN='' YES=0 NO_MODELS=0 UNINSTALL=0 PRINT_BUILD=0
+while (( $# )); do
+    case $1 in
+        --prefix | --models | --build | --bin)
+            if (( $# < 2 )) || [[ $2 == --* ]]; then
+                refuse "setup: $1 needs a value"
+            fi
+            case $1 in
+                --prefix) PREFIX=$2 ;;
+                --models) MODELS=$2 ;;
+                --bin) BIN=$2 ;;
+                --build) valid_build "$2" || refuse "setup: --build is cpu, cu126 or cu128, not $2"; BUILD=$2 ;;
+            esac
+            shift 2
+            ;;
+        --yes) YES=1; shift ;;
+        --no-models) NO_MODELS=1; shift ;;
+        --uninstall) UNINSTALL=1; shift ;;
+        --print-build) PRINT_BUILD=1; shift ;;
+        *) refuse "setup: unknown option $1" ;;
+    esac
+done
+
+if (( PRINT_BUILD )); then
+    pick_build
+    exit 0
+fi
+
+# --- questions -----------------------------------------------------------------------------------------------------
+# A value a flag gave is not asked for. Defaults fill the rest.
+mapfile -t PICKED < <(pick_build)
+PICK=${PICKED[0]}
+CARDS=("${PICKED[@]:1}")
+CARDS_TEXT=$( (( ${#CARDS[@]} )) && printf '%s\n' "${CARDS[@]}" || echo 'no NVIDIA card found')
+UI=none
+if (( YES || UNINSTALL )); then
+    UI=none
+elif command -v zenity >/dev/null 2>&1 && [[ -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ]]; then
+    UI=zenity
+elif [[ -t 0 ]]; then
+    UI=terminal
+else
+    refuse 'no terminal and no desktop: run with --yes (and --prefix, --models, --build)'
+fi
+
+cancelled() {
+    printf '%s\n' 'setup: cancelled; nothing was written' >&2
+    exit 1
+}
+
+ask_folder() {  # ask_folder <question> <default>: the folder chosen
+    local answer
+    if [[ $UI == zenity ]]; then
+        answer=$(zenity --file-selection --directory --title="litwik setup: $1" --filename="$2/") || cancelled
+    else
+        read -r -p "$1 [$2]: " answer || answer=''
+    fi
+    printf '%s\n' "${answer:-$2}"
+}
+
+ask_build() {  # the build chosen, the pick preselected
+    local answer b
+    local -a rows=()
+    if [[ $UI == zenity ]]; then
+        for b in cpu cu126 cu128; do
+            case $b in
+                cpu) what='any computer (no graphics card used)' ;;
+                cu126) what='NVIDIA GTX 9xx and 10xx (CUDA 12.6)' ;;
+                cu128) what='NVIDIA RTX 20xx and newer (CUDA 12.8)' ;;
+            esac
+            rows+=("$([[ $b == "$PICK" ]] && echo TRUE || echo FALSE)" "$b" "$what")
+        done
+        answer=$(zenity --list --radiolist --title='litwik setup: PyTorch build' \
+            --text="Picked for this computer: $PICK"$'\n'"$CARDS_TEXT" \
+            --column='' --column=Build --column=For --print-column=2 "${rows[@]}") || cancelled
+    else
+        printf '%s\n' "NVIDIA cards: $CARDS_TEXT" >&2
+        read -r -p "PyTorch build: cpu, cu126 or cu128 [$PICK]: " answer || answer=''
+    fi
+    printf '%s\n' "${answer:-$PICK}"
+}
+
+if [[ $UI != none ]]; then
+    [[ -n $PREFIX ]] || PREFIX=$(ask_folder 'folder for the litwik program' "$DEFAULT_PREFIX")
+    [[ -n $MODELS ]] || MODELS=$(ask_folder 'folder for the search models' "$DEFAULT_MODELS")
+    [[ -n $BIN ]] || BIN=$(ask_folder 'folder for the litwik command' "$DEFAULT_BIN")
+    [[ -n $BUILD ]] || BUILD=$(ask_build)
+    valid_build "$BUILD" || refuse "setup: the build is cpu, cu126 or cu128, not $BUILD"
+fi
+PREFIX=${PREFIX:-$DEFAULT_PREFIX}
+MODELS=${MODELS:-$DEFAULT_MODELS}
+BIN=${BIN:-$DEFAULT_BIN}
+BUILD=${BUILD:-$PICK}
+
+# --- checks, before the first write --------------------------------------------------------------------------------
+expand() {  # ~ and ~/ at the start, as the shell would
+    case $1 in
+        '~') printf '%s\n' "$HOME" ;;
+        '~/'*) printf '%s\n' "$HOME/${1#'~/'}" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+PREFIX=$(expand "$PREFIX")
+MODELS=$(expand "$MODELS")
+BIN=$(expand "$BIN")
+for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
+    [[ ${pair#*:} == /* ]] || refuse "setup: ${pair%%:*} ${pair#*:} is not a full path"
+done
+PREFIX=$(realpath -m -- "$PREFIX")
+MODELS=$(realpath -m -- "$MODELS")
+BIN=$(realpath -m -- "$BIN")
+for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
+    case ${pair#*:} in
+        /usr | /usr/* | /opt | /opt/*) refuse "setup: ${pair%%:*} ${pair#*:} is under /usr or /opt: litwik installs for this user only" ;;
+    esac
+done
+within() {  # within <a> <b>: a is b or inside it
+    [[ $1 == "$2" || $1 == "${2%/}/"* ]]
+}
+for a in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
+    for b in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
+        if [[ ${a%%:*} != "${b%%:*}" ]] && within "${a#*:}" "${b#*:}"; then
+            refuse "setup: ${a%%:*} ${a#*:} and ${b%%:*} ${b#*:} overlap: give three separate folders"
+        fi
+    done
+done
+SETUP="$PREFIX/$SETUP_FILE"
+if [[ -L $SETUP ]] || { [[ -e $SETUP ]] && [[ ! -f $SETUP ]]; }; then
+    refuse "setup: $SETUP is not a regular file"
+fi
+COMMAND="$BIN/litwik"
+ours_command() {  # the command at <bin>/litwik is this installer's
+    [[ -f $COMMAND && ! -L $COMMAND ]] && grep -qxF -- "$MARKER" "$COMMAND"
+}
+if (( ! UNINSTALL )); then
+    if [[ -e $PREFIX || -L $PREFIX ]] && [[ ! -f $SETUP ]]; then
+        if [[ ! -d $PREFIX || -L $PREFIX ]] || [[ -n $(ls -A -- "$PREFIX") ]]; then
+            refuse "setup: $PREFIX holds files that are not litwik's (no $SETUP_FILE): give an empty folder with --prefix"
+        fi
+    fi
+    if [[ -e $COMMAND || -L $COMMAND ]] && ! ours_command; then
+        refuse "$COMMAND is not this installer's: give --bin DIR"
+    fi
+fi
+
+# --- one setup at a time -------------------------------------------------------------------------------------------
+LOCK_DIR=$(dirname -- "$PREFIX")
+mkdir -p -- "$LOCK_DIR"
+exec 9>>"$LOCK_DIR/.litwik-setup.lock"
+flock -n 9 || refuse 'another litwik setup is running'
+
+# --- uninstall -----------------------------------------------------------------------------------------------------
+if (( UNINSTALL )); then
+    if ours_command; then
+        if ! "$COMMAND" desktop --remove --no-command 9>&-; then
+            printf '%s\n' "setup: litwik desktop --remove failed: the menu entry may stay" >&2
+        fi
+        rm -f -- "$COMMAND"
+        echo "removed $COMMAND"
+    fi
+    if [[ -f $SETUP && ! -L $SETUP ]]; then
+        rm -rf -- "$PREFIX"
+        echo "removed $PREFIX"
+    fi
+    echo 'litwik uninstalled; the models folder, the wikis and ~/.litwik stay'
+    exit 0
+fi
+
+# --- install -------------------------------------------------------------------------------------------------------
+read_setup() {  # key=value lines, never sourced
+    OLD_BUILD='' OLD_VERSION='' OLD_DONE='' OLD_FOUND=0
+    [[ -f $SETUP ]] || return 0
+    OLD_FOUND=1
+    local line
+    while IFS= read -r line || [[ -n $line ]]; do
+        case $line in
+            build=*) OLD_BUILD=${line#build=} ;;
+            version=*) OLD_VERSION=${line#version=} ;;
+            done=*) OLD_DONE=${line#done=} ;;
+        esac
+    done <"$SETUP"
+}
+write_setup() {  # write_setup <done>, through a temp file renamed over the old one
+    printf 'build=%s\nversion=%s\ndone=%s\n' "$BUILD" "$VERSION" "$1" >"$SETUP.tmp"
+    mv -f -- "$SETUP.tmp" "$SETUP"
+}
+not_finished() {
+    printf '%s\n' 'install not finished: run the installer again' >&2
+    exit 1
+}
+
+read_setup
+mkdir -p -- "$PREFIX"
+write_setup 0
+if (( ! OLD_FOUND )) || [[ $OLD_BUILD != "$BUILD" || $OLD_VERSION != "$VERSION" || $OLD_DONE != 1 ]]; then
+    rm -rf -- "$PREFIX/python"
+fi
+
+AT=$(awk '/^__LITWIK_PAYLOAD__$/ { print NR + 1; exit }' "$SELF")
+[[ -n $AT ]] || { printf '%s\n' "setup: no launchers in $SELF" >&2; exit 1; }
+tail -n +"$AT" -- "$SELF" | tar -xzO -f - "$BUILD" >"$PREFIX/.litwik.tmp"
+chmod 755 -- "$PREFIX/.litwik.tmp"
+mv -f -- "$PREFIX/.litwik.tmp" "$PREFIX/litwik"
+
+mkdir -p -- "$BIN"
+{
+    printf '#!/bin/sh\n%s\n' "$MARKER"
+    printf 'export PYAPP_INSTALL_DIR_LITWIK=%q\n' "$PREFIX/python"
+    printf 'exec %q "$@"\n' "$PREFIX/litwik"
+} >"$COMMAND.tmp"
+chmod 755 -- "$COMMAND.tmp"
+mv -f -- "$COMMAND.tmp" "$COMMAND"
+
+GET=(get-models --dir "$MODELS")
+(( NO_MODELS )) && GET+=(--no-download)
+set +e
+if [[ $UI == zenity ]]; then
+    PIDS=$(mktemp)
+    { "$COMMAND" "${GET[@]}" 9>&- & echo $! >"$PIDS"; wait $!; } |
+        { zenity --progress --auto-close --title='litwik setup' --text='Downloading the search models' 9>&-; z=$?
+          (( z )) && kill "$(cat "$PIDS")" 2>/dev/null; exit $z; }
+    STATUS=("${PIPESTATUS[@]}")
+    rm -f -- "$PIDS"
+else
+    "$COMMAND" "${GET[@]}" 9>&- | while IFS= read -r line; do
+        case $line in
+            '# '*) printf '%s\n' "${line#'# '}" ;;
+            *[!0-9]*) printf '%s\n' "$line" ;;  # (a bare number is zenity's percent: not shown here)
+        esac
+    done
+    STATUS=("${PIPESTATUS[@]}")
+fi
+set -e
+(( STATUS[0] == 0 && STATUS[1] == 0 )) || not_finished
+
+if [[ ${LITWIK_SETUP_NO_DESKTOP:-} != 1 ]]; then
+    "$COMMAND" desktop --no-command 9>&- || not_finished
+fi
+write_setup 1
+echo "litwik installed: $PREFIX; models in $MODELS"
+exit 0
