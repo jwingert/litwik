@@ -4,6 +4,7 @@
 #   litwik doctor from the installed program
 #   an upgrade: setup.exe /S /NOMODELS with no folders named goes where the earlier install is
 #   the uninstaller: the program folder goes, the models folder and .litwik stay
+#   the same install, doctor and uninstall with a space and an accented letter in both folders
 # Usage:  installer_silent.ps1 -Setup <path to litwik-<version>-windows-x86_64-setup.exe>
 # Every check is a line "ok" or "FAIL"; the lines go to the job's summary and into annotations. Exit code 1 when a
 # check failed. It installs for the runner's user and removes it again; it is not for a machine someone works on.
@@ -150,6 +151,45 @@ if (Test-Path "$program\uninstall.exe") {
   Info "PYAPP_INSTALL_DIR_LITWIK for the user after the uninstall: '$([Environment]::GetEnvironmentVariable('PYAPP_INSTALL_DIR_LITWIK', 'User'))'"
 } else {
   Check $false 'no uninstall.exe to run'
+}
+
+# --- folders with a space and a letter outside ASCII in them
+$e = [char]0xE9  # e with an acute accent, written by its number so that this file stays ASCII
+$program2 = "$root\litwik test $e\p"; $models2 = "$root\models $e"
+# one string: /MODELS= takes its value in quotes; /D= goes last, takes none, and runs to the end of the line
+$code = Wait-Setup (Start-Setup $Setup "/S /BUILD=cpu /NOMODELS /MODELS=`"$models2`" /D=$program2") 3000
+Check ($code -eq 0) "folders with a space and an accented letter, /S /BUILD=cpu /NOMODELS: exit 0 (got $code)"
+$setupTxt = Read-SetupFile $program2
+Info "litwik-setup.txt there ($script:setupEncoding): $setupTxt"
+Check ((Get-Value $setupTxt 'models') -ceq $models2) "its models= reads back exactly ($(Get-Value $setupTxt 'models'))"
+Check ((Get-Value $setupTxt 'done') -eq '1') 'its done=1'
+Check ((Get-ItemProperty $key -ErrorAction SilentlyContinue).InstallLocation -ceq $program2) 'the uninstall entry names that program folder'
+$python = [Environment]::GetEnvironmentVariable('PYAPP_INSTALL_DIR_LITWIK', 'User')
+Check ($python -ceq "$program2\python") "PYAPP_INSTALL_DIR_LITWIK names its python folder ($python)"
+Check (Test-Path -LiteralPath $models2) 'the models folder with the accented letter was made'
+if (Test-Path -LiteralPath "$program2\litwik.exe") {
+  $env:PYAPP_INSTALL_DIR_LITWIK = $python
+  $d = Start-Process -FilePath "$program2\litwik.exe" -ArgumentList 'doctor' -PassThru -NoNewWindow `
+    -RedirectStandardOutput "$root\doctor2.log" -RedirectStandardError "$root\doctor2.err"
+  $null = $d.Handle
+  $code = Wait-Setup $d 1800
+  Check ($code -eq 0) "litwik doctor from that folder: exit 0 (got $code)"
+  foreach ($l in (Get-Content "$root\doctor2.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'Python:|Settings folder|All that litwik|not ' } | Select-Object -First 8)) { Info "doctor: $l" }
+  foreach ($l in (Get-Content "$root\doctor2.err" -ErrorAction SilentlyContinue | Select-Object -Last 8)) { Info "doctor, stderr: $l" }
+} else {
+  Check $false 'no litwik.exe in that folder'
+}
+if (Test-Path -LiteralPath "$program2\uninstall.exe") {
+  $code = Wait-Setup (Start-Setup "$program2\uninstall.exe" @('/S')) 600
+  $gone = $false
+  foreach ($i in 1..90) { if (-not (Test-Path -LiteralPath $program2)) { $gone = $true; break }; Start-Sleep -Seconds 2 }
+  Check $gone "uninstall.exe /S removed that program folder (first exit code $code)"
+  if (-not $gone) { Info "it still holds: $((Get-ChildItem -LiteralPath $program2 -Force | ForEach-Object Name) -join ', ')" }
+  Check (-not (Test-Path $key)) 'its uninstall entry is gone'
+  Check (Test-Path -LiteralPath $models2) 'its models folder stays'
+  Info "the folder above it (litwik test $e) is still there: $(Test-Path -LiteralPath (Split-Path $program2 -Parent))"
+} else {
+  Check $false 'no uninstall.exe in that folder'
 }
 
 $text = $lines -join "`n"
