@@ -197,6 +197,19 @@ check([with_fake(c, lambda: install.rerank_batch("cuda")) for c in (opal, turing
 check((install.rerank_batch("cpu"), install.rerank_batch("mps"), install.rerank_batch("cpu", 5)) == (8, 8, 5),
       "the processor and mps keep the default batch")
 
+
+
+def test_build_for_table() -> None:
+    """The PyTorch build an installer picks for the cards nvidia-smi lists: the lowest usable card decides."""
+    gtx, rtx, k80 = ("GTX 980 Ti", (5, 2)), ("RTX 3090", (8, 6)), ("K80", (3, 7))
+    table = [([], "cpu"), ([gtx], "cu126"), ([rtx], "cu128"), ([gtx, rtx], "cu126"), ([k80], "cpu"), ([k80, rtx], "cu128")]
+    for cards, want in table:
+        got = install.build_for(cards)
+        check(got == want, f"test_build_for_table: {[name for name, _ in cards]} -> {want} ({got})")
+
+
+test_build_for_table()
+
 print("== 4. Outside programs")
 bin_dir = T / "bin"
 bin_dir.mkdir()

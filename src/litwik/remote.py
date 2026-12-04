@@ -27,6 +27,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tarfile
@@ -36,6 +37,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
+import anyio
 import httpx2 as httpx  # (the HTTP client mcp>=2.3 installs; the package `httpx` is not installed)
 
 from . import config, keyfiles, tomlfile
@@ -210,10 +212,11 @@ def env_name(alias: str) -> str:
     return "LITWIK_" + alias.upper().replace("-", "_") + "_TOKEN"
 
 
-def mcp_entry(alias: str) -> dict:
+def mcp_entry(alias: str, record: dict | None = None) -> dict:
     """The .mcp.json entry for an outside MCP client: the server's MCP address, the token named by an environment
-    variable (never the token itself)."""
-    record = config.remotes().get(alias)
+    variable (never the token itself). From `record` ({"url", "wiki"}) when given, else from config.remotes()."""
+    if record is None:
+        record = config.remotes().get(alias)
     if record is None:
         raise ValueError(f"no lab server wiki {alias}")
     return {"mcpServers": {alias: {"type": "http", "url": f"{record['url']}/mcp/{record['wiki']}/",
@@ -431,6 +434,18 @@ async def _json(send, status: int, data: dict) -> None:
     await send({"type": "http.response.body", "body": body})
 
 
+async def _drained(receive) -> bytes | None:
+    """The request's body, read to its end; None when the client went away."""
+    body, more = b"", True
+    while more:
+        message = await receive()
+        if message["type"] != "http.request":
+            return None
+        body += message.get("body", b"")
+        more = message.get("more_body", False)
+    return body
+
+
 class Relay:
     """ASGI wrapper of the member's local app: requests for a lab server wiki go to its server.
 
@@ -447,6 +462,9 @@ class Relay:
             return
         raw = scope.get("raw_path") or urllib.parse.quote(scope.get("path", "")).encode("ascii")
         target = raw.decode("latin-1").split("?", 1)[0]
+        if target == "/api/remotes" or target.startswith("/api/remotes/"):
+            await self._remotes(scope, receive, send, target)
+            return
         if target.startswith("/api/wikis/"):
             kind, alias, sep, rest = "api", *target[len("/api/wikis/"):].partition("/")
         elif target.startswith("/mcp/"):
@@ -472,6 +490,67 @@ class Relay:
             await _json(send, 403, {"error": "a lab server wiki is read-only"})
             return
         await self._forward(scope, receive, send, record, kind, rest, method, alias)
+
+    async def _remotes(self, scope, receive, send, target: str) -> None:
+        """GET and POST /api/remotes, DELETE /api/remotes/<alias>: the lab server wikis listed, connected and
+        disconnected. The token of a POST goes to `connect` only: never into an answer."""
+        method = scope.get("method", "GET").upper()
+        alias = target[len("/api/remotes/"):] if target != "/api/remotes" else None
+        if alias is None:
+            allowed = ("GET", "POST")
+        elif config.REMOTE_NAME.fullmatch(alias):
+            allowed = ("DELETE",)
+        else:
+            await _drained(receive)
+            await _json(send, 404, {"error": "no such route"})
+            return
+        if method not in allowed:
+            await _drained(receive)
+            await _json(send, 405, {"error": "method not allowed"})
+            return
+        if method == "GET":
+            await _drained(receive)
+            found = config.remotes()
+            await _json(send, 200, {"remotes": [
+                {"alias": name, "url": found[name]["url"], "wiki": found[name]["wiki"],
+                 "mcp": mcp_entry(name, found[name]), "export": export_line(name)} for name in sorted(found)]})
+            return
+        if method == "DELETE":
+            await _drained(receive)
+            try:
+                await anyio.to_thread.run_sync(disconnect, alias)
+            except ValueError as exc:
+                await _json(send, 404, {"error": str(exc)})
+                return
+            await _json(send, 200, {"disconnected": alias})
+            return
+        body = await _drained(receive)
+        if body is None:
+            return  # the client went away
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            await _json(send, 400, {"error": "send a JSON object"})
+            return
+        url, name, token, wiki = data.get("url"), data.get("alias"), data.get("token"), data.get("wiki")
+        if not all(isinstance(v, str) and v.strip() for v in (url, name, token)):
+            await _json(send, 400, {"error": "url, alias and token are needed"})
+            return
+        if wiki is not None and not isinstance(wiki, str):
+            await _json(send, 400, {"error": "wiki is a name"})
+            return
+        token = token.strip()  # (as `litwik connect` strips what is typed)
+        if any(not ("!" <= c <= "~") for c in token):
+            await _json(send, 400, {"error": "the token has characters a token cannot have"})
+            return
+        try:
+            got = await anyio.to_thread.run_sync(connect, url, name, token, wiki or None)
+        except ValueError as exc:
+            await _json(send, 400, {"error": str(exc).replace(token, "[token]")})
+            return
+        await _json(send, 200, {**got, "mcp": mcp_entry(got["alias"], got), "export": export_line(got["alias"])})
 
     async def _forward(self, scope, receive, send, record: dict, kind: str, rest: str, method: str, alias: str) -> None:
         body, more = b"", True
@@ -535,6 +614,16 @@ def _shown(path: Path) -> str:
     return str(path)
 
 
+def export_line(alias: str) -> str:
+    """The shell line that puts the token in the environment variable the MCP entry names: the token file's path
+    as `_shown` writes it when it needs no quoting, else the whole path quoted for the shell."""
+    path = token_file(alias)
+    shown = _shown(path)
+    rest = shown[2:] if shown.startswith("~/") else shown
+    where = shown if shlex.quote(rest) == rest else shlex.quote(str(path))
+    return f'export {env_name(alias)}="$(cat {where})"'
+
+
 def main(tool: str, argv: list[str]) -> int:
     """`litwik connect` and `litwik disconnect`."""
     if tool == "disconnect":
@@ -568,5 +657,5 @@ def main(tool: str, argv: list[str]) -> int:
     print(f'connected {got["title"]} as {alias}; it is listed under "Lab server"')
     print("for Claude Code, Codex or Cursor, add to .mcp.json:")
     print(json.dumps(mcp_entry(alias), indent=2))
-    print(f'export {env_name(alias)}="$(cat {_shown(token_file(alias))})"')
+    print(export_line(alias))
     return 0

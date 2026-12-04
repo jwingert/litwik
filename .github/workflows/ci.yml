@@ -1,5 +1,7 @@
 # Build and check litwik on Windows and Linux, with PyTorch for the processor; then build the launchers and check that
-# one installs litwik on a runner with nothing set up. A tag v* also makes a draft release with the wheel and launchers.
+# one installs litwik on a runner with nothing set up; then build the installers (setup.run, setup.exe) from the launchers
+# and check that each installs litwik and installs a Python cut off part way again. A tag v* also makes a draft release
+# with the wheel, the launchers, the installers and their SHA256SUMS.
 #
 # It runs when it is started by hand (Actions, CI, Run workflow) and on a tag v*. It does not run on a push to main or
 # on a pull request: main is pushed to many times a day, and each run takes runners on two systems (the human's
@@ -108,13 +110,15 @@ jobs:
           chmod +x "$exe" || true
           "$exe" doctor
           "$exe" doctor --json > doctor.json
-      - name: The test scripts (only tests/ and src/; nothing is installed from them)
+      - name: The test scripts (only tests/, src/ and packaging/; nothing is installed from them)
         uses: actions/checkout@v4
         with:
           path: checkout
+          # packaging: PORTABLE holds the installer tests, which build installers with packaging/make_installers.py
           sparse-checkout: |
             tests
             src
+            packaging
       - name: The installed Python runs the portable tests
         shell: bash
         run: |
@@ -130,10 +134,142 @@ jobs:
           name: doctor-${{ matrix.os }}
           path: doctor.json
 
+  installers:
+    # The installers hold the three launchers of their system: setup.run (Linux) and setup.exe (Windows, NSIS).
+    name: installer (${{ matrix.os }})
+    needs: launchers
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The three launchers of this system (cpu, cu126, cu128), in one folder
+        uses: actions/download-artifact@v4
+        with:
+          pattern: launcher-${{ matrix.os }}-*
+          path: launchers
+          merge-multiple: true
+      - name: NSIS (makensis), when it is not on PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed (exit $LASTEXITCODE)" }
+            # choco does not put NSIS on PATH
+            "${env:ProgramFiles(x86)}\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: The installer
+        shell: bash
+        run: uv run --no-project --python 3.12 python packaging/make_installers.py ${{ runner.os == 'Windows' && 'windows' || 'linux' }} --launchers launchers --out out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+          path: out/*
+
+  installer-check:
+    # A runner where nothing is set up for litwik: the installer alone installs litwik (cpu, no models); then a half-
+    # deleted Python with done=0 in litwik-setup.txt (an install cut off part way) is installed again by the next run.
+    name: installer installs litwik (${{ matrix.os }}, cpu)
+    needs: installers
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+          path: installer
+      - name: setup.run installs litwik; then litwik doctor
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LITWIK_SETUP_NO_DESKTOP: "1"
+        run: |
+          setup=$(ls installer/litwik-*-setup.run)
+          chmod +x "$setup"
+          "$setup" --yes --build cpu --no-models
+          ~/.local/bin/litwik doctor
+      - name: A Python cut off part way (lib deleted, done=0) is installed again; then litwik doctor
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LITWIK_SETUP_NO_DESKTOP: "1"
+        run: |
+          setup=$(ls installer/litwik-*-setup.run)
+          prefix="${XDG_DATA_HOME:-$HOME/.local/share}/litwik/program"
+          grep -qx 'done=1' "$prefix/litwik-setup.txt"
+          # the lib folder of the installed Python (PyApp may unpack it one or two folders down in <prefix>/python)
+          mapfile -t libs < <(find "$prefix/python" -maxdepth 3 -type d -name lib -prune)
+          (( ${#libs[@]} )) || { echo "no lib folder in $prefix/python"; exit 1; }
+          rm -rf -- "${libs[@]}"
+          sed -i 's/^done=.*/done=0/' "$prefix/litwik-setup.txt"
+          grep -qx 'done=0' "$prefix/litwik-setup.txt"
+          "$setup" --yes --build cpu --no-models
+          grep -qx 'done=1' "$prefix/litwik-setup.txt"
+          ~/.local/bin/litwik doctor
+      - name: setup.exe installs litwik; then litwik doctor
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem installer\litwik-*-setup.exe).FullName
+          $p = Start-Process $setup -ArgumentList '/S','/BUILD=cpu','/NOMODELS',"/D=$env:RUNNER_TEMP\litwik" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup.exe exit $($p.ExitCode)" }
+          $env:PYAPP_INSTALL_DIR_LITWIK = "$env:RUNNER_TEMP\litwik\python"
+          & "$env:RUNNER_TEMP\litwik\litwik.exe" doctor --json > doctor.json
+          if ($LASTEXITCODE -ne 0) { Get-Content doctor.json; throw "litwik doctor exit $LASTEXITCODE" }
+      - name: The test scripts (only tests/, src/ and packaging/; nothing is installed from them)
+        if: runner.os == 'Windows'
+        uses: actions/checkout@v4
+        with:
+          path: checkout
+          sparse-checkout: |
+            tests
+            src
+            packaging
+      - name: The installed Python picks the build as install.build_for does (pick_build.ps1)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $python = (Get-Content doctor.json -Raw | ConvertFrom-Json).python
+          if (-not $python) { throw "no python in doctor.json" }
+          & $python checkout\tests\test_pick_build.py
+          if ($LASTEXITCODE -ne 0) { throw "test_pick_build.py exit $LASTEXITCODE" }
+      - name: A Python cut off part way (Lib deleted, done=0) is installed again; then litwik doctor
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem installer\litwik-*-setup.exe).FullName
+          $prefix = "$env:RUNNER_TEMP\litwik"
+          $marker = "$prefix\litwik-setup.txt"
+          # litwik-setup.txt is UTF-16LE with no BOM, CRLF (the installer's FileWriteUTF16LE)
+          $utf16 = [System.Text.UnicodeEncoding]::new($false, $false)
+          $text = [System.IO.File]::ReadAllText($marker, $utf16)
+          if ($text -notmatch '(?m)^done=1\r?$') { throw "no done=1 in $marker" }
+          # the Lib folder of the installed Python (PyApp may unpack it one or two folders down in <prefix>\python)
+          $libs = @(Get-ChildItem "$prefix\python" -Directory -Recurse -Depth 2 | Where-Object Name -eq 'Lib')
+          if (-not $libs) { throw "no Lib folder in $prefix\python" }
+          $libs | ForEach-Object { if (Test-Path $_.FullName) { Remove-Item $_.FullName -Recurse -Force } }
+          [System.IO.File]::WriteAllText($marker, ($text -replace '(?m)^done=[^\r\n]*', 'done=0'), $utf16)
+          if ([System.IO.File]::ReadAllText($marker, $utf16) -notmatch '(?m)^done=0\r?$') { throw "done=0 not written" }
+          $p = Start-Process $setup -ArgumentList '/S','/BUILD=cpu','/NOMODELS',"/D=$prefix" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup.exe (again) exit $($p.ExitCode)" }
+          if ([System.IO.File]::ReadAllText($marker, $utf16) -notmatch '(?m)^done=1\r?$') { throw "no done=1 after the second setup" }
+          $env:PYAPP_INSTALL_DIR_LITWIK = "$prefix\python"
+          & "$prefix\litwik.exe" doctor
+          if ($LASTEXITCODE -ne 0) { throw "litwik doctor exit $LASTEXITCODE" }
+
   release:
     # A tag v* makes a draft release: nothing is published until it is published by hand.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [launchers, launcher-check]
+    needs: [launchers, launcher-check, installers, installer-check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -142,7 +278,10 @@ jobs:
         with:
           path: assets
           merge-multiple: true
-      - name: Draft release with the wheel and the launchers
+      - name: SHA256SUMS of the wheel, the launchers and the installers
+        working-directory: assets
+        run: sha256sum litwik-* > SHA256SUMS && cat SHA256SUMS
+      - name: Draft release with the wheel, the launchers, the installers and SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft --generate-notes assets/litwik-*
+        run: gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft --generate-notes assets/litwik-* assets/SHA256SUMS

@@ -26,9 +26,9 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parent / "src"
 # Scripts that build their own small wiki in a temp folder (or need none) and load no model.
 PORTABLE = [
-    "test_authors.py", "test_batch.py", "test_builder.py", "test_chat_switch.py", "test_desktop.py", "test_docxread.py", "test_figures_link.py", "test_flows.py", "test_get_xpdf.py",
+    "test_authors.py", "test_batch.py", "test_card_full.py", "test_claude_models.py", "test_builder.py", "test_chat_switch.py", "test_desktop.py", "test_docxread.py", "test_figures_link.py", "test_flows.py", "test_get_xpdf.py",
     "test_harness.py", "test_install.py", "test_key_refused.py",
-    "test_kb_keys_links.py", "test_lookup.py", "test_portable_paths.py", "test_owntext.py", "test_pdfs.py", "test_pdftext.py", "test_published.py", "test_release.py", "test_remote.py", "test_removal.py", "test_removal_set.py",
+    "test_kb_keys_links.py", "test_linux_installer.py", "test_lookup.py", "test_models_folder.py", "test_portable_paths.py", "test_owntext.py", "test_pdfs.py", "test_pick_build.py", "test_pdftext.py", "test_published.py", "test_release.py", "test_remote.py", "test_removal.py", "test_removal_set.py",
     "test_removal_tool.py", "test_retrieval.py", "test_runs.py", "test_screen.py", "test_security.py", "test_setup.py", "test_shared_documents.py", "test_status.py", "test_stop_service.py",
     "test_ties.py", "test_topics.py", "test_updates.py", "test_workmap.py",
 ]

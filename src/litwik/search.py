@@ -78,6 +78,9 @@ RELEASED = [0]            # how many times this process has let its models go
 _RESTING: dict[tuple[str, str], int] = {}  # each model's reference count when no caller holds it (taken at its load)
 _USED = [0.0]             # when a model was last asked for (time.monotonic)
 _WATCHING: list[threading.Thread] = []
+# Models that did not fit on the graphics card (other programs fill it: two litwik processes on a 6 GB card, 2026-12-03)
+# run on the processor until they are let go; the next load tries the card again.
+_ON_CPU: set[tuple[str, str]] = set()
 
 
 def _use() -> None:
@@ -118,6 +121,7 @@ def release(idle_seconds: float = 0.0) -> bool:
                 return False
             _MODELS.clear()
             _RESTING.clear()
+            _ON_CPU.clear()
         gc.collect()
         with contextlib.suppress(Exception):
             _empty_cache()
@@ -133,46 +137,94 @@ def _empty_cache() -> None:
         torch.cuda.empty_cache()
 
 
+def _load(key: tuple[str, str], make):
+    """The model `key` (kind, name), loaded with `make(device)` when it is not in memory: on this process's device, or
+    on the processor when the card has no room for it (then it stays there until it is let go). Called under _LOADING."""
+    _use()
+    if key not in _MODELS:
+        on = "cpu" if key in _ON_CPU else device()
+        try:
+            _MODELS[key] = make(on)
+        except RuntimeError as exc:
+            if on == "cpu" or not _card_full(exc):
+                raise
+            gc.collect()
+            _empty_cache()
+            _ON_CPU.add(key)
+            print(f"litwik: the graphics card has no room for {key[1]}: it runs on the processor until it is let go",
+                  file=sys.stderr, flush=True)
+            _MODELS[key] = make("cpu")
+        _RESTING[key] = sys.getrefcount(_MODELS[key])
+    return _MODELS[key]
+
+
+def _to_cpu(key: tuple[str, str]) -> None:
+    """The card ran out of room while the model `key` worked: it is let go, and loaded on the processor at its next
+    use. Called under _GPU, never under _LOADING."""
+    with _LOADING:
+        _MODELS.pop(key, None)
+        _RESTING.pop(key, None)
+        _ON_CPU.add(key)
+    gc.collect()
+    _empty_cache()
+    print(f"litwik: the graphics card ran out of room for {key[1]}: it runs on the processor until it is let go",
+          file=sys.stderr, flush=True)
+
+
+def on_cpu(model: str) -> bool:
+    """Whether this model was moved to the processor because the card had no room for it."""
+    return any(name == model for _, name in list(_ON_CPU))
+
+
 def embedder(model: str | None = None):
     model = model or EMBED_MODEL
+
+    def make(on: str):
+        from sentence_transformers import SentenceTransformer
+        # The precision for this device (install.dtype): fp32 on the processor and on cards without bf16; a card
+        # with bf16 keeps what the model's config asks for.
+        precision = install.dtype(on, "embed")
+        return SentenceTransformer(model, device=on, revision=MODEL_REVISIONS.get(model),
+                                   model_kwargs={"dtype": precision} if precision is not None else {})
+
     with _LOADING:
-        _use()
-        if ("embed", model) not in _MODELS:
-            from sentence_transformers import SentenceTransformer
-            # The precision for this device (install.dtype): fp32 on the processor and on cards without bf16; a card
-            # with bf16 keeps what the model's config asks for.
-            on = device()
-            precision = install.dtype(on, "embed")
-            _MODELS["embed", model] = SentenceTransformer(model, device=on, revision=MODEL_REVISIONS.get(model),
-                                                          model_kwargs={"dtype": precision} if precision is not None else {})
-            _RESTING["embed", model] = sys.getrefcount(_MODELS["embed", model])
-        return _MODELS["embed", model]
+        return _load(("embed", model), make)
 
 
 def reranker(model: str | None = None):
     model = model or RERANK_MODEL
+
+    def make(on: str):
+        from sentence_transformers import CrossEncoder
+        # Half precision on a card of capability 7.0 or newer: 3.4x faster than fp32 on the gold set (2.3 s -> 0.67 s
+        # for 50 passages) with the same hit@1/5/10 (measured 2026-11-21). Older cards and the processor: full
+        # precision (install.dtype).
+        precision = install.dtype(on, "rerank")
+        return CrossEncoder(model, device=on, max_length=MAX_TOKENS, revision=MODEL_REVISIONS.get(model),
+                            model_kwargs={"torch_dtype": precision} if precision is not None else {})
+
     with _LOADING:
-        _use()
-        if ("rerank", model) not in _MODELS:
-            from sentence_transformers import CrossEncoder
-            # Half precision on a card of capability 7.0 or newer: 3.4x faster than fp32 on the gold set (2.3 s -> 0.67 s
-            # for 50 passages) with the same hit@1/5/10 (measured 2026-11-21). Older cards and the processor: full
-            # precision (install.dtype).
-            on = device()
-            precision = install.dtype(on, "rerank")
-            _MODELS["rerank", model] = CrossEncoder(model, device=on, max_length=MAX_TOKENS, revision=MODEL_REVISIONS.get(model),
-                                                    model_kwargs={"torch_dtype": precision} if precision is not None else {})
-            _RESTING["rerank", model] = sys.getrefcount(_MODELS["rerank", model])
-        return _MODELS["rerank", model]
+        return _load(("rerank", model), make)
 
 
 def embed_query(query: str, model: str = EMBED_MODEL):
-    """The query's embedding, marked the way this model expects queries to be marked."""
+    """The query's embedding, marked the way this model expects queries to be marked. When the card runs out of room
+    for it, the model goes to the processor and the query is embedded there."""
     style = EMBED_MODELS[model][1]
-    with _GPU:
+
+    def run():
         if "prompt_name" in style:
             return embedder(model).encode([query], prompt_name=style["prompt_name"], normalize_embeddings=True)[0]
         return embedder(model).encode([style["prefix"] + query], normalize_embeddings=True)[0]
+
+    with _GPU:
+        try:
+            return run()
+        except RuntimeError as exc:
+            if not _card_full(exc) or ("embed", model) in _ON_CPU:
+                raise
+            _to_cpu(("embed", model))
+            return run()
 
 
 def _card_full(exc: BaseException) -> bool:
@@ -229,14 +281,26 @@ def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch
     if batch_size is None:
         batch_size = install.rerank_batch(device(), RERANK_BATCH)
     with _GPU:
-        for size in sorted({s for s in (batch_size, RERANK_BATCH, 2) if s <= batch_size}, reverse=True):
+        try:
+            for size in sorted({s for s in (batch_size, RERANK_BATCH, 2) if s <= batch_size}, reverse=True):
+                try:
+                    return reranker(model).predict(pairs, batch_size=size, show_progress_bar=False)
+                except RuntimeError as exc:
+                    if not _card_full(exc):
+                        raise
+                    _empty_cache()
             try:
-                return reranker(model).predict(pairs, batch_size=size, show_progress_bar=False)
-            except RuntimeError as exc:
-                if not _card_full(exc):
+                return reranker(model).predict(pairs, batch_size=1, show_progress_bar=False)
+            except RuntimeError as exc:  # no room even for one pair: the processor does them
+                if not _card_full(exc) or ("rerank", model) in _ON_CPU:
                     raise
+                _to_cpu(("rerank", model))
+                return reranker(model).predict(pairs, batch_size=batch_size, show_progress_bar=False)
+        finally:
+            # what the batches used is given back to the card at once: other processes share it (the members' server
+            # held 4.4 of 6 GB between searches, 2026-12-03). The model itself stays.
+            with contextlib.suppress(Exception):
                 _empty_cache()
-        return reranker(model).predict(pairs, batch_size=1, show_progress_bar=False)
 
 
 def _best_piece(query: str, read: list[list[str]], model: str) -> list[float]:

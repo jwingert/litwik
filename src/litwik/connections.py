@@ -151,7 +151,7 @@ def _endpoint(name: str, spec: dict, slot: dict | None, listed: list[str] | None
                   "fix": "Start the model server, then press Check." if local else "Check the address, and that the server is running."}
 
 
-def listing(wiki: Wiki) -> dict:
+def listing(wiki: Wiki | None) -> dict:
     """Every connection with its state. The slow parts run side by side: Claude Code's own answer about its sign-in,
     and a question to each server that needs no key."""
     specs = {name: spec for name, spec in agents.agents().items() if spec.get("kind") != "claude-code"}
@@ -179,7 +179,7 @@ def _slot_id(conn_id: str) -> str:
     return "typesafe" if conn_id == "typesafe" else f"agent:{conn_id}"
 
 
-def save_key(wiki: Wiki, conn_id: str, key: str, where: str = "shared") -> dict:
+def save_key(wiki: Wiki | None, conn_id: str, key: str, where: str = "shared") -> dict:
     """Write a pasted key to the connection's key file. The key is never returned, logged or shown again."""
     slot = _slot_id(conn_id)
     if not any(k["id"] == slot for k in builder.key_slots(wiki)):
@@ -187,7 +187,7 @@ def save_key(wiki: Wiki, conn_id: str, key: str, where: str = "shared") -> dict:
     return builder.save_key(wiki, slot, key, where) | {"id": conn_id}
 
 
-def check(wiki: Wiki, conn_id: str) -> dict:
+def check(wiki: Wiki | None, conn_id: str) -> dict:
     """Is the connection usable right now? Asks the service about its key, a keyless server whether it answers, and
     the Claude Code on this computer whether it is signed in. {"ok": True, False or None (could not tell), "detail"}.
     Nothing is billed."""
@@ -286,10 +286,10 @@ def remove_endpoint(name: str) -> None:
 
 
 # ---------------------------------------------------------------------------------------------- models and prices
-def _assume(wiki: Wiki, use: str) -> tuple[int, int, str, str]:
+def _assume(wiki: Wiki | None, use: str) -> tuple[int, int, str, str]:
     """The tokens one unit of work takes. For the decision model, this wiki's own average when it has asked enough."""
     tokens_in, tokens_out, unit, words = ASSUME[use]
-    if use == "decision" and wiki.db_path.is_file():
+    if use == "decision" and wiki is not None and wiki.db_path.is_file():
         try:
             conn = sqlite3.connect(f"file:{wiki.db_path.as_posix()}?mode=ro", uri=True, timeout=5)
             try:
@@ -350,7 +350,7 @@ def _openrouter_offers(rows: list[dict], cost, group: str, route: str) -> list[d
     return out
 
 
-def catalogue(wiki: Wiki, conn_id: str, use: str, search: str = "") -> dict:
+def catalogue(wiki: Wiki | None, conn_id: str, use: str, search: str = "") -> dict:
     """The models a connection offers for a use, best or most used first, each with its price and what a unit of
     work would cost by the stated assumption."""
     if use not in USES:

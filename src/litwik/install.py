@@ -127,6 +127,16 @@ def extra_for(cap: tuple[int, int]) -> str:
     return "cu128" if tuple(cap) >= (7, 5) else "cu126"
 
 
+def build_for(cards: list[tuple[str, tuple[int, int]]]) -> str:
+    """The PyTorch build an installer picks for these cards, (name, capability) as nvidia_cards() lists them: "cpu",
+    "cu126" or "cu128". The lowest usable card decides, because cu128 has no kernels below capability 7.5 and cu126 has
+    them from 5.0; a card below 5.0 (Kepler) is ignored. No usable card: "cpu"."""
+    usable = [tuple(cap) for _, cap in cards if tuple(cap) >= (5, 0)]
+    if not usable:
+        return "cpu"
+    return extra_for(min(usable))
+
+
 def nvidia_cards() -> list[tuple[str, tuple[int, int]]]:
     """The NVIDIA cards the driver sees, as (name, capability), without a CUDA build of PyTorch: from nvidia-smi
     (driver 510 or newer reports compute_cap). Empty without nvidia-smi or a card."""

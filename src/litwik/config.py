@@ -200,21 +200,26 @@ def _read_settings() -> tuple[str, dict]:
         raise ConfigError(f"{path}: not valid TOML: {exc}")
 
 
-def _documents_setting(data: dict) -> Path | None:
-    """`[documents] dir` of the settings, expanded; None when it is not set. A setting that is not a full path raises."""
-    table = data.get("documents", {})
-    if not isinstance(table, dict):
-        raise ConfigError(f"{settings_file()}: [documents] is a table")
-    if "dir" not in table:
+def _dir_setting(data: dict, table: str) -> Path | None:
+    """`[<table>] dir` of the settings, expanded; None when it is not set. A setting that is not a full path raises."""
+    section = data.get(table, {})
+    if not isinstance(section, dict):
+        raise ConfigError(f"{settings_file()}: [{table}] is a table")
+    if "dir" not in section:
         return None
-    value = table["dir"]
+    value = section["dir"]
     try:
         folder = _expand(value) if isinstance(value, str) else None
     except RuntimeError:  # "~someone" for a user this computer does not know
         folder = None
     if folder is None or not folder.is_absolute():
-        raise ConfigError(f"{settings_file()}: [documents] dir is a full path, not {value!r}")
+        raise ConfigError(f"{settings_file()}: [{table}] dir is a full path, not {value!r}")
     return folder
+
+
+def _documents_setting(data: dict) -> Path | None:
+    """`[documents] dir` of the settings, expanded; None when it is not set. A setting that is not a full path raises."""
+    return _dir_setting(data, "documents")
 
 
 def documents_root() -> Path:
@@ -228,14 +233,14 @@ def documents_root() -> Path:
 _SETTINGS_LOCK = threading.Lock()
 
 
-def set_documents_root(folder: str) -> Path:
-    """Set the documents folder in ~/.litwik/settings.toml (an empty `folder` goes back to the default) and return the
-    folder litwik now uses. The file is replaced whole, through a temp file beside it; a file that cannot be read is
-    left as it is and the change is refused, and so is one whose [documents] documents_root would refuse."""
+def _set_dir(table: str, folder: str) -> None:
+    """Set `[<table>] dir` in ~/.litwik/settings.toml (an empty `folder` removes it). The file is replaced whole,
+    through a temp file beside it; a file that cannot be read is left as it is and the change is refused, and so is
+    one whose [<table>] _dir_setting would refuse."""
     from . import tomlfile
 
     folder = folder.strip()
-    refusal = ConfigError("give the documents folder's full path, or leave it empty for the default")
+    refusal = ConfigError(f"give the {table} folder's full path, or leave it empty for the default")
     try:
         if folder and not Path(folder).expanduser().is_absolute():
             raise refusal
@@ -243,25 +248,25 @@ def set_documents_root(folder: str) -> Path:
         raise refusal from None
     with _SETTINGS_LOCK:
         text, data = _read_settings()
-        _documents_setting(data)  # settings that do not read as step 2 reads them are refused and left as they are
-        if data.get("documents", {}).get("dir") == (folder or None):
-            return documents_root()  # already set as asked: the file is not written
-        # set_values edits a [documents] table only: a dotted key or an inline table stays as it was, or would be
-        # declared twice, and a "[documents]" line inside a multiline string is taken for the table. The whole file
-        # must read back as before with only [documents] dir changed; otherwise the change is refused, the file left
+        _dir_setting(data, table)  # settings that do not read as the reader reads them are refused and left as they are
+        if data.get(table, {}).get("dir") == (folder or None):
+            return  # already set as asked: the file is not written
+        # set_values edits a [<table>] table only: a dotted key or an inline table stays as it was, or would be
+        # declared twice, and a "[<table>]" line inside a multiline string is taken for the table. The whole file
+        # must read back as before with only [<table>] dir changed; otherwise the change is refused, the file left
         # as it is.
-        want = {**data, "documents": {k: v for k, v in data.get("documents", {}).items() if k != "dir"}}
+        want = {**data, table: {k: v for k, v in data.get(table, {}).items() if k != "dir"}}
         if folder:
-            want["documents"]["dir"] = folder
-        elif "documents" not in data:
-            del want["documents"]
+            want[table]["dir"] = folder
+        elif table not in data:
+            del want[table]
         try:
-            new = tomlfile.set_values(text, [("documents", "dir", folder or None)])
+            new = tomlfile.set_values(text, [(table, "dir", folder or None)])
             after = tomllib.loads(new)
         except (tomlfile.TomlEditError, tomllib.TOMLDecodeError):
             after = None
         if after != want:
-            raise ConfigError(f"{settings_file()}: write [documents] as a table (a [documents] line, then dir = ...) "
+            raise ConfigError(f"{settings_file()}: write [{table}] as a table (a [{table}] line, then dir = ...) "
                               "to change it here, or edit the file by hand")
         home().mkdir(parents=True, exist_ok=True)
         fd, temp = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=home())
@@ -273,7 +278,26 @@ def set_documents_root(folder: str) -> Path:
             with contextlib.suppress(OSError):
                 os.unlink(temp)
             raise
+
+
+def set_documents_root(folder: str) -> Path:
+    """Set the documents folder in ~/.litwik/settings.toml (an empty `folder` goes back to the default) and return the
+    folder litwik now uses. The file is replaced whole, through a temp file beside it; a file that cannot be read is
+    left as it is and the change is refused, and so is one whose [documents] documents_root would refuse."""
+    _set_dir("documents", folder)
     return documents_root()
+
+
+def models_root() -> Path | None:
+    """The computer-wide folder new wikis keep their downloaded models in: `[models] dir` of ~/.litwik/settings.toml;
+    None when it is not set (there is no default folder: an existing wiki keeps its own hf_home)."""
+    return _dir_setting(_read_settings()[1], "models")
+
+
+def set_models_root(folder: str) -> Path | None:
+    """Set the models folder in ~/.litwik/settings.toml (an empty `folder` removes it) and return models_root()."""
+    _set_dir("models", folder)
+    return models_root()
 
 
 def shared_key_file(service: str) -> Path:

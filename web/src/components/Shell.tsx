@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Database, FileText, Hammer, Library, type LucideIcon, MessageSquare, PanelLeftClose, PanelLeftOpen, PenLine, Plug, Search } from 'lucide-react';
+import { BookOpen, Database, FileText, Hammer, Library, type LucideIcon, MessageSquare, PanelLeftClose, PanelLeftOpen, PenLine, Plug, Search, Server } from 'lucide-react';
 import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
@@ -16,12 +16,16 @@ import { StopService } from './StopService';
 /** Where the form that makes a wiki lives. No wiki can have this name: a wiki's name starts with a letter. */
 export const NEW_WIKI = '/_new';
 
+/** Where the Lab servers view lives outside a wiki (FirstWikiView links to it). No wiki can have this name. */
+export const SERVERS = '/_servers';
+
 const NAV: Record<NavItem, { label: string; icon: LucideIcon }> = {
   library: { label: 'Library', icon: Library },
   database: { label: 'Database', icon: Database },
   wiki: { label: 'Wiki', icon: BookOpen },
   write: { label: 'Write', icon: PenLine },
   agents: { label: 'Agents', icon: Plug },
+  servers: { label: 'Lab servers', icon: Server },
   build: { label: 'Build', icon: Hammer },
 };
 

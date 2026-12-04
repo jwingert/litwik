@@ -158,6 +158,24 @@ if LINUX:
     check(menu in gone and not menu.exists() and copy.exists() and not desktop.icon_file().exists(),
           "--remove deletes litwik's own launcher and icon, and not the other file")
 
+def test_remove_keeps_command(env: Path, link: Path) -> None:
+    """`litwik desktop --remove --no-command` (what the installer's uninstall runs) leaves the command's link."""
+    desktop.link_command(str(env / "python"))
+    real_argv = sys.argv
+    sys.argv = ["litwik desktop", "--remove", "--no-command"]
+    try:
+        code = desktop.main()
+    finally:
+        sys.argv = real_argv
+    check(code == 0 and link.is_symlink(), "--remove --no-command leaves the `litwik` command's link")
+    sys.argv = ["litwik desktop", "--remove"]
+    try:
+        desktop.main()
+    finally:
+        sys.argv = real_argv
+    check(not link.is_symlink(), "and --remove alone takes it away")
+
+
 if LINUX:
     print("command")
     fake_home = T / "cmdhome"
@@ -186,6 +204,7 @@ if LINUX:
         link.unlink()
         desktop.link_command(str(env_a / "python"))
         check(desktop.unlink_command() and not link.exists(), "--remove takes litwik's link away")
+        test_remove_keeps_command(env_a, link)
     finally:
         Path.home = real_home
 

@@ -657,9 +657,26 @@ fake.knowledge = "wiki"
 check(verdict("Read", file_path="wiki/page.md") == "allow" and verdict("Read", file_path="raw/papers/x.xml") == "deny",
       "and the user's choice of the wiki or the papers for a message still holds")
 fake.knowledge = "auto"
-check(agents.changes("full") and agents.changes("edit") and not agents.changes("read") and not agents.changes("setup")
-      and agents.mode_of("full") == "full" and agents.mode_of("anything") == "read",
-      "full is a mode of its own that may change things, as edit may; an unknown mode is read-only")
+# auto mode: the full tools, with Claude Code's own safety check deciding what full mode puts to the user
+fake.session.mode = "auto"
+check(all(verdict(t, prompt="x") == "pass" for t in ("Agent", "Task", "Workflow"))
+      and verdict("Read", file_path=str(elsewhere / "notes.txt")) == "pass"
+      and verdict("Write", file_path=str(ROOT / "wiki" / "page.md"), content="x") == "pass"
+      and verdict("Write", file_path=str(elsewhere / "out.txt"), content="x") == "pass",
+      "in auto mode, what full mode asks the user about (an agent, a read elsewhere, a write) is left to Claude Code's own check")
+check(all(verdict(t, prompt="x", cron="* * * * *") == "deny" for t in agents.FULL_NEVER)
+      and verdict("Read", file_path=str(KB / "openalex_key.txt")) == "deny" and verdict("Bash", command="cat ~/.ssh/id_ed25519") == "deny"
+      and verdict("Read", file_path="//server/share/x.txt") == "deny"
+      and all(verdict("Write", file_path=str(p), content="x") == "deny" for p in (memory, ROOT / "openrouter_key.txt", KB / "ac.sqlite")),
+      "but what full mode refuses stays refused in auto mode: scheduling, keys (by a command too), network shares, the closed folders")
+check(verdict("Read", file_path="wiki/page.md") == "allow", "and reading inside the wiki's folders is allowed, as in full mode")
+fake.session.mode = "full"
+check(agents.changes("full") and agents.changes("edit") and agents.changes("auto") and not agents.changes("read") and not agents.changes("setup")
+      and agents.mode_of("full") == "full" and agents.mode_of("auto") == "auto" and agents.mode_of("anything") == "read"
+      and agents.full_tools("auto") and agents.full_tools("full") and not agents.full_tools("edit"),
+      "full and auto are modes of their own that may change things, as edit may, with Claude Code's full tools; an unknown mode is read-only")
+check(agents.effort_of("xhigh") == "xhigh" and agents.effort_of("") == "" and agents.effort_of("extreme") == "",
+      "an effort level is one Claude Code takes, or '' (the model's default)")
 fake.session.mode = "read"
 fake.session.wiki = dataclasses.replace(wiki, kb_dir=ROOT / "kb-inside")
 (ROOT / "kb-inside").mkdir()
@@ -714,6 +731,8 @@ check(verdict("Grep", pattern="x", path=chr(0x180E) + str(KB)) == "deny" and ver
       "a path edged by an invisible or space-like character a JavaScript trim might drop is refused rather than judged")
 
 src = (SRC / "litwik" / "agents.py").read_text(encoding="utf-8")
+check('permission_mode="auto" if mode == "auto" else "default"' in src and '**({"effort": effort} if effort else {})' in src,
+      "an auto-mode chat starts Claude Code in its auto mode, and a chosen effort is passed on")
 check('setting_sources=[]' in src and 'setting_sources=["project"]' not in src,
       "the chat no longer loads the wiki folder's own Claude Code settings (chat-3)")
 check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1", "X-Litwik-Chat": self.session.id, **servicetoken.header()}' in src,

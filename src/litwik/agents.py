@@ -43,6 +43,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -339,8 +340,11 @@ SETUP_RUN_ONLY = ("This run only fills in the wiki's setup (save_scope, save_que
 SETUP_ROUNDS = 90  # tool rounds a setup run may take with an openai-compatible agent: it tries dozens of searches
 # What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run; or,
 # for Claude Code only and by the person's own choice in the pane, work with Claude Code's full tools ("full": commands,
-# code, the web, agents of its own), as a Claude Code session in the wiki's folder would, asking as Claude Code asks.
-MODES = ("read", "edit", "setup", "full")
+# code, the web, agents of its own), as a Claude Code session in the wiki's folder would, asking as Claude Code asks;
+# or "auto": the full tools in Claude Code's own auto mode, where its safety check decides each action that full mode
+# puts to the person (what this chat never allows stays refused).
+MODES = ("read", "edit", "setup", "full", "auto")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # Claude Code's effort levels; "" is the model's own default
 
 
 def mode_of(value: Any) -> str:
@@ -349,8 +353,24 @@ def mode_of(value: Any) -> str:
 
 
 def changes(mode: Any) -> bool:
-    """Whether a chat in this mode may change things, each change put to the person first."""
-    return mode_of(mode) in ("edit", "full")
+    """Whether a chat in this mode may change things: each change put to the person first, or (auto) to Claude Code's
+    own safety check."""
+    return mode_of(mode) in ("edit", "full", "auto")
+
+
+# what the chat's guard gives back in auto mode for a call full mode would put to the person: nothing decided here, and
+# not allowed outright either (a read outside the chat's folders is not), so Claude Code's own check decides it
+_LEFT_TO_CLAUDE: dict = {}
+
+
+def full_tools(mode: Any) -> bool:
+    """Whether a chat in this mode has Claude Code's full tools ("full", or "auto")."""
+    return mode_of(mode) in ("full", "auto")
+
+
+def effort_of(value: Any) -> str:
+    """One of EFFORTS, or "" for the model's own default."""
+    return value if value in EFFORTS else ""
 
 # what a Claude Code chat on a lab server wiki is told besides CLAUDE_APPEND
 REMOTE_NOTE = ("This chat is on {title}, a wiki a lab server publishes, and it is read-only. The working folder is a copy "
@@ -395,6 +415,9 @@ CLAUDE_MODE_NOTE = {
              "for harmless), changes to files, and reading outside the wiki's folders are put to them to allow first. Keys and sign-in files stay closed, and nothing is "
              "scheduled for later.]\n\n"),
     "setup": "[" + SETUP_RUN_SETUP_NOTE + " " + SETUP_RUN_NOTE + "]\n\n",
+    "auto": ("[The user has now given this chat Claude Code's full tools in auto mode: commands, code, the web and agents of "
+             "your own, besides the wiki's tools. Claude Code's safety check decides each action instead of the user; a few "
+             "it may still put to them. Keys and sign-in files stay closed, and nothing is scheduled for later.]\n\n"),
 }
 # the tools of each system; a tool not listed (the corpus's size, the user's documents) is offered whatever the choice
 TOOL_SYSTEM = {
@@ -550,6 +573,119 @@ def served_models(name: str, spec: dict) -> list[str]:
     return models
 
 
+# The models a Claude connection's program offers, as it lists them when it starts (its own model picker's list). Claude
+# Code updates often and its list moves, so the service reads it again as it starts (refresh_claude_models) and once a
+# day while it runs; claude_models.json, by program and file time, holds the last list for the moments before.
+_CLAUDE_MODELS: dict[str, tuple[float, list[dict]]] = {}  # by program|file time: (when read, the list); [] = no answer
+_ASKING = threading.Lock()  # one start of the program at a time
+CLAUDE_MODELS_RETRY_S = 300  # a program that did not answer is asked again after this
+CLAUDE_MODELS_FRESH_S = 24 * 3600  # a list read this long ago is read again, in the background
+CLAUDE_MODELS_WAIT_S = 30
+
+
+def _choice(entry: dict) -> dict | None:
+    """One model of Claude Code's list as the pane shows it: its value ("" for Claude Code's own default), its name, a line
+    about it, its effort levels, whether auto mode is open to it, and whether Claude Code lists it under more models."""
+    value = str(entry.get("value") or "")
+    if not value:
+        return None
+    return {"value": "" if value == "default" else value, "label": str(entry.get("displayName") or value),
+            "about": str(entry.get("description") or ""),
+            "efforts": [e for e in entry.get("supportedEffortLevels") or [] if e in EFFORTS] if entry.get("supportsEffort") else [],
+            "auto": bool(entry.get("supportsAutoMode")), "more": bool(entry.get("overflow"))}
+
+
+def _ask_models(program: str, spec: dict) -> list[dict]:
+    """Start the program once, with no tools and no settings, and read the models it lists as it starts (no message
+    is sent, so nothing is billed)."""
+    from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+
+    async def ask() -> list[dict]:
+        options = ClaudeAgentOptions(cli_path=program, cwd=str(config.home()), tools=[], setting_sources=[], strict_mcp_config=True,
+                                     env={"CLAUDE_CODE_SIMPLE": "", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", **claude_env(spec)})
+        async with ClaudeSDKClient(options) as client:
+            info = await client.get_server_info() or {}
+        return [c for c in map(_choice, info.get("models") or []) if c is not None]
+
+    return asyncio.run(asyncio.wait_for(ask(), CLAUDE_MODELS_WAIT_S))
+
+
+def _models_file() -> Path:
+    return config.home() / "claude_models.json"
+
+
+def _saved_models() -> dict[str, list[dict]]:
+    saved: Any = {}
+    with contextlib.suppress(OSError, ValueError):
+        saved = json.loads(_models_file().read_text(encoding="utf-8"))
+    return {k: v for k, v in saved.items() if isinstance(v, list) and v} if isinstance(saved, dict) else {}
+
+
+def _read_models(program: str, key: str, spec: dict) -> list[dict]:
+    """Ask the program for its list now, and keep it (in memory, and in the file when it answered)."""
+    with _ASKING:
+        try:
+            found = _ask_models(program, spec)
+        except Exception as exc:  # noqa: BLE001 - not signed in, an old program, or it did not answer in time
+            print(f"litwik: could not read the models of {program}: {type(exc).__name__}: {exc}"[:300], file=sys.stderr, flush=True)
+            found = []
+        had = _CLAUDE_MODELS.get(key, (0.0, []))[1]
+        if not found and had:  # a failed read keeps the list it had, and is tried again after CLAUDE_MODELS_RETRY_S
+            _CLAUDE_MODELS[key] = (time.time() - CLAUDE_MODELS_FRESH_S + CLAUDE_MODELS_RETRY_S, had)
+            return had
+        _CLAUDE_MODELS[key] = (time.time(), found)
+        if found:
+            with contextlib.suppress(OSError, ValueError):
+                path = _models_file()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # (only the programs on this computer now: an older version's list goes)
+                kept = {k: v for k, v in _saved_models().items() if k.split("|")[0] != program}
+                path.write_text(json.dumps(kept | {key: found}, indent=1), encoding="utf-8")
+        return found
+
+
+def _program_key(spec: dict) -> tuple[str, str] | None:
+    program = claude_program(spec)
+    if not program:
+        return None
+    try:
+        return program, f"{program}|{os.stat(program).st_mtime}"  # (a new version is a new file: its own list)
+    except OSError:
+        return None
+
+
+def claude_models(spec: dict, fresh: bool = False) -> list[dict]:
+    """The models a Claude connection offers (_choice), as its program lists them; [] when it cannot be asked (then the
+    connection's fixed list is shown). `fresh`: ask the program now. Otherwise the list read last, from memory or from
+    claude_models.json; one read more than a day ago is read again in the background, and the old one given meanwhile."""
+    found = _program_key(spec)
+    if found is None:
+        return []
+    program, key = found
+    if fresh:
+        return _read_models(program, key, spec)
+    seen = _CLAUDE_MODELS.get(key)
+    if seen is not None:
+        age = time.time() - seen[0]
+        if seen[1] and age > CLAUDE_MODELS_FRESH_S and not _ASKING.locked():
+            threading.Thread(target=_read_models, args=(program, key, spec), daemon=True).start()
+        if seen[1] or age < CLAUDE_MODELS_RETRY_S:
+            return seen[1]
+    saved = _saved_models()
+    if key in saved and seen is None:  # the list from before this start, until the start-up read has answered
+        _CLAUDE_MODELS[key] = (0.0, saved[key])  # (read at time 0: the next look after this one reads it again)
+        return saved[key]
+    return _read_models(program, key, spec)
+
+
+def refresh_claude_models() -> None:
+    """Read each ready Claude connection's list from its program now: the service does this as it starts, in the
+    background, so the menu follows Claude Code's updates."""
+    for spec in agents().values():
+        if spec.get("kind") == "claude-code" and not claude_ready(spec):
+            claude_models(spec, fresh=True)
+
+
 def sends_to(spec: dict) -> str:
     """Where what a Claude connection reads is sent, in the app's words."""
     return "Anthropic, with your own API key" if on_key(spec) else "Anthropic, on your own sign-in"
@@ -564,7 +700,10 @@ def describe() -> list[dict]:
                  "edit_scope": "the wiki, its setup and your documents" if spec["kind"] == "claude-code" else "your documents and this wiki's setup"}
         if spec["kind"] == "claude-code":
             note = claude_ready(spec)
-            entry |= {"available": not note, "local": False, "sends_to": sends_to(spec), "note": note}
+            choices = claude_models(spec) if not note else []
+            if choices:  # the program's own list: its values are what the model picker sends
+                entry["models"] = [c["value"] for c in choices]
+            entry |= {"available": not note, "local": False, "sends_to": sends_to(spec), "note": note, "choices": choices}
         else:
             host = spend.hostname(str(spec.get("base_url", "")))  # as a URL parser reads it (localhost@api... is api...)
             local = host in ("localhost", "127.0.0.1", "::1")
@@ -1225,6 +1364,7 @@ class ClaudeRuntime:
         self.knowledge = "auto"
         self.told_mode = session.mode  # what Claude Code last knew about its permission to change things
         self.full = False         # whether Claude Code was started with its full tools: they are fixed when it starts
+        self.started = (False, "")  # and whether in auto mode, and with what effort
         self.conversation = ""    # Claude Code's own id of this conversation, to go on with it after a restart
         # whether the program runs on an API key (billed by use): the connection says so, and then the program itself as it starts
         self.billed = on_key(getattr(session, "spec", None) or {})
@@ -1302,7 +1442,9 @@ class ClaudeRuntime:
         Glob allowed here, call by call, inside its own folders (they are not allowed outright for it, so that a read
         elsewhere is put to the user as Claude Code would put it)."""
         out = self._held(input_data)
-        if not out and mode_of(self.session.mode) == "full" and str(input_data.get("tool_name", "")) in READ_TOOLS:
+        if out is _LEFT_TO_CLAUDE:  # auto mode: what full mode would ask about goes to Claude Code's own check
+            return {}
+        if not out and full_tools(self.session.mode) and str(input_data.get("tool_name", "")) in READ_TOOLS:
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}
         return out
 
@@ -1316,9 +1458,12 @@ class ClaudeRuntime:
         knowledge base's folder. A read outside its folders, every write, and an agent of its own are put to the user;
         commands, code and the web are left to Claude Code's own permissions, which ask through this chat."""
         deny = _denied
-        full = mode_of(self.session.mode) == "full"
+        full = full_tools(self.session.mode)
+        auto = mode_of(self.session.mode) == "auto"
 
         def ask(why: str) -> dict:
+            if auto:  # auto mode: Claude Code's own safety check decides what full mode puts to the person
+                return _LEFT_TO_CLAUDE
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": why}}
 
         def with_input(changed: dict) -> dict:  # only for tools this chat allows outright
@@ -1687,13 +1832,15 @@ class ClaudeRuntime:
         instructions.write_bytes(append.encode("utf-8"))  # as it is: no byte-order mark, no line ends made \r\n
         served = folder / "service_token.json"  # the wiki's own tools: written below, just before Claude Code starts
         mode = mode_of(self.session.mode)
-        full = mode == "full"
+        full = full_tools(mode)
+        effort = effort_of(getattr(self.session, "effort", ""))
         # Its own tools by a list, all others taken away. With its full tools (the user's choice) no list is given, so
         # Claude Code offers all of its own, and only FULL_NEVER is taken away.
         offered = {} if full else {"tools": CHAT_TOOLS}
         options = ClaudeAgentOptions(
             **offered, **({"resume": self.conversation} if self.conversation else {}),
             cwd=str(self.session.start_root), cli_path=claude_program(self.session.spec), model=self.session.model or None,
+            **({"effort": effort} if effort else {}),
             system_prompt={"type": "preset", "preset": "claude_code"},
             # the wiki's own tools come from this service, so the chat shares the loaded models (`served`, below)
             extra_args={"append-system-prompt-file": str(instructions), "mcp-config": str(served)},
@@ -1721,7 +1868,9 @@ class ClaudeRuntime:
             # its own tools by a list, all others taken away; CHAT_NEVER once more; and keys by name, which Claude
             # Code leaves out of every Grep and Glob
             disallowed_tools=[*(FULL_NEVER if full else CHAT_NEVER), *_deny_rules(wiki)],
-            permission_mode="default",
+            # auto: Claude Code's own safety check decides what it would otherwise ask; this chat's guard still refuses
+            # what it never allows, and leaves to the check what it would put to the person in full mode
+            permission_mode="auto" if mode == "auto" else "default",
             can_use_tool=self._ask,
             # the user's choice of knowledge system for a message is enforced here, tool call by tool call
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[self._guard])]})
@@ -1738,6 +1887,13 @@ class ClaudeRuntime:
             shutil.rmtree(folder, ignore_errors=True)
         self.client = client  # only once it has started: a start that failed is tried again with the next message
         self.full = full
+        self.started = (mode == "auto", effort)
+        if mode == "auto":  # an account or a model without auto mode: Claude Code starts in its default mode instead
+            with contextlib.suppress(Exception):
+                now = ((await client.get_server_info()) or {}).get("current_permission_mode")
+                if now and now != "auto":
+                    self.emit({"type": "error", "message": f"Claude Code did not start in auto mode (it is in '{now}' mode): "
+                                                           "it asks before each action, as with full tools."})
         self.totals = [0, 0, 0.0]  # a program that has just started counts its session from nothing
 
     async def run(self, text: str, emit: Emit, knowledge: str = "auto") -> None:
@@ -1752,7 +1908,9 @@ class ClaudeRuntime:
             return
         # Claude Code's tools are fixed when it starts: a switch to or from its full tools starts it again, and it goes
         # on with the same conversation
-        if self.client is not None and (mode_of(self.session.mode) == "full") != self.full:
+        # (and so does a switch to or from auto mode, or another effort)
+        if self.client is not None and (full_tools(self.session.mode) != self.full or self.started != (
+                mode_of(self.session.mode) == "auto", effort_of(getattr(self.session, "effort", "")))):
             await self.close()
         if self.client is None:
             await self._connect()
@@ -1830,6 +1988,7 @@ class Session:
         self.pending_wiki: str | None = None  # a wiki the person chose while a turn ran: taken when the turn ends
         self._mode = "read" if remote is not None else mode  # (a chat on a lab server wiki reads, whatever was asked)
         self.model, self.service_url = model, service_url
+        self.effort = ""  # Claude Code's effort level (EFFORTS), "" for the model's default: it may change between messages
         self.pending: dict[str, asyncio.Future] = {}
         self.busy = False
         self.created = time.time()
@@ -1853,7 +2012,8 @@ class Session:
         self._mode = value
 
     def info(self) -> dict:
-        return {"id": self.id, "wiki": self.wiki_name, "agent": self.agent, "model": self.model, "mode": self.mode, "busy": self.busy}
+        return {"id": self.id, "wiki": self.wiki_name, "agent": self.agent, "model": self.model, "mode": self.mode,
+                "effort": self.effort, "busy": self.busy}
 
     def switch(self, wiki_name: object, by: str = "person") -> dict:
         """Change the wiki this chat reads and cites from; the conversation and the documents folder stay. A change the
@@ -1904,20 +2064,23 @@ class Session:
                         self._put({"type": "error", "message": f"could not change to wiki '{name}': {type(exc).__name__}: {exc}"[:600]})
                 self._put(None)
 
-    async def turn(self, text: str, knowledge: str = "auto", mode: str | None = None) -> AsyncIterator[dict]:
+    async def turn(self, text: str, knowledge: str = "auto", mode: str | None = None, effort: str | None = None) -> AsyncIterator[dict]:
         """Send one message and yield the agent's events until its turn ends. `knowledge` says which knowledge
-        system this message is put to: "wiki", "papers", or "auto" for the agent to choose. `mode` ("read" or
-        "edit"), when given, sets whether the chat may change things from this message on; the conversation goes on."""
+        system this message is put to: "wiki", "papers", or "auto" for the agent to choose. `mode` (MODES), when given,
+        sets what the chat may do from this message on; `effort` (EFFORTS, or "" for the default) how hard a Claude
+        chat thinks. The conversation goes on."""
         knowledge = knowledge_of(knowledge)
         if self.busy:
             yield {"type": "error", "message": "This chat is still answering the last message."}
             return
         if mode in MODES:
             try:
-                self.mode = mode if mode != "full" or self.spec["kind"] == "claude-code" else "edit"
+                self.mode = mode if not full_tools(mode) or self.spec["kind"] == "claude-code" else "edit"
             except ValueError as exc:  # a chat on a lab server wiki stays read-only
                 yield {"type": "error", "message": str(exc)}
                 return
+        if effort is not None:
+            self.effort = effort_of(effort)
         self.busy = True
         while not self._events.empty():
             self._events.get_nowait()
@@ -1997,7 +2160,7 @@ class Sessions:
             if not model:
                 raise ValueError(f"choose a model for {spec.get('label', agent)}")
         mode = mode_of(mode)
-        if mode == "full" and spec["kind"] != "claude-code":  # only Claude Code has tools of its own to be given in full
+        if full_tools(mode) and spec["kind"] != "claude-code":  # only Claude Code has tools of its own to be given in full
             mode = "edit"
         local = wiki_name in self.wikis
         session = Session(wiki_name, self.wikis[wiki_name] if local else None, agent, spec, model or spec.get("model", ""), mode,

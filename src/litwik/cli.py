@@ -55,6 +55,7 @@ TOOLS = {
     "runs": "the scheduled weekly run: its limits, the ingest queue, and what each run recorded (show, record, queue)",
     "flows": "workflow scripts run by litwik: every agent with no shell or web, held to the files it is given (run, list, check)",
     "request_openalex_key": "request your own OpenAlex key (interactive)",
+    "get_models": "download the search models into litwik's models folder (--dir DIR saves it; --no-download)",
     "get_xpdf": "install Xpdf 4's pdftotext, which reads PDF supplements, into litwik's own folder (--force: again)",
     "doctor": "check that this install works: Python, SQLite, PyTorch, the app, the models, outside programs; a small test build",
 }

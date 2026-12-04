@@ -281,10 +281,12 @@ def forget(name: str) -> None:
     _write(path, tomlfile.set_value(path.read_text(encoding="utf-8"), "wikis", name, None))
 
 
-def _model_cache() -> str:
-    """A line for a new wiki's [kb] table that points it at the models another wiki on this machine has already
-    downloaded, so making a wiki does not fetch the embedding and reranking models a second time. "" when no wiki
-    has a model cache yet."""
+def _model_cache(root: Path | None) -> str:
+    """A line for a new wiki's [kb] table that points it at the models folder: litwik's own (`root`, the `[models] dir`
+    of ~/.litwik/settings.toml) when it is set; else the models another wiki on this machine has already downloaded,
+    so making a wiki does not fetch the embedding and reranking models a second time. "" when neither is there."""
+    if root is not None:
+        return f"hf_home = {tomlfile.fmt(root.as_posix())}   # litwik's models folder ([models] dir in ~/.litwik/settings.toml)\n"
     for path in config.registry().values():
         try:
             other = config.load(config.find(str(path)))
@@ -344,6 +346,10 @@ def create(name: str, title: str, folder: str, topic: str, kb_dir: str = "", wik
         raise BuilderError(f"a lab server wiki is already connected as '{name}'", 409)
     if len(topic) < 15:
         raise BuilderError("say in a sentence what the wiki is about: the scope rules and the first screening question start from it")
+    try:
+        models = config.models_root()  # read before any folder is made: a setting that does not read writes nothing
+    except config.ConfigError as exc:
+        raise BuilderError(str(exc))
     root = Path(folder.strip().strip('"')).expanduser() if folder.strip() else default_root() / name
     if not root.is_absolute():
         raise BuilderError("give the full path of the folder to make the wiki in, or leave it empty for the usual place")
@@ -365,7 +371,7 @@ title = {tomlfile.fmt(title)}
 [kb]                       # derived data: local, rebuildable from this folder with `litwik build`
 {"dir = " + tomlfile.fmt(kb) if given else "# dir = ...              (when left out: <litwik's own folder>/kb/" + name + ")"}
 db = {tomlfile.fmt(name + ".sqlite")}
-{_model_cache()}
+{_model_cache(models)}
 [models]
 embed = {tomlfile.fmt(config.DEFAULT_EMBED)}
 rerank = {tomlfile.fmt(config.DEFAULT_RERANK)}
@@ -595,13 +601,14 @@ def try_search(wiki: Wiki, source: str, query: str, n: int = 5) -> dict:
 FETCH_TRIAL = [_fetch_trial]  # a list so a test can stand in for the network
 
 
-def key_slots(wiki: Wiki) -> list[dict]:
+def key_slots(wiki: Wiki | None) -> list[dict]:
     """Every key litwik can use for this wiki: the two services' and each chat agent's. Says where each is kept and
-    whether one is there. Never a key."""
+    whether one is there. Never a key. With no wiki (a member who reads lab server wikis only), the chat agents' only:
+    the services' keys are for building a wiki."""
     from . import agents
 
     out = []
-    for service in KEYS:
+    for service in KEYS if wiki is not None else ():
         state = _key_state(wiki, service)
         default = wiki.kb_dir / f"{service}_key.txt"  # where a wiki's own key sits when wiki.toml names no other place
         own = service in wiki.keys or default.is_file() or default.with_name(default.name + ".txt").is_file()
@@ -624,7 +631,7 @@ CHECKS = {"openalex": "It asks OpenAlex for one record in the way only a key all
           "typesafe": "It sends the service an empty request, which it turns down unread when the key is good. Nothing is billed."}
 
 
-def _key_file(wiki: Wiki, slot_id: str, where: str) -> Path:
+def _key_file(wiki: Wiki | None, slot_id: str, where: str) -> Path:
     slot = next((k for k in key_slots(wiki) if k["id"] == slot_id), None)
     if slot is None:
         raise BuilderError(f"there is no key '{slot_id}'", 404)
@@ -635,7 +642,7 @@ def _key_file(wiki: Wiki, slot_id: str, where: str) -> Path:
     return Path(slot["file"]) if slot["own_file"] or not slot["can_be_shared"] else wiki.kb_dir / f"{slot['service']}_key.txt"
 
 
-def save_key(wiki: Wiki, slot_id: str, key: str, where: str = "shared") -> dict:
+def save_key(wiki: Wiki | None, slot_id: str, key: str, where: str = "shared") -> dict:
     """Write a pasted key to its file (one line). The key is never returned, logged or shown again."""
     key = str(key).strip()
     if not key:
@@ -649,7 +656,7 @@ def save_key(wiki: Wiki, slot_id: str, key: str, where: str = "shared") -> dict:
             "note": "" if used == path else f"Saved, but this wiki reads its own key file instead: {used}"}
 
 
-def check_key(wiki: Wiki, slot_id: str) -> dict:
+def check_key(wiki: Wiki | None, slot_id: str) -> dict:
     """Ask the service whether it accepts the key on file: {"ok": True, False or None (could not tell), "detail"}."""
     from . import agents
 

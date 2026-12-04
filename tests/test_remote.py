@@ -212,6 +212,143 @@ def test_mcp_entry_has_no_token() -> None:
     check(entry["mcpServers"]["lab-ac"]["url"] == f"{URL}/mcp/ac/", f"the entry's url is the server's MCP ({text})")
 
 
+MCP_LAB_AC = {"mcpServers": {"lab-ac": {"type": "http", "url": f"{URL}/mcp/ac/",
+                                        "headers": {"Authorization": "Bearer ${LITWIK_LAB_AC_TOKEN}"}}}}
+
+
+def test_get_remotes_lists() -> None:
+    print("test_get_remotes_lists")
+    status, body, _ = member("GET", "/api/remotes")
+    got = json.loads(body) if status == 200 else {}
+    listed = got.get("remotes", [])
+    check(status == 200 and [r.get("alias") for r in listed] == ["lab-ac"], f"GET /api/remotes lists lab-ac ({status}, {body[:200]!r})")
+    entry = listed[0] if listed else {}
+    check(entry.get("url") == URL and entry.get("wiki") == "ac", f"its url and wiki are the saved ones ({entry})")
+    check(entry.get("mcp") == MCP_LAB_AC, f"its mcp is the .mcp.json entry naming LITWIK_LAB_AC_TOKEN ({entry.get('mcp')})")
+    check(entry.get("export") == remote.export_line("lab-ac"), f"its export is export_line('lab-ac') ({entry.get('export')})")
+    check(TOKEN.encode() not in body, "the token is not in the answer")
+
+
+def test_remote_route_shapes() -> None:
+    print("test_remote_route_shapes")
+    for method, path, code in (("GET", "/api/remotes/lab-ac", 405), ("DELETE", "/api/remotes", 405),
+                               ("GET", "/api/remotes/lab-ac/x", 404), ("DELETE", "/api/remotes/Bad..x", 404)):
+        status, body, _ = member(method, path)
+        want = "method not allowed" if code == 405 else "no such route"
+        check(status == code and json.loads(body) == {"error": want}, f"{method} {path} gets {code} ({status}, {body[:160]!r})")
+    check("lab-ac" in config.remotes(), "lab-ac is still connected")
+
+
+def test_delete_remote() -> None:
+    print("test_delete_remote")
+    status, body, _ = member("DELETE", "/api/remotes/lab-ac")
+    check(status == 200 and json.loads(body) == {"disconnected": "lab-ac"}, f"DELETE /api/remotes/lab-ac gets 200 ({status}, {body[:160]!r})")
+    check(config.remotes() == {} and not remote.token_file("lab-ac").exists(), f"config.remotes() is empty ({config.remotes()})")
+    status, body, _ = member("DELETE", "/api/remotes/lab-ac")
+    check(status == 404 and json.loads(body) == {"error": "no lab server wiki lab-ac"}, f"again it gets 404 ({status}, {body[:160]!r})")
+
+
+def test_post_remote_hides_token() -> None:
+    print("test_post_remote_hides_token")
+    import contextlib
+    import io
+    import logging
+
+    captured = io.StringIO()
+    handler = logging.StreamHandler(captured)
+    handler.setLevel(logging.DEBUG)
+    loggers = [logging.getLogger(name) for name in ("", "uvicorn", "uvicorn.error", "uvicorn.access", "httpx", "httpcore")]
+    levels = [lg.level for lg in loggers]
+    for lg in loggers:
+        lg.addHandler(handler)
+        lg.setLevel(logging.DEBUG)
+    try:
+        with contextlib.redirect_stderr(captured), contextlib.redirect_stdout(captured):
+            before = len(LOG)
+            status, body, _ = member("POST", "/api/remotes", {"url": URL, "alias": "lab-ac", "token": TOKEN})
+    finally:
+        for lg, level in zip(loggers, levels):
+            lg.removeHandler(handler)
+            lg.setLevel(level)
+    got = json.loads(body) if status == 200 else {}
+    check(status == 200 and got.get("title") == "AC wiki" and got.get("alias") == "lab-ac" and got.get("wiki") == "ac",
+          f"POST /api/remotes connects lab-ac ({status}, {body[:200]!r})")
+    check(got.get("mcp") == MCP_LAB_AC and got.get("export") == remote.export_line("lab-ac"), f"its mcp and export come back ({got})")
+    check(TOKEN.encode() not in body, "the token is not in the answer")
+    log = captured.getvalue() + "\n".join(LOG[before:])
+    check(TOKEN not in log, f"the token is not in the captured log ({len(log)} characters)")
+    check(remote.token_file("lab-ac").read_text(encoding="utf-8") == TOKEN, "the token is in its file")
+
+    real = remote.connect
+
+    def refusing(url, alias, token, wiki=None):
+        raise ValueError(f"refused {token}")
+
+    remote.connect = refusing
+    try:
+        status, body, _ = member("POST", "/api/remotes", {"url": URL, "alias": "lab-zz", "token": TOKEN})
+    finally:
+        remote.connect = real
+    check(status == 400 and json.loads(body) == {"error": "refused [token]"}, f"a refusal naming the token says [token] ({status}, {body[:160]!r})")
+
+
+def test_post_remote_bad() -> None:
+    print("test_post_remote_bad")
+    try:
+        remote.connect(URL, "lab-wrong", "wrong-token")
+        expected = None
+    except ValueError as exc:
+        expected = str(exc)
+    status, body, _ = member("POST", "/api/remotes", {"url": URL, "alias": "lab-wrong", "token": "wrong-token"})
+    check(status == 400 and expected and json.loads(body) == {"error": expected}, f"a wrong token gets 400 with connect's message ({status}, {body[:160]!r})")
+    for sent, want in (({"url": URL, "alias": "lab-x"}, "url, alias and token are needed"),
+                       ({"url": URL, "alias": "lab-x", "token": "   "}, "url, alias and token are needed"),
+                       ([1], "send a JSON object"),
+                       ({"url": URL, "alias": "lab-x", "token": "t", "wiki": 3}, "wiki is a name"),
+                       ({"url": URL, "alias": "lab-x", "token": "a b"}, "the token has characters a token cannot have")):
+        status, body, _ = member("POST", "/api/remotes", sent)
+        check(status == 400 and json.loads(body) == {"error": want}, f"{json.dumps(sent)} gets 400 {want} ({status}, {body[:160]!r})")
+    req = urllib.request.Request(f"http://127.0.0.1:{MEMBER_PORT}/api/remotes", data=b"{not json", method="POST",
+                                 headers={"X-Litwik": "1", "Content-Type": "application/json", **servicetoken.header()})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            status, body = r.status, r.read()
+    except urllib.error.HTTPError as exc:
+        status, body = exc.code, exc.read()
+    check(status == 400 and json.loads(body) == {"error": "send a JSON object"}, f"a body that is not JSON gets 400 ({status}, {body[:160]!r})")
+    check(set(config.remotes()) == {"lab-ac"}, f"only lab-ac is connected ({sorted(config.remotes())})")
+
+
+def test_export_line_quotes() -> None:
+    print("test_export_line_quotes")
+    plain = remote.export_line("lab-ac")
+    check(plain == f'export LITWIK_LAB_AC_TOKEN="$(cat {remote.token_file("lab-ac")})"',
+          f"a path with no space is written as it is ({plain})")
+    old = os.environ["LITWIK_HOME"]
+    os.environ["LITWIK_HOME"] = str(T / "my home" / "litwik")
+    try:
+        line = remote.export_line("lab-ac")
+        path = remote.token_file("lab-ac")
+    finally:
+        os.environ["LITWIK_HOME"] = old
+    check(f"'{path}'" in line and line == f"export LITWIK_LAB_AC_TOKEN=\"$(cat '{path}')\"",
+          f"a path under 'my home' is quoted with ' ({line})")
+    os.environ["LITWIK_HOME"] = str(T / "user" / ".litwik")
+    try:
+        line = remote.export_line("lab-ac")
+    finally:
+        os.environ["LITWIK_HOME"] = old
+    check(line == 'export LITWIK_LAB_AC_TOKEN="$(cat ~/.litwik/keys/remote-lab-ac.txt)"', f"a path under the home folder starts with ~ ({line})")
+
+
+def test_remotes_first_run() -> None:
+    print("test_remotes_first_run")
+    status, body = first_run("GET", "/api/remotes")
+    got = json.loads(body) if status == 200 else {}
+    check(status == 200 and [r.get("alias") for r in got.get("remotes", [])] == ["lab-ac"],
+          f"first-run GET /api/remotes answers 200 ({status}, {body[:200]!r})")
+
+
 FIRST: list = []  # the first-run service of a member home with only a remote: (server, thread, port)
 
 
@@ -259,6 +396,32 @@ def test_first_run_relays() -> None:
     check(status == 200 and b"PAGE-A-31" in body, f"first-run GET /api/wikis/lab-ac/pages/a holds PAGE-A-31 ({status}, {body[:160]!r})")
 
 
+def test_first_run_agents() -> None:
+    """A member with no wiki of this computer: Agents and the connections answer, and a chat opens on lab-ac."""
+    print("test_first_run_agents")
+    status, body = first_run("GET", "/api/agents")
+    check(status == 200 and isinstance(json.loads(body), (list, dict)), f"first-run GET /api/agents answers ({status}, {body[:160]!r})")
+    status, body = first_run("GET", "/api/connections?wiki=lab-ac")
+    rows = json.loads(body).get("connections", []) if status == 200 else []
+    ids = [r.get("id") for r in rows]
+    check(status == 200 and "claude" in ids, f"first-run GET /api/connections lists the connections, Claude among them ({status}, {ids})")
+    check(not any(str(i).startswith("openalex") for i in ids), f"and no service key of a wiki ({ids})")
+    status, body = first_run("POST", "/api/wikis/lab-ac/agent/sessions", {"agent": "claude", "mode": "full"})
+    got = json.loads(body) if body else {}
+    check(status == 200 and got.get("id") and got.get("mode") == "read",
+          f"first-run opens a chat on lab-ac, read only ({status}, {body[:200]!r})")
+    FIRST_CHAT[:] = [got.get("id", "")]
+    status, body = first_run("POST", f"/api/agent/sessions/{FIRST_CHAT[0]}/turn", {"text": "hi", "effort": "extreme"})
+    check(status == 400 and b"effort" in body, f"a turn with an effort Claude Code does not take is refused ({status}, {body[:160]!r})")
+    status, body = first_run("POST", "/api/wikis/nowhere/agent/sessions", {"agent": "claude"})
+    check(status == 404, f"a chat on a wiki that is neither here nor connected is refused ({status}, {body[:160]!r})")
+    status, body = first_run("GET", "/api/wikis/any/builder")
+    check(status == 404 and b"no wiki yet" in body, f"the other routes still say there is no wiki yet ({status})")
+
+
+FIRST_CHAT: list[str] = []
+
+
 def test_take_over_after_relay() -> None:
     print("test_take_over_after_relay")
     status, body = first_run("POST", "/api/builder/wikis", {"name": "mine", "title": "Mine", "folder": str(T / "made" / "mine"),
@@ -271,6 +434,9 @@ def test_take_over_after_relay() -> None:
     check(entry.get("remote") is True, f"lab-ac is still marked remote ({entry})")
     status, body = first_run("GET", "/api/wikis/lab-ac/pages/a")
     check(status == 200 and b"PAGE-A-31" in body, f"lab-ac is still relayed after the take-over ({status})")
+    if FIRST_CHAT and FIRST_CHAT[0]:
+        status, body = first_run("DELETE", f"/api/agent/sessions/{FIRST_CHAT[0]}")
+        check(status == 404, f"the chat held by the first-run service ended at the take-over ({status}, {body[:120]!r})")
 
 
 def test_revoked_token_is_not_401() -> None:
@@ -790,6 +956,12 @@ def test_ollama_chat_on_remote() -> None:
 if __name__ == "__main__":
     try:
         test_connect_saves_token_privately()
+        test_get_remotes_lists()
+        test_remote_route_shapes()
+        test_export_line_quotes()
+        test_delete_remote()
+        test_post_remote_hides_token()
+        test_post_remote_bad()
         test_listed_while_online()
         test_relay_reads_remote_page()
         test_relay_refuses_writes()
@@ -808,6 +980,8 @@ if __name__ == "__main__":
             start_first_run()
             test_first_run_lists_remote()
             test_first_run_relays()
+            test_remotes_first_run()
+            test_first_run_agents()
             test_take_over_after_relay()
         finally:
             stop_first_run()
