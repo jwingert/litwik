@@ -498,6 +498,20 @@ def test_marker_written_first() -> None:
           f"an empty litwik-setup.txt (a write cut off part way) installs again ({done.returncode}: {done.stderr.strip()})")
 
 
+def test_bad_payload_refused() -> None:
+    t = new_t("bad_payload")
+    data = SETUP.read_bytes()
+    at = data.index(b"\n__LITWIK_PAYLOAD__\n") + len(b"\n__LITWIK_PAYLOAD__\n")
+    cut = t / "cut-setup.run"
+    cut.write_bytes(data[:at + 40])  # the payload cut off: tar cannot extract the launcher
+    done = subprocess.run([BASH, str(cut), "--yes", *folders(t), "--build", "cpu"], capture_output=True, text=True,
+                          env=env_for(t), stdin=subprocess.DEVNULL, cwd=t)
+    check(done.returncode == 1 and "did not extract" in done.stderr,
+          f"a cut-off payload: exit 1, said ({done.returncode}: {done.stderr.strip()})")
+    check(not list((t / "p").glob(".litwik.*")) and not (t / "p" / "litwik").exists(),
+          f"and no temp file or launcher is left ({tree(t / 'p')})")
+
+
 if os.name == "nt":
     print("skipped on Windows: the Linux installer is a bash script")
     sys.exit(0)
@@ -518,7 +532,7 @@ for test in (test_build_refuses_missing, test_build_refuses_missing_windows, tes
              test_space_paths_refused, test_marker_written_first,
              test_empty_value_refused, test_unlistable_prefix_refused,
              test_newline_name_prefix_refused, test_command_quoting_for_sh,
-             test_models_remembered, test_litwik_home_literal_refused):
+             test_models_remembered, test_litwik_home_literal_refused, test_bad_payload_refused):
     print(test.__name__)
     test()
 

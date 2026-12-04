@@ -73,7 +73,7 @@ For example `bash litwik-<version>-linux-x86_64-setup.run --yes --build cpu` or
   `SHA256SUMS`.
 - **Upgrading.** Run the newer installer. It replaces the program and its Python in place: on Windows it installs
   into the earlier install's folder; on Linux give the same `--prefix` and `--bin` as before (nothing, when the
-  install used the defaults). It offers the earlier install's models folder. One litwik for each user: on Windows a second program folder is refused
+  install used the defaults; a different `--prefix` is a second, separate install). It offers the earlier install's models folder. One litwik for each user: on Windows a second program folder is refused
   (`uninstall it first`).
 - **Uninstalling.** Linux: `bash litwik-<version>-linux-x86_64-setup.run --uninstall` (with the `--prefix` and
   `--bin` of the install, when they were not the defaults). Windows: Settings, Apps, litwik, Uninstall (or
@@ -188,6 +188,10 @@ cd web && npm ci && npm run build && cd ..    # Node.js 20.19 or later; the app 
 uv run litwik doctor
 python tests/run_portable.py   # with the environment's Python: the tests that need no private wiki
 ```
+
+`uv run` without `--extra` syncs the default torch build again (CUDA 13), so run `uv run --extra cu126 litwik …`
+(the build you synced) or `.venv/bin/litwik` directly. A venv that mixes two builds (`libcudnn.so.9` missing):
+`rm -rf .venv` and `uv sync --extra <build>` again.
 
 `uv.lock` holds the tested environment (Python 3.12, torch 2.11, sentence-transformers 6.3, transformers 5.23, and
 the rest). `pip install -e .` also works in any Python 3.12 or later whose SQLite can load extensions, with PyTorch

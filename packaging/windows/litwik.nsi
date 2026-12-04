@@ -13,7 +13,7 @@
 ;   /D=        the program folder (last on the line, no quotes); without it, the earlier install's, else
 ;              %LOCALAPPDATA%\Programs\litwik
 ;
-; <program folder>\litwik-setup.txt (build=, version=, done=, models= lines, as on Linux) reads done=0 before anything
+; <program folder>\litwik-setup.txt (build=, version=, done=, models= lines; UTF-16LE with no BOM, unlike Linux's UTF-8) reads done=0 before anything
 ; else is written, and done=1 only after the last step: a run that finds anything else installs Python again. The
 ; uninstaller removes only a folder that holds litwik-setup.txt; the models folder, the wikis and .litwik stay.
 ; Exit code (silent): 0 done, 1 not finished (run it again), 2 refused (nothing written).
