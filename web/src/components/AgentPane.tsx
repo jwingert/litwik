@@ -88,7 +88,13 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
   return (
     <aside className={`agent${embedded ? ' agent--embedded' : ''}`} aria-label="Chat with an agent">
       <header className="agent__head">
-        <select className="input" aria-label="Agent" value={agent?.id ?? ''} onChange={(e) => chat.choose({ agent: e.target.value, model: '' })}>
+        <select
+          className="input"
+          aria-label="Agent"
+          title={agent ? (agent.local ? `This agent runs on ${agent.sends_to}.` : `What the agent reads here is sent to ${agent.sends_to}.`) : ''}
+          value={agent?.id ?? ''}
+          onChange={(e) => chat.choose({ agent: e.target.value, model: '' })}
+        >
           {(chat.agents ?? []).map((a) => (
             <option key={a.id} value={a.id}>
               {a.label}
@@ -165,23 +171,10 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
         <div className="agent__note warn">
           <CircleAlert size={14} /> {agent.note}
         </div>
-      ) : agent && !agent.local ? (
-        <div className="agent__note">What the agent reads here is sent to {agent.sends_to}.</div>
-      ) : agent ? (
-        <div className="agent__note">This agent runs on {agent.sends_to}.</div>
       ) : null}
 
       <div className="agent__log" ref={scroller}>
         {chat.loading ? <Spinner /> : null}
-        {blocks.length === 0 && agent?.available ? (
-          <p className="muted" style={{ margin: 0 }}>
-            {chat.writing
-              ? 'Ask for help with this document: draft or rewrite a passage, find support for a claim, check what you wrote, or just talk it through. The agent sees the document and what you have selected in it, and can put its text into the page.'
-              : chat.view.startsWith('The user has Build open')
-                ? 'Ask for help setting this wiki up: the scope rules, the searches of each source, the tags and their questions. The agent reads the setup, tries searches, and proposes; it fills the forms in (in Manual, asking before each change).'
-                : 'Ask about the papers, a claim you want to cite, or the page you have open. Answers quote passages with their IDs, which open in the reader.'}
-          </p>
-        ) : null}
         {blocks.map((block, i) => (
           <BlockView key={i} block={block} wiki={block.wiki ?? wiki} known={knownOn(block.wiki ?? wiki)} onDecide={chat.decide} onReply={chat.reply} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} keyed={i === keyed && i !== chat.taken} />
         ))}
