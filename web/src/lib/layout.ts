@@ -6,7 +6,7 @@ import type { Ended, Need, Progress, UpdateInfo } from '../updatesApi';
 import type { DraftProgress } from './build';
 import { switchPath } from './chat';
 
-export type NavItem = 'library' | 'database' | 'wiki' | 'write' | 'agents' | 'build';
+export type NavItem = 'library' | 'database' | 'wiki' | 'write' | 'agents' | 'servers' | 'build';
 
 /** Whether a wiki's build has begun. A service older than the app does not say: a wiki with candidates has begun. */
 export function hasStarted(wiki: Pick<WikiInfo, 'started' | 'works'>): boolean {
@@ -14,12 +14,12 @@ export function hasStarted(wiki: Pick<WikiInfo, 'started' | 'works'>): boolean {
 }
 
 /** The navigation of one wiki. Database exists once a build has begun, and Wiki too for a wiki that builds pages. A lab
-    server wiki is read here only: Library, Wiki when it builds pages, and Agents. */
+    server wiki is read here only: Library, Wiki when it builds pages, and Agents. Lab servers is in every list. */
 export function navItems(wiki: Pick<WikiInfo, 'started' | 'works' | 'has_wiki' | 'remote'> | undefined): NavItem[] {
-  if (!wiki) return ['library', 'write', 'agents', 'build'];
-  if (wiki.remote === true) return ['library', ...(wiki.has_wiki !== false ? (['wiki'] as const) : []), 'agents'];
+  if (!wiki) return ['library', 'write', 'agents', 'servers', 'build'];
+  if (wiki.remote === true) return ['library', ...(wiki.has_wiki !== false ? (['wiki'] as const) : []), 'agents', 'servers'];
   const started = hasStarted(wiki);
-  return ['library', ...(started ? (['database'] as const) : []), ...(started && wiki.has_wiki !== false ? (['wiki'] as const) : []), 'write', 'agents', 'build'];
+  return ['library', ...(started ? (['database'] as const) : []), ...(started && wiki.has_wiki !== false ? (['wiki'] as const) : []), 'write', 'agents', 'servers', 'build'];
 }
 
 /** Whether a wiki is a lab server wiki, read through the relay: it has no build, PDF or update routes. */

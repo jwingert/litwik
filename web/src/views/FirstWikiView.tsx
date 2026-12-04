@@ -7,6 +7,7 @@ import { builderApi, type WikiRow } from '../builderApi';
 import { NewWikiForm } from '../components/builder/NewWikiForm';
 import { ErrorNote } from '../components/common';
 import { Logo } from '../components/Logo';
+import { SERVERS } from '../components/Shell';
 
 /** Where a wiki made in the app opens: its Build page, where the build starts at once, unless auto-generate was
  * turned off on the form. (Told by the router's state,
@@ -44,6 +45,9 @@ export function FirstWikiView(): JSX.Element {
     <div className="page lean firstwiki">
       <Logo label="litwik" />
       <NewWikiForm onMade={(row, auto) => open(row, setupAddress(row.name), auto)} />
+      <p className="lean__back">
+        <Link to={SERVERS}>Connect a lab server wiki</Link>
+      </p>
       <details className="lean__more">
         <summary>A wiki folder that already exists</summary>
         {error ? <ErrorNote error={error} /> : null}

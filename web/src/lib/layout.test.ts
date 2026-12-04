@@ -20,25 +20,25 @@ const info = (over: Partial<WikiInfo> = {}): WikiInfo => ({
 
 describe('the navigation', () => {
   it('shows Database and Wiki only once a build has started', () => {
-    expect(navItems(wiki({ started: false }))).toEqual(['library', 'write', 'agents', 'build']);
-    expect(navItems(wiki({ started: true }))).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'build']);
-    expect(navItems(undefined)).toEqual(['library', 'write', 'agents', 'build']);
+    expect(navItems(wiki({ started: false }))).toEqual(['library', 'write', 'agents', 'servers', 'build']);
+    expect(navItems(wiki({ started: true }))).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'servers', 'build']);
+    expect(navItems(undefined)).toEqual(['library', 'write', 'agents', 'servers', 'build']);
   });
 
   it('shows no Wiki for a wiki that builds no pages', () => {
-    expect(navItems(wiki({ started: true, has_wiki: false }))).toEqual(['library', 'database', 'write', 'agents', 'build']);
+    expect(navItems(wiki({ started: true, has_wiki: false }))).toEqual(['library', 'database', 'write', 'agents', 'servers', 'build']);
   });
 
   it('navItems remote wiki', () => {
-    expect(navItems({ ...wiki({ started: true }), remote: true })).toEqual(['library', 'wiki', 'agents']);
+    expect(navItems({ ...wiki({ started: true }), remote: true })).toEqual(['library', 'wiki', 'agents', 'servers']);
   });
 
   it('navItems remote search-only', () => {
-    expect(navItems({ ...wiki({ has_wiki: false }), remote: true })).toEqual(['library', 'agents']);
+    expect(navItems({ ...wiki({ has_wiki: false }), remote: true })).toEqual(['library', 'agents', 'servers']);
   });
 
   it('navItems local unchanged', () => {
-    expect(navItems(wiki({ started: true }))).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'build']);
+    expect(navItems(wiki({ started: true }))).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'servers', 'build']);
   });
 
   it('chatMoves local to local', () => {
