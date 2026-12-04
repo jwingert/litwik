@@ -212,6 +212,16 @@ if (( ! UNINSTALL )); then
     if [[ -e $COMMAND || -L $COMMAND ]] && ! ours_command; then
         refuse "$COMMAND is not this installer's: give --bin DIR"
     fi
+    for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
+        part=${pair#*:}
+        while :; do  # every part of the path that exists is a folder
+            if [[ -e $part || -L $part ]] && [[ ! -d $part ]]; then
+                refuse "setup: ${pair%%:*} ${pair#*:} is not a folder: $part is a file"
+            fi
+            [[ $part == / ]] && break
+            part=$(dirname -- "$part")
+        done
+    done
 fi
 
 # --- one setup at a time -------------------------------------------------------------------------------------------
@@ -220,24 +230,7 @@ mkdir -p -- "$LOCK_DIR"
 exec 9>>"$LOCK_DIR/.litwik-setup.lock"
 flock -n 9 || refuse 'another litwik setup is running'
 
-# --- uninstall -----------------------------------------------------------------------------------------------------
-if (( UNINSTALL )); then
-    if ours_command; then
-        if ! "$COMMAND" desktop --remove --no-command 9>&-; then
-            printf '%s\n' "setup: litwik desktop --remove failed: the menu entry may stay" >&2
-        fi
-        rm -f -- "$COMMAND"
-        echo "removed $COMMAND"
-    fi
-    if [[ -f $SETUP && ! -L $SETUP ]]; then
-        rm -rf -- "$PREFIX"
-        echo "removed $PREFIX"
-    fi
-    echo 'litwik uninstalled; the models folder, the wikis and ~/.litwik stay'
-    exit 0
-fi
-
-# --- install -------------------------------------------------------------------------------------------------------
+# --- litwik-setup.txt ----------------------------------------------------------------------------------------------
 read_setup() {  # key=value lines, never sourced
     OLD_BUILD='' OLD_VERSION='' OLD_DONE='' OLD_FOUND=0
     [[ -f $SETUP ]] || return 0
@@ -251,47 +244,85 @@ read_setup() {  # key=value lines, never sourced
         esac
     done <"$SETUP"
 }
-write_setup() {  # write_setup <done>, through a temp file renamed over the old one
-    printf 'build=%s\nversion=%s\ndone=%s\n' "$BUILD" "$VERSION" "$1" >"$SETUP.tmp"
-    mv -f -- "$SETUP.tmp" "$SETUP"
+write_setup() {  # write_setup <build> <version> <done>, through a new temp file renamed over the old one
+    local tmp
+    tmp=$(mktemp -- "$PREFIX/.litwik-setup.XXXXXX")
+    printf 'build=%s\nversion=%s\ndone=%s\n' "$1" "$2" "$3" >"$tmp"
+    chmod 644 -- "$tmp"
+    mv -f -- "$tmp" "$SETUP"
 }
 not_finished() {
     printf '%s\n' 'install not finished: run the installer again' >&2
     exit 1
 }
 
+# --- uninstall -----------------------------------------------------------------------------------------------------
+# litwik-setup.txt reads done=0 before anything is deleted and is deleted last, so a run cut off part way is found again.
+uninstall_not_finished() {
+    printf '%s\n' "uninstall not finished: $1; run setup --uninstall again" >&2
+    exit 1
+}
+if (( UNINSTALL )); then
+    OURS_PREFIX=0
+    if [[ -f $SETUP && ! -L $SETUP ]]; then
+        OURS_PREFIX=1
+        read_setup
+        write_setup "$OLD_BUILD" "$OLD_VERSION" 0
+    fi
+    if ours_command; then
+        "$COMMAND" desktop --remove --no-command 9>&- || uninstall_not_finished 'litwik desktop --remove failed'
+        rm -f -- "$COMMAND" || uninstall_not_finished "$COMMAND was not removed"
+        echo "removed $COMMAND"
+    fi
+    if (( OURS_PREFIX )); then
+        find "$PREFIX" -mindepth 1 -maxdepth 1 ! -name "$SETUP_FILE" -exec rm -rf -- {} + ||
+            uninstall_not_finished "$PREFIX was not removed"
+        { rm -f -- "$SETUP" && rmdir -- "$PREFIX"; } || uninstall_not_finished "$PREFIX was not removed"
+        echo "removed $PREFIX"
+    fi
+    echo 'litwik uninstalled; the models folder, the wikis and ~/.litwik stay'
+    exit 0
+fi
+
+# --- install -------------------------------------------------------------------------------------------------------
 read_setup
 mkdir -p -- "$PREFIX"
-write_setup 0
+write_setup "$BUILD" "$VERSION" 0
 if (( ! OLD_FOUND )) || [[ $OLD_BUILD != "$BUILD" || $OLD_VERSION != "$VERSION" || $OLD_DONE != 1 ]]; then
     rm -rf -- "$PREFIX/python"
 fi
 
 AT=$(awk '/^__LITWIK_PAYLOAD__$/ { print NR + 1; exit }' "$SELF")
 [[ -n $AT ]] || { printf '%s\n' "setup: no launchers in $SELF" >&2; exit 1; }
-tail -n +"$AT" -- "$SELF" | tar -xzO -f - "$BUILD" >"$PREFIX/.litwik.tmp"
-chmod 755 -- "$PREFIX/.litwik.tmp"
-mv -f -- "$PREFIX/.litwik.tmp" "$PREFIX/litwik"
+TMP=$(mktemp -- "$PREFIX/.litwik.XXXXXX")
+tail -n +"$AT" -- "$SELF" | tar -xzO -f - "$BUILD" >"$TMP"
+chmod 755 -- "$TMP"
+mv -f -- "$TMP" "$PREFIX/litwik"
 
 mkdir -p -- "$BIN"
+TMP=$(mktemp -- "$BIN/.litwik.XXXXXX")
 {
     printf '#!/bin/sh\n%s\n' "$MARKER"
     printf 'export PYAPP_INSTALL_DIR_LITWIK=%q\n' "$PREFIX/python"
     printf 'exec %q "$@"\n' "$PREFIX/litwik"
-} >"$COMMAND.tmp"
-chmod 755 -- "$COMMAND.tmp"
-mv -f -- "$COMMAND.tmp" "$COMMAND"
+} >"$TMP"
+chmod 755 -- "$TMP"
+mv -f -- "$TMP" "$COMMAND"
 
 GET=(get-models --dir "$MODELS")
 (( NO_MODELS )) && GET+=(--no-download)
 set +e
 if [[ $UI == zenity ]]; then
-    PIDS=$(mktemp)
-    { "$COMMAND" "${GET[@]}" 9>&- & echo $! >"$PIDS"; wait $!; } |
-        { zenity --progress --auto-close --title='litwik setup' --text='Downloading the search models' 9>&-; z=$?
-          (( z )) && kill "$(cat "$PIDS")" 2>/dev/null; exit $z; }
-    STATUS=("${PIPESTATUS[@]}")
-    rm -f -- "$PIDS"
+    FIFO_DIR=$(mktemp -d)
+    mkfifo -- "$FIFO_DIR/progress"
+    "$COMMAND" "${GET[@]}" >"$FIFO_DIR/progress" 9>&- &
+    GET_PID=$!
+    zenity --progress --auto-close --title='litwik setup' --text='Downloading the search models' <"$FIFO_DIR/progress" 9>&-
+    Z=$?
+    (( Z )) && kill "$GET_PID" 2>/dev/null
+    wait "$GET_PID"
+    STATUS=("$?" "$Z")
+    rm -rf -- "$FIFO_DIR"
 else
     "$COMMAND" "${GET[@]}" 9>&- | while IFS= read -r line; do
         case $line in
@@ -307,6 +338,6 @@ set -e
 if [[ ${LITWIK_SETUP_NO_DESKTOP:-} != 1 ]]; then
     "$COMMAND" desktop --no-command 9>&- || not_finished
 fi
-write_setup 1
+write_setup "$BUILD" "$VERSION" 1
 echo "litwik installed: $PREFIX; models in $MODELS"
 exit 0

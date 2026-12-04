@@ -35,7 +35,15 @@ FAKE = """#!/bin/sh
 printf '%s\\n' "$0 $PYAPP_INSTALL_DIR_LITWIK $*" >> "$LITWIK_FAKE_LOG"
 if [ "$1" = get-models ]; then
     [ "${{LITWIK_FAKE_FAIL:-0}}" = 1 ] && exit 1
+    if [ "${{LITWIK_FAKE_SLOW:-0}}" = 1 ]; then
+        printf '10\\n'
+        sleep 3 </dev/null >/dev/null 2>&1
+        printf '%s\\n' "get-models finished" >> "$LITWIK_FAKE_LOG"
+    fi
     printf '50\\n# fake\\n100\\n'
+fi
+if [ "$1" = desktop ] && [ "${{LITWIK_FAKE_DESKTOP_FAIL:-0}}" = 1 ]; then
+    exit 1
 fi
 exit 0
 """
@@ -228,6 +236,87 @@ def test_uninstall_keeps_models() -> None:
     check(f"desktop --remove --no-command" in log(t), "the launcher was asked to take its menu entry away")
 
 
+def test_temp_names_are_new() -> None:
+    t = new_t("temp_names")
+    (t / "bin").mkdir()
+    (t / "victim").write_text("keep", encoding="utf-8")
+    (t / "bin" / "litwik.tmp").symlink_to(t / "victim")
+    done = setup(t, "--yes", *folders(t))
+    check(done.returncode == 0 and (t / "victim").read_text(encoding="utf-8") == "keep"
+          and os.readlink(t / "bin" / "litwik.tmp") == str(t / "victim"),
+          f"a <bin>/litwik.tmp link already there: its target and the link are kept ({done.stderr.strip()})")
+    check(sorted(p.name for p in (t / "bin").iterdir()) == ["litwik", "litwik.tmp"], "and no temp file is left in <bin>")
+
+
+def test_bad_folder_refused() -> None:
+    t = new_t("bad_folder")
+    (t / "file").write_text("mine", encoding="utf-8")
+    for flag, path in (("--models", t / "file"), ("--models", t / "file" / "sub"), ("--bin", t / "file" / "bin")):
+        args = folders(t)
+        args[args.index(flag) + 1] = str(path)
+        done = setup(t, "--yes", *args)
+        check(done.returncode == 2 and "is not a folder" in done.stderr, f"{flag} {path}: exit 2 ({done.returncode}: {done.stderr.strip()})")
+    check(tree(t) == ["file", "home"], f"nothing is written ({tree(t)})")
+    done = setup(t, "--yes", *folders(t))
+    (t / "p" / "python").mkdir()
+    (t / "p" / "python" / "x").write_text("x", encoding="utf-8")
+    args = folders(t)
+    args[args.index("--models") + 1] = str(t / "file" / "sub")
+    done = setup(t, "--yes", "--build", "cu128", *args)
+    check(done.returncode == 2 and (t / "p" / "python" / "x").exists()
+          and (t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[-1] == "done=1",
+          "an install there is kept: its Python stays, done=1 stays")
+
+
+def test_uninstall_cut_off_keeps_marker() -> None:
+    t = new_t("uninstall_cut_off")
+    done = setup(t, "--yes", *folders(t))
+    locked = t / "p" / "python" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "f").write_text("f", encoding="utf-8")
+    locked.chmod(0o500)
+    try:
+        done = setup(t, "--uninstall", *folders(t))
+        marker = t / "p" / "litwik-setup.txt"
+        check(done.returncode == 1 and "uninstall not finished" in done.stderr, f"a file that cannot be deleted: exit 1 ({done.returncode}: {done.stderr.strip()})")
+        check(marker.is_file() and marker.read_text(encoding="utf-8").splitlines()[-1] == "done=0",
+              "litwik-setup.txt stays, done=0")
+    finally:
+        locked.chmod(0o700)
+    done = setup(t, "--uninstall", *folders(t))
+    check(done.returncode == 0 and not (t / "p").exists(), f"uninstall again: the prefix is removed ({done.stderr.strip()})")
+
+
+def test_uninstall_desktop_fails() -> None:
+    t = new_t("uninstall_desktop_fails")
+    done = setup(t, "--yes", *folders(t))
+    done = setup(t, "--uninstall", *folders(t), LITWIK_FAKE_DESKTOP_FAIL="1")
+    check(done.returncode == 1 and "desktop --remove failed" in done.stderr, f"desktop --remove fails: exit 1 ({done.stderr.strip()})")
+    check((t / "bin" / "litwik").is_file() and (t / "p" / "litwik").is_file(), "the command and the program stay")
+    done = setup(t, "--uninstall", *folders(t))
+    check(done.returncode == 0 and not (t / "p").exists() and not (t / "bin" / "litwik").exists(), "uninstall again finishes")
+
+
+def test_zenity_cancel_kills_get_models() -> None:
+    import time
+
+    t = new_t("zenity_cancel")
+    fake_bin = t / "fake_bin"
+    fake_bin.mkdir()
+    zenity = fake_bin / "zenity"
+    zenity.write_text("#!/bin/sh\nread -r line\nexit 1\n", encoding="utf-8")  # --progress: cancel at the first line
+    zenity.chmod(0o755)
+    path = f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+    started = time.monotonic()
+    done = setup(t, *folders(t), "--build", "cpu", DISPLAY=":99", PATH=path, LITWIK_FAKE_SLOW="1")
+    took = time.monotonic() - started
+    check(done.returncode == 1 and "install not finished" in done.stderr and took < 2.5,
+          f"a cancel in zenity: exit 1 at once ({done.returncode} after {took:.1f} s: {done.stderr.strip()})")
+    time.sleep(4)
+    check("get-models --dir" in log(t) and "get-models finished" not in log(t), "get-models was killed")
+    check((t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[-1] == "done=0", "done=0 stays")
+
+
 if os.name == "nt":
     print("skipped on Windows: the Linux installer is a bash script")
     sys.exit(0)
@@ -242,7 +331,9 @@ check(not [p for p in (BASE / "out").iterdir() if p != SETUP], "and nothing else
 
 for test in (test_build_refuses_missing, test_install_yes, test_bad_options_refused, test_overlap_refused, test_concurrent_refused,
              test_quoted_paths, test_foreign_command_kept, test_unfinished_reinstalls, test_marker_is_not_sourced,
-             test_foreign_prefix_kept, test_get_models_fails, test_no_terminal_refused, test_uninstall_keeps_models):
+             test_foreign_prefix_kept, test_get_models_fails, test_no_terminal_refused, test_uninstall_keeps_models,
+             test_temp_names_are_new, test_bad_folder_refused, test_uninstall_cut_off_keeps_marker, test_uninstall_desktop_fails,
+             test_zenity_cancel_kills_get_models):
     print(test.__name__)
     test()
 
