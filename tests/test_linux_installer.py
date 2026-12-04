@@ -105,6 +105,19 @@ def test_build_refuses_missing() -> None:
     check(done.returncode == 2 and "9.9.8" in done.stderr and "9.9.9" in done.stderr, "launchers of two versions: exit 2, both named")
 
 
+def test_build_refuses_missing_windows() -> None:
+    t = BASE / "missing_windows"
+    launchers = t / "launchers"
+    launchers.mkdir(parents=True)
+    for build in ("cpu", "cu126"):
+        (launchers / f"litwik-9.9.9-x86_64-pc-windows-msvc-{build}.exe").write_bytes(b"MZ fake launcher\n")
+    done = subprocess.run([sys.executable, str(MAKE), "windows", "--launchers", str(launchers), "--out", str(t / "out")],
+                          capture_output=True, text=True)
+    check(done.returncode == 2 and "cu128" in done.stderr,
+          f"make_installers.py windows, a missing cu128 launcher: exit 2, named ({done.returncode}: {done.stderr.strip()})")
+    check(not list((t / "out").glob("*")) if (t / "out").exists() else True, "and nothing is written to the out folder")
+
+
 def test_install_yes() -> None:
     t = new_t("yes")
     done = setup(t, "--yes", "--build", "cu126")
@@ -497,7 +510,7 @@ check(built.returncode == 0 and SETUP.name == "litwik-9.9.9-linux-x86_64-setup.r
       f"make_installers.py linux writes litwik-<version>-linux-x86_64-setup.run, executable ({built.stdout.strip()} {built.stderr.strip()})")
 check(not [p for p in (BASE / "out").iterdir() if p != SETUP], "and nothing else in the out folder")
 
-for test in (test_build_refuses_missing, test_install_yes, test_bad_options_refused, test_overlap_refused, test_concurrent_refused,
+for test in (test_build_refuses_missing, test_build_refuses_missing_windows, test_install_yes, test_bad_options_refused, test_overlap_refused, test_concurrent_refused,
              test_quoted_paths, test_foreign_command_kept, test_unfinished_reinstalls, test_marker_is_not_sourced,
              test_foreign_prefix_kept, test_get_models_fails, test_no_terminal_refused, test_uninstall_keeps_models,
              test_temp_names_are_new, test_bad_folder_refused, test_uninstall_cut_off_keeps_marker, test_uninstall_desktop_fails,
