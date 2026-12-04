@@ -3824,42 +3824,17 @@ mark {
   white-space: nowrap;
 }
 
-.agent__quick {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.agent__quick button {
-  padding: 2px 9px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text-2);
-  font: inherit;
+/* Auto or Manual, beside Send */
+.agent__access {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12.5px;
-  cursor: pointer;
 }
 
-.agent__quick button:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent-text);
-}
-
-.agent__quick button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.agent__may {
-  display: block;
-  font-size: 12.5px;
-  line-height: 1.4;
-}
-
-/* auto mode sits under the full-tools switch it belongs to */
-.agent__may--sub {
-  padding-left: 18px;
+.agent__access .input {
+  width: auto;
+  padding: 2px 6px;
 }
 
 /* the effort picker beside the model's: as wide as its words, so the model keeps the room */

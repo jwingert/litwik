@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { type AgentEvent, drainEvents } from '../agentApi';
-import { answerPermission, applyEvent, type Block, BUBBLE_KEYS, hotkeyAction, lastAnswer, placeContext, REWORD_REQUEST, VERIFY_REQUEST, reportsChange, selectionNote, toolName, toolSummary, viewContext, WRITING_ACTIONS } from './chat';
+import { answerPermission, applyEvent, type Block, BUBBLE_KEYS, hotkeyAction, lastAnswer, placeContext, REWORD_REQUEST, VERIFY_REQUEST, reportsChange, selectionNote, toolName, toolSummary, viewContext } from './chat';
 import { linkPassageIds } from './markdown';
 
 const fold = (events: AgentEvent[], start: Block[] = []): Block[] => events.reduce(applyEvent, start);
@@ -125,16 +125,6 @@ describe('the chat in the writer', () => {
     const note = selectionNote('word '.repeat(40));
     expect(note.startsWith('40 words selected: "word word')).toBe(true);
     expect(note.endsWith('…"')).toBe(true);
-  });
-
-  it('offers requests for a selection and others for none, each a full sentence', () => {
-    const forSelection = WRITING_ACTIONS.filter((a) => a.selection);
-    const forNone = WRITING_ACTIONS.filter((a) => !a.selection);
-    expect(forSelection.length).toBeGreaterThanOrEqual(3);
-    expect(forNone.length).toBeGreaterThanOrEqual(3);
-    expect(new Set(WRITING_ACTIONS.map((a) => a.id)).size).toBe(WRITING_ACTIONS.length);
-    expect(forSelection.every((a) => a.prompt.includes('selected text'))).toBe(true);
-    expect(WRITING_ACTIONS.every((a) => /[.]$/.test(a.prompt) && a.label.length <= 20)).toBe(true);
   });
 
   it('knows which answers only report a change the agent made itself', () => {

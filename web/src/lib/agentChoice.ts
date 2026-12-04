@@ -28,6 +28,13 @@ export function autoOpen(agent: Pick<AgentInfo, 'full'> | undefined, choice: Mod
   return agent?.full === true && choice?.auto === true;
 }
 
+/** The pane offers two ways of working, both with every tool: 'auto' (Claude Code's auto mode decides each action,
+    the default) and 'full' (Manual: it asks you before each change, command and read outside the wiki's folders).
+    The choice kept from before: 'full' stays Manual; anything else ('read' and 'edit' are no longer offered) is Auto. */
+export function keptMode(stored: unknown): 'auto' | 'full' {
+  return stored === 'full' ? 'full' : 'auto';
+}
+
 /** The mode a message is sent with. A lab server wiki's chat reads; a setup run is a setup run; full tools and auto mode
     are Claude's own (another agent may make changes and no more); auto falls back to full tools on a model without it. */
 export function sentMode(

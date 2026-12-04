@@ -207,26 +207,6 @@ export function selectionNote(selected: string): string {
   return `${words} ${words === 1 ? 'word' : 'words'} selected: "${shown}"`;
 }
 
-/** A usual request about the open document. It is put in the message box, to be changed or sent as it is. */
-export interface WritingAction {
-  id: string;
-  label: string;
-  /** offered while text is selected (true) or while none is (false) */
-  selection: boolean;
-  prompt: string;
-}
-
-export const WRITING_ACTIONS: WritingAction[] = [
-  { id: 'improve', label: 'Improve', selection: true, prompt: 'Improve the writing of the selected text: clearer and tighter, with the same meaning and the same citations.' },
-  { id: 'shorten', label: 'Shorten', selection: true, prompt: 'Shorten the selected text by about a third without losing a finding or a citation.' },
-  { id: 'expand', label: 'Expand', selection: true, prompt: 'Expand the selected text with what the papers of this wiki say on it, and cite the passage behind each thing you add.' },
-  { id: 'support', label: 'Check the claims', selection: true, prompt: 'Check each claim in the selected text against the papers: say which are supported and by which passage, and which are not.' },
-  { id: 'continue', label: 'Continue writing', selection: false, prompt: 'Continue the document from where the cursor is, in the same voice, and cite a passage for each finding.' },
-  { id: 'review', label: 'Review the draft', selection: false, prompt: 'Read the whole document and tell me the three changes that would improve it most. Do not change it yet.' },
-  { id: 'outline', label: 'Suggest an outline', selection: false, prompt: 'Suggest an outline for this document from what the wiki and its papers cover, as headings with a line on each.' },
-  { id: 'unsupported', label: 'Check the claims', selection: false, prompt: 'Check the document against the papers and list the sentences that no cited passage supports.' },
-];
-
 /**
  * For each block, whether it belongs to a turn in which the agent changed a document itself. What it says in such a
  * turn reports on the change, so it is not offered as text to put into the page.

@@ -152,14 +152,18 @@ one interface:
   limit. Either way it runs in the wiki's folder with the wiki's CLAUDE.md and this service's knowledge-base tools,
   under the same limits. What each message cost goes into the spending ledger (`spend.py`): billed dollars on an
   API key, where a chat is not sent once the month's limit is reached, and an estimate at list prices on your plan,
-  which never counts against the limit. A chat is read-only unless you tick "Let it
-  change ...", and then every edit asks first. It runs no commands, starts no agents of its own and schedules
+  which never counts against the limit. An agent other than Claude may change the open
+  document and the wiki, and every edit asks first. It runs no commands, starts no agents of its own and schedules
   nothing. It reads only the wiki's folder, the documents folder and the folders linked to a document, never a key
   file or a file on a network share; it changes a document with its document tools, and writes, when allowed and
   asked, only files of the wiki's folder other than its settings, sources, topic files, instruction files and
   dot-files.
-  **Full tools** is a second switch in the pane, off unless you tick it, for when you want the chat to work as a
-  Claude Code session in the wiki's folder does: it then has the program's own tools (commands, code, the web, agents
+  A Claude chat always has Claude Code's full tools, and **Permissions** beside Send says how it uses them: **Auto**
+  (the default) or **Manual**. It is always told what you have open. Before 2026-12-04 the pane had three switches
+  (changes, full tools, auto mode) and a chat was read-only by default; a choice kept from then becomes Manual if
+  full tools were on, else Auto. A request may still send `"mode": "read"` or `"edit"` (below).
+  **Manual** is for when you want the chat to work as a
+  Claude Code session in the wiki's folder does: it has the program's own tools (commands, code, the web, agents
   of its own) and asks as Claude Code asks. Every change to a file, a read outside the wiki's folders and an agent of
   its own are each put to you first, and so is a command, except the few Claude Code takes for harmless and runs
   unasked in any session (a version check, a listing); reading inside the wiki's folders is not asked about. It still never reads or writes
@@ -167,12 +171,12 @@ one interface:
   litwik's or the knowledge base's folder, schedules nothing and loads no Claude Code settings from the wiki's
   folder. What a command you allow does is yours to judge: text the chat has read (a paper, a page, a linked file)
   can ask it for a command, and the prompt is where you see it.
-  **Auto mode** is a third switch, under Full tools, for a model Claude Code offers it to. The chat then runs in
+  **Auto**, for a model Claude Code offers it to, runs the chat in
   Claude Code's own auto mode: its safety check decides each command, change to a file, read outside the wiki's
-  folders and agent of its own, and puts only a few to you. What Full tools never allows (keys and sign-in files,
+  folders and agent of its own, and puts only a few to you. What Manual never allows (keys and sign-in files,
   the folders of Claude Code, litwik and the knowledge base, network shares, scheduling) stays refused. If your
-  account or model has no auto mode, Claude Code starts in its default mode, the chat says so, and it asks as with
-  Full tools.
+  account or model has no auto mode, Claude Code starts in its default mode, the chat says so, and it asks as in
+  Manual. On a model with no auto mode the menu offers Manual only.
   **Model and effort.** The model menu is the list your installed Claude Code offers (its own `/model` list: the
   default, the current models, and older ones under "More models"), read once per installed version and kept in
   `~/.litwik/claude_models.json`. A model that takes an effort level shows an effort menu beside it; the effort can

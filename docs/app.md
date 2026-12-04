@@ -76,10 +76,10 @@ What it has so far:
   columns dragged to width, their cells merged. The draft saves itself a second after you stop typing, and earlier
   versions are kept. The **Chat** tab of the side panel is the app's chat, in the writer: the agent is told
   which document is open, what you have selected and in which blocks (the ids its outline of the document gives),
-  and the selection stays marked on the page while you type to it. It offers the usual requests (improve,
-  shorten, expand or check the selection; continue, review or outline the document), an answer goes into the page
-  at the cursor or in place of the selection with one click, and with "Let it change ..." ticked the agent makes
-  the change itself, each one put to you in words first. In a narrow window the side panel slides over the page
+  and the selection stays marked on the page while you type to it. The message box names the usual requests (improve,
+  shorten, expand or check the selection; continue, review or outline the document); an answer goes into the page
+  at the cursor or in place of the selection with one click, or the agent makes the change itself: in Manual each
+  one is put to you in words first, in Auto Claude Code's safety check decides. In a narrow window the side panel slides over the page
   from the Chat button. The Review tab sends a round to co-authors as a Word file, takes in the copies that come back, and
   shows each tracked change and comment to accept, reject or resolve; accepted changes are merged into the draft.
   The editor is built on Tiptap and ProseMirror (MIT); the document format and the Word reading and writing are

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ModelChoice } from '../agentApi';
-import { autoOpen, chosenModel, modelChoices, sentEffort, sentMode } from './agentChoice';
+import { autoOpen, chosenModel, keptMode, modelChoices, sentEffort, sentMode } from './agentChoice';
 
 const def: ModelChoice = { value: '', label: 'Default (recommended)', about: 'Opus 5.5', efforts: ['low', 'high', 'max'], auto: true, more: false };
 const old: ModelChoice = { value: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', about: '', efforts: [], auto: false, more: true };
@@ -29,6 +29,19 @@ describe('sentEffort', () => {
     expect(sentEffort(def, 'xhigh')).toBe('');
     expect(sentEffort(old, 'high')).toBe('');
     expect(sentEffort(undefined, 'high')).toBe('');
+  });
+});
+
+describe('keptMode', () => {
+  it('keeps Manual, and makes anything else Auto, the default', () => {
+    expect(keptMode('full')).toBe('full');
+    for (const before of ['auto', 'read', 'edit', undefined, 3]) expect(keptMode(before)).toBe('auto');
+  });
+  it('gives another agent changes it asks about, and a lab server wiki reads', () => {
+    const other = { edits: true, full: false };
+    expect(sentMode(keptMode('auto'), other, undefined, false, false)).toBe('edit');
+    expect(sentMode(keptMode('full'), other, undefined, false, false)).toBe('edit');
+    expect(sentMode(keptMode('auto'), claude, def, true, false)).toBe('read');
   });
 });
 
