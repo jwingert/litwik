@@ -6,6 +6,108 @@ Part of litwik's documentation; the short introduction is the [README](../README
 
 No release is published yet. Until one is, install from a checkout (below); this is what the download will be.
 
+### The installers
+
+One installer for each system. Each installs litwik for your user only (no sudo, no administrator), downloads the
+search models and puts litwik in the menu.
+
+| System | File |
+|---|---|
+| Linux | `litwik-<version>-linux-x86_64-setup.run`: `bash litwik-<version>-linux-x86_64-setup.run` (or `chmod +x` it and run it) |
+| Windows | `litwik-<version>-windows-x86_64-setup.exe`: double-click it |
+
+- **What it asks.** Three things: the folder for the litwik program, the folder for the search models (3.4 GB) and
+  the PyTorch build. Linux also asks for the folder of the `litwik` command. On Linux it asks with dialogs on a
+  desktop (zenity), else in the terminal.
+
+  | | Linux default | Windows default |
+  |---|---|---|
+  | Program | `~/.local/share/litwik/program` | `%LOCALAPPDATA%\Programs\litwik` |
+  | Search models | `~/.local/share/litwik/models` | `%LOCALAPPDATA%\litwik\models` |
+  | `litwik` command | `~/.local/bin/litwik` | (none: the Start menu entry runs `litwik.exe` in the program folder) |
+
+- **The build.** `cpu`, `cu126` or `cu128` (what each is for: [the launchers](#the-launchers-the-manual-way), below).
+  The installer preselects the build from the NVIDIA cards that `nvidia-smi` shows, and you can choose another. The
+  rule is `install.build_for` in litwik: cards below capability 5.0 are ignored; no card left gives `cpu`; the lowest
+  card below 7.5 gives `cu126`; else `cu128`. After the install, `litwik doctor` names the build that fits the card,
+  and the fix when the installed one does not.
+- **What it does.** It writes the launcher of the chosen build into the program folder, with its Python in
+  `<program folder>/python`, runs `litwik get-models --dir <models folder>` (the first run also installs litwik's
+  Python, which can take some minutes) and puts litwik in the menu. `<program folder>/litwik-setup.txt` records the
+  build, the version and the models folder, and reads `done=1` only after the last step.
+- **An install that stops** (a network failure, a cancel, a closed window) says `install not finished: run the
+  installer again`. Run it again: it installs litwik's Python again, and the models already downloaded stay.
+- **A refusal** (a folder that holds other files, a folder under `/usr` or `/opt` on Linux, two folders that
+  overlap, a second setup or uninstall while one runs) writes nothing.
+
+Linux flags (`setup.run`):
+
+| Flag | Does |
+|---|---|
+| `--prefix DIR` | the program folder |
+| `--models DIR` | the search models folder |
+| `--bin DIR` | the folder of the `litwik` command |
+| `--build cpu\|cu126\|cu128` | the PyTorch build |
+| `--yes` | asks nothing: the flags, the earlier install's models folder and the defaults give the rest |
+| `--no-models` | downloads no models now (the models folder is saved; `litwik get-models` downloads them later) |
+| `--print-build` | prints the build it picks for this computer, then the cards, and exits |
+| `--uninstall` | removes the program and the `litwik` command (give the same `--prefix` and `--bin` as the install) |
+
+Windows flags (`setup.exe`):
+
+| Flag | Does |
+|---|---|
+| `/S` | silent: shows no pages; the flags, the earlier install and the pick give the rest |
+| `/BUILD=cpu\|cu126\|cu128` | the PyTorch build |
+| `/MODELS=DIR` | the search models folder |
+| `/NOMODELS` | downloads no models now (the models folder is saved; `litwik get-models` downloads them later) |
+| `/D=DIR` | the program folder (last on the line, without quotes) |
+
+For example `bash litwik-<version>-linux-x86_64-setup.run --yes --build cpu` or
+`litwik-<version>-windows-x86_64-setup.exe /S /BUILD=cu128 /MODELS=D:\models`. Exit code: 0 done, 1 not finished
+(run it again), 2 refused (nothing written).
+
+- **`SHA256SUMS`.** Each release has a `SHA256SUMS` file with the SHA-256 of each of its files. Check a download
+  before you run it: `sha256sum -c --ignore-missing SHA256SUMS` on Linux; on Windows,
+  `Get-FileHash litwik-<version>-windows-x86_64-setup.exe` in PowerShell, and compare the hash with its line in
+  `SHA256SUMS`.
+- **Upgrading.** Run the newer installer. It replaces the program and its Python in place: on Windows it installs
+  into the earlier install's folder; on Linux give the same `--prefix` and `--bin` as before (nothing, when the
+  install used the defaults). It offers the earlier install's models folder. One litwik for each user: on Windows a second program folder is refused
+  (`uninstall it first`).
+- **Uninstalling.** Linux: `bash litwik-<version>-linux-x86_64-setup.run --uninstall` (with the `--prefix` and
+  `--bin` of the install, when they were not the defaults). Windows: Settings, Apps, litwik, Uninstall (or
+  `uninstall.exe /S` in the program folder). Each removes the program folder with its Python, the menu entry and,
+  on Linux, the `litwik` command. It deletes only a folder that holds `litwik-setup.txt`. The models folder, the wikis and `~/.litwik` stay.
+- **Windows Smart App Control** blocks programs that are not signed, and `setup.exe` is not signed yet: see
+  [the launchers](#the-launchers-the-manual-way).
+
+### The search models folder
+
+`litwik get-models [--dir DIR] [--no-download]` downloads the search models (3.4 GB) into one folder for the whole
+computer. The installers run it.
+
+- `--dir DIR` (a full path) makes the folder, saves it as `[models] dir` in `~/.litwik/settings.toml`, then downloads
+  into it. Without `--dir` it downloads into the folder already saved.
+- `--no-download` downloads nothing: it only saves the folder (with `--dir`) and prints it.
+- A model already in the folder is not downloaded again. Exit code: 0 the models are ready, 1 a download failed,
+  2 no models folder (give `--dir`), or it cannot be made or saved.
+
+The setting in `~/.litwik/settings.toml`:
+
+```
+[models]
+dir = "/home/you/.local/share/litwik/models"
+```
+
+Wikis made after the folder is set load their models from it (their `hf_home`). A wiki made before keeps the model
+cache it has.
+
+### The launchers (the manual way)
+
+A launcher is the program without an installer: one file to download and run. It asks nothing and puts nothing in
+the menu.
+
 One file, in three kinds: `cu128` for a computer with an NVIDIA graphics card of the RTX 20xx generation or newer
 (capability 7.5 or newer; CUDA 12.8: a driver that `nvidia-smi` shows as CUDA 12.8 or later), `cu126` for an older
 NVIDIA card (GTX 9xx and 10xx, capability 5.0 to 6.1, whose kernels the cu128 builds no longer carry; PyTorch keeps
@@ -36,7 +138,10 @@ card's capability, and `litwik doctor` names the kind that fits it.
 What the release is made of, and how to build it (CI does it, `.github/workflows/ci.yml`, when it is started by hand
 under Actions on GitHub or a tag `v*` is pushed; it does not run on every push to main):
 `packaging/locked_wheel.py` builds the wheel with the app inside and every package pinned to `uv.lock`;
-`packaging/pyapp.py` compiles a [PyApp](https://ofek.dev/pyapp/) launcher around it for one variant (needs Rust).
+`packaging/pyapp.py` compiles a [PyApp](https://ofek.dev/pyapp/) launcher around it for one variant (needs Rust);
+`packaging/make_installers.py` packs the three launchers of one version into `setup.run` (`linux`) or `setup.exe`
+(`windows`, needs NSIS 3's `makensis`). The release carries the wheel, the launchers, the installers and
+`SHA256SUMS`.
 
 ## Other programs (each needed for one feature only)
 
