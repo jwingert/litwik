@@ -1,15 +1,18 @@
 """Tests for litwik's computer-wide models folder (config.models_root, config.set_models_root, and builder.create's
-hf_home line for a new wiki).
+hf_home line for a new wiki), and `litwik get-models` (get_models.main), which fills it.
 
 Run:  litwik's Python:  python tests/test_models_folder.py   (or through tests/run_portable.py)
 
 Everything happens in a temp folder: the home folder (HOME), litwik's own folder (LITWIK_HOME, a fresh one for each
-test), the wikis and the documents folder. No model is loaded and nothing leaves the computer. Exit code 0 when every
+test), the wikis and the documents folder. No model is loaded and nothing leaves the computer: get-models runs with
+install.download and install.cached replaced by fakes. Exit code 0 when every
 check passes.
 """
 from __future__ import annotations
 
 import atexit
+import contextlib
+import io
 import os
 import shutil
 import sys
@@ -29,7 +32,7 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 for var in ("LITWIK_WIKI", "LITWIK_KB_DIR", "LITWIK_DB"):
     os.environ.pop(var, None)
 
-from litwik import builder, config  # noqa: E402
+from litwik import builder, config, get_models, install  # noqa: E402
 
 RESULTS: list[tuple[bool, str]] = []
 TOPIC = "auditory cortex and behavior"
@@ -126,9 +129,122 @@ def test_bad_models_setting_writes_nothing() -> None:
     check(not (t / "wikis" / "aa").exists(), "test_bad_models_setting_writes_nothing: T/wikis/aa does not exist")
 
 
+def run_get_models(argv: list[str], download=None, cached=None) -> tuple[int, str, str]:
+    """get_models.main(argv) with install.download and install.cached replaced when given: (code, stdout, stderr)."""
+    out, err = io.StringIO(), io.StringIO()
+    saved = install.download, install.cached
+    if download is not None:
+        install.download = download
+    if cached is not None:
+        install.cached = cached
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = get_models.main(argv)
+    finally:
+        install.download, install.cached = saved
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_get_models_no_folder() -> None:
+    fresh("gm_no_folder")
+    code, _, err = run_get_models([])
+    check(code == 2, f"test_get_models_no_folder: returns 2 ({code})")
+    check("no models folder: give --dir DIR" in err, f"test_get_models_no_folder: stderr says so ({err!r})")
+
+
+def test_get_models_dir_no_download() -> None:
+    t = fresh("gm_dir_no_download")
+    code, out, err = run_get_models(["--dir", " " + str(t / "m") + " ", "--no-download"])
+    check(code == 0, f"test_get_models_dir_no_download: returns 0 ({code}, {err!r})")
+    check(config.models_root() == t / "m", f"test_get_models_dir_no_download: models_root() is T/m ({config.models_root()})")
+    check((t / "m").is_dir(), "test_get_models_dir_no_download: T/m exists")
+    check(f"models folder: {t / 'm'}" in out, f"test_get_models_dir_no_download: the folder is printed ({out!r})")
+
+
+def test_get_models_unmakeable_dir() -> None:
+    t = fresh("gm_unmakeable")
+    (t / "file").write_text("x", encoding="utf-8")
+    before = config.models_root()
+    code, _, err = run_get_models(["--dir", str(t / "file" / "m")])
+    check(code == 2, f"test_get_models_unmakeable_dir: returns 2 ({code}, {err!r})")
+    check(config.models_root() == before, f"test_get_models_unmakeable_dir: models_root() unchanged ({config.models_root()})")
+
+
+def test_get_models_progress_lines() -> None:
+    t = fresh("gm_progress")
+    folder = config.set_models_root(str(t / "models"))
+    seen: list = []
+
+    def fake(model, hf_home=None, report=None):
+        seen.append(hf_home)
+        report(5_000_000, 10_000_000)
+        report(10_000_000, 10_000_000)
+        return Path(hf_home)
+
+    code, out, err = run_get_models([], download=fake, cached=lambda *a: False)
+    lines = out.splitlines()
+    check(code == 0, f"test_get_models_progress_lines: returns 0 ({code}, {err!r})")
+    want = ["25", "# Qwen/Qwen3-Embedding-0.6B: 5 MB of 10 MB", "75"]
+    at, ordered = 0, True
+    for line in want:
+        if line in lines[at:]:
+            at = lines.index(line, at) + 1
+        else:
+            ordered = False
+    check(ordered, f"test_get_models_progress_lines: 25, the 5 MB of 10 MB line, then 75, in order ({lines})")
+    check(lines[-2:] == ["100", f"# models ready in {folder}"], f"test_get_models_progress_lines: ends with 100 and "
+                                                                f"the ready line ({lines[-2:]})")
+    check(len(seen) == 2 and all(h == folder for h in seen), f"test_get_models_progress_lines: hf_home is the folder "
+                                                              f"both times ({seen})")
+
+
+def test_get_models_ignores_hf_hub_cache() -> None:
+    t = fresh("gm_hf_hub_cache")
+    folder = config.set_models_root(str(t / "models"))
+    hubs: list = []
+
+    def fake(model, hf_home=None, report=None):
+        hubs.append(install.hub_dir(folder))
+        return folder
+
+    os.environ["HF_HUB_CACHE"] = str(t / "elsewhere")
+    try:
+        code, out, _ = run_get_models([], download=fake, cached=lambda *a: False)
+    finally:
+        os.environ.pop("HF_HUB_CACHE", None)
+    check(code == 0, f"test_get_models_ignores_hf_hub_cache: returns 0 ({code})")
+    check(hubs and all(h == folder / "hub" for h in hubs), f"test_get_models_ignores_hf_hub_cache: hub_dir is "
+                                                            f"folder/hub ({hubs})")
+    check(f"# HF_HUB_CACHE ignored: the models go to {folder}" in out, "test_get_models_ignores_hf_hub_cache: it says so")
+
+
+def test_get_models_cached_skips() -> None:
+    t = fresh("gm_cached")
+    config.set_models_root(str(t / "models"))
+    calls: list = []
+    code, out, _ = run_get_models([], download=lambda *a, **k: calls.append(a), cached=lambda *a: True)
+    check(code == 0, f"test_get_models_cached_skips: returns 0 ({code})")
+    check(len(calls) == 0, f"test_get_models_cached_skips: download is not called ({len(calls)} calls)")
+    check(out.count("already downloaded") == 2, f"test_get_models_cached_skips: two already-downloaded lines ({out!r})")
+
+
+def test_get_models_failure() -> None:
+    t = fresh("gm_failure")
+    config.set_models_root(str(t / "models"))
+
+    def fake(model, hf_home=None, report=None):
+        raise OSError("disk full")
+
+    code, _, err = run_get_models([], download=fake, cached=lambda *a: False)
+    check(code == 1, f"test_get_models_failure: returns 1 ({code})")
+    check("Qwen/Qwen3-Embedding-0.6B: download failed: disk full" in err, f"test_get_models_failure: stderr ({err!r})")
+
+
 TESTS = [test_models_root_unset, test_set_models_root_roundtrip, test_set_models_root_keeps_documents,
          test_set_models_root_relative_refused, test_set_models_root_empty_clears, test_new_wiki_uses_models_folder,
-         test_new_wiki_without_setting, test_bad_models_setting_writes_nothing]
+         test_new_wiki_without_setting, test_bad_models_setting_writes_nothing, test_get_models_no_folder,
+         test_get_models_dir_no_download, test_get_models_unmakeable_dir, test_get_models_progress_lines,
+         test_get_models_ignores_hf_hub_cache, test_get_models_cached_skips, test_get_models_failure]
 
 if __name__ == "__main__":
     for test in TESTS:
