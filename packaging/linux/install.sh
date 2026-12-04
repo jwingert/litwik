@@ -151,19 +151,6 @@ ask_build() {  # the build chosen, the pick preselected
     printf '%s\n' "${answer:-$PICK}"
 }
 
-if [[ $UI != none ]]; then
-    [[ -n $PREFIX ]] || PREFIX=$(ask_folder 'folder for the litwik program' "$DEFAULT_PREFIX")
-    [[ -n $MODELS ]] || MODELS=$(ask_folder 'folder for the search models' "$DEFAULT_MODELS")
-    [[ -n $BIN ]] || BIN=$(ask_folder 'folder for the litwik command' "$DEFAULT_BIN")
-    [[ -n $BUILD ]] || BUILD=$(ask_build)
-    valid_build "$BUILD" || refuse "setup: the build is cpu, cu126 or cu128, not $BUILD"
-fi
-PREFIX=${PREFIX:-$DEFAULT_PREFIX}
-MODELS=${MODELS:-$DEFAULT_MODELS}
-BIN=${BIN:-$DEFAULT_BIN}
-BUILD=${BUILD:-$PICK}
-
-# --- checks, before the first write --------------------------------------------------------------------------------
 expand() {  # ~ and ~/ at the start, as the shell would
     case $1 in
         '~') printf '%s\n' "$HOME" ;;
@@ -171,6 +158,30 @@ expand() {  # ~ and ~/ at the start, as the shell would
         *) printf '%s\n' "$1" ;;
     esac
 }
+remembered_models() {  # remembered_models <prefix>: the models= line of that prefix's litwik-setup.txt, if any
+    local file line
+    file="$(realpath -m -- "$(expand "$1")" 2>/dev/null)/$SETUP_FILE" || return 0
+    [[ -f $file && ! -L $file ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $line == models=?* ]] && printf '%s\n' "${line#models=}"
+    done <"$file" | tail -n 1
+}
+if [[ $UI != none ]]; then
+    [[ -n $PREFIX ]] || PREFIX=$(ask_folder 'folder for the litwik program' "$DEFAULT_PREFIX")
+    # An upgrade asks with the models folder of the earlier install as the default.
+    REMEMBERED=$(remembered_models "$PREFIX")
+    [[ -n $MODELS ]] || MODELS=$(ask_folder 'folder for the search models' "${REMEMBERED:-$DEFAULT_MODELS}")
+    [[ -n $BIN ]] || BIN=$(ask_folder 'folder for the litwik command' "$DEFAULT_BIN")
+    [[ -n $BUILD ]] || BUILD=$(ask_build)
+    valid_build "$BUILD" || refuse "setup: the build is cpu, cu126 or cu128, not $BUILD"
+fi
+PREFIX=${PREFIX:-$DEFAULT_PREFIX}
+[[ -n $MODELS ]] || REMEMBERED=$(remembered_models "$PREFIX")
+MODELS=${MODELS:-${REMEMBERED:-$DEFAULT_MODELS}}
+BIN=${BIN:-$DEFAULT_BIN}
+BUILD=${BUILD:-$PICK}
+
+# --- checks, before the first write --------------------------------------------------------------------------------
 # get-models strips --dir with Python's str.strip(): a folder starting or ending with a character it removes would be
 # checked here as one folder and filled there as another, so it is refused. The characters are matched as their UTF-8
 # bytes (LC_ALL=C), whatever this shell's locale: every character str.isspace() is true for.
@@ -232,9 +243,11 @@ for a in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
     done
 done
 # The prefix is deleted by --uninstall: it may not hold, or be inside, the settings folder (~/.litwik, or LITWIK_HOME).
-for home in "$HOME/.litwik" "${LITWIK_HOME:-}"; do
+# LITWIK_HOME is checked as written and with ~ expanded: litwik reads it as written, a shell may have expanded it.
+for home in "$HOME/.litwik" "${LITWIK_HOME:-}" "$(expand "${LITWIK_HOME:-}")"; do
     [[ -n $home ]] || continue
-    home=$(realpath -m -- "$(expand "$home")")
+    [[ $home == /* ]] || home="$PWD/$home"
+    home=$(realpath -m -- "$home")
     if within "$PREFIX" "$home" || within "$home" "$PREFIX"; then
         refuse "setup: --prefix $PREFIX and the settings folder $home (~/.litwik, or LITWIK_HOME) overlap: --uninstall would delete the settings"
     fi
@@ -278,7 +291,7 @@ flock -n 9 || refuse 'another litwik setup is running'
 
 # --- litwik-setup.txt ----------------------------------------------------------------------------------------------
 read_setup() {  # key=value lines, never sourced
-    OLD_BUILD='' OLD_VERSION='' OLD_DONE='' OLD_FOUND=0
+    OLD_BUILD='' OLD_VERSION='' OLD_DONE='' OLD_MODELS='' OLD_FOUND=0
     [[ -f $SETUP ]] || return 0
     OLD_FOUND=1
     local line
@@ -287,20 +300,21 @@ read_setup() {  # key=value lines, never sourced
             build=*) OLD_BUILD=${line#build=} ;;
             version=*) OLD_VERSION=${line#version=} ;;
             done=*) OLD_DONE=${line#done=} ;;
+            models=*) OLD_MODELS=${line#models=} ;;
         esac
     done <"$SETUP"
 }
-write_setup() {  # write_setup <build> <version> <done>, through a new temp file renamed over the old one
+write_setup() {  # write_setup <build> <version> <done> <models>, through a new temp file renamed over the old one
     local tmp
     if [[ ! -e $SETUP ]]; then
         # The first write goes straight to litwik-setup.txt, before any other file in the prefix: a write cut off
         # part way still leaves the marker, so the next run takes the folder as litwik's and installs again.
-        printf 'build=%s\nversion=%s\ndone=%s\n' "$1" "$2" "$3" >"$SETUP"
+        printf 'build=%s\nversion=%s\ndone=%s\nmodels=%s\n' "$1" "$2" "$3" "$4" >"$SETUP"
         chmod 644 -- "$SETUP"
         return 0
     fi
     tmp=$(mktemp -- "$PREFIX/.litwik-setup.XXXXXX")
-    printf 'build=%s\nversion=%s\ndone=%s\n' "$1" "$2" "$3" >"$tmp"
+    printf 'build=%s\nversion=%s\ndone=%s\nmodels=%s\n' "$1" "$2" "$3" "$4" >"$tmp"
     chmod 644 -- "$tmp"
     mv -f -- "$tmp" "$SETUP"
 }
@@ -323,7 +337,7 @@ if (( UNINSTALL )); then
     if [[ -f $SETUP && ! -L $SETUP ]]; then
         OURS_PREFIX=1
         read_setup
-        write_setup "$OLD_BUILD" "$OLD_VERSION" 0
+        write_setup "$OLD_BUILD" "$OLD_VERSION" 0 "$OLD_MODELS"
     fi
     if ours_command; then
         "$COMMAND" desktop --remove --no-command 9>&- || uninstall_not_finished 'litwik desktop --remove failed'
@@ -343,7 +357,7 @@ fi
 # --- install -------------------------------------------------------------------------------------------------------
 read_setup
 mkdir -p -- "$PREFIX"
-write_setup "$BUILD" "$VERSION" 0
+write_setup "$BUILD" "$VERSION" 0 "$MODELS"
 if (( ! OLD_FOUND )) || [[ $OLD_BUILD != "$BUILD" || $OLD_VERSION != "$VERSION" || $OLD_DONE != 1 ]]; then
     rm -rf -- "$PREFIX/python"
 fi
@@ -366,6 +380,7 @@ TMP=$(mktemp -- "$BIN/.litwik.XXXXXX")
 chmod 755 -- "$TMP"
 mv -f -- "$TMP" "$COMMAND"
 
+# get-models keeps fd 9, the lock, open: a cancelled download whose process lives on still holds it.
 GET=(get-models --dir "$MODELS")
 (( NO_MODELS )) && GET+=(--no-download)
 set +e
@@ -375,7 +390,7 @@ if [[ $UI == zenity ]]; then
     # group leader, so setsid does not fork): PyApp's first run starts uv children, and a cancel (zenity's status
     # non-zero) stops the whole group and waits until it is gone, so nothing writes into the prefix after the lock is
     # released. Both statuses are read from PIPESTATUS.
-    { printf '%s\n' "$BASHPID"; exec setsid "$COMMAND" "${GET[@]}" 9>&-; } |
+    { printf '%s\n' "$BASHPID"; exec setsid "$COMMAND" "${GET[@]}"; } |
         {
             IFS= read -r GET_PID
             zenity --progress --auto-close --title='litwik setup' --text='Downloading the search models' 9>&-
@@ -399,7 +414,7 @@ if [[ $UI == zenity ]]; then
         }
     STATUS=("${PIPESTATUS[@]}")
 else
-    "$COMMAND" "${GET[@]}" 9>&- | while IFS= read -r line; do
+    "$COMMAND" "${GET[@]}" | while IFS= read -r line; do
         case $line in
             '# '*) printf '%s\n' "${line#'# '}" ;;
             *[!0-9]*) printf '%s\n' "$line" ;;  # (a bare number is zenity's percent: not shown here)
@@ -413,6 +428,6 @@ set -e
 if [[ ${LITWIK_SETUP_NO_DESKTOP:-} != 1 ]]; then
     "$COMMAND" desktop --no-command 9>&- || not_finished
 fi
-write_setup "$BUILD" "$VERSION" 1
+write_setup "$BUILD" "$VERSION" 1 "$MODELS"
 echo "litwik installed: $PREFIX; models in $MODELS"
 exit 0

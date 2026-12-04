@@ -34,6 +34,7 @@ FAKE = """#!/bin/sh
 # fake launcher {build}
 printf '%s\\n' "$0 $PYAPP_INSTALL_DIR_LITWIK $*" >> "$LITWIK_FAKE_LOG"
 if [ "$1" = get-models ]; then
+    [ -e /proc/$$/fd/9 ] && printf '%s\\n' "get-models holds fd 9" >> "$LITWIK_FAKE_LOG"
     [ "${{LITWIK_FAKE_FAIL:-0}}" = 1 ] && exit 1
     if [ "${{LITWIK_FAKE_SLOW:-0}}" = 1 ]; then
         printf '10\\n'
@@ -117,7 +118,9 @@ def test_install_yes() -> None:
           "get-models ran with the models folder, and with the launcher's Python in <prefix>/python")
     check("fake" in done.stdout.splitlines() and "50" not in done.stdout.splitlines(), "its '# ' lines are printed without the '# '; percents are not")
     setup_txt = (prefix / "litwik-setup.txt").read_text(encoding="utf-8")
-    check(setup_txt.splitlines() == ["build=cu126", "version=9.9.9", "done=1"], f"litwik-setup.txt ends done=1 ({setup_txt!r})")
+    check(setup_txt.splitlines() == ["build=cu126", "version=9.9.9", "done=1", f"models={models}"],
+          f"litwik-setup.txt ends done=1 and names the models folder ({setup_txt!r})")
+    check("get-models holds fd 9" in log(t), "get-models keeps the setup lock open while it runs")
     check(f"litwik installed: {prefix}; models in {models}" in done.stdout, "the install is said")
 
 
@@ -185,7 +188,7 @@ def test_unfinished_reinstalls() -> None:
     (prefix / "litwik-setup.txt").write_text("build=cpu\nversion=9.9.9\ndone=0\n", encoding="utf-8")
     done = setup(t, "--yes", "--build", "cpu", *folders(t))
     check(done.returncode == 0 and not (prefix / "python" / "x").exists(), "an install left at done=0: its Python is deleted")
-    check((prefix / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[-1] == "done=1", "and the new install ends done=1")
+    check((prefix / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[2] == "done=1", "and the new install ends done=1")
     (prefix / "python").mkdir(exist_ok=True)
     (prefix / "python" / "y").write_text("y", encoding="utf-8")
     done = setup(t, "--yes", "--build", "cpu", *folders(t))
@@ -214,7 +217,7 @@ def test_get_models_fails() -> None:
     t = new_t("get_models_fails")
     done = setup(t, "--yes", *folders(t), LITWIK_FAKE_FAIL="1")
     check(done.returncode == 1 and "install not finished: run the installer again" in done.stderr, f"get-models fails: exit 1 ({done.stderr.strip()})")
-    check((t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[-1] == "done=0", "litwik-setup.txt stays done=0")
+    check((t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[2] == "done=0", "litwik-setup.txt stays done=0")
 
 
 def test_no_terminal_refused() -> None:
@@ -266,7 +269,7 @@ def test_bad_folder_refused() -> None:
     args[args.index("--models") + 1] = str(t / "file" / "sub")
     done = setup(t, "--yes", "--build", "cu128", *args)
     check(done.returncode == 2 and (t / "p" / "python" / "x").exists()
-          and (t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[-1] == "done=1",
+          and (t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[2] == "done=1",
           "an install there is kept: its Python stays, done=1 stays")
 
 
@@ -281,7 +284,7 @@ def test_uninstall_cut_off_keeps_marker() -> None:
         done = setup(t, "--uninstall", *folders(t))
         marker = t / "p" / "litwik-setup.txt"
         check(done.returncode == 1 and "uninstall not finished" in done.stderr, f"a file that cannot be deleted: exit 1 ({done.returncode}: {done.stderr.strip()})")
-        check(marker.is_file() and marker.read_text(encoding="utf-8").splitlines()[-1] == "done=0",
+        check(marker.is_file() and marker.read_text(encoding="utf-8").splitlines()[2] == "done=0",
               "litwik-setup.txt stays, done=0")
     finally:
         locked.chmod(0o700)
@@ -317,7 +320,7 @@ def test_zenity_cancel_kills_get_models() -> None:
     time.sleep(4)
     check("get-models --dir" in log(t) and "get-models finished" not in log(t), "get-models was killed")
     check("child finished" not in log(t), "and so was the child it started (its process group)")
-    check((t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[-1] == "done=0", "done=0 stays")
+    check((t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[2] == "done=0", "done=0 stays")
 
 
 def test_litwik_home_prefix_refused() -> None:
@@ -435,6 +438,33 @@ def test_command_quoting_for_sh() -> None:
           f"{sh} runs the command: the launcher and its Python are the prefix's ({ran.returncode}: {ran.stderr.strip()} {log(t)[-200:]!r})")
 
 
+def test_models_remembered() -> None:
+    t = new_t("models_remembered")
+    done = setup(t, "--yes", *folders(t), "--build", "cpu")
+    check(done.returncode == 0, f"first install with --models T/m ({done.returncode}: {done.stderr.strip()})")
+    (t / "log").unlink()
+    done = setup(t, "--yes", "--prefix", str(t / "p"), "--bin", str(t / "bin"), "--build", "cpu")
+    lines = (t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()
+    check(done.returncode == 0 and f"get-models --dir {t / 'm'}" in log(t) and lines[-1] == f"models={t / 'm'}",
+          f"an upgrade without --models keeps T/m ({done.returncode}: {log(t)!r} {lines})")
+    done = setup(t, "--yes", *folders(t)[:2], "--models", str(t / "m2"), "--bin", str(t / "bin"), "--build", "cpu")
+    lines = (t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()
+    check(done.returncode == 0 and lines[-1] == f"models={t / 'm2'}", f"a new --models replaces it ({lines})")
+    done = setup(t, "--uninstall", "--prefix", str(t / "p"), "--bin", str(t / "bin"))
+    check(done.returncode == 0 and not (t / "p").exists(), f"--uninstall still works ({done.returncode}: {done.stderr.strip()})")
+
+
+def test_litwik_home_literal_refused() -> None:
+    t = new_t("litwik_home_literal")
+    for prefix in (t / "home" / "lh" / "p", t / "~" / "lh" / "p"):
+        args = folders(t)
+        args[args.index("--prefix") + 1] = str(prefix)
+        done = setup(t, "--yes", *args, LITWIK_HOME="~/lh")
+        check(done.returncode == 2 and "~/.litwik" in done.stderr,
+              f"LITWIK_HOME='~/lh' (not expanded), --prefix {prefix}: exit 2 ({done.returncode}: {done.stderr.strip()})")
+    check(tree(t) == ["home"], f"nothing is written ({tree(t)})")
+
+
 def test_marker_written_first() -> None:
     t = new_t("marker_first")
     fake_bin = t / "fake_bin"
@@ -444,14 +474,14 @@ def test_marker_written_first() -> None:
     path = f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"
     done = setup(t, "--yes", *folders(t), PATH=path)
     marker = t / "p" / "litwik-setup.txt"
-    check(done.returncode != 0 and marker.is_file() and marker.read_text(encoding="utf-8").splitlines()[-1] == "done=0",
+    check(done.returncode != 0 and marker.is_file() and marker.read_text(encoding="utf-8").splitlines()[2] == "done=0",
           f"a fresh install cut off after its first write: litwik-setup.txt is there, done=0 ({done.returncode}: {tree(t / 'p')})")
     done = setup(t, "--yes", *folders(t))
-    check(done.returncode == 0 and marker.read_text(encoding="utf-8").splitlines()[-1] == "done=1",
+    check(done.returncode == 0 and marker.read_text(encoding="utf-8").splitlines()[2] == "done=1",
           f"and the next run takes the folder as litwik's and finishes ({done.returncode}: {done.stderr.strip()})")
     marker.write_text("", encoding="utf-8")
     done = setup(t, "--yes", *folders(t))
-    check(done.returncode == 0 and marker.read_text(encoding="utf-8").splitlines()[-1] == "done=1",
+    check(done.returncode == 0 and marker.read_text(encoding="utf-8").splitlines()[2] == "done=1",
           f"an empty litwik-setup.txt (a write cut off part way) installs again ({done.returncode}: {done.stderr.strip()})")
 
 
@@ -474,7 +504,8 @@ for test in (test_build_refuses_missing, test_install_yes, test_bad_options_refu
              test_zenity_cancel_kills_get_models, test_litwik_home_prefix_refused, test_uninstall_checks,
              test_space_paths_refused, test_marker_written_first,
              test_empty_value_refused, test_unlistable_prefix_refused,
-             test_newline_name_prefix_refused, test_command_quoting_for_sh):
+             test_newline_name_prefix_refused, test_command_quoting_for_sh,
+             test_models_remembered, test_litwik_home_literal_refused):
     print(test.__name__)
     test()
 
