@@ -21,6 +21,16 @@ write and keep up a wiki from it. You work with it in an app in the browser; age
 
 ![A draft on a page like Word's: a title, a figure with the text wrapped around it, and citations from the wiki. The chat is on the right.](docs/media/write.png)
 
+## How it works
+
+**A search**: two searches, a merge, a second model's ranking, and the passages word for word.
+
+![How a search runs, in seven steps. A question comes in. A full-text search ranks every passage by its words, and the question as 1,024 numbers is compared with every passage's. Both searches run again inside the 30 papers that match best. The lists merge into 50 candidates and the wiki's own pages add 25. A cross-encoder reads the question with each candidate and scores it. The best 8 come back word for word, each labelled by paper and paragraph.](docs/media/pipeline-search.gif)
+
+**From a topic to a wiki**: the library when you press Build, the wiki on a run you schedule.
+
+![How a wiki is built, in two rows. The library: you name a topic and an agent drafts scope rules, searches and tags; six sources are searched; a decision model screens each abstract; open full text is fetched; paragraphs and figure legends are indexed. The wiki: on a scheduled run an agent checks a paper's scope in its full text, a writer states its claims with the sentences they rest on, a blind reviewer and code check them, the paper gets its source page, and verified findings join the topic pages.](docs/media/pipeline-wiki.gif)
+
 ## Status
 
 Early. litwik grew out of one wiki, in auditory neuroscience, and some of its topic logic is still specific to
