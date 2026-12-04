@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { WikiInfo } from '../api';
 import type { Ended, Need, Progress } from '../updatesApi';
 import type { DraftProgress } from './build';
-import { barState, builtNumbers, chatMoves, chosenPath, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
+import { barState, builtNumbers, chatMoves, chosenPath, databaseStats, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
 
 const wiki = (over: Partial<Pick<WikiInfo, 'started' | 'has_wiki'>> & { candidates?: number }): Pick<WikiInfo, 'started' | 'works' | 'has_wiki'> => ({
   works: { included: 0, ingested: 0, with_embedding: 0, candidates: over.candidates ?? 0 },
@@ -30,11 +30,26 @@ describe('the navigation', () => {
   });
 
   it('navItems remote wiki', () => {
-    expect(navItems({ ...wiki({ started: true }), remote: true })).toEqual(['library', 'wiki', 'agents', 'servers']);
+    expect(navItems({ ...wiki({ started: true }), remote: true })).toEqual(['library', 'database', 'wiki', 'agents', 'servers']);
   });
 
   it('navItems remote search-only', () => {
     expect(navItems({ ...wiki({ has_wiki: false }), remote: true })).toEqual(['library', 'agents', 'servers']);
+  });
+
+  it('navItems remote search-only, built: Database without Wiki', () => {
+    expect(navItems({ ...wiki({ started: true, has_wiki: false }), remote: true })).toEqual(['library', 'database', 'agents', 'servers']);
+  });
+
+  it('databaseStats: the four numbers, narrowing, with Library links on In scope and Searchable', () => {
+    const stats = databaseStats(info({ name: 'lab-ac', works: { included: 40, ingested: 0, with_embedding: 0, candidates: 900 }, papers: 30, passages: 5000 }));
+    expect(stats.map((s) => [s.label, s.value, s.to])).toEqual([
+      ['Found', 900, undefined],
+      ['In scope', 40, '/lab-ac/library'],
+      ['Searchable', 30, '/lab-ac/library?stage=search'],
+      ['Passages', 5000, undefined],
+    ]);
+    expect(databaseStats(info()).map((s) => s.value)).toEqual([0, 0, 0, 0]); // a wiki without papers or passages yet
   });
 
   it('navItems local unchanged', () => {

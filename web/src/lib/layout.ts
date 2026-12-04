@@ -14,11 +14,13 @@ export function hasStarted(wiki: Pick<WikiInfo, 'started' | 'works'>): boolean {
 }
 
 /** The navigation of one wiki. Database exists once a build has begun, and Wiki too for a wiki that builds pages. A lab
-    server wiki is read here only: Library, Wiki when it builds pages, and Agents. Lab servers is in every list. */
+    server wiki is read here only: Library, Database (its numbers, read only) once its build has begun, Wiki when it
+    builds pages, and Agents. Lab servers is in every list. */
 export function navItems(wiki: Pick<WikiInfo, 'started' | 'works' | 'has_wiki' | 'remote'> | undefined): NavItem[] {
   if (!wiki) return ['library', 'write', 'agents', 'servers', 'build'];
-  if (wiki.remote === true) return ['library', ...(wiki.has_wiki !== false ? (['wiki'] as const) : []), 'agents', 'servers'];
   const started = hasStarted(wiki);
+  if (wiki.remote === true)
+    return ['library', ...(started ? (['database'] as const) : []), ...(wiki.has_wiki !== false ? (['wiki'] as const) : []), 'agents', 'servers'];
   return ['library', ...(started ? (['database'] as const) : []), ...(started && wiki.has_wiki !== false ? (['wiki'] as const) : []), 'write', 'agents', 'servers', 'build'];
 }
 
@@ -196,5 +198,25 @@ export function builtNumbers(lines: { id: string; numbers: { label: string; valu
     { label: 'in scope', value: of('screen', 'in scope') },
     { label: 'searchable', value: of('search', 'searchable papers') },
     ...(pages ? [{ label: 'pages', value: of('wiki', 'with a source page') }] : []),
+  ];
+}
+
+/** The Database view's four numbers, which narrow from left to right: each is a part of the one before it. Those that
+    open the Library link to it. A lab server wiki shows the same four, from the server's own wiki entry. */
+export interface DatabaseStat {
+  value: number;
+  label: string;
+  what: string;
+  to?: string;
+  main?: boolean;
+}
+
+export function databaseStats(wiki: Pick<WikiInfo, 'name' | 'works' | 'papers' | 'passages'>): DatabaseStat[] {
+  const library = `/${wiki.name}/library`;
+  return [
+    { value: wiki.works.candidates, label: 'Found', what: 'records the searches returned' },
+    { value: wiki.works.included, label: 'In scope', what: 'kept by the screening', to: library },
+    { value: wiki.papers ?? 0, label: 'Searchable', what: 'full text indexed', to: `${library}?stage=search`, main: true },
+    { value: wiki.passages ?? 0, label: 'Passages', what: 'paragraphs and legends, embedded' },
   ];
 }

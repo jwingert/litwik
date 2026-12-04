@@ -7,29 +7,61 @@ import { Spinner } from '../components/common';
 import { Needs } from '../components/Needs';
 import { UpdateBar } from '../components/UpdateBar';
 import { type Update, useUpdate } from '../components/useUpdate';
-import { dayOf, hasStarted, movedText, needsFor } from '../lib/layout';
+import { type DatabaseStat, databaseStats, dayOf, hasStarted, isRemote, movedText, needsFor } from '../lib/layout';
 import { dollars, limitProblem, stateBadge } from '../lib/updates';
 import { type Ended, type Spend, type UpdatesPage, updatesApi } from '../updatesApi';
 
 /**
  * Database: what was built, as four numbers that narrow from left to right, each with a few words on what it counts;
  * Refresh, which finds, screens and indexes what is new; what may be spent a month; each update as one line that
- * opens; and Rebuild from scratch, which asks first. What belongs in the database is the scope, on Build.
+ * opens; and Rebuild from scratch, which asks first. What belongs in the database is the scope, on Build. A lab
+ * server wiki shows the four numbers only.
  */
 export function DatabaseView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
+  return isRemote(wiki) ? <RemoteDatabase wiki={wiki} /> : <LocalDatabase wiki={wiki} />;
+}
+
+/** A lab server wiki's Database: its four numbers only. Refresh, the limit, the history and Rebuild are the server's. */
+function RemoteDatabase({ wiki }: { wiki: WikiInfo }): JSX.Element {
+  if (!hasStarted(wiki)) return <Navigate to={`/${wiki.name}/library`} replace />;
+  return (
+    <div className="page lean lean--wide">
+      <div className="lean__head">
+        <h1>Database</h1>
+      </div>
+      <Stats stats={databaseStats(wiki)} />
+    </div>
+  );
+}
+
+function Stats({ stats }: { stats: DatabaseStat[] }): JSX.Element {
+  return (
+    <div className="stats">
+      {stats.map((s) =>
+        s.to ? (
+          <Link key={s.label} className={`card stat${s.main ? ' stat--main' : ''}`} to={s.to}>
+            <b>{s.value.toLocaleString('en-US')}</b>
+            <span>{s.label}</span>
+            <small>{s.what}</small>
+          </Link>
+        ) : (
+          <div key={s.label} className="card stat">
+            <b>{s.value.toLocaleString('en-US')}</b>
+            <span>{s.label}</span>
+            <small>{s.what}</small>
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
+
+function LocalDatabase({ wiki }: { wiki: WikiInfo }): JSX.Element {
   const u = useUpdate(wiki.name);
   const page = u.data;
   if (!hasStarted(wiki)) return <Navigate to={`/${wiki.name}/build`} replace />;
   const failed = !u.running && page?.update?.state === 'failed';
-  const library = `/${wiki.name}/library`;
-  // from what the searches returned to what a question is answered from: each number is a part of the one before it
-  const stats: { value: number; label: string; what: string; to?: string; main?: boolean }[] = [
-    { value: wiki.works.candidates, label: 'Found', what: 'records the searches returned' },
-    { value: wiki.works.included, label: 'In scope', what: 'kept by the screening', to: library },
-    { value: wiki.papers ?? 0, label: 'Searchable', what: 'full text indexed', to: `${library}?stage=search`, main: true },
-    { value: wiki.passages ?? 0, label: 'Passages', what: 'paragraphs and legends, embedded' },
-  ];
 
   return (
     <div className="page lean lean--wide">
@@ -46,23 +78,7 @@ export function DatabaseView(): JSX.Element {
         )}
       </div>
 
-      <div className="stats">
-        {stats.map((s) =>
-          s.to ? (
-            <Link key={s.label} className={`card stat${s.main ? ' stat--main' : ''}`} to={s.to}>
-              <b>{s.value.toLocaleString('en-US')}</b>
-              <span>{s.label}</span>
-              <small>{s.what}</small>
-            </Link>
-          ) : (
-            <div key={s.label} className="card stat">
-              <b>{s.value.toLocaleString('en-US')}</b>
-              <span>{s.label}</span>
-              <small>{s.what}</small>
-            </div>
-          ),
-        )}
-      </div>
+      <Stats stats={databaseStats(wiki)} />
 
       <UpdateBar u={u} />
       {page ? (
