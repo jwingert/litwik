@@ -80,6 +80,22 @@ under **Agents**:
 Papers, the index and your keys stay on your computer. What a model reads is sent only to the service you gave
 that seat to; finding and fetching papers asks OpenAlex, PubMed and the publishers' sites.
 
+## Lab server
+
+One computer of the lab serves a read-only copy of a wiki to the lab network; each member connects with a token of
+their own. [The lab server](docs/lan-server.md) has every step.
+
+On the server, add a member and give them the token it prints, privately (it is shown once). A running
+`litwik serve` reads the members file on each request: no restart.
+
+```
+litwik members add <name>      # litwik members list · litwik members remove <name>
+```
+
+The member installs litwik, opens **Lab servers** (in the rail of any wiki, or "Connect a lab server wiki" on the
+first-run page), and gives the URL (`http://hyena:8766`), a name (`lab-ac`) and the token. Or in a terminal:
+`litwik connect http://hyena:8766 --as lab-ac`.
+
 ## Documentation
 
 - [Install](docs/install.md): the download, other programs, a checkout, Linux, the weekly run.
@@ -87,6 +103,7 @@ that seat to; finding and fetching papers asks OpenAlex, PubMed and the publishe
 - [Build, Database and Wiki](docs/build.md): making a wiki and keeping it up to date.
 - [The app](docs/app.md): Library, Search, Reader, Write, Agents.
 - [The local service](docs/service.md): its routes, the chat's limits, the MCP server.
+- [The lab server](docs/lan-server.md): serving a wiki to the lab, adding members, connecting.
 - [Search](docs/search.md): the two layers, what is searched, search at scale.
 - [Layers, and the status of each work](docs/layers.md).
 - [The wiki builder](docs/wiki-builder.md): a model's share of the work, and what it may do.

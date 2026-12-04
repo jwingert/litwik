@@ -36,6 +36,7 @@ Each step runs from a fresh shell.
    the release it started with.
 5. To take a member out: `litwik members remove <name>`. Their token is refused from its next request.
    `litwik members list` shows the members.
+   Adding or removing a member needs no restart: `litwik serve` reads the members file on each request.
 
 ## Member (Linux or macOS)
 
@@ -74,5 +75,5 @@ To remove it: `litwik disconnect lab-ac` (this also deletes the token file).
 - A chat on a server wiki sends passages to the member's own model provider (Claude, or the OpenAI-compatible
   endpoint the member set) (A3).
 - Server wikis are read-only: reads, search and MCP. Nothing can be written to the server from a member's litwik.
-- The in-app chat on a server wiki needs one local wiki on the member's computer (N5). Without one, use the
-  `.mcp.json` entry (step 4).
+- The in-app chat works on a server wiki with no local wiki on the member's computer. The `.mcp.json` entry (step 5)
+  is for Claude Code, Codex or Cursor.
