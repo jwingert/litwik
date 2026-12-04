@@ -135,20 +135,31 @@ def chrome(cv, title, steps, t, times):
 
 # ------------------------------------------------------------------------------------------------- the search
 
-S_T = [0.0, 2.0, 5.0, 8.8, 12.2, 15.6, 19.8, 22.0]  # when each step starts; a step's own movement takes 2 to 3 s
+S_T = [0.0, 2.6, 7.2, 13.8, 18.0, 22.4, 27.6, 30.2]  # when each step starts: about three words of caption a second
 S_STEPS = [
     ("A question comes in.", ""),
-    ("Words: a full-text search ranks every passage.", "SQLite FTS5 (BM25). The best 300"),
-    ("Meaning: the question becomes 1,024 numbers, compared with every passage's.",
-     "Qwen3-Embedding-0.6B. Sign bits first; the nearest 2,000 are scored exactly. The best 300"),
-    ("Both searches run again inside the 30 papers that match best.", ""),
-    ("The lists merge into 50 candidates. The wiki's own pages add 25.", "reciprocal rank fusion"),
-    ("A second model reads the question with each candidate and scores it.",
-     "The cross-encoder bge-reranker-v2-m3. Its ranking outweighs the merged one four to one"),
+    ("Word match: finds passages that contain the question's words.",
+     "Keeps the best 300 passages. SQLite FTS5 (BM25)"),
+    ("Meaning similarity: a model turns each text into numbers. Similar meanings give similar numbers.",
+     "The numbers are an embedding: 1,024 per text (Qwen3-Embedding-0.6B). Keeps the best 300 passages"),
+    ("The 30 papers that match best are searched again: more of their passages turn up.", ""),
+    ("The hits merge into 50 candidates. The wiki's pages, searched the same two ways, add 25.",
+     "reciprocal rank fusion"),
+    ("A second model, the reranker, reads the question with each candidate and scores it.",
+     "bge-reranker-v2-m3. The final order is four parts its ranking, one part the merged order"),
     ("The best 8 come back word for word, labelled by paper and paragraph.", ""),
 ]
 QUESTION = ["What does running do", "to sound in the cortex?"]
 TERMS = ("running", "sound", "cortex")             # search.fts_terms(): the question without its stop words
+# One passage held up in each search step: (text, is one of TERMS). The second shares no word with the question.
+WORD_EX = [("…", 0), ("running", 1), (" lowered ", 0), ("sound", 1), (" responses in ", 0), ("cortex", 1), ("…", 0)]
+MEAN_EX = [("…locomotion suppressed tone-evoked firing…", 0)]
+_rng = random.Random(3)
+QBITS = [_rng.random() < 0.5 for _ in range(26)]                  # a few of the question's 1,024 numbers, as on or off
+PBITS = [b != (i in (2, 9, 14, 20, 24)) for i, b in enumerate(QBITS)]                        # the example passage's
+UBITS = [b != (i in (0, 1, 4, 6, 7, 10, 12, 15, 17, 18, 21, 23, 25)) for i, b in enumerate(QBITS)]   # an unrelated one's
+STRIPS = [("the question", QBITS, "teal", ""), ("this passage", PBITS, "teal", "close"),
+          ("an unrelated one", UBITS, "text3", "far")]
 ROWS = 13
 REL = [2, 5, 6, 10]                                # the rows that stand for the 30 papers
 RELEVANCE = [0.71, 0.93, 0.38, 0.88, 0.55, 0.97, 0.22, 0.64, 0.80, 0.15]
@@ -179,13 +190,46 @@ def search_data():
     return lens, words, meaning, inside, pick
 
 
+def callout(cv, ax, ay, a, col, label, parts, strips=()):
+    """One passage held up beside its dot at ax, ay: what the search saw in it. `strips` are rows of on/off bars,
+    each (label, bits, colour, note), drawn one above the other at one size so that the eye can compare them."""
+    if a <= 0:
+        return
+    c = cv.c
+    lw = max((cv.width(s[0], 10.5) for s in strips), default=0) + 9
+    sw = lw + 26 * 4.6 + 8 + max((cv.width(s[3], 10.5, "sb") for s in strips), default=0) if strips else 0
+    w = max(sum(cv.width(s, 12) for s, _ in parts), cv.width(label, 10.5, "sb"), sw) + 22
+    h = 41 + 21.2 * len(strips)                    # the box ends between two rows of passages
+    x = clamp(ax - 40, 230, 538 - w)
+    y = ay + 12 if ay < 240 else ay - 12 - h
+    cv.dot(ax, ay, 7.5, line=c(col, a, "surface"), lw=1.5)
+    cv.line([(ax, ay + 8 if y > ay else ay - 8), (ax, y if y > ay else y + h)], c(col, a, "surface"), 1.3)
+    cv.box(x, y, w, h, r=7, fill=c("surface2", a, "surface"), line=c(col, a, "surface"), lw=1.2)
+    cv.text(x + 11, y + 5, label, 10.5, c(col, a, "surface2"), "sb")
+    for pas in (0, 1):                             # the marks first, so that none covers its neighbour's letters
+        tx = x + 11
+        for s, hit in parts:
+            pw = cv.width(s, 12)
+            if hit and not pas:
+                cv.box(tx - 2, y + 20, pw + 4, 16, r=3.5, fill=c(col, 0.28 * a, "surface2"))
+            if pas:
+                cv.text(tx, y + 28, s, 12, c("text", a, "surface2"), anchor="lm")
+            tx += pw
+    for k, (name, bits, bcol, note) in enumerate(strips):
+        sy = y + 47 + k * 18
+        cv.text(x + 11, sy + 5, name, 10.5, c("text2", a, "surface2"), anchor="lm")
+        for i, on in enumerate(bits):
+            cv.box(x + 11 + lw + i * 4.6, sy, 3.3, 10, r=1.0, fill=c(bcol, (0.95 if on else 0.2) * a, "surface2"))
+        cv.text(x + 11 + lw + 26 * 4.6 + 8, sy + 5, note, 10.5, c(bcol, a, "surface2"), "sb", "lm")
+
+
 def draw_search(theme, t):
     cv = Canvas(theme)
     c = cv.c
     step = chrome(cv, "How a search runs", S_STEPS, t, S_T)
     lens, words, meaning, inside, pick = SEARCH
     # the question
-    cv.box(16, 56, 190, 100, fill=c("surface"), line=c("accent") if step == 0 else c("border"))
+    cv.box(16, 56, 190, 100, fill=c("surface"), line=c("text3") if step == 0 else c("border"))
     cv.text(28, 65, "Question", 11.5, c("text3", 1, "surface"))
     shown = int(clamp(t / 1.5) * sum(len(q) for q in QUESTION))
     for i, q in enumerate(QUESTION):
@@ -200,7 +244,7 @@ def draw_search(theme, t):
     a = ease(t, S_T[1], S_T[1] + 0.4)
     if a > 0:
         cv.box(16, 170, 190, 44, fill=c("surface", a), line=c("accent", a if step == 1 else 0.45 * a))
-        cv.text(28, 177, "words", 11.5, c("accent", a, "surface"), "sb")
+        cv.text(28, 177, "word match", 11.5, c("accent", a, "surface"), "sb")
         x = 28
         for w in TERMS:
             ww = cv.width(w, 10.5, "mono") + 10
@@ -211,17 +255,16 @@ def draw_search(theme, t):
     a = ease(t, S_T[2], S_T[2] + 0.4)
     if a > 0:
         cv.box(16, 226, 190, 50, fill=c("surface", a), line=c("teal", a if step == 2 else 0.45 * a))
-        cv.text(28, 233, "meaning", 11.5, c("teal", a, "surface"), "sb")
-        cv.text(194, 234, "1,024 numbers", 10.5, c("text3", a, "surface"), anchor="ra")
-        rng = random.Random(3)
+        cv.text(28, 233, "meaning similarity", 11.5, c("teal", a, "surface"), "sb")
+        cv.text(194, 234, "embedding", 10.5, c("text3", a, "surface"), anchor="ra")
         for i in range(26):
-            on = rng.random() < 0.5 and t > S_T[2] + 0.25 + i * 0.02
+            on = QBITS[i] and t > S_T[2] + 0.25 + i * 0.02
             cv.box(28 + i * 6.4, 255, 4.6, 10, r=1.2, fill=c("teal", (0.95 if on else 0.2) * a, "surface"))
         cv.arrow([(207, 251), (217, 251)], c("teal", a), 1.4, 4)
     # the wiki's own pages
     wk = ease(t, S_T[4] + 0.2, S_T[4] + 0.7)
     cv.box(16, 300, 190, 80, fill=c("surface"), line=c("violet", lerp(0, 1 if step == 4 else 0.5, wk), "border"))
-    cv.text(28, 309, "The wiki's own pages", 11.5, c("violet", wk, c("text3", 1, "surface")), "sb" if wk > 0.5 else "ui")
+    cv.text(28, 309, "The wiki's pages", 11.5, c("violet", wk, c("text3", 1, "surface")), "sb" if wk > 0.5 else "ui")
     for i in range(4):
         hit = i in (0, 2)
         cv.box(28, 333 + i * 10.5, (150, 118, 140, 96)[i], 5, r=2.5,
@@ -229,26 +272,36 @@ def draw_search(theme, t):
     # every passage
     cv.box(222, 56, 324, 324, fill=c("surface"), line=c("border") if step not in (1, 2, 3) else c("strong"))
     cv.text(236, 65, "Every passage", 11.5, c("text3", 1, "surface"))
+    cv.text(532, 66, "one row, one paper", 10.5, c("text3", 1, "surface"), anchor="ra")
     pa = ease(t, S_T[3] + 0.2, S_T[3] + 0.8)
-    cv.text(532, 66, "one row, one paper", 10.5, c("text3", 1 - pa, "surface"), anchor="ra")
-    if pa > 0:
-        tw = cv.width("the papers that match best", 10.5)
-        cv.box(532 - tw - 15, 67.5, 9, 9, r=2, fill=c("mark", pa, "surface"))
-        cv.text(532, 66, "the papers that match best", 10.5, c("text2", pa, "surface"), anchor="ra")
+    band = c("text", 0.11 * pa, "surface")
+    kx = 238                                       # the key: each entry comes with the step that brings it
+    for name, label, t0 in (("accent", "word", S_T[1] + 0.6), ("teal", "meaning", S_T[2] + 0.7),
+                            ("ring", "both", S_T[2] + 0.7), ("band", "best-matching papers", S_T[3] + 0.2)):
+        ka = ease(t, t0, t0 + 0.4)
+        if name == "band":
+            cv.box(kx - 1.5, 363.5, 11, 9, r=2.5, fill=c("text", 0.2 * ka, "surface"))
+        elif name == "ring":
+            cv.dot(kx + 4, 368, 5.0, line=c("teal", ka, "surface"), lw=1.4)
+            cv.dot(kx + 4, 368, 3.2, fill=c("accent", ka, "surface"))
+        else:
+            cv.dot(kx + 4, 368, 3.5, fill=c(name, ka, "surface"))
+        cv.text(kx + 14, 368, label, 10, c("text2", ka, "surface"), anchor="lm")
+        kx += 14 + cv.width(label, 10) + 13
 
     def at(r, col):
         return 242 + col * 11.6, 98 + r * 21.2
 
     sweeps = [("accent", words, S_T[1] + 0.6, S_T[1] + 1.9), ("teal", meaning, S_T[2] + 0.7, S_T[2] + 2.0)]
     for r in REL:
-        cv.box(234, 98 + r * 21.2 - 8.5, 300, 17, r=6, fill=c("mark", pa * 0.85, "surface"))
+        cv.box(234, 98 + r * 21.2 - 8.5, 300, 17, r=6, fill=band)
     fly = {}
     for i, d in enumerate(pick):                   # which list row each chosen passage flies to
         fly[d] = [j for j in range(10) if j not in WIKI_CAND][i]
     for r in range(ROWS):
         for col in range(lens[r]):
             x, y = at(r, col)
-            over = c("mark", pa * 0.85, "surface") if r in REL else c("surface")
+            over = band if r in REL else c("surface")
             state = []
             for name, hits, t0, t1 in sweeps:
                 tx = lerp(t0, t1, (x - 236) / 300)
@@ -260,7 +313,7 @@ def draw_search(theme, t):
                     state.append((inside[r, col], t - ti))
             dim = 1 - 0.55 * pa if r not in REL else 1
             if not state:
-                cv.dot(x, y, 3.1, fill=c("strong", 0.75 * dim, over))
+                cv.dot(x, y, 3.1, fill=c(c("text3"), 0.35 * pa if r in REL else 0, c("strong", 0.75 * dim, over)))
                 continue
             pop = max(0.0, 1 - min(age for _, age in state) / 0.25)
             if len(state) > 1:
@@ -269,15 +322,24 @@ def draw_search(theme, t):
     for name, _, t0, t1 in sweeps:
         if t0 <= t <= t1:
             x = lerp(236, 536, (t - t0) / (t1 - t0))
-            cv.line([(x, 88), (x, 370)], c(name, 0.55, "surface"), 1.6)
+            cv.line([(x, 88), (x, 356)], c(name, 0.55, "surface"), 1.6)
+    # one passage of each search, held up while its step lasts
+    shows = [("accent", words, REL[1:3], "has the question's words", WORD_EX, ()),
+             ("teal", meaning - words, REL[:3], "none of the question's words", MEAN_EX, STRIPS)]
+    for k, (name, hits, rows, label, parts, bits) in enumerate(shows):   # `rows`: where the box has room below
+        r, col = min((d for d in hits if d[0] in rows), key=lambda d: (d[1], d[0]))
+        x, y = at(r, col)
+        tx = lerp(sweeps[k][2], sweeps[k][3], (x - 236) / 300)
+        callout(cv, x, y, min(ease(t, tx, tx + 0.2), 1 - ease(t, S_T[k + 2] - 0.3, S_T[k + 2] - 0.05)), name, label,
+                parts, bits)
     # candidates, reranked, results
-    cv.arrow([(549, 218), (559, 218)], c("strong", ease(t, S_T[4], S_T[4] + 0.4)), 1.4, 4)
+    cv.arrow([(548, 218), (559, 218)], c("text3", ease(t, S_T[4], S_T[4] + 0.4)), 1.6, 4.5)
     cv.box(566, 56, 258, 324, fill=c("surface"), line=c("strong") if step >= 4 else c("border"))
-    head = "Results" if step == 6 else "Scored by the cross-encoder" if step == 5 else "Candidates"
+    head = "Results" if step == 6 else "Scored by the reranker" if step == 5 else "Candidates"
     cv.text(580, 65, head, 11.5, c("text3", 1, "surface"))
     if step >= 4:
         cv.text(810, 66, "the best 8" if step == 6 else "50 + 25", 10.5,
-                c("text3", ease(t, S_T[4] + 0.6, S_T[4] + 1.0), "surface"), anchor="ra")
+                c("text2", ease(t, S_T[4] + 0.6, S_T[4] + 1.0), "surface"), anchor="ra")
     order = sorted(range(10), key=lambda i: -RELEVANCE[i])
     sort = ease(t, S_T[5] + 2.0, S_T[5] + 2.9)
     ids = ease(t, S_T[6] + 0.2, S_T[6] + 0.9)
@@ -300,7 +362,7 @@ def draw_search(theme, t):
         out = ids * 0.78 if order.index(i) >= 8 else 0
         al = show * (1 - out)
         if i == reading:
-            cv.box(573, y - 6, 244, 22, r=6, fill=c("accent", 0.1, "surface"), line=c("accent", 0.9, "surface"), lw=1.2)
+            cv.box(573, y - 6, 244, 22, r=6, fill=c("text", 0.07, "surface"), line=c("text2", 0.9, "surface"), lw=1.2)
         cv.box(580, y + 1, 8, 8, r=2.5, fill=c(colr, al, "surface"))
         if ids < 1:
             cv.box(596, y + 2, 118, 6, r=3, fill=c("strong", 0.8 * al * (1 - ids), "surface"))
@@ -310,7 +372,7 @@ def draw_search(theme, t):
         if scored > 0:
             mx, mw = lerp(742, 768, ids), lerp(70, 44, ids)      # the bars make room for the IDs
             cv.box(mx, y + 2, mw, 6, r=3, fill=c("strong", 0.5 * al, "surface"))
-            cv.box(mx, y + 2, mw * RELEVANCE[i] * scored, 6, r=3, fill=c("accent", al, "surface"))
+            cv.box(mx, y + 2, mw * RELEVANCE[i] * scored, 6, r=3, fill=c("text2", al, "surface"))
     return cv.done()
 
 
