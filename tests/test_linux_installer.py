@@ -317,6 +317,47 @@ def test_zenity_cancel_kills_get_models() -> None:
     check((t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[-1] == "done=0", "done=0 stays")
 
 
+def test_litwik_home_prefix_refused() -> None:
+    t = new_t("litwik_home")
+    home = t / "home"
+    for prefix, extra in ((home / ".litwik", {}), (home, {}), (home / ".litwik" / "program", {}),
+                          (t / "lh" / "p", {"LITWIK_HOME": str(t / "lh")}), (t / "lh2", {"LITWIK_HOME": str(t / "lh2" / "x")})):
+        args = folders(t)
+        args[args.index("--prefix") + 1] = str(prefix)
+        done = setup(t, "--yes", *args, **extra)
+        check(done.returncode == 2 and "~/.litwik" in done.stderr,
+              f"--prefix {prefix} holds or is inside the settings folder: exit 2 ({done.returncode}: {done.stderr.strip()})")
+    check(tree(t) == ["home"], f"nothing is written ({tree(t)})")
+    (home / ".litwik").mkdir()
+    (home / ".litwik" / "settings.toml").write_text("mine", encoding="utf-8")
+    (home / ".litwik" / "litwik-setup.txt").write_text("build=cpu\nversion=9.9.9\ndone=1\n", encoding="utf-8")
+    args = folders(t)
+    args[args.index("--prefix") + 1] = str(home / ".litwik")
+    done = setup(t, "--uninstall", *args)
+    check(done.returncode == 2 and (home / ".litwik" / "settings.toml").read_text(encoding="utf-8") == "mine",
+          f"--uninstall --prefix ~/.litwik: exit 2, the settings stay ({done.returncode}: {done.stderr.strip()})")
+
+
+def test_uninstall_checks() -> None:
+    t = new_t("uninstall_checks")
+    done = setup(t, "--yes", *folders(t))
+    (t / "other").mkdir()
+    (t / "other" / "notes.txt").write_text("mine", encoding="utf-8")
+    args = folders(t)
+    args[args.index("--prefix") + 1] = str(t / "other")
+    done = setup(t, "--uninstall", *args)
+    check(done.returncode == 2 and "not litwik's" in done.stderr, f"--uninstall --prefix <a folder not litwik's>: exit 2 ({done.returncode}: {done.stderr.strip()})")
+    check((t / "bin" / "litwik").is_file() and (t / "p" / "litwik").is_file() and tree(t / "other") == ["notes.txt"]
+          and "desktop --remove" not in log(t), "the command, the program and that folder stay; the menu entry is not removed")
+    (t / "bin3").mkdir()
+    (t / "bin3" / "litwik").symlink_to("/bin/true")
+    args = folders(t)
+    args[args.index("--bin") + 1] = str(t / "bin3")
+    done = setup(t, "--uninstall", *args)
+    check(done.returncode == 2 and "--bin" in done.stderr and (t / "p" / "litwik").is_file(),
+          f"--uninstall --bin <a folder with another litwik>: exit 2, the program stays ({done.returncode}: {done.stderr.strip()})")
+
+
 if os.name == "nt":
     print("skipped on Windows: the Linux installer is a bash script")
     sys.exit(0)
@@ -333,7 +374,7 @@ for test in (test_build_refuses_missing, test_install_yes, test_bad_options_refu
              test_quoted_paths, test_foreign_command_kept, test_unfinished_reinstalls, test_marker_is_not_sourced,
              test_foreign_prefix_kept, test_get_models_fails, test_no_terminal_refused, test_uninstall_keeps_models,
              test_temp_names_are_new, test_bad_folder_refused, test_uninstall_cut_off_keeps_marker, test_uninstall_desktop_fails,
-             test_zenity_cancel_kills_get_models):
+             test_zenity_cancel_kills_get_models, test_litwik_home_prefix_refused, test_uninstall_checks):
     print(test.__name__)
     test()
 

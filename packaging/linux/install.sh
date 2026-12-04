@@ -195,6 +195,14 @@ for a in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
         fi
     done
 done
+# The prefix is deleted by --uninstall: it may not hold, or be inside, the settings folder (~/.litwik, or LITWIK_HOME).
+for home in "$HOME/.litwik" "${LITWIK_HOME:-}"; do
+    [[ -n $home ]] || continue
+    home=$(realpath -m -- "$(expand "$home")")
+    if within "$PREFIX" "$home" || within "$home" "$PREFIX"; then
+        refuse "setup: --prefix $PREFIX and the settings folder $home (~/.litwik, or LITWIK_HOME) overlap: --uninstall would delete the settings"
+    fi
+done
 SETUP="$PREFIX/$SETUP_FILE"
 if [[ -L $SETUP ]] || { [[ -e $SETUP ]] && [[ ! -f $SETUP ]]; }; then
     refuse "setup: $SETUP is not a regular file"
@@ -203,26 +211,25 @@ COMMAND="$BIN/litwik"
 ours_command() {  # the command at <bin>/litwik is this installer's
     [[ -f $COMMAND && ! -L $COMMAND ]] && grep -qxF -- "$MARKER" "$COMMAND"
 }
-if (( ! UNINSTALL )); then
-    if [[ -e $PREFIX || -L $PREFIX ]] && [[ ! -f $SETUP ]]; then
-        if [[ ! -d $PREFIX || -L $PREFIX ]] || [[ -n $(ls -A -- "$PREFIX") ]]; then
-            refuse "setup: $PREFIX holds files that are not litwik's (no $SETUP_FILE): give an empty folder with --prefix"
-        fi
+# The same checks for install and --uninstall: an uninstall of a folder or a command that is not litwik's is refused.
+if [[ -e $PREFIX || -L $PREFIX ]] && [[ ! -f $SETUP ]]; then
+    if [[ ! -d $PREFIX || -L $PREFIX ]] || [[ -n $(ls -A -- "$PREFIX") ]]; then
+        refuse "setup: $PREFIX holds files that are not litwik's (no $SETUP_FILE): give an empty folder with --prefix"
     fi
-    if [[ -e $COMMAND || -L $COMMAND ]] && ! ours_command; then
-        refuse "$COMMAND is not this installer's: give --bin DIR"
-    fi
-    for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
-        part=${pair#*:}
-        while :; do  # every part of the path that exists is a folder
-            if [[ -e $part || -L $part ]] && [[ ! -d $part ]]; then
-                refuse "setup: ${pair%%:*} ${pair#*:} is not a folder: $part is a file"
-            fi
-            [[ $part == / ]] && break
-            part=$(dirname -- "$part")
-        done
-    done
 fi
+if [[ -e $COMMAND || -L $COMMAND ]] && ! ours_command; then
+    refuse "$COMMAND is not this installer's: give --bin DIR"
+fi
+for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
+    part=${pair#*:}
+    while :; do  # every part of the path that exists is a folder
+        if [[ -e $part || -L $part ]] && [[ ! -d $part ]]; then
+            refuse "setup: ${pair%%:*} ${pair#*:} is not a folder: $part is a file"
+        fi
+        [[ $part == / ]] && break
+        part=$(dirname -- "$part")
+    done
+done
 
 # --- one setup at a time -------------------------------------------------------------------------------------------
 LOCK_DIR=$(dirname -- "$PREFIX")
@@ -313,16 +320,17 @@ GET=(get-models --dir "$MODELS")
 (( NO_MODELS )) && GET+=(--no-download)
 set +e
 if [[ $UI == zenity ]]; then
-    FIFO_DIR=$(mktemp -d)
-    mkfifo -- "$FIFO_DIR/progress"
-    "$COMMAND" "${GET[@]}" >"$FIFO_DIR/progress" 9>&- &
-    GET_PID=$!
-    zenity --progress --auto-close --title='litwik setup' --text='Downloading the search models' <"$FIFO_DIR/progress" 9>&-
-    Z=$?
-    (( Z )) && kill "$GET_PID" 2>/dev/null
-    wait "$GET_PID"
-    STATUS=("$?" "$Z")
-    rm -rf -- "$FIFO_DIR"
+    # The left side prints its own pid, then becomes get-models (exec keeps the pid), so the pid is read before any
+    # progress line. A cancel (zenity's status non-zero) kills get-models; both statuses are read from PIPESTATUS.
+    { printf '%s\n' "$BASHPID"; exec "$COMMAND" "${GET[@]}" 9>&-; } |
+        {
+            IFS= read -r GET_PID
+            zenity --progress --auto-close --title='litwik setup' --text='Downloading the search models' 9>&-
+            Z=$?
+            (( Z )) && kill "$GET_PID" 2>/dev/null
+            exit "$Z"
+        }
+    STATUS=("${PIPESTATUS[@]}")
 else
     "$COMMAND" "${GET[@]}" 9>&- | while IFS= read -r line; do
         case $line in
