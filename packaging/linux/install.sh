@@ -171,6 +171,14 @@ expand() {  # ~ and ~/ at the start, as the shell would
         *) printf '%s\n' "$1" ;;
     esac
 }
+# get-models strips spaces around --dir: a folder starting or ending with a space would be checked here as one folder
+# and filled there as another, so it is refused.
+for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
+    part=${pair#*:}
+    if [[ $part =~ ^[[:space:]] || $part =~ [[:space:]]$ ]]; then
+        refuse "setup: ${pair%%:*} '$part' starts or ends with a space"
+    fi
+done
 PREFIX=$(expand "$PREFIX")
 MODELS=$(expand "$MODELS")
 BIN=$(expand "$BIN")
@@ -253,6 +261,13 @@ read_setup() {  # key=value lines, never sourced
 }
 write_setup() {  # write_setup <build> <version> <done>, through a new temp file renamed over the old one
     local tmp
+    if [[ ! -e $SETUP ]]; then
+        # The first write goes straight to litwik-setup.txt, before any other file in the prefix: a write cut off
+        # part way still leaves the marker, so the next run takes the folder as litwik's and installs again.
+        printf 'build=%s\nversion=%s\ndone=%s\n' "$1" "$2" "$3" >"$SETUP"
+        chmod 644 -- "$SETUP"
+        return 0
+    fi
     tmp=$(mktemp -- "$PREFIX/.litwik-setup.XXXXXX")
     printf 'build=%s\nversion=%s\ndone=%s\n' "$1" "$2" "$3" >"$tmp"
     chmod 644 -- "$tmp"
@@ -321,13 +336,27 @@ GET=(get-models --dir "$MODELS")
 set +e
 if [[ $UI == zenity ]]; then
     # The left side prints its own pid, then becomes get-models (exec keeps the pid), so the pid is read before any
-    # progress line. A cancel (zenity's status non-zero) kills get-models; both statuses are read from PIPESTATUS.
-    { printf '%s\n' "$BASHPID"; exec "$COMMAND" "${GET[@]}" 9>&-; } |
+    # progress line. setsid makes that pid the leader of a process group of its own (the pipeline's subshell is not a
+    # group leader, so setsid does not fork): PyApp's first run starts uv children, and a cancel (zenity's status
+    # non-zero) stops the whole group and waits until it is gone, so nothing writes into the prefix after the lock is
+    # released. Both statuses are read from PIPESTATUS.
+    { printf '%s\n' "$BASHPID"; exec setsid "$COMMAND" "${GET[@]}" 9>&-; } |
         {
             IFS= read -r GET_PID
             zenity --progress --auto-close --title='litwik setup' --text='Downloading the search models' 9>&-
             Z=$?
-            (( Z )) && kill "$GET_PID" 2>/dev/null
+            if (( Z )) && [[ $GET_PID =~ ^[0-9]+$ ]]; then
+                kill -TERM -- "-$GET_PID" 2>/dev/null
+                for _ in $(seq 100); do  # up to 10 s, then SIGKILL
+                    kill -0 -- "-$GET_PID" 2>/dev/null || break
+                    sleep 0.1
+                done
+                kill -KILL -- "-$GET_PID" 2>/dev/null
+                for _ in $(seq 50); do
+                    kill -0 -- "-$GET_PID" 2>/dev/null || break
+                    sleep 0.1
+                done
+            fi
             exit "$Z"
         }
     STATUS=("${PIPESTATUS[@]}")

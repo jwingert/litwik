@@ -37,6 +37,8 @@ if [ "$1" = get-models ]; then
     [ "${{LITWIK_FAKE_FAIL:-0}}" = 1 ] && exit 1
     if [ "${{LITWIK_FAKE_SLOW:-0}}" = 1 ]; then
         printf '10\\n'
+        # a child of its own, as PyApp's uv is: it must stop with get-models on a cancel
+        (sleep 3; printf '%s\\n' "child finished" >> "$LITWIK_FAKE_LOG") </dev/null >/dev/null 2>&1 &
         sleep 3 </dev/null >/dev/null 2>&1
         printf '%s\\n' "get-models finished" >> "$LITWIK_FAKE_LOG"
     fi
@@ -314,6 +316,7 @@ def test_zenity_cancel_kills_get_models() -> None:
           f"a cancel in zenity: exit 1 at once ({done.returncode} after {took:.1f} s: {done.stderr.strip()})")
     time.sleep(4)
     check("get-models --dir" in log(t) and "get-models finished" not in log(t), "get-models was killed")
+    check("child finished" not in log(t), "and so was the child it started (its process group)")
     check((t / "p" / "litwik-setup.txt").read_text(encoding="utf-8").splitlines()[-1] == "done=0", "done=0 stays")
 
 
@@ -358,6 +361,37 @@ def test_uninstall_checks() -> None:
           f"--uninstall --bin <a folder with another litwik>: exit 2, the program stays ({done.returncode}: {done.stderr.strip()})")
 
 
+def test_space_paths_refused() -> None:
+    t = new_t("space_paths")
+    for flag, value in (("--models", str(t / "p") + " "), ("--prefix", " " + str(t / "p")), ("--bin", str(t / "bin") + "\t")):
+        args = folders(t)
+        args[args.index(flag) + 1] = value
+        done = setup(t, "--yes", *args)
+        check(done.returncode == 2 and "starts or ends with a space" in done.stderr,
+              f"{flag} {value!r}: exit 2, as get-models would strip it ({done.returncode}: {done.stderr.strip()})")
+    check(tree(t) == ["home"], f"nothing is written ({tree(t)})")
+
+
+def test_marker_written_first() -> None:
+    t = new_t("marker_first")
+    fake_bin = t / "fake_bin"
+    fake_bin.mkdir()
+    (fake_bin / "mktemp").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")  # every temp file fails
+    (fake_bin / "mktemp").chmod(0o755)
+    path = f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+    done = setup(t, "--yes", *folders(t), PATH=path)
+    marker = t / "p" / "litwik-setup.txt"
+    check(done.returncode != 0 and marker.is_file() and marker.read_text(encoding="utf-8").splitlines()[-1] == "done=0",
+          f"a fresh install cut off after its first write: litwik-setup.txt is there, done=0 ({done.returncode}: {tree(t / 'p')})")
+    done = setup(t, "--yes", *folders(t))
+    check(done.returncode == 0 and marker.read_text(encoding="utf-8").splitlines()[-1] == "done=1",
+          f"and the next run takes the folder as litwik's and finishes ({done.returncode}: {done.stderr.strip()})")
+    marker.write_text("", encoding="utf-8")
+    done = setup(t, "--yes", *folders(t))
+    check(done.returncode == 0 and marker.read_text(encoding="utf-8").splitlines()[-1] == "done=1",
+          f"an empty litwik-setup.txt (a write cut off part way) installs again ({done.returncode}: {done.stderr.strip()})")
+
+
 if os.name == "nt":
     print("skipped on Windows: the Linux installer is a bash script")
     sys.exit(0)
@@ -374,7 +408,8 @@ for test in (test_build_refuses_missing, test_install_yes, test_bad_options_refu
              test_quoted_paths, test_foreign_command_kept, test_unfinished_reinstalls, test_marker_is_not_sourced,
              test_foreign_prefix_kept, test_get_models_fails, test_no_terminal_refused, test_uninstall_keeps_models,
              test_temp_names_are_new, test_bad_folder_refused, test_uninstall_cut_off_keeps_marker, test_uninstall_desktop_fails,
-             test_zenity_cancel_kills_get_models, test_litwik_home_prefix_refused, test_uninstall_checks):
+             test_zenity_cancel_kills_get_models, test_litwik_home_prefix_refused, test_uninstall_checks,
+             test_space_paths_refused, test_marker_written_first):
     print(test.__name__)
     test()
 
