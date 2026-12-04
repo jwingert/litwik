@@ -1,0 +1,124 @@
+# The Windows installer (packaging/windows/litwik.nsi), built and run on a runner: the machines it is written on
+# cannot run it. Two jobs, side by side:
+#   compile  makensis compiles litwik.nsi with three fake launchers (a minute): its errors and warnings, and
+#            tests/test_pick_build.py, whose PowerShell part runs only on Windows
+#   silent   the real wheel and cpu launcher, setup.exe built from them, then .github/scripts/installer_silent.ps1:
+#            the refusals, a silent install, an upgrade, and the uninstaller
+# The pages of the wizard are not covered: they need a person at a Windows machine.
+#
+# It runs on a push to the branch installer-ci, and when started by hand. Each job writes what it found to its
+# summary and as annotations, which can be read without the log.
+name: Windows installer
+
+on:
+  push:
+    branches: [installer-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.13.5"
+  PYTHONUTF8: "1"
+
+jobs:
+  compile:
+    name: makensis compiles litwik.nsi (fake launchers)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: NSIS on PATH
+        shell: pwsh
+        run: ./.github/scripts/nsis.ps1
+      - name: makensis, with three fake launchers
+        shell: pwsh
+        run: |
+          . ./.github/scripts/notes.ps1
+          New-Item -ItemType Directory fake, out-direct | Out-Null
+          foreach ($b in 'cpu', 'cu126', 'cu128') {
+            [IO.File]::WriteAllBytes("$PWD\fake\litwik-0.0.0-x86_64-pc-windows-msvc-$b.exe", [byte[]](1..64))
+          }
+          cmd /c "makensis /V2 /DVERSION=0.0.0 /DLAUNCHERS=$PWD\fake /DOUT=$PWD\out-direct\setup.exe packaging\windows\litwik.nsi > nsis.log 2>&1"
+          $code = $LASTEXITCODE
+          $log = Get-Content nsis.log -Raw
+          Send-Summary "makensis /V2 litwik.nsi: exit $code" $log
+          Send-Note ($code -eq 0 ? 'notice' : 'error') "makensis exit $code" $log
+          exit $code
+      - name: make_installers.py windows, with the same launchers
+        if: always()
+        shell: pwsh
+        run: |
+          . ./.github/scripts/notes.ps1
+          cmd /c "python packaging\make_installers.py windows --launchers fake --out out-fake > make.log 2>&1"
+          $code = $LASTEXITCODE
+          $log = Get-Content make.log -Raw
+          Send-Summary "make_installers.py windows: exit $code" (Get-Tail $log 60)
+          Send-Note ($code -eq 0 ? 'notice' : 'error') "make_installers exit $code" (Get-Tail $log 25)
+          exit $code
+      - name: tests/test_pick_build.py (pick_build.ps1 against install.build_for)
+        if: always()
+        shell: pwsh
+        run: |
+          . ./.github/scripts/notes.ps1
+          cmd /c "python tests\test_pick_build.py > pick.log 2>&1"
+          $code = $LASTEXITCODE
+          $log = Get-Content pick.log -Raw
+          Send-Summary "tests/test_pick_build.py: exit $code" $log
+          Send-Note ($code -eq 0 ? 'notice' : 'error') "test_pick_build exit $code" $log
+          exit $code
+
+  silent:
+    name: setup.exe built and run silently (cpu)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: The app, built into src/litwik/web
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: NSIS on PATH
+        shell: pwsh
+        run: ./.github/scripts/nsis.ps1
+      - name: The release wheel
+        run: uv run --no-project --with packaging --python 3.12 python packaging/locked_wheel.py --out dist
+      - name: The cpu launcher (PyApp; cargo is on the runner)
+        shell: bash
+        run: uv run --no-project --python 3.12 python packaging/pyapp.py --wheel dist/litwik-*.whl --variant cpu --out launchers
+      - name: The cpu launcher under the other two names (this job installs only /BUILD=cpu)
+        shell: pwsh
+        run: |
+          $cpu = (Get-ChildItem launchers\litwik-*-cpu.exe).FullName
+          foreach ($b in 'cu126', 'cu128') { Copy-Item $cpu ($cpu -replace '-cpu\.exe$', "-$b.exe") }
+          Get-ChildItem launchers | ForEach-Object { '{0}  {1:N0} bytes' -f $_.Name, $_.Length }
+      - name: setup.exe
+        shell: pwsh
+        run: |
+          . ./.github/scripts/notes.ps1
+          cmd /c "uv run --no-project --python 3.12 python packaging\make_installers.py windows --launchers launchers --out out > make.log 2>&1"
+          $code = $LASTEXITCODE
+          $log = Get-Content make.log -Raw
+          Send-Summary "make_installers.py windows (real cpu launcher): exit $code" (Get-Tail $log 60)
+          Send-Note ($code -eq 0 ? 'notice' : 'error') "setup.exe build exit $code" (Get-Tail $log 25)
+          exit $code
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup-exe-TEST-ONLY-cpu-launcher-under-all-three-names
+          path: out/*.exe
+      - name: Refusals, silent install, upgrade, uninstall
+        shell: pwsh
+        run: ./.github/scripts/installer_silent.ps1 -Setup (Get-ChildItem out\litwik-*-setup.exe).FullName
