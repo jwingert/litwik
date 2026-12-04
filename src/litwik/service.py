@@ -1165,6 +1165,17 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             result = await run_in_threadpool(lambda: method(**arguments))
         except (TypeError, ValueError) as exc:
             return fail(400, f"bad arguments for {tool}: {exc}")
+        except RuntimeError as exc:
+            from .server import CARD_FULL, _card_full
+            if not _card_full(exc):
+                raise
+            return fail(503, CARD_FULL)
+        finally:
+            # what the call used on the graphics card goes back to it at once: other processes share the card (the
+            # members' server held 4.4 of 6 GB between searches, 2026-12-03). The models stay loaded.
+            if "torch" in sys.modules:
+                from . import search
+                await run_in_threadpool(search._empty_cache)
         TOOL_CALLS[0] += 1
         text = json.dumps({"result": result}, ensure_ascii=False, default=lambda o: o.item() if hasattr(o, "item") else str(o))
         return Response(text, media_type="application/json")

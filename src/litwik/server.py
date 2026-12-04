@@ -40,6 +40,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 
 from . import servicetoken
@@ -141,6 +142,29 @@ class Service:
         return True, result
 
 
+CARD_FULL = ("the graphics card is out of memory (other programs share it); this search could not run on the "
+             "processor either: try again in a minute")
+
+
+def _card_full(exc: BaseException) -> bool:
+    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+
+
+def told(tool):
+    """The tool, with a full graphics card named in its error. MCP hides the text of any other error ("Error executing
+    tool <name>"), so that file paths do not reach the chat; a full card is the one known cause a chat can act on (wait,
+    or search less at once), so it is said (the chats retried blind, 2026-12-03)."""
+    @functools.wraps(tool)
+    def run(*args, **kwargs):
+        try:
+            return tool(*args, **kwargs)
+        except RuntimeError as exc:
+            if _card_full(exc):
+                raise ToolError(CARD_FULL) from exc
+            raise
+    return run
+
+
 def passed_on(tool, service: Service):
     """The tool, done by the service when it can be and here when it cannot. Its name, description and arguments are
     the tool's own, so the server publishes it unchanged."""
@@ -161,7 +185,7 @@ def make_server(wiki: Wiki, works: Works | None = None, service: Service | None 
     kb = Kb(wiki)
     mcp = MCPServer(f"{wiki.name}-kb")
     for tool in (*kb.tools(), *LibraryTools(works or Works(wiki)).tools()):
-        mcp.add_tool(passed_on(tool, service) if service is not None and tool.__name__ in FORWARDED else tool,
+        mcp.add_tool(told(passed_on(tool, service) if service is not None and tool.__name__ in FORWARDED else tool),
                      description=_description(tool))
     return mcp
 
@@ -187,7 +211,7 @@ def _chat_tool(name: str, method, of_library: bool, current: Callable[[str], tup
         if found is None:  # an error result: the tool's output schema is not checked against it
             return CallToolResult(content=[TextContent(type="text", text=json.dumps(NO_CHAT))], is_error=True)
         kb, works = found
-        return getattr(LibraryTools(works) if of_library else kb, name)(**kwargs)
+        return told(getattr(LibraryTools(works) if of_library else kb, name))(**kwargs)
 
     run.__name__ = run.__qualname__ = name
     run.__doc__ = method.__doc__
