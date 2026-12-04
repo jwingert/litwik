@@ -363,12 +363,19 @@ def test_uninstall_checks() -> None:
 
 def test_space_paths_refused() -> None:
     t = new_t("space_paths")
-    for flag, value in (("--models", str(t / "p") + " "), ("--prefix", " " + str(t / "p")), ("--bin", str(t / "bin") + "\t")):
+    for flag, value in (("--models", str(t / "p") + " "), ("--prefix", " " + str(t / "p")), ("--bin", str(t / "bin") + "\t"),
+                        ("--models", str(t / "p") + " /.")):
         args = folders(t)
         args[args.index(flag) + 1] = value
         done = setup(t, "--yes", *args)
         check(done.returncode == 2 and "starts or ends with a space" in done.stderr,
               f"{flag} {value!r}: exit 2, as get-models would strip it ({done.returncode}: {done.stderr.strip()})")
+    for flag, value in (("--prefix", str(t / "a\tb")), ("--models", str(t / "a\nb"))):
+        args = folders(t)
+        args[args.index(flag) + 1] = value
+        done = setup(t, "--yes", *args)
+        check(done.returncode == 2 and "control character" in done.stderr,
+              f"{flag} {value!r}: exit 2, the /bin/sh command could not hold it ({done.returncode}: {done.stderr.strip()})")
     check(tree(t) == ["home"], f"nothing is written ({tree(t)})")
 
 

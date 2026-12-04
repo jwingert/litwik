@@ -188,6 +188,18 @@ done
 PREFIX=$(realpath -m -- "$PREFIX")
 MODELS=$(realpath -m -- "$MODELS")
 BIN=$(realpath -m -- "$BIN")
+# Again on the full paths, which are the ones get-models and the command get ('/a/p /.' ends in a space only now).
+# A tab or newline is refused too: the command is a /bin/sh script, and bash's %q quotes those as $'...', which sh
+# does not read.
+for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
+    part=${pair#*:}
+    if [[ $part =~ ^[[:space:]] || $part =~ [[:space:]]$ ]]; then
+        refuse "setup: ${pair%%:*} '$part' starts or ends with a space"
+    fi
+    if [[ $part == *[[:cntrl:]]* ]]; then
+        refuse "setup: ${pair%%:*} holds a tab, a newline or another control character"
+    fi
+done
 for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
     case ${pair#*:} in
         /usr | /usr/* | /opt | /opt/*) refuse "setup: ${pair%%:*} ${pair#*:} is under /usr or /opt: litwik installs for this user only" ;;
