@@ -209,6 +209,11 @@ BIN=$(realpath -m -- "$BIN")
 check_edges
 for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
     part=${pair#*:}
+    # The settings reader expands $VAR in a saved folder (os.path.expandvars), so '/a/$X' would be checked here as
+    # itself and used there as wherever $X points: a $ is refused.
+    if [[ $part == *'$'* ]]; then
+        refuse "setup: ${pair%%:*} $part holds a \$: give the folder without variables"
+    fi
     if [[ $part == *[[:cntrl:]]* ]]; then
         refuse "setup: ${pair%%:*} holds a tab, a newline or another control character"
     fi

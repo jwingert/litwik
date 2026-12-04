@@ -371,6 +371,12 @@ def test_space_paths_refused() -> None:
         done = setup(t, "--yes", *args)
         check(done.returncode == 2 and "starts or ends with a space" in done.stderr,
               f"{flag} {value!r}: exit 2, as get-models would strip it ({done.returncode}: {done.stderr.strip()})")
+    for flag, value in (("--models", str(t) + "/$SLOT"), ("--prefix", str(t) + "/${SLOT}x")):
+        args = folders(t)
+        args[args.index(flag) + 1] = value
+        done = setup(t, "--yes", *args, SLOT="p")
+        check(done.returncode == 2 and "holds a $" in done.stderr,
+              f"{flag} {value!r}: exit 2, the settings reader would expand it ({done.returncode}: {done.stderr.strip()})")
     for flag, value in (("--prefix", str(t / "a\tb")), ("--models", str(t / "a\nb"))):
         args = folders(t)
         args[args.index(flag) + 1] = value
