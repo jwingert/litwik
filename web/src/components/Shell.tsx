@@ -4,8 +4,7 @@ import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { api } from '../api';
-import { switchPath } from '../lib/chat';
-import { type NavItem, navItems } from '../lib/layout';
+import { chosenPath, type NavItem, navItems } from '../lib/layout';
 import { AgentPane } from './AgentPane';
 import { BuildRunner } from './BuildRunner';
 import { ErrorNote, Spinner } from './common';
@@ -87,9 +86,10 @@ export function Shell(): JSX.Element {
           <Logo label="litwik" />
           <small>{health.data ? `v${health.data.version}` : ''}</small>
         </Link>
-        {/* another wiki keeps the open document (or the document list, or Agents) and the chat; other views go to its home */}
+        {/* another wiki keeps the open document (or the document list, or Agents) and the chat; other views go to its home, and
+            so does the writer when the chosen wiki is a lab server wiki (it has no Write) */}
         {/* local wikis first, then the lab server wikis in their own group; a server that did not answer cannot be chosen */}
-        <select aria-label="Wiki" value={wiki} onChange={(e) => navigate(e.target.value === NEW_WIKI ? NEW_WIKI : switchPath(location.pathname, e.target.value))}>
+        <select aria-label="Wiki" value={wiki} onChange={(e) => navigate(e.target.value === NEW_WIKI ? NEW_WIKI : chosenPath(location.pathname, e.target.value, wikis.data?.find((w) => w.name === e.target.value)))}>
           {(wikis.data ?? [])
             .filter((w) => w.remote !== true)
             .map((w) => (

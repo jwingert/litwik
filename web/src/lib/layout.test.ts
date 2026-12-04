@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { WikiInfo } from '../api';
 import type { Ended, Need, Progress } from '../updatesApi';
 import type { DraftProgress } from './build';
-import { barState, builtNumbers, chatMoves, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
+import { barState, builtNumbers, chatMoves, chosenPath, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
 
 const wiki = (over: Partial<Pick<WikiInfo, 'started' | 'has_wiki'>> & { candidates?: number }): Pick<WikiInfo, 'started' | 'works' | 'has_wiki'> => ({
   works: { included: 0, ingested: 0, with_embedding: 0, candidates: over.candidates ?? 0 },
@@ -235,5 +235,18 @@ describe('what needs the person', () => {
       "The month's limit for services billed by use ($10.00) is reached: $10.02 spent in 2026-11",
     );
     expect(needText({ id: 'pdfs', kind: 'pdfs', text: '12 papers of the wiki have no PDF on file, and only you can get them: the Library lists them (Missing PDFs), each one a click.' })).toBe('12 papers without a PDF');
+  });
+});
+
+describe('the wiki drop-down', () => {
+  it('keeps an open document when the chosen wiki is local', () => {
+    expect(chosenPath('/ac/write/draft', 'mgb', info({ name: 'mgb' }))).toBe('/mgb/write/draft');
+    expect(chosenPath('/ac/write', 'mgb', info({ name: 'mgb' }))).toBe('/mgb/write');
+  });
+
+  it('opens a lab server wiki at its home from the writer, since it has no Write', () => {
+    expect(chosenPath('/ac/write/draft', 'lab', info({ name: 'lab', remote: true }))).toBe('/lab');
+    expect(chosenPath('/ac/write', 'lab', info({ name: 'lab', remote: true }))).toBe('/lab');
+    expect(chosenPath('/ac/agents', 'lab', info({ name: 'lab', remote: true }))).toBe('/lab/agents');
   });
 });

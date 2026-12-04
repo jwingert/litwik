@@ -4,6 +4,7 @@
 import type { WikiInfo } from '../api';
 import type { Ended, Need, Progress, UpdateInfo } from '../updatesApi';
 import type { DraftProgress } from './build';
+import { switchPath } from './chat';
 
 export type NavItem = 'library' | 'database' | 'wiki' | 'write' | 'agents' | 'build';
 
@@ -30,6 +31,13 @@ export function isRemote(wiki?: WikiInfo): boolean {
     starts a new chat, so a chat on a server wiki stays on it. */
 export function chatMoves(from?: WikiInfo, to?: WikiInfo): 'switch' | 'new' {
   return !isRemote(from) && !isRemote(to) ? 'switch' : 'new';
+}
+
+/** Where the wiki drop-down goes: the same view in the chosen wiki (switchPath), except that a lab server wiki has no
+    Write, so the writer and the document list go to its home. */
+export function chosenPath(pathname: string, to: string, chosen?: WikiInfo): string {
+  const path = switchPath(pathname, to);
+  return isRemote(chosen) && path.split('/')[2] === 'write' ? `/${encodeURIComponent(to)}` : path;
 }
 
 /** Where a wiki opens: its Library, or Build while nothing is built yet. */
