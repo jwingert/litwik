@@ -73,7 +73,7 @@ PREFIX='' MODELS='' BUILD='' BIN='' YES=0 NO_MODELS=0 UNINSTALL=0 PRINT_BUILD=0
 while (( $# )); do
     case $1 in
         --prefix | --models | --build | --bin)
-            if (( $# < 2 )) || [[ $2 == --* ]]; then
+            if (( $# < 2 )) || [[ -z $2 || $2 == --* ]]; then
                 refuse "setup: $1 needs a value"
             fi
             case $1 in
@@ -171,14 +171,29 @@ expand() {  # ~ and ~/ at the start, as the shell would
         *) printf '%s\n' "$1" ;;
     esac
 }
-# get-models strips spaces around --dir: a folder starting or ending with a space would be checked here as one folder
-# and filled there as another, so it is refused.
-for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
-    part=${pair#*:}
-    if [[ $part =~ ^[[:space:]] || $part =~ [[:space:]]$ ]]; then
-        refuse "setup: ${pair%%:*} '$part' starts or ends with a space"
-    fi
-done
+# get-models strips --dir with Python's str.strip(): a folder starting or ending with a character it removes would be
+# checked here as one folder and filled there as another, so it is refused. The characters are matched as their UTF-8
+# bytes (LC_ALL=C), whatever this shell's locale: every character str.isspace() is true for.
+STRIPPED=($'\x09' $'\x0a' $'\x0b' $'\x0c' $'\x0d' $'\x1c' $'\x1d' $'\x1e' $'\x1f' $'\x20' $'\xc2\x85' $'\xc2\xa0'
+    $'\xe1\x9a\x80' $'\xe2\x80\x80' $'\xe2\x80\x81' $'\xe2\x80\x82' $'\xe2\x80\x83' $'\xe2\x80\x84' $'\xe2\x80\x85'
+    $'\xe2\x80\x86' $'\xe2\x80\x87' $'\xe2\x80\x88' $'\xe2\x80\x89' $'\xe2\x80\x8a' $'\xe2\x80\xa8' $'\xe2\x80\xa9'
+    $'\xe2\x80\xaf' $'\xe2\x81\x9f' $'\xe3\x80\x80')
+edge_space() {  # edge_space <path>: it starts or ends with a character str.strip() removes
+    local LC_ALL=C w
+    for w in "${STRIPPED[@]}"; do
+        [[ $1 == "$w"* || $1 == *"$w" ]] && return 0
+    done
+    return 1
+}
+check_edges() {
+    local pair
+    for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
+        if edge_space "${pair#*:}"; then
+            refuse "setup: ${pair%%:*} '${pair#*:}' starts or ends with a space"
+        fi
+    done
+}
+check_edges
 PREFIX=$(expand "$PREFIX")
 MODELS=$(expand "$MODELS")
 BIN=$(expand "$BIN")
@@ -191,11 +206,9 @@ BIN=$(realpath -m -- "$BIN")
 # Again on the full paths, which are the ones get-models and the command get ('/a/p /.' ends in a space only now).
 # A tab or newline is refused too: the command is a /bin/sh script, and bash's %q quotes those as $'...', which sh
 # does not read.
+check_edges
 for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
     part=${pair#*:}
-    if [[ $part =~ ^[[:space:]] || $part =~ [[:space:]]$ ]]; then
-        refuse "setup: ${pair%%:*} '$part' starts or ends with a space"
-    fi
     if [[ $part == *[[:cntrl:]]* ]]; then
         refuse "setup: ${pair%%:*} holds a tab, a newline or another control character"
     fi
@@ -233,7 +246,8 @@ ours_command() {  # the command at <bin>/litwik is this installer's
 }
 # The same checks for install and --uninstall: an uninstall of a folder or a command that is not litwik's is refused.
 if [[ -e $PREFIX || -L $PREFIX ]] && [[ ! -f $SETUP ]]; then
-    if [[ ! -d $PREFIX || -L $PREFIX ]] || [[ -n $(ls -A -- "$PREFIX") ]]; then
+    # A folder that cannot be listed counts as holding files: an empty answer from a failed ls is not an empty folder.
+    if [[ ! -d $PREFIX || -L $PREFIX ]] || ! listing=$(ls -A -- "$PREFIX" 2>/dev/null) || [[ -n $listing ]]; then
         refuse "setup: $PREFIX holds files that are not litwik's (no $SETUP_FILE): give an empty folder with --prefix"
     fi
 fi
