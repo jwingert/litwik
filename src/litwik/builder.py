@@ -281,10 +281,12 @@ def forget(name: str) -> None:
     _write(path, tomlfile.set_value(path.read_text(encoding="utf-8"), "wikis", name, None))
 
 
-def _model_cache() -> str:
-    """A line for a new wiki's [kb] table that points it at the models another wiki on this machine has already
-    downloaded, so making a wiki does not fetch the embedding and reranking models a second time. "" when no wiki
-    has a model cache yet."""
+def _model_cache(root: Path | None) -> str:
+    """A line for a new wiki's [kb] table that points it at the models folder: litwik's own (`root`, the `[models] dir`
+    of ~/.litwik/settings.toml) when it is set; else the models another wiki on this machine has already downloaded,
+    so making a wiki does not fetch the embedding and reranking models a second time. "" when neither is there."""
+    if root is not None:
+        return f"hf_home = {tomlfile.fmt(root.as_posix())}   # litwik's models folder ([models] dir in ~/.litwik/settings.toml)\n"
     for path in config.registry().values():
         try:
             other = config.load(config.find(str(path)))
@@ -344,6 +346,10 @@ def create(name: str, title: str, folder: str, topic: str, kb_dir: str = "", wik
         raise BuilderError(f"a lab server wiki is already connected as '{name}'", 409)
     if len(topic) < 15:
         raise BuilderError("say in a sentence what the wiki is about: the scope rules and the first screening question start from it")
+    try:
+        models = config.models_root()  # read before any folder is made: a setting that does not read writes nothing
+    except config.ConfigError as exc:
+        raise BuilderError(str(exc))
     root = Path(folder.strip().strip('"')).expanduser() if folder.strip() else default_root() / name
     if not root.is_absolute():
         raise BuilderError("give the full path of the folder to make the wiki in, or leave it empty for the usual place")
@@ -365,7 +371,7 @@ title = {tomlfile.fmt(title)}
 [kb]                       # derived data: local, rebuildable from this folder with `litwik build`
 {"dir = " + tomlfile.fmt(kb) if given else "# dir = ...              (when left out: <litwik's own folder>/kb/" + name + ")"}
 db = {tomlfile.fmt(name + ".sqlite")}
-{_model_cache()}
+{_model_cache(models)}
 [models]
 embed = {tomlfile.fmt(config.DEFAULT_EMBED)}
 rerank = {tomlfile.fmt(config.DEFAULT_RERANK)}
