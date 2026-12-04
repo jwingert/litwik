@@ -3,7 +3,7 @@
 #   compile  makensis compiles litwik.nsi with three fake launchers (a minute): its errors and warnings, and
 #            tests/test_pick_build.py, whose PowerShell part runs only on Windows
 #   silent   the real wheel and cpu launcher, setup.exe built from them, then .github/scripts/installer_silent.ps1:
-#            the refusals, a silent install, an upgrade, and the uninstaller
+#            the refusals, a silent install, an upgrade, an install cut off part way, and the uninstaller
 # The pages of the wizard are not covered: they need a person at a Windows machine.
 #
 # It runs on a push to the branch installer-ci, and when started by hand. Each job writes what it found to its
@@ -121,6 +121,6 @@ jobs:
         with:
           name: setup-exe-TEST-ONLY-cpu-launcher-under-all-three-names
           path: out/*.exe
-      - name: Refusals, silent install, upgrade, uninstall
+      - name: Refusals, silent install, upgrade, cut-off install, uninstall
         shell: pwsh
         run: ./.github/scripts/installer_silent.ps1 -Setup (Get-ChildItem out\litwik-*-setup.exe).FullName

@@ -3,6 +3,8 @@
 #   a silent install into an empty folder (/S /BUILD=cpu /NOMODELS /MODELS= /D=), and a second setup.exe while it runs
 #   litwik doctor from the installed program
 #   an upgrade: setup.exe /S /NOMODELS with no folders named goes where the earlier install is
+#   the release workflow's checks: doctor --json, test_pick_build.py with the installed Python, and an install cut
+#   off part way (Lib deleted, done=0) that the next setup.exe installs again
 #   the uninstaller: the program folder goes, the models folder and .litwik stay
 #   the same install, doctor and uninstall with a space and an accented letter in both folders
 # Usage:  installer_silent.ps1 -Setup <path to litwik-<version>-windows-x86_64-setup.exe>
@@ -134,6 +136,53 @@ Info "the build the installer picked for this runner (no /BUILD=): $(Get-Value $
 Check ((Get-ItemProperty $key -ErrorAction SilentlyContinue).InstallLocation -eq $program) 'the upgrade went into the earlier program folder'
 $default = Join-Path $env:LOCALAPPDATA 'Programs\litwik'
 Check (-not (Test-Path $default)) "nothing was installed in the default folder $default"
+
+# --- the Windows checks of the release workflow (ci.yml, installer-check), which itself runs only on a tag v* or by
+# hand: the same statements, so that a mistake in them shows here first
+if (Test-Path "$program\litwik.exe") {
+  $env:PYAPP_INSTALL_DIR_LITWIK = "$program\python"
+  & "$program\litwik.exe" doctor --json > "$root\doctor.json"
+  $code = $LASTEXITCODE
+  Check ($code -eq 0) "litwik doctor --json: exit 0 (got $code)"
+  $installed = $null
+  try { $installed = (Get-Content "$root\doctor.json" -Raw | ConvertFrom-Json).python } catch { Info "doctor.json does not parse: $_" }
+  Check ([bool]$installed) "doctor.json names the installed Python ($installed)"
+  if ($installed) {
+    Push-Location (Resolve-Path "$PSScriptRoot\..\..")
+    cmd /c "`"$installed`" tests\test_pick_build.py > `"$root\pick.log`" 2>&1"
+    $code = $LASTEXITCODE
+    Pop-Location
+    Check ($code -eq 0) "tests\test_pick_build.py with the installed Python: exit 0 (got $code)"
+    foreach ($l in (Get-Content "$root\pick.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'FAIL|checks passed|Error|Traceback' } | Select-Object -Last 6)) { Info "test_pick_build: $l" }
+  }
+
+  # a Python cut off part way: Lib deleted and done=0, then setup.exe again
+  $marker = "$program\litwik-setup.txt"
+  $utf16 = [System.Text.UnicodeEncoding]::new($false, $false)
+  $before = [System.IO.File]::ReadAllText($marker, $utf16)
+  Check ($before -match '(?m)^done=1\r?$') 'litwik-setup.txt reads done=1 before the cut'
+  $libs = @(Get-ChildItem "$program\python" -Directory -Recurse -Depth 2 | Where-Object Name -eq 'Lib')
+  Check ($libs.Count -gt 0) "the installed Python has a Lib folder ($(($libs | ForEach-Object FullName) -join ', '))"
+  $libs | ForEach-Object { if (Test-Path $_.FullName) { Remove-Item $_.FullName -Recurse -Force } }
+  $left = @($libs | Where-Object { Test-Path $_.FullName })
+  Check ($left.Count -eq 0) "Lib is deleted ($($left.Count) left)"
+  [System.IO.File]::WriteAllText($marker, ($before -replace '(?m)^done=[^\r\n]*', 'done=0'), $utf16)
+  Check ([System.IO.File]::ReadAllText($marker, $utf16) -match '(?m)^done=0\r?$') 'done=0 is written'
+  $started = Get-Date
+  $code = Wait-Setup (Start-Setup $Setup @('/S', '/BUILD=cpu', '/NOMODELS', "/D=$program")) 3000
+  $took = [int]((Get-Date) - $started).TotalSeconds
+  Check ($code -eq 0) "setup.exe /S /BUILD=cpu /NOMODELS /D= over the cut-off install: exit 0 (got $code, after $took s)"
+  $after = Read-SetupFile $program
+  Info "litwik-setup.txt after it: $after"
+  Check ((Get-Value $after 'done') -eq '1') 'it ends with done=1'
+  Check ((Get-Value $after 'models') -eq $models) 'it kept the models folder'
+  $back = @($libs | Where-Object { Test-Path $_.FullName })
+  Check ($back.Count -eq $libs.Count) "Lib is there again ($($back.Count) of $($libs.Count))"
+  cmd /c "`"$program\litwik.exe`" doctor > `"$root\doctor3.log`" 2>&1"
+  $code = $LASTEXITCODE
+  Check ($code -eq 0) "litwik doctor after it: exit 0 (got $code)"
+  foreach ($l in (Get-Content "$root\doctor3.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'Python:|PyTorch:|A small wiki|All that litwik|Traceback|Error' } | Select-Object -First 8)) { Info "doctor: $l" }
+}
 
 # --- the uninstaller
 $hadModels = Test-Path $models; $hadDot = Test-Path $dot
