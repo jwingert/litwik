@@ -144,11 +144,186 @@ def app_policy(index: Path) -> str:
     return _APP_POLICY["value"]
 
 
+def _fail(status: int, message: str):
+    from starlette.responses import JSONResponse
+
+    return JSONResponse({"error": message}, status_code=status)
+
+
+async def _body_of(request) -> dict:
+    try:
+        data = await request.json()
+    except Exception:  # noqa: BLE001 - any unreadable body is the caller's error
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{wiki}") -> list:
+    """The chat agents' routes on `chats` (agents.Sessions): the agents, and a chat's open, turn, permission, stop, wiki
+    and close. A chat is on a wiki of `wikis` or on a lab server wiki (config.remotes()), whose pages are mirrored
+    first; so the first-run service, with no wiki of this computer, has them too."""
+    from starlette.responses import JSONResponse, StreamingResponse
+    from starlette.routing import Route
+
+    from . import agents as agent_mod
+    from . import remote as remote_mod
+
+    fail, body_of = _fail, _body_of
+
+    async def agent_list(request):
+        from starlette.concurrency import run_in_threadpool
+
+        return JSONResponse(await run_in_threadpool(agent_mod.describe))  # may probe local model servers
+
+    async def agent_open(request):
+        from starlette.concurrency import run_in_threadpool
+
+        data = await body_of(request)
+        name = request.path_params["wiki"]
+        try:
+            # a lab server wiki: its pages are mirrored first, away from the event loop (it waits on the server)
+            context = await run_in_threadpool(remote_mod.mirror, name) if name not in wikis and name in config.remotes() else None
+            session = chats.open(name, str(data.get("agent", "claude")), str(data.get("model", "")),
+                                 str(data.get("mode", "read")), remote=context)
+        except KeyError as exc:
+            return fail(404, str(exc).strip("'\""))
+        except ValueError as exc:
+            return fail(400, str(exc))
+        return JSONResponse(session.info())
+
+    def chat_of(request):
+        return chats.sessions.get(request.path_params["session"])
+
+    async def agent_turn(request):
+        """Send one message; the answer streams back as server-sent events, one JSON event per `data:` line."""
+        session = chat_of(request)
+        if session is None:
+            return fail(404, "no such chat (chats end when the service restarts)")
+        data = await body_of(request)
+        text = str(data.get("text", "")).strip()
+        if not text:
+            return fail(400, 'send JSON with "text"')
+        knowledge = data.get("knowledge", "auto")  # which knowledge system this message is put to
+        if knowledge not in agent_mod.KNOWLEDGE:
+            return fail(400, f"knowledge is one of {', '.join(agent_mod.KNOWLEDGE)}")
+        mode = data.get("mode")  # optional: whether the chat may change things, from this message on
+        if mode not in (None, *agent_mod.MODES):
+            return fail(400, "mode is read, edit, setup or full")
+
+        async def stream():
+            try:
+                async for event in session.turn(text, knowledge, mode):
+                    yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+            except asyncio.CancelledError:  # the reader went away: stop the agent too
+                await session.stop()
+                raise
+
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+    async def agent_permission(request):
+        session = chat_of(request)
+        data = await body_of(request)
+        answers = data.get("answers")  # the person's answers to the agent's questions; else yes or no to a change
+        given = answers if isinstance(answers, dict) else bool(data.get("allow"))
+        if session is None or not session.answer(str(data.get("request_id", "")), given):
+            return fail(404, "no such request waiting for an answer")
+        return JSONResponse({"ok": True})
+
+    async def agent_stop(request):
+        session = chat_of(request)
+        if session is None:
+            return fail(404, "no such chat")
+        await session.stop()
+        return JSONResponse({"ok": True})
+
+    async def agent_wiki(request):
+        """Change the wiki a chat reads and cites from; the conversation and its documents stay. While the chat answers,
+        the change waits for the answer to end ("pending": true)."""
+        session = chat_of(request)
+        if session is None:
+            return fail(404, "no such chat (chats end when the service restarts)")
+        data = await body_of(request)
+        try:
+            return JSONResponse(session.switch(data.get("wiki")))
+        except KeyError as exc:
+            return fail(404, str(exc.args[0]) if exc.args else str(exc))
+        except ValueError as exc:  # a chat on a lab server wiki stays on it
+            return fail(409, str(exc))
+
+    async def agent_close(request):
+        return JSONResponse({"ok": True}) if await chats.close(request.path_params["session"]) else fail(404, "no such chat")
+
+    return [
+        Route("/api/agents", agent_list),
+        Route(f"{base}/agent/sessions", agent_open, methods=["POST"]),
+        Route("/api/agent/sessions/{session}/turn", agent_turn, methods=["POST"]),
+        Route("/api/agent/sessions/{session}/permission", agent_permission, methods=["POST"]),
+        Route("/api/agent/sessions/{session}/stop", agent_stop, methods=["POST"]),
+        Route("/api/agent/sessions/{session}/wiki", agent_wiki, methods=["POST"]),
+        Route("/api/agent/sessions/{session}", agent_close, methods=["DELETE"]),
+    ]
+
+
+def connection_routes_for(wikis: dict[str, config.Wiki]) -> list:
+    """The routes on this computer's connections (connections.py), with or without a wiki of this computer."""
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    from . import builder as builder_mod
+    from . import connections as connections_mod
+
+    fail, body_of = _fail, _body_of
+
+    def connection_route(work, *, body: bool = False):
+        """A route on this computer's connections (connections.py). `work(request, data, wiki)` runs in a worker thread.
+        The wiki named by ?wiki= goes along for its own key files and numbers; without one, the first wiki served, and
+        with no wiki of this computer at all (a member reading lab server wikis only), None: the agents' keys only."""
+        async def endpoint(request):
+            from starlette.concurrency import run_in_threadpool
+
+            wiki = wikis.get(request.query_params.get("wiki", "")) or next(iter(wikis.values()), None)
+            data = await body_of(request) if body else {}
+            try:
+                return JSONResponse(await run_in_threadpool(work, request, data, wiki))
+            except builder_mod.BuilderError as exc:
+                return fail(exc.status, str(exc))
+        return endpoint
+
+    def connection_save(request, data, wiki):
+        connections_mod.save_endpoint(request.path_params["id"], {k: data[k] for k in ("label", "base_url", "model", "needs_key") if k in data})
+        return connections_mod.listing(wiki)
+
+    def connection_remove(request, data, wiki):
+        connections_mod.remove_endpoint(request.path_params["id"])
+        return connections_mod.listing(wiki)
+
+    def connection_key(request, data, wiki):
+        # the key arrives in the body and goes straight to its file: it is not logged, echoed or kept in memory
+        return connections_mod.save_key(wiki, request.path_params["id"], str(data.get("key", "")), str(data.get("where", "shared")))
+
+    def connection_models(request, data, wiki):
+        q = request.query_params
+        return connections_mod.catalogue(wiki, request.path_params["id"], q.get("use", "chat"), q.get("q", ""))
+
+    return [
+        Route("/api/connections", connection_route(lambda request, data, wiki: connections_mod.listing(wiki))),
+        Route("/api/connections/{id}", connection_route(connection_save, body=True), methods=["PUT"]),
+        Route("/api/connections/{id}", connection_route(connection_remove), methods=["DELETE"]),
+        Route("/api/connections/{id}/key", connection_route(connection_key, body=True), methods=["PUT"]),
+        Route("/api/connections/{id}/check", connection_route(lambda request, data, wiki: connections_mod.check(wiki, request.path_params["id"])),
+              methods=["POST"]),
+        Route("/api/connections/{id}/models", connection_route(connection_models)),
+    ]
+
+
+
 class FirstRun:
     """The service on a machine that has no wiki yet: the app's pages, and the routes that make or register the
-    first wiki. Everything else in the service is built around a wiki (the query code reads one when it is
-    imported), so the whole service is made when the first wiki exists, and takes every request from then on. No
-    restart is needed, and the new wiki's tools for agents (MCP) are there from the start."""
+    first wiki, and what needs no wiki of this computer: the connections and the chats on lab server wikis (a member
+    who only reads them never makes a wiki). Everything else in the service is built around a wiki (the query code
+    reads one when it is imported), so the whole service is made when the first wiki exists, and takes every request
+    from then on. No restart is needed, and the new wiki's tools for agents (MCP) are there from the start; the chats
+    held here end then (the app opens a new one)."""
 
     def __init__(self, port: int = DEFAULT_PORT, file_inbox: bool = False):
         self.port, self.file_inbox = port, file_inbox
@@ -156,6 +331,9 @@ class FirstRun:
         self._held: asyncio.Task | None = None
         self._stop: asyncio.Event | None = None
         self._making = asyncio.Lock()
+        from . import agents as agent_mod
+
+        self.chats = agent_mod.Sessions({}, f"http://127.0.0.1:{port}")  # chats on lab server wikis only
         self.setup = self._setup_app()
 
     def _setup_app(self):
@@ -234,6 +412,8 @@ class FirstRun:
             Route("/api/builder/wikis/register", first(register), methods=["POST"]),
             Route("/api/choose-folder", choose_folder, methods=["POST"]),
             Route("/api/service/stop", stop_first, methods=["POST"]),
+            *connection_routes_for({}),
+            *chat_routes(self.chats, {}),
             Route("/api/{rest:path}", lambda request: fail(404, "this machine has no wiki yet: make the first one in the app")),
             Route("/{path:path}", lambda request: app_page(request.path_params.get("path", ""))),
         ])
@@ -259,9 +439,11 @@ class FirstRun:
             waiting.cancel()
             self._held.result()
         self.full = full
+        await self.chats.close_all()  # (a chat held here would not be found by the whole service)
         print(f"litwik service: now serving '{name}'  (MCP: http://127.0.0.1:{self.port}/mcp/{name}/)", flush=True)
 
     async def close(self) -> None:
+        await self.chats.close_all()
         if self._held is not None and self._stop is not None:
             self._stop.set()
             with contextlib.suppress(Exception):
@@ -1254,90 +1436,6 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
               methods=["POST"]),
     ]
 
-    # ------------------------------------------------------------------ chat agents
-    async def agent_list(request):
-        from starlette.concurrency import run_in_threadpool
-
-        return JSONResponse(await run_in_threadpool(agent_mod.describe))  # may probe local model servers
-
-    async def agent_open(request):
-        from starlette.concurrency import run_in_threadpool
-
-        data = await body_of(request)
-        name = request.path_params["wiki"]
-        try:
-            # a lab server wiki: its pages are mirrored first, away from the event loop (it waits on the server)
-            context = await run_in_threadpool(remote_mod.mirror, name) if name not in wikis and name in config.remotes() else None
-            session = chats.open(name, str(data.get("agent", "claude")), str(data.get("model", "")),
-                                 str(data.get("mode", "read")), remote=context)
-        except KeyError as exc:
-            return fail(404, str(exc).strip("'\""))
-        except ValueError as exc:
-            return fail(400, str(exc))
-        return JSONResponse(session.info())
-
-    def chat_of(request):
-        return chats.sessions.get(request.path_params["session"])
-
-    async def agent_turn(request):
-        """Send one message; the answer streams back as server-sent events, one JSON event per `data:` line."""
-        session = chat_of(request)
-        if session is None:
-            return fail(404, "no such chat (chats end when the service restarts)")
-        data = await body_of(request)
-        text = str(data.get("text", "")).strip()
-        if not text:
-            return fail(400, 'send JSON with "text"')
-        knowledge = data.get("knowledge", "auto")  # which knowledge system this message is put to
-        if knowledge not in agent_mod.KNOWLEDGE:
-            return fail(400, f"knowledge is one of {', '.join(agent_mod.KNOWLEDGE)}")
-        mode = data.get("mode")  # optional: whether the chat may change things, from this message on
-        if mode not in (None, *agent_mod.MODES):
-            return fail(400, "mode is read, edit, setup or full")
-
-        async def stream():
-            try:
-                async for event in session.turn(text, knowledge, mode):
-                    yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
-            except asyncio.CancelledError:  # the reader went away: stop the agent too
-                await session.stop()
-                raise
-
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
-
-    async def agent_permission(request):
-        session = chat_of(request)
-        data = await body_of(request)
-        answers = data.get("answers")  # the person's answers to the agent's questions; else yes or no to a change
-        given = answers if isinstance(answers, dict) else bool(data.get("allow"))
-        if session is None or not session.answer(str(data.get("request_id", "")), given):
-            return fail(404, "no such request waiting for an answer")
-        return JSONResponse({"ok": True})
-
-    async def agent_stop(request):
-        session = chat_of(request)
-        if session is None:
-            return fail(404, "no such chat")
-        await session.stop()
-        return JSONResponse({"ok": True})
-
-    async def agent_wiki(request):
-        """Change the wiki a chat reads and cites from; the conversation and its documents stay. While the chat answers,
-        the change waits for the answer to end ("pending": true)."""
-        session = chat_of(request)
-        if session is None:
-            return fail(404, "no such chat (chats end when the service restarts)")
-        data = await body_of(request)
-        try:
-            return JSONResponse(session.switch(data.get("wiki")))
-        except KeyError as exc:
-            return fail(404, str(exc.args[0]) if exc.args else str(exc))
-        except ValueError as exc:  # a chat on a lab server wiki stays on it
-            return fail(409, str(exc))
-
-    async def agent_close(request):
-        return JSONResponse({"ok": True}) if await chats.close(request.path_params["session"]) else fail(404, "no such chat")
-
     @contextlib.asynccontextmanager
     async def lifespan(app):
         threading.Thread(target=warm, daemon=True).start()
@@ -1456,45 +1554,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     def builder_key_check(request, data, name, wiki):
         return builder_mod.check_key(wiki, request.path_params["slot"])
 
-    def connection_route(work, *, body: bool = False):
-        """A route on this computer's connections (connections.py). `work(request, data, wiki)` runs in a worker thread.
-        The wiki named by ?wiki= goes along for its own key files and numbers; without one, the first wiki served."""
-        async def endpoint(request):
-            from starlette.concurrency import run_in_threadpool
-
-            wiki = wikis.get(request.query_params.get("wiki", "")) or next(iter(wikis.values()))
-            data = await body_of(request) if body else {}
-            try:
-                return JSONResponse(await run_in_threadpool(work, request, data, wiki))
-            except builder_mod.BuilderError as exc:
-                return fail(exc.status, str(exc))
-        return endpoint
-
-    def connection_save(request, data, wiki):
-        connections_mod.save_endpoint(request.path_params["id"], {k: data[k] for k in ("label", "base_url", "model", "needs_key") if k in data})
-        return connections_mod.listing(wiki)
-
-    def connection_remove(request, data, wiki):
-        connections_mod.remove_endpoint(request.path_params["id"])
-        return connections_mod.listing(wiki)
-
-    def connection_key(request, data, wiki):
-        # the key arrives in the body and goes straight to its file: it is not logged, echoed or kept in memory
-        return connections_mod.save_key(wiki, request.path_params["id"], str(data.get("key", "")), str(data.get("where", "shared")))
-
-    def connection_models(request, data, wiki):
-        q = request.query_params
-        return connections_mod.catalogue(wiki, request.path_params["id"], q.get("use", "chat"), q.get("q", ""))
-
-    connection_routes = [
-        Route("/api/connections", connection_route(lambda request, data, wiki: connections_mod.listing(wiki))),
-        Route("/api/connections/{id}", connection_route(connection_save, body=True), methods=["PUT"]),
-        Route("/api/connections/{id}", connection_route(connection_remove), methods=["DELETE"]),
-        Route("/api/connections/{id}/key", connection_route(connection_key, body=True), methods=["PUT"]),
-        Route("/api/connections/{id}/check", connection_route(lambda request, data, wiki: connections_mod.check(wiki, request.path_params["id"])),
-              methods=["POST"]),
-        Route("/api/connections/{id}/models", connection_route(connection_models)),
-    ]
+    connection_routes = connection_routes_for(wikis)
 
     def update_start(request, data, name, wiki):
         rebuild = data.get("rebuild") is True
@@ -1682,13 +1742,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         *connection_routes,
         *review_routes,
         *builder_routes,
-        Route("/api/agents", agent_list),
-        Route(f"{base}/agent/sessions", agent_open, methods=["POST"]),
-        Route("/api/agent/sessions/{session}/turn", agent_turn, methods=["POST"]),
-        Route("/api/agent/sessions/{session}/permission", agent_permission, methods=["POST"]),
-        Route("/api/agent/sessions/{session}/stop", agent_stop, methods=["POST"]),
-        Route("/api/agent/sessions/{session}/wiki", agent_wiki, methods=["POST"]),
-        Route("/api/agent/sessions/{session}", agent_close, methods=["DELETE"]),
+        *chat_routes(chats, wikis),
     ]
     routes += [Mount("/mcp/_chat", app=chat_server.streamable_http_app(streamable_http_path="/"))]  # (before a wiki's)
     routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/"))
@@ -1764,7 +1818,7 @@ def main() -> int:
     from . import remote as remote_mod
 
     # with no wiki yet, the app opens on making the first one, and the rest of the service starts when it exists; the
-    # lab server wikis are read through remote.Relay from the start (chat on them needs a local wiki: no agent routes)
+    # lab server wikis are read through remote.Relay from the start, and chats on them run here (FirstRun)
     app = (create_app(wikis, args.port, file_inbox=not args.no_filing) if wikis
            else LocalOnly(remote_mod.Relay(FirstRun(args.port, not args.no_filing)), args.port))
     if args.idle is not None:

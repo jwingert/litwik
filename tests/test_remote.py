@@ -396,6 +396,30 @@ def test_first_run_relays() -> None:
     check(status == 200 and b"PAGE-A-31" in body, f"first-run GET /api/wikis/lab-ac/pages/a holds PAGE-A-31 ({status}, {body[:160]!r})")
 
 
+def test_first_run_agents() -> None:
+    """A member with no wiki of this computer: Agents and the connections answer, and a chat opens on lab-ac."""
+    print("test_first_run_agents")
+    status, body = first_run("GET", "/api/agents")
+    check(status == 200 and isinstance(json.loads(body), (list, dict)), f"first-run GET /api/agents answers ({status}, {body[:160]!r})")
+    status, body = first_run("GET", "/api/connections?wiki=lab-ac")
+    rows = json.loads(body).get("connections", []) if status == 200 else []
+    ids = [r.get("id") for r in rows]
+    check(status == 200 and "claude" in ids, f"first-run GET /api/connections lists the connections, Claude among them ({status}, {ids})")
+    check(not any(str(i).startswith("openalex") for i in ids), f"and no service key of a wiki ({ids})")
+    status, body = first_run("POST", "/api/wikis/lab-ac/agent/sessions", {"agent": "claude", "mode": "full"})
+    got = json.loads(body) if body else {}
+    check(status == 200 and got.get("id") and got.get("mode") == "read",
+          f"first-run opens a chat on lab-ac, read only ({status}, {body[:200]!r})")
+    FIRST_CHAT[:] = [got.get("id", "")]
+    status, body = first_run("POST", "/api/wikis/nowhere/agent/sessions", {"agent": "claude"})
+    check(status == 404, f"a chat on a wiki that is neither here nor connected is refused ({status}, {body[:160]!r})")
+    status, body = first_run("GET", "/api/wikis/any/builder")
+    check(status == 404 and b"no wiki yet" in body, f"the other routes still say there is no wiki yet ({status})")
+
+
+FIRST_CHAT: list[str] = []
+
+
 def test_take_over_after_relay() -> None:
     print("test_take_over_after_relay")
     status, body = first_run("POST", "/api/builder/wikis", {"name": "mine", "title": "Mine", "folder": str(T / "made" / "mine"),
@@ -408,6 +432,9 @@ def test_take_over_after_relay() -> None:
     check(entry.get("remote") is True, f"lab-ac is still marked remote ({entry})")
     status, body = first_run("GET", "/api/wikis/lab-ac/pages/a")
     check(status == 200 and b"PAGE-A-31" in body, f"lab-ac is still relayed after the take-over ({status})")
+    if FIRST_CHAT and FIRST_CHAT[0]:
+        status, body = first_run("DELETE", f"/api/agent/sessions/{FIRST_CHAT[0]}")
+        check(status == 404, f"the chat held by the first-run service ended at the take-over ({status}, {body[:120]!r})")
 
 
 def test_revoked_token_is_not_401() -> None:
@@ -952,6 +979,7 @@ if __name__ == "__main__":
             test_first_run_lists_remote()
             test_first_run_relays()
             test_remotes_first_run()
+            test_first_run_agents()
             test_take_over_after_relay()
         finally:
             stop_first_run()

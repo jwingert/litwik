@@ -601,13 +601,14 @@ def try_search(wiki: Wiki, source: str, query: str, n: int = 5) -> dict:
 FETCH_TRIAL = [_fetch_trial]  # a list so a test can stand in for the network
 
 
-def key_slots(wiki: Wiki) -> list[dict]:
+def key_slots(wiki: Wiki | None) -> list[dict]:
     """Every key litwik can use for this wiki: the two services' and each chat agent's. Says where each is kept and
-    whether one is there. Never a key."""
+    whether one is there. Never a key. With no wiki (a member who reads lab server wikis only), the chat agents' only:
+    the services' keys are for building a wiki."""
     from . import agents
 
     out = []
-    for service in KEYS:
+    for service in KEYS if wiki is not None else ():
         state = _key_state(wiki, service)
         default = wiki.kb_dir / f"{service}_key.txt"  # where a wiki's own key sits when wiki.toml names no other place
         own = service in wiki.keys or default.is_file() or default.with_name(default.name + ".txt").is_file()
@@ -630,7 +631,7 @@ CHECKS = {"openalex": "It asks OpenAlex for one record in the way only a key all
           "typesafe": "It sends the service an empty request, which it turns down unread when the key is good. Nothing is billed."}
 
 
-def _key_file(wiki: Wiki, slot_id: str, where: str) -> Path:
+def _key_file(wiki: Wiki | None, slot_id: str, where: str) -> Path:
     slot = next((k for k in key_slots(wiki) if k["id"] == slot_id), None)
     if slot is None:
         raise BuilderError(f"there is no key '{slot_id}'", 404)
@@ -641,7 +642,7 @@ def _key_file(wiki: Wiki, slot_id: str, where: str) -> Path:
     return Path(slot["file"]) if slot["own_file"] or not slot["can_be_shared"] else wiki.kb_dir / f"{slot['service']}_key.txt"
 
 
-def save_key(wiki: Wiki, slot_id: str, key: str, where: str = "shared") -> dict:
+def save_key(wiki: Wiki | None, slot_id: str, key: str, where: str = "shared") -> dict:
     """Write a pasted key to its file (one line). The key is never returned, logged or shown again."""
     key = str(key).strip()
     if not key:
@@ -655,7 +656,7 @@ def save_key(wiki: Wiki, slot_id: str, key: str, where: str = "shared") -> dict:
             "note": "" if used == path else f"Saved, but this wiki reads its own key file instead: {used}"}
 
 
-def check_key(wiki: Wiki, slot_id: str) -> dict:
+def check_key(wiki: Wiki | None, slot_id: str) -> dict:
     """Ask the service whether it accepts the key on file: {"ok": True, False or None (could not tell), "detail"}."""
     from . import agents
 
