@@ -75,7 +75,25 @@ check(list(saved) == [f"{program}|{os.stat(program).st_mtime}"], f"kept by progr
 
 agents._CLAUDE_MODELS.clear()
 agents.claude_models(SPEC)
-check(asked == [str(program)], f"read from the file after a restart, not asked again ({len(asked)} asks)")
+check(asked == [str(program)], f"read from the file after a restart, not asked again at once ({len(asked)} asks)")
+answer[0] = LISTED[1:]  # Claude Code's list moved, the program did not change
+agents.refresh_claude_models()
+claudes = sum(spec.get("kind") == "claude-code" for spec in agents.agents().values())  # (both run the stand-in program here)
+check(len(asked) == 1 + claudes and [c["value"] for c in agents.claude_models(SPEC)] == ["sonnet", "claude-haiku-4-5-20251001"],
+      "the service's start-up read takes the program's list as it is now, the same program or not")
+answer[0] = RuntimeError("no answer")
+with contextlib.redirect_stderr(io.StringIO()):
+    kept = agents.claude_models(SPEC, fresh=True)
+check(len(kept) == 2, "a read that fails keeps the list it had")
+answer[0] = LISTED
+key0 = f"{program}|{os.stat(program).st_mtime}"
+agents._CLAUDE_MODELS[key0] = (agents._CLAUDE_MODELS[key0][0] - agents.CLAUDE_MODELS_FRESH_S - 1, kept)
+before = len(asked)
+check(len(agents.claude_models(SPEC)) == 2, "a list older than a day is still given at once")
+for thread in [t for t in __import__("threading").enumerate() if t.daemon]:
+    thread.join(5)
+check(len(asked) == before + 1 and len(agents.claude_models(SPEC)) == 3, "and read again in the background")
+asked[:] = asked[:1]
 
 os.utime(program, (1, 1))  # another version of the program
 agents.claude_models(SPEC)

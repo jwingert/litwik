@@ -1829,7 +1829,7 @@ def main() -> int:
             os.environ |= {"HF_HUB_OFFLINE": "1", "LITWIK_HF_OFFLINE_SELF": "1"}
     import uvicorn
 
-    from . import remote as remote_mod
+    from . import agents as agent_mod, remote as remote_mod
 
     # with no wiki yet, the app opens on making the first one, and the rest of the service starts when it exists; the
     # lab server wikis are read through remote.Relay from the start, and chats on them run here (FirstRun)
@@ -1847,6 +1847,8 @@ def main() -> int:
     print(f"  every request needs the token in {servicetoken.path()}: open the app with `litwik open`"
           + ("" if args.port == DEFAULT_PORT else f" --port {args.port}")
           + " (`litwik open --print` for a browser on another computer, through an SSH tunnel)", flush=True)
+    # the models the installed Claude Code offers move with its updates: read again now, away from the start
+    threading.Thread(target=agent_mod.refresh_claude_models, daemon=True).start()
     if args.open:
         # once the service answers: through a private page on Linux and macOS (servicetoken.handoff), never on a
         # browser's command line, which every account can read; the address is not printed (this output may go to a log)

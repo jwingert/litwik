@@ -573,10 +573,13 @@ def served_models(name: str, spec: dict) -> list[str]:
     return models
 
 
-# The models a Claude connection's program offers, as it lists them when it starts (its own model picker's list), by
-# program and the program's file time: read once per installed version, then from the file (claude_models.json).
-_CLAUDE_MODELS: dict[str, tuple[float, list[dict]]] = {}
+# The models a Claude connection's program offers, as it lists them when it starts (its own model picker's list). Claude
+# Code updates often and its list moves, so the service reads it again as it starts (refresh_claude_models) and once a
+# day while it runs; claude_models.json, by program and file time, holds the last list for the moments before.
+_CLAUDE_MODELS: dict[str, tuple[float, list[dict]]] = {}  # by program|file time: (when read, the list); [] = no answer
+_ASKING = threading.Lock()  # one start of the program at a time
 CLAUDE_MODELS_RETRY_S = 300  # a program that did not answer is asked again after this
+CLAUDE_MODELS_FRESH_S = 24 * 3600  # a list read this long ago is read again, in the background
 CLAUDE_MODELS_WAIT_S = 30
 
 
@@ -607,41 +610,80 @@ def _ask_models(program: str, spec: dict) -> list[dict]:
     return asyncio.run(asyncio.wait_for(ask(), CLAUDE_MODELS_WAIT_S))
 
 
-def claude_models(spec: dict) -> list[dict]:
-    """The models a Claude connection offers (_choice), as its program lists them; [] when it cannot be asked (then the
-    connection's fixed list is shown). Asked once per installed version of the program."""
+def _models_file() -> Path:
+    return config.home() / "claude_models.json"
+
+
+def _saved_models() -> dict[str, list[dict]]:
+    saved: Any = {}
+    with contextlib.suppress(OSError, ValueError):
+        saved = json.loads(_models_file().read_text(encoding="utf-8"))
+    return {k: v for k, v in saved.items() if isinstance(v, list) and v} if isinstance(saved, dict) else {}
+
+
+def _read_models(program: str, key: str, spec: dict) -> list[dict]:
+    """Ask the program for its list now, and keep it (in memory, and in the file when it answered)."""
+    with _ASKING:
+        try:
+            found = _ask_models(program, spec)
+        except Exception as exc:  # noqa: BLE001 - not signed in, an old program, or it did not answer in time
+            print(f"litwik: could not read the models of {program}: {type(exc).__name__}: {exc}"[:300], file=sys.stderr, flush=True)
+            found = []
+        had = _CLAUDE_MODELS.get(key, (0.0, []))[1]
+        if not found and had:  # a failed read keeps the list it had, and is tried again after CLAUDE_MODELS_RETRY_S
+            _CLAUDE_MODELS[key] = (time.time() - CLAUDE_MODELS_FRESH_S + CLAUDE_MODELS_RETRY_S, had)
+            return had
+        _CLAUDE_MODELS[key] = (time.time(), found)
+        if found:
+            with contextlib.suppress(OSError, ValueError):
+                path = _models_file()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # (only the programs on this computer now: an older version's list goes)
+                kept = {k: v for k, v in _saved_models().items() if k.split("|")[0] != program}
+                path.write_text(json.dumps(kept | {key: found}, indent=1), encoding="utf-8")
+        return found
+
+
+def _program_key(spec: dict) -> tuple[str, str] | None:
     program = claude_program(spec)
     if not program:
-        return []
+        return None
     try:
-        stamp = os.stat(program).st_mtime
+        return program, f"{program}|{os.stat(program).st_mtime}"  # (a new version is a new file: its own list)
     except OSError:
+        return None
+
+
+def claude_models(spec: dict, fresh: bool = False) -> list[dict]:
+    """The models a Claude connection offers (_choice), as its program lists them; [] when it cannot be asked (then the
+    connection's fixed list is shown). `fresh`: ask the program now. Otherwise the list read last, from memory or from
+    claude_models.json; one read more than a day ago is read again in the background, and the old one given meanwhile."""
+    found = _program_key(spec)
+    if found is None:
         return []
-    key = f"{program}|{stamp}"
+    program, key = found
+    if fresh:
+        return _read_models(program, key, spec)
     seen = _CLAUDE_MODELS.get(key)
-    if seen is not None and (seen[1] or time.time() - seen[0] < CLAUDE_MODELS_RETRY_S):
-        return seen[1]
-    path = config.home() / "claude_models.json"
-    saved: dict = {}
-    with contextlib.suppress(OSError, ValueError):
-        saved = json.loads(path.read_text(encoding="utf-8"))
-    saved = {k: v for k, v in saved.items() if isinstance(v, list) and v} if isinstance(saved, dict) else {}
-    if key in saved:
-        _CLAUDE_MODELS[key] = (time.time(), saved[key])
+    if seen is not None:
+        age = time.time() - seen[0]
+        if seen[1] and age > CLAUDE_MODELS_FRESH_S and not _ASKING.locked():
+            threading.Thread(target=_read_models, args=(program, key, spec), daemon=True).start()
+        if seen[1] or age < CLAUDE_MODELS_RETRY_S:
+            return seen[1]
+    saved = _saved_models()
+    if key in saved and seen is None:  # the list from before this start, until the start-up read has answered
+        _CLAUDE_MODELS[key] = (0.0, saved[key])  # (read at time 0: the next look after this one reads it again)
         return saved[key]
-    try:
-        found = _ask_models(program, spec)
-    except Exception as exc:  # noqa: BLE001 - not signed in, an old program, or it did not answer in time
-        print(f"litwik: could not read the models of {program}: {type(exc).__name__}: {exc}"[:300], file=sys.stderr, flush=True)
-        found = []
-    _CLAUDE_MODELS[key] = (time.time(), found)
-    if found:
-        with contextlib.suppress(OSError, ValueError):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            # (only the programs on this computer now: an older version's list goes)
-            kept = {k: v for k, v in saved.items() if k.split("|")[0] != program}
-            path.write_text(json.dumps(kept | {key: found}, indent=1), encoding="utf-8")
-    return found
+    return _read_models(program, key, spec)
+
+
+def refresh_claude_models() -> None:
+    """Read each ready Claude connection's list from its program now: the service does this as it starts, in the
+    background, so the menu follows Claude Code's updates."""
+    for spec in agents().values():
+        if spec.get("kind") == "claude-code" and not claude_ready(spec):
+            claude_models(spec, fresh=True)
 
 
 def sends_to(spec: dict) -> str:
