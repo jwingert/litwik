@@ -377,7 +377,7 @@ def test_space_paths_refused() -> None:
         done = setup(t, "--yes", *args, SLOT="p")
         check(done.returncode == 2 and "holds a $" in done.stderr,
               f"{flag} {value!r}: exit 2, the settings reader would expand it ({done.returncode}: {done.stderr.strip()})")
-    for flag, value in (("--prefix", str(t / "a\tb")), ("--models", str(t / "a\nb"))):
+    for flag, value in (("--prefix", str(t / "a\tb")), ("--models", str(t / "a\nb")), ("--models", str(t / "m") + "\n/.")):
         args = folders(t)
         args[args.index(flag) + 1] = value
         done = setup(t, "--yes", *args)
@@ -411,6 +411,28 @@ def test_unlistable_prefix_refused() -> None:
     check(done.returncode == 2 and "not litwik's" in done.stderr and (prefix / "python" / "theirs").is_file()
           and not (prefix / "litwik-setup.txt").exists(),
           f"a prefix that cannot be listed: exit 2, its files and no marker ({done.returncode}: {done.stderr.strip()})")
+
+
+def test_newline_name_prefix_refused() -> None:
+    t = new_t("newline_name")
+    (t / "p").mkdir()
+    (t / "p" / "\n\n").write_text("theirs", encoding="utf-8")
+    done = setup(t, "--yes", *folders(t))
+    check(done.returncode == 2 and "not litwik's" in done.stderr and not (t / "p" / "litwik-setup.txt").exists(),
+          f"a prefix holding only a file named by newlines: exit 2, no marker ({done.returncode}: {done.stderr.strip()})")
+
+
+def test_command_quoting_for_sh() -> None:
+    t = new_t("sh_quoting")
+    args = folders(t)
+    args[args.index("--prefix") + 1] = str(t / "pé 'q'")
+    done = setup(t, "--yes", *args, LC_ALL="C")
+    check(done.returncode == 0, f"a prefix with é and quotes installs under LC_ALL=C ({done.returncode}: {done.stderr.strip()})")
+    sh = shutil.which("dash") or "/bin/sh"
+    ran = subprocess.run([sh, str(t / "bin" / "litwik"), "hello"], capture_output=True, text=True, env=env_for(t))
+    prefix = t / "pé 'q'"
+    check(ran.returncode == 0 and f"{prefix}/litwik {prefix}/python hello" in log(t),
+          f"{sh} runs the command: the launcher and its Python are the prefix's ({ran.returncode}: {ran.stderr.strip()} {log(t)[-200:]!r})")
 
 
 def test_marker_written_first() -> None:
@@ -451,7 +473,8 @@ for test in (test_build_refuses_missing, test_install_yes, test_bad_options_refu
              test_temp_names_are_new, test_bad_folder_refused, test_uninstall_cut_off_keeps_marker, test_uninstall_desktop_fails,
              test_zenity_cancel_kills_get_models, test_litwik_home_prefix_refused, test_uninstall_checks,
              test_space_paths_refused, test_marker_written_first,
-             test_empty_value_refused, test_unlistable_prefix_refused):
+             test_empty_value_refused, test_unlistable_prefix_refused,
+             test_newline_name_prefix_refused, test_command_quoting_for_sh):
     print(test.__name__)
     test()
 

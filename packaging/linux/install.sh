@@ -186,10 +186,21 @@ edge_space() {  # edge_space <path>: it starts or ends with a character str.stri
     return 1
 }
 check_edges() {
-    local pair
+    local pair part
     for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
-        if edge_space "${pair#*:}"; then
-            refuse "setup: ${pair%%:*} '${pair#*:}' starts or ends with a space"
+        part=${pair#*:}
+        if edge_space "$part"; then
+            refuse "setup: ${pair%%:*} '$part' starts or ends with a space"
+        fi
+        # A tab or newline is refused, on the value as given: $(realpath ...) would drop a trailing one, and the
+        # folder checked would not be the folder given.
+        if [[ $part == *[[:cntrl:]]* ]]; then
+            refuse "setup: ${pair%%:*} holds a tab, a newline or another control character"
+        fi
+        # The settings reader expands $VAR in a saved folder (os.path.expandvars), so '/a/$X' would be checked here
+        # as itself and used there as wherever $X points: a $ is refused.
+        if [[ $part == *'$'* ]]; then
+            refuse "setup: ${pair%%:*} $part holds a \$: give the folder without variables"
         fi
     done
 }
@@ -204,20 +215,7 @@ PREFIX=$(realpath -m -- "$PREFIX")
 MODELS=$(realpath -m -- "$MODELS")
 BIN=$(realpath -m -- "$BIN")
 # Again on the full paths, which are the ones get-models and the command get ('/a/p /.' ends in a space only now).
-# A tab or newline is refused too: the command is a /bin/sh script, and bash's %q quotes those as $'...', which sh
-# does not read.
 check_edges
-for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
-    part=${pair#*:}
-    # The settings reader expands $VAR in a saved folder (os.path.expandvars), so '/a/$X' would be checked here as
-    # itself and used there as wherever $X points: a $ is refused.
-    if [[ $part == *'$'* ]]; then
-        refuse "setup: ${pair%%:*} $part holds a \$: give the folder without variables"
-    fi
-    if [[ $part == *[[:cntrl:]]* ]]; then
-        refuse "setup: ${pair%%:*} holds a tab, a newline or another control character"
-    fi
-done
 for pair in "--prefix:$PREFIX" "--models:$MODELS" "--bin:$BIN"; do
     case ${pair#*:} in
         /usr | /usr/* | /opt | /opt/*) refuse "setup: ${pair%%:*} ${pair#*:} is under /usr or /opt: litwik installs for this user only" ;;
@@ -251,8 +249,10 @@ ours_command() {  # the command at <bin>/litwik is this installer's
 }
 # The same checks for install and --uninstall: an uninstall of a folder or a command that is not litwik's is refused.
 if [[ -e $PREFIX || -L $PREFIX ]] && [[ ! -f $SETUP ]]; then
-    # A folder that cannot be listed counts as holding files: an empty answer from a failed ls is not an empty folder.
-    if [[ ! -d $PREFIX || -L $PREFIX ]] || ! listing=$(ls -A -- "$PREFIX" 2>/dev/null) || [[ -n $listing ]]; then
+    # find prints the first entry's full path (never only newlines, which $(...) would drop); a folder it cannot
+    # read counts as holding files.
+    if [[ ! -d $PREFIX || -L $PREFIX ]] || ! first=$(find "$PREFIX" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ||
+        [[ -n $first ]]; then
         refuse "setup: $PREFIX holds files that are not litwik's (no $SETUP_FILE): give an empty folder with --prefix"
     fi
 fi
@@ -303,6 +303,9 @@ write_setup() {  # write_setup <build> <version> <done>, through a new temp file
     printf 'build=%s\nversion=%s\ndone=%s\n' "$1" "$2" "$3" >"$tmp"
     chmod 644 -- "$tmp"
     mv -f -- "$tmp" "$SETUP"
+}
+sh_quote() {  # sh_quote <text>: the text in single quotes, for a /bin/sh script
+    printf "'%s'" "${1//\'/\'\\\'\'}"
 }
 not_finished() {
     printf '%s\n' 'install not finished: run the installer again' >&2
@@ -356,8 +359,9 @@ mkdir -p -- "$BIN"
 TMP=$(mktemp -- "$BIN/.litwik.XXXXXX")
 {
     printf '#!/bin/sh\n%s\n' "$MARKER"
-    printf 'export PYAPP_INSTALL_DIR_LITWIK=%q\n' "$PREFIX/python"
-    printf 'exec %q "$@"\n' "$PREFIX/litwik"
+    # POSIX single quotes, which every sh reads ('\'' for a quote): bash's %q can write $'...', which dash does not.
+    printf 'export PYAPP_INSTALL_DIR_LITWIK=%s\n' "$(sh_quote "$PREFIX/python")"
+    printf 'exec %s "$@"\n' "$(sh_quote "$PREFIX/litwik")"
 } >"$TMP"
 chmod 755 -- "$TMP"
 mv -f -- "$TMP" "$COMMAND"
@@ -376,6 +380,9 @@ if [[ $UI == zenity ]]; then
             IFS= read -r GET_PID
             zenity --progress --auto-close --title='litwik setup' --text='Downloading the search models' 9>&-
             Z=$?
+            # zenity closes itself at 100, which get-models can print before its last lines: those are read here,
+            # so get-models never writes into a closed pipe.
+            (( Z )) || cat >/dev/null
             if (( Z )) && [[ $GET_PID =~ ^[0-9]+$ ]]; then
                 kill -TERM -- "-$GET_PID" 2>/dev/null
                 for _ in $(seq 100); do  # up to 10 s, then SIGKILL
