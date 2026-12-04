@@ -5,13 +5,14 @@ import { Navigate, Route, Routes, useOutletContext } from 'react-router-dom';
 import { api, type WikiInfo } from './api';
 import { WikiChat } from './components/ChatProvider';
 import { ErrorNote, Spinner } from './components/common';
-import { NEW_WIKI, Shell } from './components/Shell';
+import { NEW_WIKI, SERVERS, Shell } from './components/Shell';
 import { useRefused } from './lib/access';
 import { homeOf } from './lib/layout';
 import { AgentsView } from './views/AgentsView';
 import { BuildView } from './views/BuildView';
 import { DatabaseView } from './views/DatabaseView';
 import { FirstWikiView } from './views/FirstWikiView';
+import { LabServersView } from './views/LabServersView';
 import { LibraryView } from './views/LibraryView';
 import { PaperView } from './views/PaperView';
 import { SearchView } from './views/SearchView';
@@ -21,8 +22,8 @@ import { WriteView } from './views/WriteView';
 
 /**
  * Addresses: /<wiki> then library (with ?pdf=missing: the papers whose PDF is still to get), database, wiki/<page>,
- * write/<document>, agents, build; search (the top bar's results), paper/<citekey> and work/<id> have no item in the
- * navigation. /<wiki> alone opens the Library, or Build while nothing is built. /_new makes a wiki.
+ * write/<document>, agents, servers, build; search (the top bar's results), paper/<citekey> and work/<id> have no item in the
+ * navigation. /<wiki> alone opens the Library, or Build while nothing is built. /_new makes a wiki; /_servers connects a lab server wiki outside any wiki.
  */
 export function App(): JSX.Element {
   // the service refused this browser (no token cookie, or the token changed): one line instead of broken views
@@ -39,6 +40,7 @@ export function App(): JSX.Element {
     <Routes>
       <Route path="/" element={<Landing />} />
       <Route path={NEW_WIKI} element={<FirstWikiView />} />
+      <Route path={SERVERS} element={<LabServersView />} />
       <Route
         path="/:wiki"
         element={
@@ -59,6 +61,7 @@ export function App(): JSX.Element {
         <Route path="write/:doc" element={<WriteView />} />
         <Route path="pdfs" element={<Navigate to="../library?pdf=missing" replace />} />
         <Route path="agents" element={<AgentsView />} />
+        <Route path="servers" element={<LabServersView />} />
         <Route path="build" element={<BuildView />} />
         <Route path="start" element={<Navigate to="../build" replace />} />
       </Route>

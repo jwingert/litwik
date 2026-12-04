@@ -39,21 +39,32 @@ Each step runs from a fresh shell.
 
 ## Member (Linux or macOS)
 
-Each step runs from a fresh shell.
-
 1. Install litwik ([Install](install.md)).
-2. Connect to the server, then paste the token the owner gave you when it asks for it:
+2. Start the service and open the app: `litwik service --open` (when the service already runs, `litwik open`), or
+   litwik in the menu.
+3. Open **Lab servers** (in the rail of any wiki; with no wiki yet, "Connect a lab server wiki" on the first-run
+   page). Give the URL (`http://hyena:8766`), a name for it (`lab-ac`) and the token the owner gave you, then
+   **Connect**. Give the server wiki only when the server has more than one (the refusal names them). The token goes to
+   `~/.litwik/keys/remote-lab-ac.txt`, readable by your account only; the app does not show it again.
+4. The wiki is in the wiki drop-down, under "Lab server", and **Open** in Lab servers opens it.
+5. Optional: for Claude Code, Codex or Cursor, add the `.mcp.json` entry that Lab servers shows after the connect,
+   and run the `export` line it shows (`export LITWIK_LAB_AC_TOKEN="$(cat ~/.litwik/keys/remote-lab-ac.txt)"`) in
+   the shell that starts the client. The entry names the variable, never the token.
+
+To remove it: **Disconnect** in Lab servers (this also deletes the token file).
+
+### In a terminal
+
+`litwik connect` stays the terminal way. Each step runs from a fresh shell.
+
+1. Connect to the server, then paste the token the owner gave you when it asks for it:
 
    ```
    litwik connect http://hyena:8766 --as lab-ac
    ```
 
-   The token goes to `~/.litwik/keys/remote-lab-ac.txt`, readable by your account only.
-3. Start the service and open the app: `litwik service --open` (when the service already runs, `litwik open`). The
-   wiki is in the wiki drop-down, under "Lab server".
-4. Optional: for Claude Code, Codex or Cursor, add the `.mcp.json` entry that `litwik connect` printed, and run the
-   `export` line it printed (`export LITWIK_LAB_AC_TOKEN="$(cat ~/.litwik/keys/remote-lab-ac.txt)"`) in the shell
-   that starts the client. The entry names the variable, never the token.
+   It prints the `.mcp.json` entry and the `export` line of step 5 above.
+2. Start the service and open the app: `litwik service --open` (when the service already runs, `litwik open`).
 
 To remove it: `litwik disconnect lab-ac` (this also deletes the token file).
 

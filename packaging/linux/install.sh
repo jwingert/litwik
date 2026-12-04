@@ -365,7 +365,8 @@ fi
 AT=$(awk '/^__LITWIK_PAYLOAD__$/ { print NR + 1; exit }' "$SELF")
 [[ -n $AT ]] || { printf '%s\n' "setup: no launchers in $SELF" >&2; exit 1; }
 TMP=$(mktemp -- "$PREFIX/.litwik.XXXXXX")
-tail -n +"$AT" -- "$SELF" | tar -xzO -f - "$BUILD" >"$TMP"
+tail -n +"$AT" -- "$SELF" | tar -xzO -f - "$BUILD" >"$TMP" ||
+    { rm -f -- "$TMP"; printf '%s\n' "setup: the $BUILD launcher in $SELF did not extract" >&2; exit 1; }
 chmod 755 -- "$TMP"
 mv -f -- "$TMP" "$PREFIX/litwik"
 
