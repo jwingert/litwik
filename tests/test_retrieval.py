@@ -523,7 +523,7 @@ before = search.RELEASED[0]
 check(kept_while_used and search.release(60) is True and not search.is_loaded("stand-in") and not search._MODELS
       and search.RELEASED[0] == before + 1 and search.release() is False,
       "a model used a moment ago is kept; one idle past the wait is let go, once, and the next use loads it again")
-check(search.IDLE_MINUTES == 10 and callable(search._watch), "ten idle minutes is the wait unless LITWIK_IDLE_MINUTES says otherwise")
+check(search.IDLE_MINUTES == 3 and callable(search._watch), "three idle minutes is the wait unless LITWIK_IDLE_MINUTES says otherwise")
 search._MODELS["embed", "stand-in"] = object()
 mine = search._MODELS["embed", "stand-in"]  # as a tool that takes the model once and encodes with it in a long loop
 search._USED[0] = _time.monotonic() - 3600

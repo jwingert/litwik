@@ -50,7 +50,7 @@ from . import __version__, config, install, lookup, owntext, pdfs, runs, service
 
 LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
 DEFAULT_PORT = 8765
-MODELS: dict[str, str] = {}  # model name -> "downloading ...", "loading", "loaded" or the error that stopped it
+MODELS: dict[str, str] = {}  # model name -> "downloading ...", "loaded" (here; /api/health says "idle" while it is not in memory) or the error that stopped it
 STAY_ONLINE = [False]  # `--online`: the model libraries may keep asking Hugging Face after the models are downloaded
 
 # A request that changes something (any method but GET, HEAD and OPTIONS) must carry this header, or post JSON
@@ -785,7 +785,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     from .kb import Kb, _brief
     from .paperindex import FilterError
     from . import search as search_mod
-    from .search import embedder, reranker, tags_to_fields
+    from .search import tags_to_fields
     from . import agents as agent_mod
     from . import builder as builder_mod
     from . import connections as connections_mod
@@ -871,17 +871,12 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             return False
 
     def warm() -> None:
-        for kind, load, names in (("embed", embedder, {w.embed_model for w in wikis.values()}),
-                                  ("rerank", reranker, {w.rerank_model for w in wikis.values()})):
-            for name in sorted(names):
-                if not fetch(name):
-                    continue
-                MODELS[name] = "loading"
-                try:
-                    load(name)
-                    MODELS[name] = "loaded"
-                except Exception as exc:  # noqa: BLE001 - report it; the service still answers what it can
-                    MODELS[name] = f"failed: {type(exc).__name__}: {exc}"[:300]
+        # The models are downloaded here, not loaded: a search loads them, and they are let go when idle. A process
+        # that loaded them at its start held the graphics card from then on, and another litwik on the same card
+        # found it full (2026-12-04). /api/health says "idle" for a model that is here and not loaded.
+        for name in sorted({w.embed_model for w in wikis.values()} | {w.rerank_model for w in wikis.values()}):
+            if fetch(name):
+                MODELS[name] = "loaded"
         if not STAY_ONLINE[0] and all(install.cached(m, os.environ.get("HF_HOME")) for m in MODELS):
             install.go_offline()  # every model is here: nothing more is asked of Hugging Face, here or in the steps started
         for w in works.values():  # read the included works into memory, so the first related-works request is quick
@@ -1812,7 +1807,7 @@ def main() -> int:
     parser.add_argument("--online", action="store_true",
                         help="keep asking Hugging Face once the models are downloaded (a model that is not pinned then gets its newest files)")
     parser.add_argument("--idle", type=float, metavar="MINUTES",
-                        help="let the models go after this many minutes without a search (default 10; 0 keeps them loaded)")
+                        help="let the models go after this many minutes without a search (default 3; 0 keeps them loaded)")
     parser.add_argument("--no-filing", action="store_true",
                         help="leave PDFs that land in a wiki's raw/inbox/ where they are (default: file them as they arrive)")
     args = parser.parse_args()
@@ -1871,6 +1866,8 @@ def serve_main(argv: list[str] | None = None) -> int:
                         help="a network the members' computers are on, such as 10.230.10.192/27 (repeatable)")
     parser.add_argument("--host", default="0.0.0.0", help="the address to listen on (default 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--idle", type=float, metavar="MINUTES",
+                        help="let the models go after this many minutes without a search (default 3; 0 keeps them loaded)")
     args = parser.parse_args(argv)
     to = Path(args.release).expanduser()
     # The release becomes the active wiki before anything that reads the active wiki (common.py, which release.py
@@ -1907,7 +1904,8 @@ def serve_main(argv: list[str] | None = None) -> int:
     except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise
-    search_mod.IDLE_MINUTES = 0  # the models stay loaded
+    if args.idle is not None:  # else the default: the models are let go when idle, as in `litwik service`
+        search_mod.IDLE_MINUTES = max(0.0, args.idle)
     import uvicorn
 
     app = create_app({wiki.name: wiki}, args.port, published=rid, networks=args.allow, members_file=members.default_file())
