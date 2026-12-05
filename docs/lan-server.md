@@ -31,7 +31,8 @@ Each step runs from a fresh shell.
    ```
 
    Add `--allow <CIDR>` for each other lab subnet. It listens on port 8766; that port must be open to the lab
-   subnets.
+   subnets. It loads the search models at the first search and lets them go after three minutes without one
+   (`--idle MINUTES`; 0 keeps them loaded).
 4. After each release, restart `litwik serve` (stop the process, then step 3 again). A running server keeps serving
    the release it started with.
 5. To take a member out: `litwik members remove <name>`. Their token is refused from its next request.

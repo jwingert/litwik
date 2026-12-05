@@ -449,6 +449,24 @@ def test_serve_needs_allow() -> None:
     check(code == 2, f"serve without --allow exits 2 ({code})")
 
 
+def test_serve_idle() -> None:
+    """litwik serve lets the models go when idle, like litwik service: the default wait, or --idle MINUTES."""
+    print("test_serve_idle")
+    ran: list = []
+    real_run = uvicorn.Server.run
+    uvicorn.Server.run = lambda self, *a, **k: ran.append(self)
+    try:
+        default = search.IDLE_MINUTES
+        code = service.serve_main(["--release", str(T / "rel"), "--allow", LAB[0], "--port", "0"])
+        check(code == 0 and ran and search.IDLE_MINUTES == default == 3,
+              f"serve keeps the default idle wait of 3 minutes ({code}, {search.IDLE_MINUTES})")
+        code = service.serve_main(["--release", str(T / "rel"), "--allow", LAB[0], "--port", "0", "--idle", "1.5"])
+        check(code == 0 and search.IDLE_MINUTES == 1.5, f"serve --idle 1.5 sets the wait ({search.IDLE_MINUTES})")
+    finally:
+        uvicorn.Server.run = real_run
+        search.IDLE_MINUTES = default
+
+
 if __name__ == "__main__":
     test_member_token_stored_hashed()
     test_revoked_token_refused()
@@ -461,6 +479,7 @@ if __name__ == "__main__":
     test_tool_call_all_read_tools()
     test_k_clamped()
     test_serve_needs_allow()
+    test_serve_idle()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

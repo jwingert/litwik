@@ -166,6 +166,12 @@ while time.time() < deadline:
     except (urllib.error.URLError, ConnectionError):
         time.sleep(0.2)
 check(status == 200 and health["status"] == "ok" and health["wikis"] == ["ac", "mini"], "the service answers and lists both wikis")
+# the start downloads the models and loads none: both are "idle" until a search loads them (2026-12-04)
+deadline = time.time() + 120
+while time.time() < deadline and (len(health["models"]) < 2 or any(v.startswith("downloading") for v in health["models"].values())):
+    time.sleep(0.5)
+    status, health, _ = call("/api/health")
+check(set(health["models"].values()) == {"idle"} and len(health["models"]) == 2, f"the start loads no model: {health['models']}")
 # a search sent while the models are still loading must wait for them, not fail
 status, early, _ = call("/api/wikis/ac/search?q=locomotion%20suppresses%20tone%20responses&k=3")
 check(status == 200 and len(early["hits"]) == 3, "a search sent during model loading succeeds")
@@ -426,7 +432,7 @@ status, idle_health, _ = call("/api/health")
 status, after, _ = call(f"{SEARCH}?q=pupil%20arousal%20tone%20detection&k=3")
 status2, back, _ = call("/api/health")
 check(let_go and set(before_health["models"].values()) == {"loaded"} and set(idle_health["models"].values()) == {"idle"}
-      and before_health["idle_minutes"] == 10 and status == 200 and after["hits"] and "relevance" in after["hits"][0]
+      and before_health["idle_minutes"] == 3 and status == 200 and after["hits"] and "relevance" in after["hits"][0]
       and "loaded" in back["models"].values() and set(back["models"].values()) <= {"loaded", "idle"},
       "the service says its models are idle once they were let go; a search then loads what it needs again and answers as before "
       f"({let_go}, {sorted(set(before_health['models'].values()))} -> {sorted(set(idle_health['models'].values()))} -> "

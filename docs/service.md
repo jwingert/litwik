@@ -77,11 +77,12 @@ offered as downloads. MCP clients that post JSON to `/mcp/<wiki>/` need no `X-Li
 Litwik's browser extension hands over PDFs on its two routes without it, by its own origin, and with the browser's
 cookie.
 
-**Models are held only while they are used.** A process loads the two models at its first search (the service at
-its start, so the app's first search is quick) and lets them go after ten minutes without one: their memory on the
-graphics card and in the process is given back, and the next search loads them again, which takes about six
-seconds. `--idle MINUTES` sets the wait for the service and `LITWIK_IDLE_MINUTES` for any tool; 0 keeps them
-loaded. `/api/health` says `loaded`, `idle` or `loading` for each model, and the app shows it in its rail.
+**Models are held only while they are used.** A process loads the two models at its first search and lets them go
+after three minutes without one: their memory on the graphics card and in the process is given back, and the next
+search loads them again, which takes about six seconds. `litwik service` and `litwik serve` download the models at
+their start but do not load them, so two of them can share one graphics card (until 2026-12-04 both loaded them at
+the start, and `litwik serve` never let them go). `--idle MINUTES` sets the wait for `litwik service` and `litwik
+serve`, and `LITWIK_IDLE_MINUTES` for any tool; 0 keeps them loaded. `/api/health` says `loaded`, `idle` or `loading` for each model, and the app shows it in its rail.
 `litwik server`, the MCP server each Claude session starts for a wiki, loads nothing when it starts: most sessions
 never search, and five idle servers once held 17.7 GB on a 16 GB machine.
 

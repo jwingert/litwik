@@ -73,7 +73,9 @@ _MODELS: dict[tuple[str, str], object] = {}
 # searches (the MCP server of every open Claude session, the app's service) otherwise holds graphics and system memory
 # for as long as it lives, used or not: five idle servers held 17.7 GB on a 16 GB machine (2026-11-23). The next
 # search loads the models again, which takes some seconds. LITWIK_IDLE_MINUTES sets the wait; 0 keeps them loaded.
-IDLE_MINUTES = float(os.environ.get("LITWIK_IDLE_MINUTES", "") or 10)
+# Three minutes, so that two processes sharing one card (the lab server and the app's service on a 6 GB card,
+# 2026-12-04) seldom hold it at the same time.
+IDLE_MINUTES = float(os.environ.get("LITWIK_IDLE_MINUTES", "") or 3)
 RELEASED = [0]            # how many times this process has let its models go
 _RESTING: dict[tuple[str, str], int] = {}  # each model's reference count when no caller holds it (taken at its load)
 _USED = [0.0]             # when a model was last asked for (time.monotonic)
