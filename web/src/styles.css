@@ -5469,3 +5469,78 @@ a.stat:hover {
   display: block;
   margin: 0;
 }
+
+/* a lab server wiki's usage, under its row in Lab servers: totals, 14 day bars, top tools, leaderboard, most wanted */
+.usage {
+  padding: 4px 0 12px;
+}
+
+.usage__title {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.usage__totals {
+  margin: 0 0 8px;
+  color: var(--text-2);
+}
+
+.usage__days {
+  display: flex;
+  gap: 3px;
+  align-items: flex-end;
+  max-width: 420px;
+  height: 48px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.usage__day {
+  display: flex;
+  flex: 1 1 0;
+  align-items: flex-end;
+  height: 100%;
+}
+
+.usage__bar {
+  width: 100%;
+  min-height: 1px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+
+.usage__lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.usage__head {
+  margin: 0 0 4px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.usage__list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.usage__list li {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.usage__leader {
+  font-weight: 600;
+}
+
+.usage__crown {
+  margin-right: 4px;
+  color: var(--flame);
+  vertical-align: -2px;
+}

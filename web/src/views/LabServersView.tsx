@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy } from 'lucide-react';
-import { type FormEvent, type JSX, useState } from 'react';
+import { Copy, Crown } from 'lucide-react';
+import { type FormEvent, Fragment, type JSX, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import { ErrorNote, Spinner } from '../components/common';
@@ -28,6 +28,79 @@ function CopyBlock({ label, text }: { label: string; text: string }): JSX.Elemen
       <button type="button" className="btn small" onClick={() => void copy()} title={`Copy ${label}`}>
         <Copy size={12} /> {copied ? 'Copied' : 'Copy'}
       </button>
+    </div>
+  );
+}
+
+/** A connected lab server wiki's usage: totals, requests per day for 14 days, top tools, the members by requests and
+    the most wanted works not yet in the wiki. Counts and names only: the server sends no query text. */
+function UsageBlock({ alias }: { alias: string }): JSX.Element {
+  const usage = useQuery({ queryKey: ['usage', alias], queryFn: ({ signal }) => remotesApi.usage(alias, signal) });
+  if (usage.isLoading) return <Spinner />;
+  if (usage.isError) return <ErrorNote error={usage.error} />;
+  const u = usage.data;
+  if (!u) return <></>;
+  const most = Math.max(1, ...u.days.map((d) => d.requests));
+  return (
+    <div className="usage">
+      <h3 className="usage__title">Usage</h3>
+      <p className="usage__totals">
+        {u.requests} requests · {u.members} members
+      </p>
+      <div className="usage__days" aria-label="Requests per day, last 14 days">
+        {u.days.map((d) => (
+          <div key={d.day} className="usage__day" title={`${d.day}: ${d.requests}`}>
+            <div className="usage__bar" style={{ height: `${(d.requests / most) * 100}%` }} />
+          </div>
+        ))}
+      </div>
+      <div className="usage__lists">
+        <div>
+          <h4 className="usage__head">Top tools</h4>
+          {u.tools.length ? (
+            <ol className="usage__list">
+              {u.tools.map((t) => (
+                <li key={t.tool}>
+                  <span>{t.tool}</span> <span className="muted">{t.calls}</span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="muted small">None</p>
+          )}
+        </div>
+        <div>
+          <h4 className="usage__head">Leaderboard</h4>
+          {u.leaderboard.length ? (
+            <ol className="usage__list">
+              {u.leaderboard.map((m, i) => (
+                <li key={m.member} className={i === 0 ? 'usage__leader' : undefined}>
+                  {i === 0 ? <Crown size={13} aria-label="Most requests" className="usage__crown" /> : null}
+                  <span>{m.member}</span> <span className="muted">{m.requests}</span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="muted small">None</p>
+          )}
+        </div>
+        <div>
+          <h4 className="usage__head">Most wanted, not yet in the wiki</h4>
+          {u.works.length ? (
+            <ol className="usage__list">
+              {u.works.map((w) => (
+                <li key={w.id}>
+                  <span>{w.title || w.id}</span> <span className="muted">
+                    {w.stage} · {w.hits} hits
+                  </span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="muted small">None</p>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -129,17 +202,24 @@ export function LabServersView(): JSX.Element {
           </thead>
           <tbody>
             {list.map((r) => (
-              <tr key={r.alias}>
-                <td>{r.alias}</td>
-                <td>{r.url}</td>
-                <td>{r.wiki}</td>
-                <td>
-                  <Link to={`/${encodeURIComponent(r.alias)}`}>Open</Link>{' '}
-                  <button type="button" className="btn small" disabled={leaving !== ''} onClick={() => disconnect(r.alias)}>
-                    Disconnect
-                  </button>
-                </td>
-              </tr>
+              <Fragment key={r.alias}>
+                <tr>
+                  <td>{r.alias}</td>
+                  <td>{r.url}</td>
+                  <td>{r.wiki}</td>
+                  <td>
+                    <Link to={`/${encodeURIComponent(r.alias)}`}>Open</Link>{' '}
+                    <button type="button" className="btn small" disabled={leaving !== ''} onClick={() => disconnect(r.alias)}>
+                      Disconnect
+                    </button>
+                  </td>
+                </tr>
+                <tr className="usage__row">
+                  <td colSpan={4}>
+                    <UsageBlock alias={r.alias} />
+                  </td>
+                </tr>
+              </Fragment>
             ))}
           </tbody>
         </table>

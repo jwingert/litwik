@@ -29,6 +29,23 @@ export interface ConnectFields {
   wiki?: string;
 }
 
+/** A lab server wiki's usage (the published server's GET /api/wikis/<wiki>/usage, usage.Usage.dashboard): counts,
+    tool and member names and the most wanted works. It holds no query text and no result text. */
+export interface Usage {
+  /** the last 14 local days, oldest first, days without requests included */
+  days: { day: string; requests: number }[];
+  /** all-time requests */
+  requests: number;
+  /** distinct members */
+  members: number;
+  /** the top 5 tools by calls */
+  tools: { tool: string; calls: number }[];
+  /** the most requested works not yet in the wiki (at most 10) */
+  works: { id: string; title: string; stage: string; hits: number; members: number }[];
+  /** every member, most requests first */
+  leaderboard: { member: string; requests: number }[];
+}
+
 async function send<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
     method,
@@ -49,4 +66,7 @@ export const remotesApi = {
     send<Connected>('/api/remotes', 'POST', { url, alias, token, ...(wiki ? { wiki } : {}) }),
   /** Remove a lab server wiki and its token file. */
   disconnect: (alias: string) => send<{ disconnected: string }>(`/api/remotes/${encodeURIComponent(alias)}`, 'DELETE'),
+  /** The lab server wiki's usage; the member's Relay (remote.py) forwards the GET to its server. */
+  usage: (alias: string, signal?: AbortSignal) =>
+    send<Usage>(`/api/wikis/${encodeURIComponent(alias)}/usage`, 'GET', undefined, signal),
 };
