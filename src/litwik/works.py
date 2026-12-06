@@ -31,6 +31,7 @@ from .search import embed_query
 KEPT = "decision = 'include' AND duplicate_of IS NULL"  # one record per included work (dedupe.py)
 BRIEF = ("openalex", "title", "first_author", "year", "venue", "type", "cited_by", "doi", "pmid", "citekey", "oa_status", "stage")
 SHOWN_AUTHORS = 10  # names a list gives of a work: the first nine and the last of a longer list; one work in full gives all
+PMCID = re.compile(r"(PMC)?(\d+)", re.I)
 SORTS = {"cited": lambda w: -(w["cited_by"] or 0), "year": lambda w: -(w["year"] or 0), "title": lambda w: (w["title"] or "").lower()}
 
 
@@ -44,6 +45,12 @@ def names_match(authors: list[list[str]], asked: list[str]) -> bool:
     """Whether one of these authors has, for every word asked for, a word of the name that starts with it: 'schneider d'
     finds 'Schneider DM' and 'David M. Schneider'; 'li' finds Li and Lin, and not Oliver."""
     return any(all(any(word.startswith(t) for word in words) for t in asked) for words in authors)
+
+
+def pmcid_of(value: object) -> str:
+    """A PMC id as PMC and its digits ('pmc123' and '123' -> 'PMC123'); anything else -> ''."""
+    found = PMCID.fullmatch(value) if isinstance(value, str) else None
+    return f"PMC{found.group(2)}" if found else ""
 
 
 def edge_key(row) -> str | None:
@@ -138,9 +145,9 @@ class Works:
             self._indexed = {r[0] for r in conn.execute("SELECT citekey FROM papers")}
         if "ahead" in tables:
             self._ahead = dict(conn.execute("SELECT openalex, citekey FROM ahead WHERE citekey IS NOT NULL").fetchall())
-        for r in conn.execute("SELECT openalex, doi, pmid, title, year, first_author, venue, type, cited_by, citekey, oa_status, "
-                              "decision, duplicate_of FROM candidates"):
-            work = dict(r)
+        for r in conn.execute("SELECT openalex, doi, pmid, pmcid, title, year, first_author, venue, type, cited_by, citekey, "
+                              "oa_status, decision, duplicate_of FROM candidates"):
+            work = dict(r) | {"pmcid": pmcid_of(r["pmcid"])}
             self.known[r["openalex"]] = work
             key = edge_key(r)
             if key:
@@ -231,21 +238,40 @@ class Works:
         `stage` keeps the works that stand at one stage (status.py): scope, fulltext, search or wiki.
         `pdf="missing"` keeps the papers read in full text whose PDF the wiki does not have yet (pdfs.py). Each comes
         with `pdf`: the links to get it and whether its figures are images already. Unless another order is asked
-        for, the papers the topic pages cite most come first: the PDFs the wiki would gain most from."""
+        for, the papers the topic pages cite most come first: the PDFs the wiki would gain most from.
+        `pdf="fulltext"` keeps the works known by abstract only (stage scope), each with `fulltext`: the links to get
+        it and how many calls on the lab server asked for it; most requested first, then most cited, unless `q` ranks
+        them by similarity or `sort` is given."""
         s = self._current()
         needle, want, who = contains.strip().lower(), set(tags or []), name_words(author)
         named = name_words(contains)
         need = pdfs.library(self.wiki) if pdf == "missing" else None
+        requests: dict[str, int] | None = None
+        if pdf == "fulltext":
+            from . import runs, usage
+
+            served = runs.read(self.wiki)["settings"]["runs"]["queue_requested_from"]
+            requests = {}
+            for key, n in usage.Usage().requests(served).items():
+                if key in s.known:
+                    key = s.known[key]["duplicate_of"] or key
+                    requests[key] = requests.get(key, 0) + n
+            oa = pdfs.open_access(self.wiki)
 
         def keep(w: dict) -> bool:
-            return ((not want or want <= set(w["tags"])) and year_from <= (w["year"] or 0) <= year_to
+            return ((requests is None or w.get("stage") == "scope")
+                    and (not want or want <= set(w["tags"])) and year_from <= (w["year"] or 0) <= year_to
                     and (ingested is None or (w.get("stage") == "wiki") == ingested) and (not kind or w["type"] == kind)
                     and (need is None or w["citekey"] in need) and (stage not in status.STAGES or w.get("stage") == stage)
                     and (not needle or needle in f"{w['title']} {w['venue']}".lower() or (named and names_match(w["_names"], named)))
                     and (not who or names_match(w["_names"], who)))
 
         def brief(w: dict, score: float | None = None) -> dict:
-            return self._brief(w, score) | ({} if need is None else {"pdf": need[w["citekey"]]})
+            out = self._brief(w, score) | ({} if need is None else {"pdf": need[w["citekey"]]})
+            if requests is not None:
+                item = {"doi": w["doi"] or "", "pmcid": w["pmcid"], "pmid": str(w["pmid"] or "")}
+                out["fulltext"] = {"links": pdfs.links(item, oa), "requests": requests.get(w["openalex"], 0)}
+            return out
 
         if q.strip() and len(s.ids):
             scores = s.matrix @ embed_query(q.strip(), self.wiki.embed_model).astype("float32")
@@ -254,9 +280,16 @@ class Works:
             return {"total": len(hits), "ranked_by": "similarity",
                     "items": [brief(s.kept[k], sc) for k, sc in hits[offset:offset + limit]]}
         by_use = need is not None and sort not in SORTS
-        order = (lambda w: need[w["citekey"]]["rank"]) if by_use else SORTS.get(sort, SORTS["cited"])
+        by_requests = requests is not None and sort not in SORTS
+        if by_use:
+            order = lambda w: need[w["citekey"]]["rank"]
+        elif by_requests:
+            order = lambda w: (-requests.get(w["openalex"], 0), -(w["cited_by"] or 0))
+        else:
+            order = SORTS.get(sort, SORTS["cited"])
         hits = sorted((w for w in s.kept.values() if keep(w)), key=order)
-        return {"total": len(hits), "ranked_by": "use" if by_use else sort if sort in SORTS else "cited",
+        ranked_by = "use" if by_use else "requests" if by_requests else sort if sort in SORTS else "cited"
+        return {"total": len(hits), "ranked_by": ranked_by,
                 "items": [brief(w) for w in hits[offset:offset + limit]]}
 
     def map(self) -> dict:

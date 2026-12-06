@@ -335,7 +335,8 @@ def _read_open_access(wiki: config.Wiki) -> dict[str, str]:
 
 
 def links(item: dict, oa: dict[str, str]) -> dict[str, str]:
-    """Where to get the paper: its publisher's page (doi.org), an open-access copy, PMC, PubMed."""
+    """Where to get the paper: its publisher's page (doi.org), an open-access copy, PMC, Europe PMC's PDF of a
+    free-to-read article (it opens in the browser, where the extension saves it), PubMed."""
     out = {}
     if item["doi"]:
         out["doi"] = "https://doi.org/" + urllib.parse.quote(item["doi"], safe="/:;()._-")
@@ -343,6 +344,7 @@ def links(item: dict, oa: dict[str, str]) -> dict[str, str]:
         out["open_access"] = oa[item["doi"]]
     if item["pmcid"]:
         out["pmc"] = f"https://pmc.ncbi.nlm.nih.gov/articles/{item['pmcid']}/"
+        out["europe_pmc"] = f"https://europepmc.org/articles/{item['pmcid']}?pdf=render"
     if item["pmid"].isdigit():
         out["pubmed"] = f"https://pubmed.ncbi.nlm.nih.gov/{item['pmid']}/"
     return out

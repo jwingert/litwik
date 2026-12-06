@@ -378,10 +378,143 @@ def test_cli_prints_day() -> None:
           "--json gives the day and the most requested works")
 
 
+def fulltext_wiki(name: str, extra: tuple = ()) -> config.Wiki:
+    """queue_wiki with I1's source page written: I1 is at stage wiki, and Q1, Q2, Q3 (and `extra`) are the scope works."""
+    wiki = queue_wiki(name, extra)
+    sources = wiki.root / "wiki" / "sources"
+    sources.mkdir(parents=True)
+    (sources / "ingested-2019.md").write_text("---\ntype: source\ntitle: In the wiki\nopenalex: I1\ndoi: 10.9/i1\n---\n\nBody.\n",
+                                              encoding="utf-8")
+    return wiki
+
+
+def set_rows(wiki: config.Wiki, sql: str, rows: list[tuple]) -> None:
+    db = sqlite3.connect(wiki.db_path)
+    with db:
+        db.executemany(sql, rows)
+    db.close()
+
+
+@contextlib.contextmanager
+def litwik_home(path: Path):
+    """LITWIK_HOME set to `path` while inside: the default usage file is <path>/usage.sqlite."""
+    before = os.environ["LITWIK_HOME"]
+    os.environ["LITWIK_HOME"] = str(path)
+    try:
+        yield
+    finally:
+        os.environ["LITWIK_HOME"] = before
+
+
+def home_with_hits(name: str, hits: list[tuple[str, int, str]]) -> Path:
+    """A LITWIK_HOME whose usage file holds `n` calls hitting each work, each call to the served wiki given."""
+    home = T / "homes" / name
+    home.mkdir(parents=True)
+    con = sqlite3.connect(home / "usage.sqlite")
+    con.executescript(usage.SCHEMA)
+    with con:
+        for key, n, served in hits:
+            for i in range(n):
+                add_call(con, "2026-12-05", f"m{i % 2}", wiki=served, hits=(key,))
+    con.close()
+    return home
+
+
+def fulltext_listing(wiki: config.Wiki, home: Path, **kw) -> dict:
+    from litwik.works import Works
+    with litwik_home(home):
+        return Works(wiki).listing(pdf="fulltext", **kw)
+
+
+def test_fulltext_lists_scope_only() -> None:
+    wiki = fulltext_wiki("ft_scope")
+    got = fulltext_listing(wiki, T / "homes" / "none_scope")
+    ids = [w["id"] for w in got["items"]]
+    check("I1" not in ids and {"Q1", "Q2", "Q3"} <= set(ids), f"scope works only: I1 left out (got {ids})")
+    check(all(isinstance(w.get("fulltext", {}).get("links"), dict) and isinstance(w["fulltext"].get("requests"), int)
+              for w in got["items"]) and got["items"], "each item has fulltext.links and fulltext.requests")
+
+
+def test_fulltext_order() -> None:
+    wiki = fulltext_wiki("ft_order")
+    set_rows(wiki, "UPDATE candidates SET cited_by = ? WHERE openalex = ?", [(100, "Q1"), (5, "Q2"), (5, "Q3")])
+    home = home_with_hits("order", [("Q2", 3, "ac"), ("Q3", 1, "ac")])
+    got = fulltext_listing(wiki, home)
+    ids = [w["id"] for w in got["items"]]
+    check(ids == ["Q2", "Q3", "Q1"], f"most requested first, then most cited (got {ids})")
+    check(got["ranked_by"] == "requests", f"ranked_by requests (got {got['ranked_by']})")
+    cited = fulltext_listing(wiki, home, sort="cited")
+    check([w["id"] for w in cited["items"]][:1] == ["Q1"] and cited["ranked_by"] == "cited",
+          f"sort=cited: Q1 first (got {[w['id'] for w in cited['items']]})")
+
+
+def test_no_usage_file_orders_by_cited() -> None:
+    wiki = fulltext_wiki("ft_nofile")
+    set_rows(wiki, "UPDATE candidates SET cited_by = ? WHERE openalex = ?", [(10, "Q1"), (30, "Q2"), (20, "Q3")])
+    home = T / "homes" / "nofile"
+    got = fulltext_listing(wiki, home)
+    ids = [w["id"] for w in got["items"]]
+    check(ids == ["Q2", "Q3", "Q1"], f"no usage file: most cited first (got {ids})")
+    check(all(w["fulltext"]["requests"] == 0 for w in got["items"]), "every requests == 0")
+    check(not (home / "usage.sqlite").exists(), "and no usage file is made")
+
+
+def test_requests_follow_duplicate() -> None:
+    wiki = fulltext_wiki("ft_dup", (("D2", "10.9/d2", "Preprint of Q3", 2022, "include", None, "Q3"),))
+    home = home_with_hits("dup", [("D2", 4, "ac")])
+    got = fulltext_listing(wiki, home)
+    by = {w["id"]: w for w in got["items"]}
+    check("Q3" in by and by["Q3"]["fulltext"]["requests"] == 4, f"Q3 requests == 4 (got {by.get('Q3', {}).get('fulltext')})")
+    check([w["id"] for w in got["items"]][:1] == ["Q3"], f"Q3 first (got {[w['id'] for w in got['items']]})")
+
+
+def test_requests_from_served() -> None:
+    wiki = fulltext_wiki("ft_served")
+    with wiki.config_path.open("a", encoding="utf-8") as f:
+        f.write('\n[runs]\nqueue_requested_from = "b"\n')
+    home = home_with_hits("served", [("Q2", 3, "a"), ("Q3", 2, "b")])
+    by = {w["id"]: w["fulltext"]["requests"] for w in fulltext_listing(wiki, home)["items"]}
+    check(by.get("Q3", 0) > 0 and by.get("Q2") == 0, f"only requests to served wiki b count (got {by})")
+
+
+def test_requests_not_truncated() -> None:
+    wiki = fulltext_wiki("ft_many")
+    home = home_with_hits("many", [*((f"X{i}", 10, "ac") for i in range(6)), ("Q3", 1, "ac")])
+    by = {w["id"]: w["fulltext"]["requests"] for w in fulltext_listing(wiki, home)["items"]}
+    check(by.get("Q3") == 1, f"Q3 requests == 1 behind six other works (got {by})")
+
+
+def test_pmcid_normalized() -> None:
+    wiki = fulltext_wiki("ft_pmcid")
+    set_rows(wiki, "UPDATE candidates SET pmcid = ? WHERE openalex = ?", [("pmc123", "Q2"), ("../x", "Q3")])
+    by = {w["id"]: w["fulltext"]["links"] for w in fulltext_listing(wiki, T / "homes" / "none_pmcid")["items"]}
+    q2, q3 = by.get("Q2", {}), by.get("Q3", {})
+    check(q2.get("pmc", "").endswith("/PMC123/"), f"Q2 pmc link ends /PMC123/ (got {q2})")
+    check(q2.get("europe_pmc") == "https://europepmc.org/articles/PMC123?pdf=render", f"Q2 europe_pmc link (got {q2})")
+    check("Q3" in by and "pmc" not in q3 and "europe_pmc" not in q3, f"Q3 has no pmc and no europe_pmc link (got {q3})")
+
+
+def test_other_listings_skip_usage() -> None:
+    wiki = fulltext_wiki("ft_skip")
+    home = T / "homes" / "folder"
+    (home / "usage.sqlite").mkdir(parents=True)
+    from litwik.works import Works
+    with litwik_home(home):
+        plain = Works(wiki).listing()
+        check(len(plain["items"]) == 4, f"listing() returns items with a folder for the usage file (got {len(plain['items'])})")
+        try:
+            Works(wiki).listing(pdf="fulltext")
+            check(False, "listing(pdf='fulltext') raises sqlite3.Error")
+        except sqlite3.Error:
+            check(True, "listing(pdf='fulltext') raises sqlite3.Error")
+
+
 for test in (test_record_round_trip, test_trimmed_keeps_ids_only, test_hits_rule, test_record_never_raises, test_default_file,
              test_day_summary, test_top_works_order, test_queue_top_skips_queued,
              test_queue_top_skips_stage_ingested, test_queue_top_from_served, test_cli_bad_from, test_cli_no_file,
-             test_cli_prints_day):
+             test_cli_prints_day, test_fulltext_lists_scope_only, test_fulltext_order, test_no_usage_file_orders_by_cited,
+             test_requests_follow_duplicate, test_requests_from_served, test_requests_not_truncated, test_pmcid_normalized,
+             test_other_listings_skip_usage):
     try:
         test()
     except Exception as exc:  # a test that raises is a failed check, and the others still run

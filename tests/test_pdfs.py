@@ -162,7 +162,8 @@ check([p["citekey"] for p in need["items"]][:2] == ["a-2010-alpha", "e-2014-epsi
 check("b-2011-beta" not in by and by["c-2012-gamma"]["status"] == "extract" and by["d-2013-delta"]["status"] == "waiting",
       "a filed PDF leaves the list; one whose page still says figures: none stays, to have its figures extracted")
 check(by["a-2010-alpha"]["links"] == {"doi": "https://doi.org/10.1000/alpha.1", "open_access": "http://www.example.org/alpha/pdf",
-                                      "pmc": "https://pmc.ncbi.nlm.nih.gov/articles/PMC111/", "pubmed": "https://pubmed.ncbi.nlm.nih.gov/111/"}
+                                      "pmc": "https://pmc.ncbi.nlm.nih.gov/articles/PMC111/",
+                                      "europe_pmc": "https://europepmc.org/articles/PMC111?pdf=render", "pubmed": "https://pubmed.ncbi.nlm.nih.gov/111/"}
       and "open_access" not in pdfs.one(W1, "b-2011-beta")["links"] and by["e-2014-epsilon"]["doi"] == "10.1000/epsilon.5",
       "links: the publisher's page by DOI, an open-access copy (not PMC's, which is linked as PMC), PMC and PubMed")
 check(by["f-2015-zeta"]["want"] == "f-2015-zeta-preprint.pdf" and by["g-2016-eta"]["want"] == "g-2016-eta.pdf"

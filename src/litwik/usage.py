@@ -240,6 +240,16 @@ class Usage:
                 out.append({"openalex": openalex, "title": title, "stage": stage, "hits": hits, "members": members})
         return out
 
+    def requests(self, wiki: str = "") -> dict[str, int]:
+        """Every work any call returned at scope or fulltext (all days), with its number of calls (hits, as top_works
+        counts them); only the calls to the served wiki `wiki` when it is given. No file: {}."""
+        where, params = ("WHERE c.wiki = ?", [wiki]) if wiki else ("", [])
+        with self._read() as con:
+            if con is None:
+                return {}
+            return dict(con.execute("SELECT h.openalex, count(DISTINCT h.call) FROM hits h JOIN calls c ON c.id = h.call"
+                                    f" {where} GROUP BY h.openalex", params).fetchall())
+
     def dashboard(self, wiki: str, ingested: Callable[[str], bool], days: int = 14) -> dict:
         """The Lab servers tab's usage block for one wiki: requests per local day (the last `days`, oldest first, zero
         days included), all-time requests and distinct members, the top tools, the most requested works that
