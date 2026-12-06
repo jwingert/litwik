@@ -38,6 +38,10 @@ Each step runs from a fresh shell.
 5. To take a member out: `litwik members remove <name>`. Their token is refused from its next request.
    `litwik members list` shows the members.
    Adding or removing a member needs no restart: `litwik serve` reads the members file on each request.
+6. `litwik usage` prints today's use (`--day YYYY-MM-DD` for another day);
+   `litwik --wiki ac-state-behavior usage --queue 5` queues up to five of the most-requested works that are candidates
+   of that wiki and not yet in it; the Wiki page's "Requested papers first" setting does the same before each weekly
+   batch.
 
 ## Member (Linux or macOS)
 
@@ -78,3 +82,5 @@ To remove it: `litwik disconnect lab-ac` (this also deletes the token file).
 - Server wikis are read-only: reads, search and MCP. Nothing can be written to the server from a member's litwik.
 - The in-app chat works on a server wiki with no local wiki on the member's computer. The `.mcp.json` entry (step 5)
   is for Claude Code, Codex or Cursor.
+- The server logs who called which tool, when, with what query, and which works it returned (~/.litwik/usage.sqlite
+  on the server). The Lab servers usage panel shows counts only, never query text.
