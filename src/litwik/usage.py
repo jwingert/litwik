@@ -160,7 +160,10 @@ class Usage:
             finally:
                 con.close()
         except Exception as exc:
-            reason = " ".join(str(exc).split()) or type(exc).__name__
-            print(f"litwik usage: not logged: {reason}", file=sys.stderr, flush=True)
+            try:  # stderr itself may be closed or broken: record still never raises
+                reason = " ".join(str(exc).split()) or type(exc).__name__
+                print(f"litwik usage: not logged: {reason}", file=sys.stderr, flush=True)
+            except Exception:
+                pass
         return None
 

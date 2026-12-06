@@ -94,15 +94,36 @@ def test_hits_rule() -> None:
     check(twice == [{"openalex": "W1", "title": "", "stage": "scope"}], f"each id once, the first wins (got {twice})")
 
 
+def unwritable() -> Path:
+    """A path inside a missing, unwritable folder: /proc on POSIX; on Windows (where /proc is an ordinary rooted path)
+    a folder whose name is taken by a regular file in the test folder."""
+    if os.name != "nt":
+        return Path("/proc/litwik-no/usage.sqlite")
+    blocker = T / "not_a_folder"
+    blocker.write_text("")
+    return blocker / "usage.sqlite"
+
+
 def test_record_never_raises() -> None:
     err = io.StringIO()
+    path = unwritable()
     with contextlib.redirect_stderr(err):
-        got = usage.Usage(Path("/proc/litwik-no/usage.sqlite")).record(
+        got = usage.Usage(path).record(
             member="ana", wiki="ac", release="r", via="api", tool="search_works", arguments={"query": "q"},
             status=200, ms=1, result=ITEMS)
     check(got is None, "record returns None on a failed write")
     check("litwik usage: not logged:" in err.getvalue(), f"stderr says not logged (got {err.getvalue()!r})")
     check(err.getvalue().count("\n") == 1, "one stderr line")
+    closed = io.StringIO()
+    closed.close()
+    try:
+        with contextlib.redirect_stderr(closed):
+            got = usage.Usage(path).record(
+                member="ana", wiki="ac", release="r", via="api", tool="search_works", arguments={"query": "q"},
+                status=200, ms=1, result=ITEMS)
+        check(got is None, "record returns None when stderr is closed too")
+    except Exception as exc:
+        check(False, f"record raised with stderr closed: {type(exc).__name__}: {exc}")
 
 
 def test_default_file() -> None:
