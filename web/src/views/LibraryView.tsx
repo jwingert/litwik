@@ -273,13 +273,7 @@ export function LibraryView(): JSX.Element {
       </p>
       )}
       {list.data && list.data.items.length === 0 ? (
-        <Empty>
-          {pdf && !missing
-            ? 'Every paper the wiki has read has its PDF.'
-            : fulltext && stages && !stages.scope
-              ? 'Every work in scope has its full text.'
-              : 'No work matches these filters.'}
-        </Empty>
+        <Empty>{pdf && !missing ? 'Every paper the wiki has read has its PDF.' : 'No work matches these filters.'}</Empty>
       ) : null}
       {list.data && list.data.items.length > 0 ? (
         <div className="card rows">
