@@ -179,6 +179,19 @@ def test_day_summary() -> None:
     missing = usage.Usage(T / "nowhere" / "usage.sqlite")
     check(missing.day("2026-12-05")["requests"] == 0 and missing.top_works(5) == [], "a missing file reads as no rows")
     check(not missing.path.exists(), "and reading does not make it")
+    other = T / "other.sqlite"
+    con = sqlite3.connect(other)
+    con.execute("CREATE TABLE notes (x)")
+    con.close()
+    (T / "a_folder").mkdir()
+    for what, path in (("a folder", T / "a_folder"), ("a database without the calls table", other)):
+        for name, read in (("day", lambda u: u.day("2026-12-05")), ("top_works", lambda u: u.top_works(5)),
+                           ("dashboard", lambda u: u.dashboard("ac", lambda _id: False))):
+            try:
+                read(usage.Usage(path))
+                check(False, f"{name} on {what} raises sqlite3.Error")
+            except sqlite3.Error:
+                check(True, f"{name} on {what} raises sqlite3.Error")
 
 
 def test_top_works_order() -> None:
@@ -232,6 +245,7 @@ def test_queue_top_skips_queued() -> None:
         ("Q1", "10.9/q1", "Queued first", 2020, "include", None, None),
         ("Q2", "10.9/q2", "Second", 2021, "include", None, None),
         ("Q3", "10.9/q3", "Third", 2022, "include", None, None),
+        ("I1", "10.9/i1", "In the wiki", 2019, "include", "ingested-2019", None),
     ])
     db.commit()
     db.close()
@@ -239,12 +253,13 @@ def test_queue_top_skips_queued() -> None:
     u = made("queue")
     con = sqlite3.connect(u.path)
     with con:
-        for n, work in ((5, "Q1"), (3, "Q2"), (1, "Q3")):
+        for n, work in ((5, "Q1"), (4, "I1"), (3, "Q2"), (1, "Q3")):
             for i in range(n):
                 add_call(con, "2026-12-05", f"m{i % 2}", hits=(work,))
     con.close()
     added = usage.queue_top(wiki, 1, u)
-    check([e["openalex"] for e in added] == ["Q2"], f"Q2 only is added (got {[e['openalex'] for e in added]})")
+    check([e["openalex"] for e in added] == ["Q2"],
+          f"Q2 only is added: queued Q1 and ingested I1 skipped (got {[e['openalex'] for e in added]})")
     if added:
         check(added[0]["note"] == "requested 3 times by 2 members on the lab server", f"the note (got {added[0]['note']})")
     keys = [i["openalex"] for i in runs.queue(wiki)["items"]]

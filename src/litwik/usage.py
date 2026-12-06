@@ -183,16 +183,16 @@ class Usage:
 
     @contextlib.contextmanager
     def _read(self):
-        """The file opened read-only, or None when there is no file or no calls table yet (no rows)."""
-        if not self.path.is_file():
+        """The file opened read-only, or None when there is no file (no rows). A path that is not a usage file (a
+        folder, a database without the calls table) raises sqlite3.Error: it is not read as no activity."""
+        if not self.path.exists():
             yield None
             return
         con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
         try:
             if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'calls'").fetchone() is None:
-                yield None
-            else:
-                yield con
+                raise sqlite3.OperationalError(f"{self.path} has no calls table: it is not a usage file")
+            yield con
         finally:
             con.close()
 
@@ -330,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
         if count is None:
             print("--queue needs a number from 1", file=sys.stderr)
             return 2
-        if not u.path.is_file():
+        if not u.path.exists():
             print("[]" if args.json else NO_USAGE)
             return 0
         from .common import WIKI
@@ -354,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         print("--day is a date YYYY-MM-DD", file=sys.stderr)
         return 2
-    if not u.path.is_file():
+    if not u.path.exists():
         print(NO_USAGE)
         return 0
     works = u.top_works(top)
