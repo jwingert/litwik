@@ -41,6 +41,7 @@ TOOLS = {
     "serve": "serve a release to lab members (--release DIR --allow CIDR)",
     "connect": "add a lab server's wiki to this litwik (URL --as NAME [--wiki W]; asks for the token)",
     "disconnect": "remove a lab server wiki (NAME)",
+    "usage": "lab server use: a day's calls and the most-requested works not yet ingested (--day, --queue N)",
     "members": "lab members of this computer's published server: add NAME (prints the token once), remove NAME, list",
     "service": "local HTTP service for the app and agents: every wiki, models kept loaded",
     "stop": "stop the running service (it says what is still running first; --force stops it anyway)",

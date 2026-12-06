@@ -28,6 +28,9 @@ Standard library only. Only the published server (`litwik serve`, `create_app(..
 
 A hit (hits_of) is a work that search_works, get_work or similar_works returned at stage `scope` or `fulltext`.
 
+`litwik usage` (main) prints a day's calls and the works members asked for most; `--queue N` adds the most requested
+works that are not yet in the active wiki to its ingest queue (queue_top, through runs.queue_add).
+
 The `results` column has no reader in litwik: it is kept for audits with `sqlite3`.
 
 Failure model: a row is written once and never updated or deleted. Usage.record is the only writer; a failed write
@@ -37,16 +40,19 @@ as it would have. Readers open the file read-only (`file:<path>?mode=ro`): a mis
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import math
 import os
+import re
 import sqlite3
+import statistics
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
-from . import config
+from . import config, runs
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS calls (
@@ -73,6 +79,9 @@ CREATE INDEX IF NOT EXISTS calls_day ON calls(day);
 CREATE INDEX IF NOT EXISTS hits_openalex ON hits(openalex);
 """
 
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+ARGUMENTS_SHOWN = 120  # characters of a call's stored arguments that `litwik usage` prints
+QUEUE_READ = 200  # most-requested works queue_top reads
 TEXT_KEYS = ("id", "pid", "citekey", "title", "stage")
 HIT_TOOLS = ("search_works", "get_work", "similar_works")
 HIT_STAGES = ("scope", "fulltext")
@@ -167,3 +176,159 @@ class Usage:
                 pass
         return None
 
+    @contextlib.contextmanager
+    def _read(self):
+        """The file opened read-only, or None when there is no file or no calls table yet (no rows)."""
+        if not self.path.is_file():
+            yield None
+            return
+        con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+        try:
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'calls'").fetchone() is None:
+                yield None
+            else:
+                yield con
+        finally:
+            con.close()
+
+    def day(self, day: str) -> dict:
+        """One day's calls (local date YYYY-MM-DD): counts by member and tool, errors (status not 200), median time,
+        and each call in order with its stored arguments."""
+        if not isinstance(day, str) or not DAY.fullmatch(day):
+            raise ValueError(f"a day is a date YYYY-MM-DD, not {day!r}")
+        date.fromisoformat(day)  # (raises ValueError for a date that is not one, such as 2026-02-30)
+        with self._read() as con:
+            rows = [] if con is None else con.execute(
+                "SELECT at, member, tool, arguments, status, ms FROM calls WHERE day = ? ORDER BY id", (day,)).fetchall()
+        members: dict[str, int] = {}
+        tools: dict[str, int] = {}
+        for _, member, tool, *_rest in rows:
+            members[member] = members.get(member, 0) + 1
+            tools[tool] = tools.get(tool, 0) + 1
+        def by_count(counts: dict[str, int]) -> dict[str, int]:
+            return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+        return {"day": day, "requests": len(rows), "members": by_count(members), "tools": by_count(tools),
+                "errors": sum(1 for row in rows if row[4] != 200),
+                "median_ms": statistics.median(row[5] for row in rows) if rows else None,
+                "calls": [{"at": at, "member": member, "tool": tool, "arguments": arguments}
+                          for at, member, tool, arguments, _, _ in rows]}
+
+    def top_works(self, n: int, wiki: str = "") -> list[dict]:
+        """The works the most calls returned at scope or fulltext (all days), at most n: each with the title and stage
+        of its latest hit, the number of calls (hits) and of distinct members. Whether a work is still not ingested is
+        for the caller to check."""
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise ValueError(f"n is a number from 1, not {n!r}")
+        where, params = ("WHERE c.wiki = ?", [wiki]) if wiki else ("", [])
+        with self._read() as con:
+            if con is None:
+                return []
+            rows = con.execute(
+                "SELECT h.openalex, count(DISTINCT h.call) AS hits, count(DISTINCT c.member) AS members, max(c.id) AS last"
+                f" FROM hits h JOIN calls c ON c.id = h.call {where} GROUP BY h.openalex"
+                " ORDER BY hits DESC, members DESC, h.openalex LIMIT ?", [*params, n]).fetchall()
+            out = []
+            for openalex, hits, members, last in rows:
+                title, stage = con.execute("SELECT title, stage FROM hits WHERE call = ? AND openalex = ? LIMIT 1",
+                                           (last, openalex)).fetchone()
+                out.append({"openalex": openalex, "title": title, "stage": stage, "hits": hits, "members": members})
+        return out
+
+
+def queue_top(wiki: config.Wiki, n: int, usage: Usage | None = None) -> list[dict]:
+    """Add up to n of the most requested works (all server wikis) to the wiki's ingest queue, skipping those already
+    queued, in the wiki, or not among its candidates. Returns the added events. A file that cannot be read or written
+    (RunsError 500) raises, and the adds already made stay."""
+    added: list[dict] = []
+    if n < 1:
+        return added
+    for work in (usage or Usage()).top_works(QUEUE_READ):
+        if len(added) >= n:
+            break
+        try:
+            canonical = runs.resolve(wiki, work["openalex"])["openalex"]
+            if canonical in {item["openalex"] for item in runs.queue(wiki)["items"]}:
+                continue
+            added.append(runs.queue_add(wiki, work["openalex"], note=f"requested {work['hits']} times by "
+                                                                       f"{work['members']} members on the lab server"))
+        except runs.RunsError as exc:
+            if exc.status not in (400, 404, 409):
+                raise
+    return added
+
+
+def _shown(counts: dict[str, int]) -> str:
+    return ", ".join(f"{name} {count}" for name, count in counts.items()) or "–"
+
+
+def _whole(value: str, low: int, high: int | None) -> int | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number >= low and (high is None or number <= high) else None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="litwik usage", description=(
+        "The lab server's use: a day's calls, and the works members asked for most at scope or fulltext. "
+        "--queue N adds the most requested works not yet in the wiki to its ingest queue "
+        "(`litwik --wiki W usage --queue N`)."))
+    parser.add_argument("--day", default=date.today().isoformat(), help="the day, YYYY-MM-DD (default: today)")
+    parser.add_argument("--top", default="10", help="how many of the most requested works to show (1 to 100; default 10)")
+    parser.add_argument("--json", action="store_true", help="print JSON")
+    parser.add_argument("--queue", metavar="N", help="queue the N most requested works not yet in the active wiki")
+    args = parser.parse_args(argv)
+    u = Usage()
+    if args.queue is not None:
+        count = _whole(args.queue, 1, None)
+        if count is None:
+            print("--queue needs a number from 1", file=sys.stderr)
+            return 2
+        if not u.path.is_file():
+            print("[]" if args.json else f"no usage recorded yet ({u.path})")
+            return 0
+        from .common import WIKI
+
+        try:
+            added = queue_top(WIKI, count, u)
+        except runs.RunsError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(added, ensure_ascii=False, indent=2))
+        for event in [] if args.json else added:
+            print(f"queued {event['openalex']} · {event['note']} · {event['title']}")
+        return 0
+    top = _whole(args.top, 1, 100)
+    if top is None:
+        print("--top needs a number from 1 to 100", file=sys.stderr)
+        return 2
+    try:
+        day = u.day(args.day)
+    except ValueError:
+        print("--day is a date YYYY-MM-DD", file=sys.stderr)
+        return 2
+    works = u.top_works(top)
+    if args.json:
+        print(json.dumps({"day": day, "top_works": works}, ensure_ascii=False, indent=2))
+        return 0
+    if not u.path.is_file():
+        print(f"no usage recorded yet ({u.path})")
+        return 0
+    median = "–" if day["median_ms"] is None else f"{round(day['median_ms'])} ms"
+    print(f"litwik usage · {day['day']}")
+    print(f"requests {day['requests']} · members {len(day['members'])} · median {median} · errors {day['errors']}")
+    print(f"by member: {_shown(day['members'])}")
+    print(f"by tool: {_shown(day['tools'])}")
+    print("calls:")
+    for call in day["calls"]:
+        print(f"  {call['at'][11:16]} {call['member']} {call['tool']} {call['arguments'][:ARGUMENTS_SHOWN]}")
+    print("most requested at scope or fulltext (all days):")
+    for work in works:
+        print(f"  {work['openalex']} · {work['hits']} hits · {work['members']} members · {work['stage']} · {work['title']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

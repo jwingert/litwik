@@ -1,6 +1,6 @@
 """Tests for the usage store (usage.py): one `calls` row per recorded call, results trimmed to ids, titles, stages and
-scores, the hit rule (only search_works, get_work and similar_works items at stage scope or fulltext), and a record
-that never raises.
+scores, the hit rule (only search_works, get_work and similar_works items at stage scope or fulltext), a record
+that never raises, a day's summary, the most-requested works, queuing them, and `litwik usage`.
 
 Run:  litwik's Python:  python tests/test_usage.py      Exit code 0 when every check passes.
 """
@@ -11,6 +11,7 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -29,7 +30,7 @@ def check(ok: bool, what: str) -> None:
     print(("ok   " if ok else "FAIL ") + what)
 
 
-from litwik import usage  # noqa: E402
+from litwik import config, runs, usage  # noqa: E402
 
 ITEMS = [
     {"id": "W1", "title": "Pupil and arousal", "stage": "scope", "score": 0.9, "abstract": "a", "text": "t"},
@@ -131,7 +132,170 @@ def test_default_file() -> None:
     check(usage.Usage().path == T / "home" / "usage.sqlite", "Usage() keeps the default file")
 
 
-for test in (test_record_round_trip, test_trimmed_keeps_ids_only, test_hits_rule, test_record_never_raises, test_default_file):
+def add_call(con: sqlite3.Connection, day: str, member: str, tool: str = "search_works", status: int = 200,
+             ms: int = 10, wiki: str = "ac", hits: tuple = ()) -> None:
+    call = con.execute("INSERT INTO calls (at, day, member, wiki, release, via, tool, arguments, status, ms, results)"
+                       " VALUES (?, ?, ?, ?, 'r', 'api', ?, ?, ?, ?, '[]')",
+                       (f"{day}T12:03:00-08:00", day, member, wiki, tool, json.dumps({"query": f"q {member}"}), status,
+                        ms)).lastrowid
+    con.executemany("INSERT INTO hits (call, openalex, title, stage) VALUES (?, ?, ?, ?)",
+                    [(call, h, f"Title {h}", "scope") for h in hits])
+
+
+def made(name: str) -> usage.Usage:
+    path = T / name / "usage.sqlite"
+    path.parent.mkdir(parents=True)
+    con = sqlite3.connect(path)
+    con.executescript(usage.SCHEMA)
+    con.close()
+    return usage.Usage(path)
+
+
+def test_day_summary() -> None:
+    u = made("day")
+    con = sqlite3.connect(u.path)
+    with con:
+        add_call(con, "2026-12-05", "alpaca", ms=100)
+        add_call(con, "2026-12-05", "potoroo", status=400, ms=300, tool="get_work")
+        add_call(con, "2026-12-05", "alpaca", ms=200)
+        add_call(con, "2026-12-04", "bilby")
+    con.close()
+    d = u.day("2026-12-05")
+    check(d["day"] == "2026-12-05" and d["requests"] == 3, f"three requests on the day (got {d['requests']})")
+    check(d["members"] == {"alpaca": 2, "potoroo": 1}, f"members by count (got {d['members']})")
+    check(d["errors"] == 1, f"one error (got {d['errors']})")
+    check(d["tools"] == {"search_works": 2, "get_work": 1} and d["median_ms"] == 200, f"tools and median (got {d})")
+    check([c["member"] for c in d["calls"]] == ["alpaca", "potoroo", "alpaca"]
+          and set(d["calls"][0]) == {"at", "member", "tool", "arguments"}, "calls in order, with at, member, tool, arguments")
+    empty = u.day("2026-12-03")
+    check(empty == {"day": "2026-12-03", "requests": 0, "members": {}, "tools": {}, "errors": 0, "median_ms": None,
+                    "calls": []}, f"a day with no rows (got {empty})")
+    for bad in ("2026-12-5", "2026-13-01", "today", "2026-12-05x"):
+        try:
+            u.day(bad)
+            check(False, f"day({bad!r}) raises ValueError")
+        except ValueError:
+            check(True, f"day({bad!r}) raises ValueError")
+    missing = usage.Usage(T / "nowhere" / "usage.sqlite")
+    check(missing.day("2026-12-05")["requests"] == 0 and missing.top_works(5) == [], "a missing file reads as no rows")
+    check(not missing.path.exists(), "and reading does not make it")
+
+
+def test_top_works_order() -> None:
+    u = usage.Usage(T / "top" / "usage.sqlite")
+    def rec(member: str, items: list) -> None:
+        u.record(member=member, wiki="ac", release="r", via="api", tool="search_works", arguments={"query": "q"},
+                 status=200, ms=1, result=items)
+    for _ in range(3):
+        rec("ana", [{"id": "W1", "title": "One", "stage": "scope"}])
+    rec("ana", [{"id": "W2", "title": "Two", "stage": "scope"}])
+    rec("bo", [{"id": "W2", "title": "Two", "stage": "scope"}])
+    rec("bo", [{"id": "W2", "title": "Two now", "stage": "fulltext"}, {"id": "W3", "title": "Three", "stage": "search"}])
+    top = u.top_works(10)
+    check([w["openalex"] for w in top] == ["W2", "W1"], f"order W2, W1 (got {[w['openalex'] for w in top]})")
+    if top:
+        check(top[0] == {"openalex": "W2", "title": "Two now", "stage": "fulltext", "hits": 3, "members": 2},
+              f"title and stage from the latest call (got {top[0]})")
+    check([w["openalex"] for w in u.top_works(1)] == ["W2"], "at most n")
+    check(u.top_works(10, wiki="other") == [], "only calls of the wiki given")
+    try:
+        u.top_works(0)
+        check(False, "top_works(0) raises ValueError")
+    except ValueError:
+        check(True, "top_works(0) raises ValueError")
+
+
+QUEUE_WIKI_TOML = """name = "{name}"
+title = "Test wiki {name}"
+
+[kb]
+dir = "{kb}"
+db = "{name}.sqlite"
+
+[models]
+embed = "Qwen/Qwen3-Embedding-0.6B"
+rerank = "BAAI/bge-reranker-v2-m3"
+"""
+
+
+def test_queue_top_skips_queued() -> None:
+    root = T / "wikis" / "qw"
+    root.mkdir(parents=True)
+    (root / "wiki.toml").write_text(QUEUE_WIKI_TOML.format(name="qw", kb=(T / "kb" / "qw").as_posix()), encoding="utf-8")
+    wiki = config.load(root / "wiki.toml")
+    os.environ["LITWIK_WIKI"] = str(wiki.config_path)
+    from litwik.common import CANDIDATES_DDL  # (common reads the active wiki when imported)
+    wiki.db_path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(wiki.db_path)
+    db.executescript(CANDIDATES_DDL)
+    db.executemany("INSERT INTO candidates (openalex, doi, title, year, decision, citekey, duplicate_of) VALUES (?,?,?,?,?,?,?)", [
+        ("Q1", "10.9/q1", "Queued first", 2020, "include", None, None),
+        ("Q2", "10.9/q2", "Second", 2021, "include", None, None),
+        ("Q3", "10.9/q3", "Third", 2022, "include", None, None),
+    ])
+    db.commit()
+    db.close()
+    runs.queue_add(wiki, "Q1")
+    u = made("queue")
+    con = sqlite3.connect(u.path)
+    with con:
+        for n, work in ((5, "Q1"), (3, "Q2"), (1, "Q3")):
+            for i in range(n):
+                add_call(con, "2026-12-05", f"m{i % 2}", hits=(work,))
+    con.close()
+    added = usage.queue_top(wiki, 1, u)
+    check([e["openalex"] for e in added] == ["Q2"], f"Q2 only is added (got {[e['openalex'] for e in added]})")
+    if added:
+        check(added[0]["note"] == "requested 3 times by 2 members on the lab server", f"the note (got {added[0]['note']})")
+    keys = [i["openalex"] for i in runs.queue(wiki)["items"]]
+    check(keys == ["Q1", "Q2"], f"queue keys in order (got {keys})")
+
+
+def test_cli_no_file() -> None:
+    home = T / "empty_home"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LITWIK_")}
+    env |= {"LITWIK_HOME": str(home), "PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
+    done = subprocess.run([sys.executable, "-m", "litwik", "usage"], env=env, capture_output=True, text=True,
+                          encoding="utf-8", timeout=120)
+    check(done.returncode == 0 and "no usage recorded yet" in done.stdout,
+          f"`litwik usage` with no file: exit 0, no usage recorded yet (got {done.returncode} {done.stdout!r} {done.stderr[-300:]!r})")
+    check(not (home / "usage.sqlite").exists(), "and it makes no file")
+    done = subprocess.run([sys.executable, "-m", "litwik", "usage", "--queue", "0"], env=env, capture_output=True,
+                          text=True, encoding="utf-8", timeout=120)
+    check(done.returncode == 2 and "--queue needs a number from 1" in done.stderr, f"--queue 0 exits 2 (got {done.returncode})")
+    for args, says in ((["--day", "2026-02-30"], "--day is a date YYYY-MM-DD"),
+                       (["--top", "101"], "--top needs a number from 1 to 100")):
+        done = subprocess.run([sys.executable, "-m", "litwik", "usage", *args], env=env, capture_output=True,
+                              text=True, encoding="utf-8", timeout=120)
+        check(done.returncode == 2 and says in done.stderr, f"{' '.join(args)} exits 2 with its message (got {done.returncode} {done.stderr!r})")
+
+
+def test_cli_prints_day() -> None:
+    u = made("cli_home")
+    con = sqlite3.connect(u.path)
+    with con:
+        add_call(con, "2026-12-05", "alpaca", ms=180, hits=("W2041",))
+        add_call(con, "2026-12-05", "potoroo", ms=180, status=500, hits=("W2041",))
+    con.close()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LITWIK_")}
+    env |= {"LITWIK_HOME": str(u.path.parent), "PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
+    done = subprocess.run([sys.executable, "-m", "litwik", "usage", "--day", "2026-12-05"], env=env, capture_output=True,
+                          text=True, encoding="utf-8", timeout=120)
+    lines = done.stdout.splitlines()
+    check(done.returncode == 0 and lines[:2] == ["litwik usage · 2026-12-05", "requests 2 · members 2 · median 180 ms · errors 1"],
+          f"the day's header (got {lines[:2]})")
+    check("  12:03 alpaca search_works {\"query\": \"q alpaca\"}" in lines, "one line per call")
+    check("  W2041 · 2 hits · 2 members · scope · Title W2041" in lines, f"the most requested works (got {lines[-2:]})")
+    done = subprocess.run([sys.executable, "-m", "litwik", "usage", "--day", "2026-12-01", "--json"], env=env,
+                          capture_output=True, text=True, encoding="utf-8", timeout=120)
+    got = json.loads(done.stdout) if done.returncode == 0 else {}
+    check(got.get("day", {}).get("median_ms", 0) is None and got.get("top_works", [{}])[0].get("openalex") == "W2041",
+          "--json gives the day and the most requested works")
+
+
+for test in (test_record_round_trip, test_trimmed_keeps_ids_only, test_hits_rule, test_record_never_raises, test_default_file,
+             test_day_summary, test_top_works_order, test_queue_top_skips_queued, test_cli_no_file, test_cli_prints_day):
     try:
         test()
     except Exception as exc:  # a test that raises is a failed check, and the others still run
