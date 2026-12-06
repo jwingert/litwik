@@ -29,7 +29,8 @@ Standard library only. Only the published server (`litwik serve`, `create_app(..
 A hit (hits_of) is a work that search_works, get_work or similar_works returned at stage `scope` or `fulltext`.
 
 `litwik usage` (main) prints a day's calls and the works members asked for most; `--queue N` adds the most requested
-works that are not yet in the active wiki to its ingest queue (queue_top, through runs.queue_add). Usage.dashboard is
+works that are not yet in the active wiki to its ingest queue (queue_top, through runs.queue_add), and `--from NAME`
+counts only the requests to one served wiki. Usage.dashboard is
 what the published server's GET /api/wikis/<wiki>/usage answers (service.py) and the app's Lab servers tab shows.
 
 The dashboard reads neither `arguments` nor `results`. The `results` column has no reader in litwik: it is kept for
@@ -273,14 +274,21 @@ class Usage:
                 "members": members, "tools": tools, "works": works, "leaderboard": leaderboard}
 
 
-def queue_top(wiki: config.Wiki, n: int, usage: Usage | None = None) -> list[dict]:
-    """Add up to n of the most requested works (all server wikis) to the wiki's ingest queue, skipping those already
-    queued, in the wiki, or not among its candidates. Returns the added events. A file that cannot be read or written
-    (RunsError 500) raises, and the adds already made stay."""
+def queue_top(wiki: config.Wiki, n: int, usage: Usage | None = None, served: str = "") -> list[dict]:
+    """Add up to n of the most requested works (on the server wiki `served`; empty = every server wiki) to the wiki's
+    ingest queue, skipping those already queued, in the wiki (a citekey, or the stage search or wiki), or not among
+    its candidates. Returns the added events. A file that cannot be read or written (RunsError 500) raises, and the
+    adds already made stay."""
     added: list[dict] = []
     if n < 1:
         return added
-    for work in (usage or Usage()).top_works(QUEUE_READ):
+    top = (usage or Usage()).top_works(QUEUE_READ, served)
+    works = None
+    if top:
+        from .works import Works  # (works imports common, which reads the active wiki)
+
+        works = Works(wiki)
+    for work in top:
         if len(added) >= n:
             break
         try:
@@ -290,6 +298,9 @@ def queue_top(wiki: config.Wiki, n: int, usage: Usage | None = None) -> list[dic
             if unread:
                 raise runs.RunsError(unread[0], 500)
             if canonical in {item["openalex"] for item in queued["items"]}:
+                continue
+            known = works.get(canonical)
+            if known is not None and known.get("stage") in ("search", "wiki"):  # in the wiki (as the usage route's ingested)
                 continue
             added.append(runs.queue_add(wiki, work["openalex"], note=f"requested {work['hits']} times by "
                                                                        f"{work['members']} members on the lab server"))
@@ -303,6 +314,7 @@ def _shown(counts: dict[str, int]) -> str:
     return ", ".join(f"{name} {count}" for name, count in counts.items()) or "–"
 
 
+SERVED_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")  # a served wiki's name, as `--from` takes it
 NO_USAGE = "no usage recorded yet (~/.litwik/usage.sqlite)"
 
 
@@ -323,6 +335,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top", default="10", help="how many of the most requested works to show (1 to 100; default 10)")
     parser.add_argument("--json", action="store_true", help="print JSON")
     parser.add_argument("--queue", metavar="N", help="queue the N most requested works not yet in the active wiki")
+    parser.add_argument("--from", dest="served", metavar="NAME",
+                        help="with --queue: count only the requests to this served wiki (its name as the server lists it)")
     args = parser.parse_args(argv)
     u = Usage()
     if args.queue is not None:
@@ -330,13 +344,16 @@ def main(argv: list[str] | None = None) -> int:
         if count is None:
             print("--queue needs a number from 1", file=sys.stderr)
             return 2
+        if args.served is not None and not SERVED_NAME.fullmatch(args.served):
+            print("--from is a served wiki name", file=sys.stderr)
+            return 2
         if not u.path.exists():
             print("[]" if args.json else NO_USAGE)
             return 0
         from .common import WIKI
 
         try:
-            added = queue_top(WIKI, count, u)
+            added = queue_top(WIKI, count, u, served=args.served or "")
         except runs.RunsError as exc:
             print(str(exc), file=sys.stderr)
             return 1

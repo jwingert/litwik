@@ -52,12 +52,12 @@ export interface RunRecord {
 }
 
 export interface RunsSettings {
-  runs: { weekly_cap_percent: number; total_ceiling_percent: number; weekly_cost_cap_usd: number; paused: boolean; queue_requested: number };
+  runs: { weekly_cap_percent: number; total_ceiling_percent: number; weekly_cost_cap_usd: number; paused: boolean; queue_requested: number; queue_requested_from: string };
   discovery: { every_weeks: number; last_run: string };
 }
 
 export interface KeySpec {
-  kind: 'percent' | 'usd' | 'weeks' | 'papers' | 'bool' | 'date';
+  kind: 'percent' | 'usd' | 'weeks' | 'papers' | 'bool' | 'date' | 'name';
   default: number | boolean | string;
   min?: number;
   max?: number;

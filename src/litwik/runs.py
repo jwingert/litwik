@@ -12,6 +12,7 @@ The run reads its limits from two tables of the wiki's wiki.toml, which the app'
     weekly_cost_cap_usd = 0      # optional weekly cap in list-price dollars; 0 = none; whichever limit is reached first applies
     paused = false               # true: the scheduled run does nothing
     queue_requested = 0          # the works lab members requested most and the wiki lacks, queued before each batch; 0 = none
+    queue_requested_from = ""    # the served wiki whose requests are queued; empty = every served wiki
 
     [discovery]
     every_weeks = 4              # how often the weekly run also searches for new sources (OpenAlex queries, citation snowballing, screening)
@@ -107,6 +108,8 @@ SPEC: dict[str, dict[str, dict]] = {
         "paused": {"kind": "bool", "default": False, "about": "true: the scheduled run does nothing"},
         "queue_requested": {"kind": "papers", "default": 0, "min": 0, "max": 50,
                             "about": "the works lab members requested most and the wiki lacks, queued before each batch; 0 = none"},
+        "queue_requested_from": {"kind": "name", "default": "",
+                                 "about": "the served wiki whose requests are queued; empty = every served wiki"},
     },
     "discovery": {
         "every_weeks": {"kind": "weeks", "default": 4, "min": 1, "max": 52,
@@ -177,6 +180,10 @@ def check(table: str, key: str, value):
             except ValueError:
                 pass
         raise RunsError(f"[{table}] {key}: a day written YYYY-MM-DD, or empty, not {shown}")
+    if kind == "name":
+        if isinstance(value, str) and (value == "" or re.fullmatch(r"[A-Za-z0-9._-]{1,64}", value)):
+            return value
+        raise RunsError(f"[{table}] {key}: a served wiki name (letters, digits, . _ -), or empty, not {shown}")
     what = {"percent": f"a percentage from {spec['min']} to {spec['max']}",
             "usd": f"dollars from {spec['min']} to {spec['max']:,} (0 for no cap)",
             "weeks": f"a whole number of weeks from {spec['min']} to {spec['max']}",

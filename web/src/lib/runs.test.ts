@@ -36,7 +36,7 @@ import {
 } from './runs';
 
 const saved: RunsSettings = {
-  runs: { weekly_cap_percent: 50, total_ceiling_percent: 90, weekly_cost_cap_usd: 0, paused: false, queue_requested: 0 },
+  runs: { weekly_cap_percent: 50, total_ceiling_percent: 90, weekly_cost_cap_usd: 0, paused: false, queue_requested: 0, queue_requested_from: '' },
   discovery: { every_weeks: 4, last_run: '' },
 };
 

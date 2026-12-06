@@ -106,18 +106,20 @@ export function WikiStrip({ wiki }: { wiki: WikiInfo }): JSX.Element {
 }
 
 /** How often new papers are looked for, the share of the plan's week the wiki's runs may use, and how many of the works
- * lab members requested most are queued before each batch. */
+ * lab members requested most are queued before each batch, and from which served wiki (empty: all). */
 function Schedule({ data, onSaved }: { data: RunsOverview; onSaved: (result: RunsOverview) => void }): JSX.Element {
   const saved = {
     weeks: String(data.settings.discovery.every_weeks),
     share: String(data.settings.runs.weekly_cap_percent),
     requested: String(data.settings.runs.queue_requested ?? 0),
+    from: data.settings.runs.queue_requested_from ?? '',
   };
   const [weeks, setWeeks] = useState(saved.weeks);
   const [share, setShare] = useState(saved.share);
   const [requested, setRequested] = useState(saved.requested);
+  const [from, setFrom] = useState(saved.from);
   const [error, setError] = useState('');
-  const changed = weeks !== saved.weeks || share !== saved.share || requested !== saved.requested;
+  const changed = weeks !== saved.weeks || share !== saved.share || requested !== saved.requested || from !== saved.from;
   const ok =
     /^\d+$/.test(weeks.trim()) &&
     Number(weeks) >= 1 &&
@@ -125,13 +127,14 @@ function Schedule({ data, onSaved }: { data: RunsOverview; onSaved: (result: Run
     /^\d+(\.\d+)?$/.test(share.trim()) &&
     Number(share) <= 100 &&
     /^\d+$/.test(requested.trim()) &&
-    Number(requested) <= 50;
+    Number(requested) <= 50 &&
+    /^[A-Za-z0-9._-]{0,64}$/.test(from.trim());
   const save = (event: FormEvent): void => {
     event.preventDefault();
     setError('');
     runsApi
       .save(data.wiki, {
-        runs: { weekly_cap_percent: Number(share), queue_requested: Number(requested) },
+        runs: { weekly_cap_percent: Number(share), queue_requested: Number(requested), queue_requested_from: from.trim() },
         discovery: { every_weeks: Number(weeks) },
       })
       .then(onSaved)
@@ -151,6 +154,10 @@ function Schedule({ data, onSaved }: { data: RunsOverview; onSaved: (result: Run
       <label>
         Requested papers first
         <input className="input" type="number" min={0} max={50} step={1} value={requested} onChange={(e) => setRequested(e.target.value)} />
+      </label>
+      <label>
+        Requests from server wiki
+        <input className="input" type="text" placeholder="all" value={from} onChange={(e) => setFrom(e.target.value)} />
       </label>
       {changed ? (
         <button type="submit" className="btn small primary" disabled={!ok}>

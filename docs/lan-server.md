@@ -40,7 +40,8 @@ Each step runs from a fresh shell.
    Adding or removing a member needs no restart: `litwik serve` reads the members file on each request.
 6. `litwik usage` prints today's use (`--day YYYY-MM-DD` for another day);
    `litwik --wiki ac-state-behavior usage --queue 5` queues up to five of the most-requested works that are candidates
-   of that wiki and not yet in it; the Wiki page's "Requested papers first" setting does the same before each weekly
+   of that wiki and not yet in it; add `--from ac` to count only the requests to the served wiki `ac`. The Wiki page's
+   "Requested papers first" setting (and "Requests from server wiki" to pick one) does the same before each weekly
    batch.
 
 ## Member (Linux or macOS)

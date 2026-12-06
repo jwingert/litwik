@@ -231,10 +231,11 @@ rerank = "BAAI/bge-reranker-v2-m3"
 """
 
 
-def test_queue_top_skips_queued() -> None:
-    root = T / "wikis" / "qw"
+def queue_wiki(name: str, extra: tuple = ()) -> config.Wiki:
+    """A wiki whose candidates are Q1 (queued), Q2, Q3 and I1 (ingested, with a citekey), plus `extra` rows."""
+    root = T / "wikis" / name
     root.mkdir(parents=True)
-    (root / "wiki.toml").write_text(QUEUE_WIKI_TOML.format(name="qw", kb=(T / "kb" / "qw").as_posix()), encoding="utf-8")
+    (root / "wiki.toml").write_text(QUEUE_WIKI_TOML.format(name=name, kb=(T / "kb" / name).as_posix()), encoding="utf-8")
     wiki = config.load(root / "wiki.toml")
     os.environ["LITWIK_WIKI"] = str(wiki.config_path)
     from litwik.common import CANDIDATES_DDL  # (common reads the active wiki when imported)
@@ -246,10 +247,16 @@ def test_queue_top_skips_queued() -> None:
         ("Q2", "10.9/q2", "Second", 2021, "include", None, None),
         ("Q3", "10.9/q3", "Third", 2022, "include", None, None),
         ("I1", "10.9/i1", "In the wiki", 2019, "include", "ingested-2019", None),
+        *extra,
     ])
     db.commit()
     db.close()
     runs.queue_add(wiki, "Q1")
+    return wiki
+
+
+def test_queue_top_skips_queued() -> None:
+    wiki = queue_wiki("qw")
     u = made("queue")
     con = sqlite3.connect(u.path)
     with con:
@@ -274,6 +281,52 @@ def test_queue_top_skips_queued() -> None:
         check(exc.status == 500, f"an unreadable queue.jsonl raises RunsError 500 (got {exc.status})")
     check(path.read_bytes() == before + b"\xff\xfe not utf-8\n", "and nothing is added to it")
     path.write_bytes(before)
+
+
+def test_queue_top_skips_stage_ingested() -> None:
+    wiki = queue_wiki("qs", (("Q4", "10.9/q4", "On a page", 2023, "include", None, None),))
+    sources = wiki.root / "wiki" / "sources"
+    sources.mkdir(parents=True)
+    (sources / "page-2023-q4.md").write_text("---\ntype: source\ntitle: On a page\nopenalex: Q4\ndoi: 10.9/q4\n---\n\nBody.\n",
+                                             encoding="utf-8")
+    from litwik.works import Works
+    work = Works(wiki).get("Q4")
+    check(work is not None and work.get("stage") == "wiki", f"Q4 has a source page: stage wiki (got {work and work.get('stage')})")
+    u = made("queue_stage")
+    con = sqlite3.connect(u.path)
+    with con:
+        for n, key in ((5, "Q4"), (3, "Q2")):
+            for i in range(n):
+                add_call(con, "2026-12-05", f"m{i % 2}", hits=(key,))
+    con.close()
+    added = usage.queue_top(wiki, 1, u)
+    check([e["openalex"] for e in added] == ["Q2"], f"Q2 only is added: Q4 at stage wiki skipped (got {[e['openalex'] for e in added]})")
+
+
+def test_queue_top_from_served() -> None:
+    wiki = queue_wiki("qf")
+    u = made("queue_from")
+    con = sqlite3.connect(u.path)
+    with con:
+        for served, n, key in (("a", 3, "Q2"), ("b", 5, "Q3")):
+            for i in range(n):
+                add_call(con, "2026-12-05", f"m{i % 2}", wiki=served, hits=(key,))
+    con.close()
+    added = usage.queue_top(wiki, 1, u, served="a")
+    check([e["openalex"] for e in added] == ["Q2"], f"served a: Q2 is added (got {[e['openalex'] for e in added]})")
+    added = usage.queue_top(wiki, 1, u, served="")
+    check([e["openalex"] for e in added] == ["Q3"], f"every served wiki: Q3 is added (got {[e['openalex'] for e in added]})")
+
+
+def test_cli_bad_from() -> None:
+    home = T / "from_home"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LITWIK_")}
+    env |= {"LITWIK_HOME": str(home), "PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
+    done = subprocess.run([sys.executable, "-m", "litwik", "usage", "--queue", "1", "--from", "a b"], env=env,
+                          capture_output=True, text=True, encoding="utf-8", timeout=120)
+    check(done.returncode == 2 and "--from is a served wiki name" in done.stderr,
+          f"--from 'a b' exits 2 with its message (got {done.returncode} {done.stderr[-300:]!r})")
 
 
 def test_cli_no_file() -> None:
@@ -326,7 +379,9 @@ def test_cli_prints_day() -> None:
 
 
 for test in (test_record_round_trip, test_trimmed_keeps_ids_only, test_hits_rule, test_record_never_raises, test_default_file,
-             test_day_summary, test_top_works_order, test_queue_top_skips_queued, test_cli_no_file, test_cli_prints_day):
+             test_day_summary, test_top_works_order, test_queue_top_skips_queued,
+             test_queue_top_skips_stage_ingested, test_queue_top_from_served, test_cli_bad_from, test_cli_no_file,
+             test_cli_prints_day):
     try:
         test()
     except Exception as exc:  # a test that raises is a failed check, and the others still run

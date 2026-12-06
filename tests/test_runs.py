@@ -120,7 +120,7 @@ w = make_wiki("plain")
 original = w.config_path.read_bytes()
 got = runs.read(w)
 check(got["settings"] == {"runs": {"weekly_cap_percent": 50, "total_ceiling_percent": 90, "weekly_cost_cap_usd": 0, "paused": False,
-                                  "queue_requested": 0},
+                                  "queue_requested": 0, "queue_requested_from": ""},
                           "discovery": {"every_weeks": 4, "last_run": ""}}
       and got["in_file"] == {"runs": [], "discovery": []} and got["problems"] == [],
       "a wiki.toml without the tables gives the defaults of the contract (50%, 90%, no dollar cap, not paused, every 4 weeks)")
@@ -224,6 +224,16 @@ check(raises(lambda: runs.check("runs", "queue_requested", True)) != "" and runs
       and runs.check("runs", "queue_requested", 50.0) == 50, "a bool is refused; 0 and 50 are taken (50.0 as 50)")
 plain_requested = make_wiki("requested")
 check(runs.read(plain_requested)["settings"]["runs"]["queue_requested"] == 0, "a wiki.toml without the key queues no requested papers")
+
+print("\n== 2c. test_queue_requested_from_setting")
+check(runs.check("runs", "queue_requested_from", "ac") == "ac" and runs.check("runs", "queue_requested_from", "") == "",
+      "a served wiki name, or empty, is a setting the run takes")
+check(raises(lambda: runs.check("runs", "queue_requested_from", "a b")).startswith(
+          "[runs] queue_requested_from: a served wiki name (letters, digits, . _ -), or empty, not"),
+      "a name with a space is refused, with what the setting takes")
+check(raises(lambda: runs.check("runs", "queue_requested_from", 5)) != "", "a number is refused")
+check(runs.read(plain_requested)["settings"]["runs"]["queue_requested_from"] == "",
+      "a wiki.toml without the key queues the requests to every served wiki")
 
 print("\n== 3. The run's status, the history and the estimates")
 s = make_wiki("status")
