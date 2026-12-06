@@ -119,7 +119,8 @@ print("\n== 2. Run settings in wiki.toml: defaults, checks, writing")
 w = make_wiki("plain")
 original = w.config_path.read_bytes()
 got = runs.read(w)
-check(got["settings"] == {"runs": {"weekly_cap_percent": 50, "total_ceiling_percent": 90, "weekly_cost_cap_usd": 0, "paused": False},
+check(got["settings"] == {"runs": {"weekly_cap_percent": 50, "total_ceiling_percent": 90, "weekly_cost_cap_usd": 0, "paused": False,
+                                  "queue_requested": 0},
                           "discovery": {"every_weeks": 4, "last_run": ""}}
       and got["in_file"] == {"runs": [], "discovery": []} and got["problems"] == [],
       "a wiki.toml without the tables gives the defaults of the contract (50%, 90%, no dollar cap, not paused, every 4 weeks)")
@@ -212,6 +213,17 @@ dotted = make_wiki("dotted", WIKI_TOML.format(name="dotted", kb=(T / "kb" / "dot
 before = dotted.config_path.read_bytes()
 check("could not be changed" in raises(lambda: runs.save(dotted, {"runs": {"weekly_cap_percent": 30}})) and dotted.config_path.read_bytes() == before,
       "settings the editor cannot place (a dotted key) are refused, not half-written")
+
+print("\n== 2b. test_queue_requested_setting")
+check(runs.check("runs", "queue_requested", 5) == 5, "5 requested papers is a setting the run takes")
+check(raises(lambda: runs.check("runs", "queue_requested", 2.5)) == "[runs] queue_requested: a whole number of papers from 0 to 50, not 2.5",
+      "part of a paper is refused, with what the setting takes")
+check(raises(lambda: runs.check("runs", "queue_requested", 51)) == "[runs] queue_requested: a whole number of papers from 0 to 50, not 51",
+      "more than 50 papers is refused")
+check(raises(lambda: runs.check("runs", "queue_requested", True)) != "" and runs.check("runs", "queue_requested", 0) == 0
+      and runs.check("runs", "queue_requested", 50.0) == 50, "a bool is refused; 0 and 50 are taken (50.0 as 50)")
+plain_requested = make_wiki("requested")
+check(runs.read(plain_requested)["settings"]["runs"]["queue_requested"] == 0, "a wiki.toml without the key queues no requested papers")
 
 print("\n== 3. The run's status, the history and the estimates")
 s = make_wiki("status")

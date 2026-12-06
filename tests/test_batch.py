@@ -491,6 +491,41 @@ dec = [json.loads(x) for x in (T / "kb" / "decisions" / "fulltext-t16.jsonl").re
 check([(d["openalex"], d["decision"], d["paper_kind"], d["screened_by"]) for d in dec] == [("K2", "include", "review", "fulltext"), ("K4", "include", "commentary", "fulltext")]
       and any(a[:2] == ("discover", "import") for a in imports), "it stays in scope with its kind, so it is listed and searchable, and not picked again")
 
+print("\n== 13. test_select_queues_requested")
+import dataclasses  # noqa: E402
+
+from litwik import runs as runs_mod  # noqa: E402
+from litwik import usage as usage_mod  # noqa: E402
+
+os.environ["LITWIK_HOME"] = str(T / "home")  # the usage file is the test's own
+cand("R1", "10.13/requested", "131", cited=0)  # eligible: not ingested, not a duplicate
+conn.commit()
+(T / "kb" / "runs" / "queue.jsonl").write_text("", encoding="utf-8")
+toml = T / "requested" / "wiki.toml"
+toml.parent.mkdir(parents=True, exist_ok=True)
+toml.write_text(common.WIKI.config_path.read_text(encoding="utf-8") + "\n[runs]\nqueue_requested = 1\n", encoding="utf-8")
+real_wiki = common.WIKI
+common.WIKI = dataclasses.replace(real_wiki, config_path=toml)
+check(runs_mod.read(common.WIKI)["settings"]["runs"]["queue_requested"] == 1 and runs_mod.queue(common.WIKI)["items"] == [],
+      "the wiki asks for one requested paper; its queue is empty")
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    batch.cmd_select("t17", 20, ["primary"])
+check(runs_mod.queue(common.WIKI)["items"] == [] and "queued from lab requests: 0" in said.getvalue(),
+      "with no usage file, nothing is queued from lab requests")
+usage_mod.Usage().record(member="ann", wiki=common.WIKI.name, release="r1", via="mcp", tool="search_works",
+                         arguments={"query": "running"}, status=200, ms=5,
+                         result=[{"id": "R1", "title": "Running and tone responses R1", "stage": "scope"}])
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    batch.cmd_select("t18", 20, ["primary"])
+chosen = batch.load(T / "kb" / "ingest" / "t18" / "selected.json")
+check([item["openalex"] for item in runs_mod.queue(common.WIKI)["items"]] == ["R1"], "the work lab members asked for is queued")
+check("queued from lab requests: 1" in said.getvalue(), f"select says how many it queued ({said.getvalue().strip()[:90]})")
+check(chosen and chosen[0]["openalex"] == "R1" and chosen[0]["source"] == "queue", "the requested work is selected first")
+check("W2" not in {item["openalex"] for item in chosen}, "a paper already in the wiki is still not selected")
+common.WIKI = real_wiki
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

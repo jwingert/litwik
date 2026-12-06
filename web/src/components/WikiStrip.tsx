@@ -105,19 +105,35 @@ export function WikiStrip({ wiki }: { wiki: WikiInfo }): JSX.Element {
   );
 }
 
-/** How often new papers are looked for, and the share of the plan's week the wiki's runs may use. */
+/** How often new papers are looked for, the share of the plan's week the wiki's runs may use, and how many of the works
+ * lab members requested most are queued before each batch. */
 function Schedule({ data, onSaved }: { data: RunsOverview; onSaved: (result: RunsOverview) => void }): JSX.Element {
-  const saved = { weeks: String(data.settings.discovery.every_weeks), share: String(data.settings.runs.weekly_cap_percent) };
+  const saved = {
+    weeks: String(data.settings.discovery.every_weeks),
+    share: String(data.settings.runs.weekly_cap_percent),
+    requested: String(data.settings.runs.queue_requested ?? 0),
+  };
   const [weeks, setWeeks] = useState(saved.weeks);
   const [share, setShare] = useState(saved.share);
+  const [requested, setRequested] = useState(saved.requested);
   const [error, setError] = useState('');
-  const changed = weeks !== saved.weeks || share !== saved.share;
-  const ok = /^\d+$/.test(weeks.trim()) && Number(weeks) >= 1 && Number(weeks) <= 52 && /^\d+(\.\d+)?$/.test(share.trim()) && Number(share) <= 100;
+  const changed = weeks !== saved.weeks || share !== saved.share || requested !== saved.requested;
+  const ok =
+    /^\d+$/.test(weeks.trim()) &&
+    Number(weeks) >= 1 &&
+    Number(weeks) <= 52 &&
+    /^\d+(\.\d+)?$/.test(share.trim()) &&
+    Number(share) <= 100 &&
+    /^\d+$/.test(requested.trim()) &&
+    Number(requested) <= 50;
   const save = (event: FormEvent): void => {
     event.preventDefault();
     setError('');
     runsApi
-      .save(data.wiki, { runs: { weekly_cap_percent: Number(share) }, discovery: { every_weeks: Number(weeks) } })
+      .save(data.wiki, {
+        runs: { weekly_cap_percent: Number(share), queue_requested: Number(requested) },
+        discovery: { every_weeks: Number(weeks) },
+      })
       .then(onSaved)
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   };
@@ -131,6 +147,10 @@ function Schedule({ data, onSaved }: { data: RunsOverview; onSaved: (result: Run
       <label>
         Share of the plan
         <input className="input" type="number" min={0} max={100} step={1} value={share} onChange={(e) => setShare(e.target.value)} />%
+      </label>
+      <label>
+        Requested papers first
+        <input className="input" type="number" min={0} max={50} step={1} value={requested} onChange={(e) => setRequested(e.target.value)} />
       </label>
       {changed ? (
         <button type="submit" className="btn small primary" disabled={!ok}>

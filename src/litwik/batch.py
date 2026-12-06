@@ -206,6 +206,10 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
     if n > g["papers_max"]:
         print(f"{n} papers asked for; the caps leave room for {g['papers_max']} ({g['points_left']:g} points at {g['points_per_paper']:g} a paper)")
         n = g["papers_max"]
+    requested = runs.read(WIKI)["settings"]["runs"]["queue_requested"]
+    if requested > 0:  # the works lab members asked for most, queued before the queue is read (no usage file: none)
+        from . import usage
+        print(f"queued from lab requests: {len(usage.queue_top(WIKI, requested))}")
     conn = connect()
     fac = {}
     for line in (VAULT / "discovery" / "facet-tags.jsonl").read_text(encoding="utf-8").splitlines():

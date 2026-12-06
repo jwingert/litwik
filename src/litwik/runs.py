@@ -11,6 +11,7 @@ The run reads its limits from two tables of the wiki's wiki.toml, which the app'
     total_ceiling_percent = 90   # a run step is not started if it would take the week's total use past this
     weekly_cost_cap_usd = 0      # optional weekly cap in list-price dollars; 0 = none; whichever limit is reached first applies
     paused = false               # true: the scheduled run does nothing
+    queue_requested = 0          # the works lab members requested most and the wiki lacks, queued before each batch; 0 = none
 
     [discovery]
     every_weeks = 4              # how often the weekly run also searches for new sources (OpenAlex queries, citation snowballing, screening)
@@ -104,6 +105,8 @@ SPEC: dict[str, dict[str, dict]] = {
         "weekly_cost_cap_usd": {"kind": "usd", "default": 0, "min": 0, "max": 100_000,
                                 "about": "optional weekly cap in list-price dollars; 0 = none; whichever limit is reached first applies"},
         "paused": {"kind": "bool", "default": False, "about": "true: the scheduled run does nothing"},
+        "queue_requested": {"kind": "papers", "default": 0, "min": 0, "max": 50,
+                            "about": "the works lab members requested most and the wiki lacks, queued before each batch; 0 = none"},
     },
     "discovery": {
         "every_weeks": {"kind": "weeks", "default": 4, "min": 1, "max": 52,
@@ -176,11 +179,13 @@ def check(table: str, key: str, value):
         raise RunsError(f"[{table}] {key}: a day written YYYY-MM-DD, or empty, not {shown}")
     what = {"percent": f"a percentage from {spec['min']} to {spec['max']}",
             "usd": f"dollars from {spec['min']} to {spec['max']:,} (0 for no cap)",
-            "weeks": f"a whole number of weeks from {spec['min']} to {spec['max']}"}[kind]
+            "weeks": f"a whole number of weeks from {spec['min']} to {spec['max']}",
+            "papers": f"a whole number of papers from {spec['min']} to {spec['max']}"}[kind]
     number = _number(value)
-    if number is None or not spec["min"] <= number <= spec["max"] or (kind == "weeks" and number != int(number)):
+    whole = kind in ("weeks", "papers")
+    if number is None or not spec["min"] <= number <= spec["max"] or (whole and number != int(number)):
         raise RunsError(f"[{table}] {key}: {what}, not {shown}")
-    return int(number) if kind == "weeks" else _plain(number, 2 if kind == "usd" else 1)
+    return int(number) if whole else _plain(number, 2 if kind == "usd" else 1)
 
 
 def _toml(path: Path) -> tuple[str, dict]:
