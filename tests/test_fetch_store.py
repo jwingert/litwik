@@ -104,8 +104,30 @@ def test_writer_never_overwrites() -> None:
     check(result.startswith("already"), "that file counts as already in raw/")
 
 
+def test_cut_off_write_leaves_no_file() -> None:
+    run()
+    real_fsync = fetch_paper.os.fsync
+
+    def disk_full(fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    fetch_paper.os.fsync = disk_full
+    try:
+        fetch_paper.fetch({"kind": "pdf", "url": "", "dest": RAW / "smith-2020.pdf", "size": None,
+                           "source": "kept for the search", "body": b"%PDF-new"})
+        check(False, "a write that fails raises")
+    except OSError:
+        check(True, "a write that fails raises")
+    finally:
+        fetch_paper.os.fsync = real_fsync
+    check(not (RAW / "smith-2020.pdf").exists(), "a cut-off write leaves no file under the permanent name")
+    check(list(RAW.iterdir()) == [], f"and no temp file is left behind (got {sorted(p.name for p in RAW.iterdir())})")
+    run(store=b"%PDF-1.4 kept")
+    check((RAW / "smith-2020.pdf").read_bytes() == b"%PDF-1.4 kept", "a rerun then copies the store PDF")
+
+
 for test in (test_store_pdf_reused, test_store_non_pdf_ignored, test_no_store_falls_back, test_existing_raw_kept,
-             test_writer_never_overwrites):
+             test_writer_never_overwrites, test_cut_off_write_leaves_no_file):
     print(test.__name__)
     test()
 

@@ -53,8 +53,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -319,11 +321,20 @@ def fetch(item: dict) -> str:
     if item["kind"] == "pdf" and not body.startswith(b"%PDF"):
         return "rejected: response is not a PDF"
     dest.parent.mkdir(parents=True, exist_ok=True)
+    # The whole body goes to a temp file first, then is linked to its permanent name: a cut-off write never leaves a
+    # partial file under that name, and link refuses a name that exists, so a file made since the check is kept.
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
     try:
-        with open(dest, "xb") as out:  # exclusive create: a file made since the exists() check is never overwritten
+        with os.fdopen(fd, "wb") as out:
             out.write(body)
-    except FileExistsError:
-        return "already in raw/, kept"
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.link(tmp, dest)
+        except FileExistsError:
+            return "already in raw/, kept"
+    finally:
+        os.unlink(tmp)
     return f"saved ({len(body) / 1e6:.1f} MB)"
 
 
