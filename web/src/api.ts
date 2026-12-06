@@ -2,7 +2,7 @@
 
 import type { MapPoint } from './lib/map';
 import type { FilterChoices, SearchFilters } from './lib/searchFilters';
-import type { WorkPdf } from './pdfsApi';
+import type { PdfLinks, WorkPdf } from './pdfsApi';
 
 /** How far a work has come (status.py): known by title and abstract only, full text on disk, searchable, in the wiki. */
 export type Stage = 'scope' | 'fulltext' | 'search' | 'wiki';
@@ -165,6 +165,8 @@ export interface Work {
   score?: number;
   /** With the "Missing PDFs" filter: where to get the paper's PDF. */
   pdf?: WorkPdf;
+  /** With the "Missing full text" filter: where to get the work's PDF, and how many calls on the lab server asked for it. */
+  fulltext?: { links: PdfLinks; requests: number };
 }
 
 export interface WorkDetail extends Work {
@@ -282,7 +284,8 @@ export interface WorkFilters {
   year_from?: number;
   year_to?: number;
   sort?: string;
-  /** 'missing': only the papers read in full text whose PDF the wiki does not have yet */
+  /** 'missing': only the papers read in full text whose PDF the wiki does not have yet; 'fulltext': only the works known
+      by abstract only, most requested first */
   pdf?: string;
   /** only the works that stand at this stage */
   stage?: string;

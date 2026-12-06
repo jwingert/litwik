@@ -6,7 +6,7 @@ import { useOutletContext, useSearchParams } from 'react-router-dom';
 import { api, type Stage, type WikiInfo, type WorkFilters } from '../api';
 import { Empty, ErrorNote, Spinner, Tag, WorkRow } from '../components/common';
 import { IdentifierHits } from '../components/IdentifierHits';
-import { MissingPdfs, PdfLinkButtons } from '../components/MissingPdfs';
+import { ExtensionLink, MissingPdfs, PdfLinkButtons } from '../components/MissingPdfs';
 import { WorkMap } from '../components/WorkMap';
 import { isRemote } from '../lib/layout';
 import { plural, splitTag } from '../lib/text';
@@ -24,7 +24,8 @@ const STAGE_CHOICES: { value: Stage; label: string }[] = [
 
 /** Every work in scope, ingested or not: filter by tag, year and kind, or rank by closeness to a description.
     "Missing PDFs" keeps the papers read in full text whose PDF the wiki does not have yet, each with the links to
-    get it; a PDF that arrives is filed by the service, and its paper leaves the list. */
+    get it; a PDF that arrives is filed by the service, and its paper leaves the list. "Missing full text" keeps the works
+    known by abstract only, most requested first, each with the links to get its PDF for the search. */
 export function LibraryView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
   const [params, setParams] = useSearchParams();
@@ -32,10 +33,15 @@ export function LibraryView(): JSX.Element {
   const q = params.get('q') ?? '';
   const tags = params.getAll('tag');
   const kind = params.get('kind') ?? '';
-  const sort = params.get('sort') ?? '';
+  const pdfParam = params.get('pdf');
+  const pdfMode: 'missing' | 'fulltext' | '' = pdfParam === 'missing' || pdfParam === 'fulltext' ? pdfParam : '';
+  const pdf = pdfMode === 'missing';
+  const fulltext = pdfMode === 'fulltext';
+  // (with "Missing full text" the list is most requested first or most cited first; any other sort reads as the first)
+  const sortParam = params.get('sort') ?? '';
+  const sort = fulltext && sortParam !== 'cited' ? '' : sortParam;
   const stage = params.get('stage') ?? '';
   const author = params.get('author') ?? '';
-  const pdf = params.get('pdf') === 'missing';
   const asMap = !remote && params.get('view') === 'map';
   const yearFrom = Number(params.get('from') ?? '') || undefined;
   const yearTo = Number(params.get('to') ?? '') || undefined;
@@ -75,14 +81,14 @@ export function LibraryView(): JSX.Element {
     q,
     tags,
     kind,
-    ...(pdf ? { pdf: 'missing' } : {}),
+    ...(pdfMode ? { pdf: pdfMode } : {}),
     ...(stage ? { stage } : {}),
     ...(author.trim() ? { author: author.trim() } : {}),
     ...(yearFrom ? { year_from: yearFrom } : {}),
     ...(yearTo ? { year_to: yearTo } : {}),
   };
   const list = useQuery({
-    queryKey: ['works', wiki.name, q, tags.join(','), kind, sort, stage, author, yearFrom, yearTo, shown, pdf ? missing : -1],
+    queryKey: ['works', wiki.name, q, tags.join(','), kind, sort, stage, author, yearFrom, yearTo, shown, pdfMode, pdf ? missing : -1],
     queryFn: ({ signal }) => api.works(wiki.name, { ...filters, sort, limit: shown }, signal),
     placeholderData: keepPreviousData,
     enabled: !asMap,
@@ -174,9 +180,10 @@ export function LibraryView(): JSX.Element {
         {!q && !asMap ? (
           <select className="input" value={sort} onChange={(e) => set({ sort: e.target.value || undefined })} aria-label="Sort">
             {pdf ? <option value="">Most cited in the wiki first</option> : null}
-            <option value={pdf ? 'cited' : ''}>Most cited first</option>
-            <option value="year">Newest first</option>
-            <option value="title">By title</option>
+            {fulltext ? <option value="">Most requested first</option> : null}
+            <option value={pdf || fulltext ? 'cited' : ''}>Most cited first</option>
+            {fulltext ? null : <option value="year">Newest first</option>}
+            {fulltext ? null : <option value="title">By title</option>}
           </select>
         ) : null}
         <button className="btn" type="button" onClick={() => setShowTags(!showTags)} aria-expanded={showTags}>
@@ -191,6 +198,17 @@ export function LibraryView(): JSX.Element {
         >
           Missing PDFs{missing ? ` (${missing.toLocaleString('en-US')})` : ''}
         </button>
+        {remote ? null : (
+          <button
+            className="btn toggle"
+            type="button"
+            aria-pressed={fulltext}
+            onClick={() => set({ pdf: fulltext ? undefined : 'fulltext', sort: undefined })}
+            title="Only the works known by abstract only, most requested first, with the links to get their PDF for the search"
+          >
+            Missing full text{stages ? ` (${stages.scope.toLocaleString('en-US')})` : ''}
+          </button>
+        )}
         {remote ? null : (
         <span className="seg" role="group" aria-label="View" style={{ marginLeft: 'auto' }}>
           <button className="btn toggle" type="button" aria-pressed={!asMap} onClick={() => set({ view: undefined })}>
@@ -209,6 +227,14 @@ export function LibraryView(): JSX.Element {
           // (a service started before this filter existed answers without it, and ignores the filter)
           <p className="muted">The litwik service is older than the app. Restart it to use this filter.</p>
         )
+      ) : null}
+      {fulltext && !remote ? (
+        <div className="pdfstrip">
+          <div className="pdfstrip__line">
+            <span>Open a link, then use the extension's "Save PDF for the search".</span>
+            <ExtensionLink url={pdfs.data?.extension.url ?? ''} />
+          </div>
+        </div>
       ) : null}
       {showTags ? (
         <div className="taggroups card" style={{ padding: 12 }}>
@@ -247,12 +273,32 @@ export function LibraryView(): JSX.Element {
       </p>
       )}
       {list.data && list.data.items.length === 0 ? (
-        <Empty>{pdf && !missing ? 'Every paper the wiki has read has its PDF.' : 'No work matches these filters.'}</Empty>
+        <Empty>
+          {pdf && !missing
+            ? 'Every paper the wiki has read has its PDF.'
+            : fulltext && stages && !stages.scope
+              ? 'Every work in scope has its full text.'
+              : 'No work matches these filters.'}
+        </Empty>
       ) : null}
       {list.data && list.data.items.length > 0 ? (
         <div className="card rows">
           {list.data.items.map((w) => (
-            <WorkRow key={w.id} wiki={wiki.name} work={w} extra={w.pdf ? <PdfLinkButtons links={w.pdf.links} /> : undefined} />
+            <WorkRow
+              key={w.id}
+              wiki={wiki.name}
+              work={w}
+              extra={
+                w.fulltext ? (
+                  <>
+                    <PdfLinkButtons links={w.fulltext.links} />
+                    {w.fulltext.requests > 0 ? <span className="muted"> requested {w.fulltext.requests.toLocaleString('en-US')}×</span> : null}
+                  </>
+                ) : w.pdf ? (
+                  <PdfLinkButtons links={w.pdf.links} />
+                ) : undefined
+              }
+            />
           ))}
         </div>
       ) : null}

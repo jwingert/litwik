@@ -11,6 +11,7 @@ export interface PdfLinks {
   doi?: string;
   open_access?: string;
   pmc?: string;
+  europe_pmc?: string;
   pubmed?: string;
 }
 
@@ -100,9 +101,10 @@ export const pdfsApi = {
   one: (wiki: string, citekey: string, signal?: AbortSignal) => get<PdfNeed>(`${of(wiki)}/pdfs/${encodeURIComponent(citekey)}`, signal),
 };
 
-/** The links in the order to try them: the publisher's page, then an open-access copy, then PMC. */
+/** The links in the order to try them: the publisher's page, then an open-access copy, then PMC, then Europe PMC. */
 export const LINK_ORDER: { key: keyof PdfLinks; label: string; title: string }[] = [
   { key: 'doi', label: 'Open source', title: "The paper's page at its publisher (doi.org), where your own access applies" },
   { key: 'open_access', label: 'Open access', title: 'A free copy OpenAlex knows of, often the PDF itself' },
   { key: 'pmc', label: 'PMC', title: "PubMed Central's copy: its PDF link, when it has one" },
+  { key: 'europe_pmc', label: 'Europe PMC PDF', title: "Europe PMC's PDF, free to read in the browser; the extension saves it" },
 ];

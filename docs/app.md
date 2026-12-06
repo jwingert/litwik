@@ -34,7 +34,9 @@ What it has so far:
   doi.org), an open-access copy and PMC. A PDF that arrives is filed by the service, and its paper leaves the list;
   a line under the filters says what was filed lately and what lies in `raw/inbox/` that could not be. **Extension**
   there leads to the browser extension's own page, <https://github.com/jwingert/litwik-extension>, where getting and
-  installing it is described.
+  installing it is described. **Missing full text** keeps the works known by abstract only, each with the same links
+  plus Europe PMC's PDF and how many times the lab server asked for it; its order is the rule in the `listing` docstring
+  (`works.py`): most requested, then most cited, unless a description ranks by closeness.
 - **Search** (the bar at the top; it has no item of its own in the navigation): verbatim passages and figure legends; first-stage hits show at once and the reranked order follows.
   **Filters** limits the search to papers with some tags or years, or (Prefer) puts them a little forward. They
   are kept in the address, and a new question typed into the search bar on that page keeps them.

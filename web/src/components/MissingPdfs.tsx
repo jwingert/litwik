@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { plural } from '../lib/text';
 import { LINK_ORDER, type PdfLinks, type PdfNeeds } from '../pdfsApi';
 
-/** Where to get one paper's PDF: its publisher first, then an open copy, then PMC. */
+/** Where to get one paper's PDF: its publisher first, then an open copy, then PMC and Europe PMC. */
 export function PdfLinkButtons({ links }: { links: PdfLinks }): JSX.Element {
   return (
     <span className="pdflinks">
@@ -19,7 +19,7 @@ export function PdfLinkButtons({ links }: { links: PdfLinks }): JSX.Element {
 }
 
 /** The way to the browser extension: a link to its page, where getting and installing it is described. */
-function ExtensionLink({ url }: { url: string }): JSX.Element | null {
+export function ExtensionLink({ url }: { url: string }): JSX.Element | null {
   if (!url) return null;
   return (
     <a className="btn small" href={url} target="_blank" rel="noreferrer" title="The litwik browser extension: where to get it, and how to install it">
