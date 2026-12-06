@@ -247,14 +247,12 @@ def queue_top(wiki: config.Wiki, n: int, usage: Usage | None = None) -> list[dic
             break
         try:
             canonical = runs.resolve(wiki, work["openalex"])["openalex"]
-            # [AGENT EDIT START | agent: claude | user: wingertj | reason: fix round 1 - an unreadable queue file raises (RunsError 500) instead of being read as empty | date: 2026-12-05]
             queued = runs.queue(wiki)
             unread = [p for p in queued["problems"] if p.startswith("queue.jsonl cannot be read")]
             if unread:
                 raise runs.RunsError(unread[0], 500)
             if canonical in {item["openalex"] for item in queued["items"]}:
                 continue
-            # [AGENT EDIT END]
             added.append(runs.queue_add(wiki, work["openalex"], note=f"requested {work['hits']} times by "
                                                                        f"{work['members']} members on the lab server"))
         except runs.RunsError as exc:
@@ -267,14 +265,7 @@ def _shown(counts: dict[str, int]) -> str:
     return ", ".join(f"{name} {count}" for name, count in counts.items()) or "–"
 
 
-# [AGENT EDIT START | agent: claude | user: wingertj | reason: fix round 1 - the required no-usage line names the file as ~/.litwik/usage.sqlite | date: 2026-12-05]
-def _no_usage(path: Path) -> str:
-    """`no usage recorded yet (~/.litwik/usage.sqlite)`: the file's path, with the home folder written as ~."""
-    shown = path.as_posix()
-    with contextlib.suppress(ValueError, RuntimeError):
-        shown = "~/" + path.relative_to(Path.home()).as_posix()
-    return f"no usage recorded yet ({shown})"
-# [AGENT EDIT END]
+NO_USAGE = "no usage recorded yet (~/.litwik/usage.sqlite)"
 
 
 def _whole(value: str, low: int, high: int | None) -> int | None:
@@ -302,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
             print("--queue needs a number from 1", file=sys.stderr)
             return 2
         if not u.path.is_file():
-            print("[]" if args.json else _no_usage(u.path))
+            print("[]" if args.json else NO_USAGE)
             return 0
         from .common import WIKI
 
@@ -325,15 +316,13 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         print("--day is a date YYYY-MM-DD", file=sys.stderr)
         return 2
-    # [AGENT EDIT START | agent: claude | user: wingertj | reason: fix round 1 - no usage file prints the required line, also with --json | date: 2026-12-05]
     if not u.path.is_file():
-        print(_no_usage(u.path))
+        print(NO_USAGE)
         return 0
     works = u.top_works(top)
     if args.json:
         print(json.dumps({"day": day, "top_works": works}, ensure_ascii=False, indent=2))
         return 0
-    # [AGENT EDIT END]
     median = "–" if day["median_ms"] is None else f"{round(day['median_ms'])} ms"
     print(f"litwik usage · {day['day']}")
     print(f"requests {day['requests']} · members {len(day['members'])} · median {median} · errors {day['errors']}")

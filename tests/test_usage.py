@@ -249,7 +249,6 @@ def test_queue_top_skips_queued() -> None:
         check(added[0]["note"] == "requested 3 times by 2 members on the lab server", f"the note (got {added[0]['note']})")
     keys = [i["openalex"] for i in runs.queue(wiki)["items"]]
     check(keys == ["Q1", "Q2"], f"queue keys in order (got {keys})")
-    # [AGENT EDIT START | agent: claude | user: wingertj | reason: fix round 1 - an unreadable queue file raises RunsError 500 and adds nothing | date: 2026-12-05]
     path = runs.queue_file(wiki)
     before = path.read_bytes()
     path.write_bytes(before + b"\xff\xfe not utf-8\n")
@@ -260,7 +259,6 @@ def test_queue_top_skips_queued() -> None:
         check(exc.status == 500, f"an unreadable queue.jsonl raises RunsError 500 (got {exc.status})")
     check(path.read_bytes() == before + b"\xff\xfe not utf-8\n", "and nothing is added to it")
     path.write_bytes(before)
-    # [AGENT EDIT END]
 
 
 def test_cli_no_file() -> None:
@@ -270,17 +268,15 @@ def test_cli_no_file() -> None:
     env |= {"LITWIK_HOME": str(home), "PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
     done = subprocess.run([sys.executable, "-m", "litwik", "usage"], env=env, capture_output=True, text=True,
                           encoding="utf-8", timeout=120)
-    check(done.returncode == 0 and "no usage recorded yet" in done.stdout,
+    check(done.returncode == 0 and done.stdout == "no usage recorded yet (~/.litwik/usage.sqlite)\n",
           f"`litwik usage` with no file: exit 0, no usage recorded yet (got {done.returncode} {done.stdout!r} {done.stderr[-300:]!r})")
     check(not (home / "usage.sqlite").exists(), "and it makes no file")
-    # [AGENT EDIT START | agent: claude | user: wingertj | reason: fix round 1 - the exact no-usage line at the default home, also with --json | date: 2026-12-05]
     plain = {k: v for k, v in env.items() if k != "LITWIK_HOME"} | {"HOME": str(home), "USERPROFILE": str(home)}
     for args in ([], ["--json"]):
         done = subprocess.run([sys.executable, "-m", "litwik", "usage", *args], env=plain, capture_output=True, text=True,
                               encoding="utf-8", timeout=120)
         check(done.returncode == 0 and done.stdout == "no usage recorded yet (~/.litwik/usage.sqlite)\n",
               f"`litwik usage {' '.join(args)}` at the default home prints the exact line (got {done.returncode} {done.stdout!r})")
-    # [AGENT EDIT END]
     done = subprocess.run([sys.executable, "-m", "litwik", "usage", "--queue", "0"], env=env, capture_output=True,
                           text=True, encoding="utf-8", timeout=120)
     check(done.returncode == 2 and "--queue needs a number from 1" in done.stderr, f"--queue 0 exits 2 (got {done.returncode})")
