@@ -30,7 +30,7 @@ PORTABLE = [
     "test_harness.py", "test_install.py", "test_key_refused.py",
     "test_kb_keys_links.py", "test_linux_installer.py", "test_lookup.py", "test_models_folder.py", "test_portable_paths.py", "test_owntext.py", "test_pdfs.py", "test_pick_build.py", "test_pdftext.py", "test_published.py", "test_release.py", "test_remote.py", "test_removal.py", "test_removal_set.py",
     "test_removal_tool.py", "test_retrieval.py", "test_runs.py", "test_screen.py", "test_security.py", "test_setup.py", "test_shared_documents.py", "test_status.py", "test_stop_service.py",
-    "test_ties.py", "test_topics.py", "test_updates.py", "test_workmap.py",
+    "test_ties.py", "test_topics.py", "test_updates.py", "test_usage.py", "test_workmap.py",
 ]
 # Need the AC wiki's own papers or knowledge base (or its GPU models): test_agents, test_ahead, test_claims,
 # test_documents, test_review, test_service, test_versions.
