@@ -178,15 +178,61 @@ def passed_on(tool, service: Service):
     return run
 
 
-def make_server(wiki: Wiki, works: Works | None = None, service: Service | None = None) -> MCPServer:
+def _status_of(exc: BaseException) -> int:
+    """The usage log's status for a tool call that raised: 503 a full card, 400 bad arguments, 500 anything else."""
+    if isinstance(exc, ToolError) and str(exc) == CARD_FULL:
+        return 503
+    if isinstance(exc, (TypeError, ValueError)):
+        return 400
+    return 500
+
+
+def _logged(tool, log: Callable[..., None]):
+    """The tool, with each call given to `log` (the published server's usage log, usage.Usage.record): the member, the
+    tool, the arguments it received, the status, the time it took and its result. Its signature is the tool's plus
+    `ctx` (the request, which MCPServer gives and leaves out of the input schema), so it is published unchanged. A call
+    MCP refuses before the tool runs (its input schema) never reaches it and is not logged."""
+    name = tool.__name__
+    signature = inspect.signature(tool, eval_str=True)
+    hints = typing.get_type_hints(inspect.unwrap(tool))
+
+    def run(**kwargs):
+        ctx = kwargs.pop("ctx")
+        try:
+            member = ctx.request_context.request.scope.get("state", {}).get("member", "")
+        except (ValueError, AttributeError):  # (a call made outside a request, or with no HTTP request)
+            member = ""
+        start, status, result = time.monotonic(), 500, None
+        try:
+            result = tool(**kwargs)
+            status = 200
+            return result
+        except Exception as exc:
+            status = _status_of(exc)
+            raise
+        finally:
+            log(member=member, via="mcp", tool=name, arguments=kwargs, status=status,
+                ms=int((time.monotonic() - start) * 1000), result=result if status == 200 else None)
+
+    run.__name__ = run.__qualname__ = name
+    run.__doc__ = tool.__doc__
+    run.__signature__ = signature.replace(parameters=[*signature.parameters.values(),
+                                                      inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context)])
+    run.__annotations__ = dict(hints) | {"ctx": Context}
+    return run
+
+
+def make_server(wiki: Wiki, works: Works | None = None, service: Service | None = None,
+                log: Callable[..., None] | None = None) -> MCPServer:
     """An MCP server whose tools answer from this wiki. `works`: the service's own list of the wiki's works, so that
     it is held in memory once. `service`: the running litwik service to pass the tools that need the models to (a
-    session's own server gives one; the service's servers do the work themselves)."""
+    session's own server gives one; the service's servers do the work themselves). `log`: called once for each tool
+    call with member, via, tool, arguments, status, ms and result (the published server's usage log; _logged)."""
     kb = Kb(wiki)
     mcp = MCPServer(f"{wiki.name}-kb")
     for tool in (*kb.tools(), *LibraryTools(works or Works(wiki)).tools()):
-        mcp.add_tool(told(passed_on(tool, service) if service is not None and tool.__name__ in FORWARDED else tool),
-                     description=_description(tool))
+        run = told(passed_on(tool, service) if service is not None and tool.__name__ in FORWARDED else tool)
+        mcp.add_tool(_logged(run, log) if log is not None else run, description=_description(tool))
     return mcp
 
 

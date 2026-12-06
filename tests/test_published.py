@@ -1,6 +1,7 @@
 """Tests for the published server: its members' tokens stored only as their sha256, the MembersOnly gate (lab
 networks only, read-only framing, a known member's token, a limit on each member's requests at once), and published
-mode (`litwik serve`): read routes only, no paths in its answers, every read tool, bounded tool arguments.
+mode (`litwik serve`): read routes only, no paths in its answers, every read tool, bounded tool arguments, and the
+usage log of every member tool call (usage.py; `litwik service` logs nothing).
 
 Run:  litwik's Python:  python tests/test_published.py   (or through tests/run_portable.py)
 
@@ -13,7 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -331,13 +334,17 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def serve(local: bool = False):
+def serve(local: bool = False, usage_file: Path | None = None):
     """The published wiki served on a free port in a thread (local: as `litwik service` serves it); returns
-    (port, server, thread) once it answers."""
+    (port, server, thread) once it answers. `usage_file`: where the published server logs its tool calls (a test's
+    own, so that earlier tests' rows are not counted); by default one under T that no test reads."""
     wiki, rid, token = published()
     port = free_port()
+    if usage_file is None and not local:
+        usage_file = T / "usage" / f"other-{port}" / "usage.sqlite"
     app = (service.create_app({"pub": wiki}, port) if local else
-           service.create_app({"pub": wiki}, port, published=rid, networks=["127.0.0.0/8"], members_file=members_file("served")))
+           service.create_app({"pub": wiki}, port, published=rid, networks=["127.0.0.0/8"], members_file=members_file("served"),
+                              usage_file=usage_file))
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=5))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -467,6 +474,116 @@ def test_serve_idle() -> None:
         search.IDLE_MINUTES = default
 
 
+# ------------------------------------------------------------------ the usage log (usage.py)
+def usage_rows(path: Path) -> list[dict]:
+    """Every row of the usage file's calls table (none when the file is missing)."""
+    if not path.exists():
+        return []
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM calls ORDER BY id")]
+    finally:
+        conn.close()
+
+
+def unwritable() -> Path:
+    """A usage file inside a missing, unwritable folder: under /proc on POSIX; on Windows (where /proc is an ordinary
+    rooted path) a folder whose name is taken by a regular file in the test folder."""
+    if os.name != "nt":
+        return Path("/proc/litwik-no/usage.sqlite")
+    blocker = T / "usage" / "not_a_folder"
+    blocker.parent.mkdir(parents=True, exist_ok=True)
+    blocker.write_text("")
+    return blocker / "usage.sqlite"
+
+
+def test_tool_call_logged() -> None:
+    print("test_tool_call_logged")
+    path = T / "usage" / "tool_call" / "usage.sqlite"
+    port, server, thread = serve(usage_file=path)
+    try:
+        status, text = request(port, "POST", "/api/wikis/pub/tools/get_paper", {"citekey": "smith-2020"})
+        check(status == 200 and "A paper" in text, f"tools/get_paper gets 200 ({status}, {text[:120]})")
+    finally:
+        stopped(server, thread)
+    rows = usage_rows(path)
+    check(len(rows) == 1, f"one calls row ({len(rows)})")
+    row = rows[0] if rows else {}
+    check(row.get("member") == "ana" and row.get("via") == "api" and row.get("tool") == "get_paper" and row.get("status") == 200,
+          f"the row is ana, api, get_paper, 200 ({ {k: row.get(k) for k in ('member', 'via', 'tool', 'status')} })")
+    check(row.get("wiki") == "pub" and row.get("release") == published()[1], f"the row names the wiki and the release ({row.get('wiki')}, {row.get('release')})")
+    check(json.loads(row.get("arguments") or "null") == {"citekey": "smith-2020"}, f"the row holds the arguments sent ({row.get('arguments')})")
+
+
+async def mcp_call(port: int, tool: str, arguments: dict):
+    """One tool call to the published server's /mcp/pub/, with ana's token."""
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.shared._httpx_utils import create_mcp_http_client
+
+    headers = {"Authorization": f"Bearer {published()[2]}"}
+    async with create_mcp_http_client(headers=headers) as client, \
+            streamable_http_client(f"http://127.0.0.1:{port}/mcp/pub/", http_client=client) as streams:
+        async with ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+            return await session.call_tool(tool, arguments)
+
+
+def test_mcp_call_logged_with_member() -> None:
+    print("test_mcp_call_logged_with_member")
+    path = T / "usage" / "mcp_call" / "usage.sqlite"
+    port, server, thread = serve(usage_file=path)
+    try:
+        got = asyncio.run(mcp_call(port, "get_paper", {"citekey": "smith-2020"}))
+        check(not got.is_error and "A paper" in got.content[0].text, f"MCP get_paper answers ({got.content[:1]})")
+    finally:
+        stopped(server, thread)
+    rows = usage_rows(path)
+    check(len(rows) == 1, f"one calls row ({len(rows)})")
+    row = rows[0] if rows else {}
+    check(row.get("member") == "ana" and row.get("via") == "mcp" and row.get("tool") == "get_paper" and row.get("status") == 200,
+          f"the row is ana, mcp, get_paper, 200 ({ {k: row.get(k) for k in ('member', 'via', 'tool', 'status')} })")
+    check(json.loads(row.get("arguments") or "null") == {"citekey": "smith-2020"}, f"the row holds the arguments ({row.get('arguments')})")
+    from litwik import server as server_mod
+    logged = asyncio.run(server_mod.make_server(published()[0], log=lambda **kw: None).list_tools())
+    plain = asyncio.run(server_mod.make_server(published()[0]).list_tools())
+    check([(t.name, t.description, t.input_schema, t.output_schema) for t in logged] ==
+          [(t.name, t.description, t.input_schema, t.output_schema) for t in plain],
+          "a logged server publishes the same tools, descriptions and schemas (no ctx in them)")
+
+
+def test_log_failure_keeps_answer() -> None:
+    print("test_log_failure_keeps_answer")
+    err = io.StringIO()
+    port, server, thread = serve(usage_file=unwritable())
+    try:
+        with contextlib.redirect_stderr(err):
+            status, text = request(port, "POST", "/api/wikis/pub/tools/get_paper", {"citekey": "smith-2020"})
+    finally:
+        stopped(server, thread)
+    check(status == 200 and "A paper" in text, f"tools/get_paper still gets 200 with the paper ({status}, {text[:120]})")
+    check("litwik usage: not logged:" in err.getvalue(), f"stderr holds 'litwik usage: not logged:' ({err.getvalue()[:200]!r})")
+
+
+def test_local_service_logs_nothing() -> None:
+    print("test_local_service_logs_nothing")
+    home = T / "usage" / "local_home"
+    home.mkdir(parents=True)
+    was = os.environ["LITWIK_HOME"]
+    os.environ["LITWIK_HOME"] = str(home)
+    try:
+        port, server, thread = serve(local=True)
+        try:
+            status, text = request(port, "GET", "/api/wikis/pub/pages", local=True)
+            check(status == 200, f"local: GET /api/wikis/pub/pages gets 200 ({status}, {text[:120]})")
+        finally:
+            stopped(server, thread)
+        check(not (home / "usage.sqlite").exists(), f"no usage.sqlite in {home}")
+    finally:
+        os.environ["LITWIK_HOME"] = was
+
+
 if __name__ == "__main__":
     test_member_token_stored_hashed()
     test_revoked_token_refused()
@@ -480,6 +597,10 @@ if __name__ == "__main__":
     test_k_clamped()
     test_serve_needs_allow()
     test_serve_idle()
+    test_tool_call_logged()
+    test_mcp_call_logged_with_member()
+    test_log_failure_keeps_answer()
+    test_local_service_logs_nothing()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

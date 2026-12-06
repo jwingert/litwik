@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import functools
 import html
 import io
 import json
@@ -769,11 +770,13 @@ class HandedOver:
 
 
 def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inbox: bool = False, published: str = "",
-               networks: list[str] | None = None, members_file: Path | None = None):
+               networks: list[str] | None = None, members_file: Path | None = None, usage_file: Path | None = None):
     """The ASGI app. Imports the query code here, after the process's first wiki is settled (common.py reads it).
 
     `published` (a release id) makes it the published service `litwik serve` runs: reads, search and MCP only, for
-    the lab members in `members_file` on `networks` (members.MembersOnly), and no folder of this computer in its answers."""
+    the lab members in `members_file` on `networks` (members.MembersOnly), and no folder of this computer in its answers.
+    The published service logs every member tool call (the tools route and MCP) to `usage_file` (default
+    ~/.litwik/usage.sqlite; usage.py); any other app logs nothing."""
     if published and (not networks or members_file is None):
         raise ValueError("a published service needs the networks it answers and its members file")
     from starlette.applications import Starlette
@@ -794,6 +797,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     from . import remote as remote_mod
     from . import spend as spend_mod
     from . import updates as updates_mod
+    from . import usage as usage_mod
     from .documents import DocumentError, Documents
     from .server import make_chat_server, make_server
     from .works import Works
@@ -802,7 +806,9 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     works = {name: Works(wiki) for name, wiki in wikis.items()}
     chats = agent_mod.Sessions(wikis, f"http://127.0.0.1:{port}")
     docs = {name: Documents(wiki, wikis) for name, wiki in wikis.items()}  # a citation is read in the wiki it came from
-    servers = {name: make_server(wiki, works[name]) for name, wiki in wikis.items()}
+    usage_log = usage_mod.Usage(usage_file) if published else None  # only the published service logs (usage.py)
+    servers = {name: make_server(wiki, works[name], log=functools.partial(usage_log.record, wiki=name, release=published))
+               if usage_log is not None else make_server(wiki, works[name]) for name, wiki in wikis.items()}
 
     def chat_wiki(chat_id: str):
         """The knowledge base and works of the wiki a chat is on now; None for a chat not held here, or one whose wiki
@@ -1158,25 +1164,37 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         if not ready(kb):
             return fail(409, f"wiki '{name}' has no knowledge base yet: run `litwik --wiki {name} build`")
         method = getattr(kb, tool, None) or getattr(LibraryTools(works[name]), tool)
-        arguments = await body_of(request)
+        # the published service logs the call (usage.py): its member, arguments, status, time and result
+        arguments, start, status, result = {}, time.monotonic(), 500, None
         try:
-            result = await run_in_threadpool(lambda: method(**arguments))
-        except (TypeError, ValueError) as exc:
-            return fail(400, f"bad arguments for {tool}: {exc}")
-        except RuntimeError as exc:
-            from .server import CARD_FULL, _card_full
-            if not _card_full(exc):
-                raise
-            return fail(503, CARD_FULL)
+            arguments = await body_of(request)
+            try:
+                result = await run_in_threadpool(lambda: method(**arguments))
+            except (TypeError, ValueError) as exc:
+                status = 400
+                return fail(400, f"bad arguments for {tool}: {exc}")
+            except RuntimeError as exc:
+                from .server import CARD_FULL, _card_full
+                if not _card_full(exc):
+                    raise
+                status = 503
+                return fail(503, CARD_FULL)
+            finally:
+                # what the call used on the graphics card goes back to it at once: other processes share the card (the
+                # members' server held 4.4 of 6 GB between searches, 2026-12-03). The models stay loaded.
+                if "torch" in sys.modules:
+                    from . import search
+                    await run_in_threadpool(search._empty_cache)
+            TOOL_CALLS[0] += 1
+            text = json.dumps({"result": result}, ensure_ascii=False, default=lambda o: o.item() if hasattr(o, "item") else str(o))
+            status = 200
+            return Response(text, media_type="application/json")
         finally:
-            # what the call used on the graphics card goes back to it at once: other processes share the card (the
-            # members' server held 4.4 of 6 GB between searches, 2026-12-03). The models stay loaded.
-            if "torch" in sys.modules:
-                from . import search
-                await run_in_threadpool(search._empty_cache)
-        TOOL_CALLS[0] += 1
-        text = json.dumps({"result": result}, ensure_ascii=False, default=lambda o: o.item() if hasattr(o, "item") else str(o))
-        return Response(text, media_type="application/json")
+            if usage_log is not None:
+                await run_in_threadpool(usage_log.record, member=request.scope.get("state", {}).get("member", ""),
+                                        wiki=name, release=published, via="api", tool=tool, arguments=arguments,
+                                        status=status, ms=int((time.monotonic() - start) * 1000),
+                                        result=result if status == 200 else None)
 
     def page_files(wiki: config.Wiki) -> list[Path]:
         return sorted((wiki.root / "wiki").rglob("*.md"))
