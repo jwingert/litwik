@@ -7,6 +7,8 @@ figure images (`figures: none`). `pdfs.py` lists the papers whose source page ha
 by how often the topic pages cite them outside their generated regions. You see the list with `litwik pdfs`, or in the
 app's Library with **Missing PDFs** on.
 
+When PMC gives no PDF, batch ingest copies `fulltext/<stem>.pdf` before trying open-access and publisher links; the version checks still run first.
+
 The PDF itself comes through your own browser, one paper at a time, when you click:
 
 - The litwik browser extension is a Chrome extension (Manifest V3, loaded unpacked) in a repository of its own,

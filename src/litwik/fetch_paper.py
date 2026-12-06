@@ -9,6 +9,8 @@ Sources, in order (all routes meant for programmatic access):
      and supplements deposited as PDF or Word files (<citekey>-supp-N.<ext>).
      Images are saved under their figure labels (figures.py), e.g.
      raw/assets/<citekey>/<citekey>-fig2.jpg.
+     When PMC gives no PDF, a PDF kept for the search (<kb dir>/fulltext/<citekey>.pdf, ahead.py) is copied
+     before 2 and 3 are tried.
   2. Open-access PDF locations listed by OpenAlex. Only genuine PDFs are kept;
      a preprint-only copy is saved as <citekey>-preprint.pdf.
   3. The PDF link the publisher's article page declares for indexers (its
@@ -374,6 +376,7 @@ def main() -> int:
     for problem in problems:
         print(f"  {'warning' if args.force else 'would stop'}: {problem}")
     pmc_has_pdf = any(item["kind"] == "pdf" and item["dest"].name == f"{stem}.pdf" for item in pmc_items)
+    kept = active().fulltext_dir / f"{stem}.pdf"  # a PDF saved for the search (ahead.py), copied before any download
 
     if args.dry_run:
         for item in pmc_items:
@@ -383,7 +386,9 @@ def main() -> int:
         if n_images:
             mb = sum(item["size"] for item in pmc_items if item["kind"] == "image") / 1e6
             print(f"  would fetch  {n_images} figure images to raw/assets/{args.citekey}/  [{mb:.1f} MB]")
-        if not pmc_has_pdf:
+        if not pmc_has_pdf and kept.is_file() and kept.open("rb").read(4) == b"%PDF":
+            print(f"  would copy   fulltext/{stem}.pdf  [kept for the search]")
+        elif not pmc_has_pdf:
             for item in oa_items:
                 status, _ = request(item["url"], method="HEAD")
                 verdict = "reachable" if status == 200 else f"blocked (HTTP {status or 'no response'})"
@@ -421,6 +426,11 @@ def main() -> int:
     if n_images:
         print(f"  image  {n_images} figures in raw/assets/{args.citekey}/")
         figures.link_after(args.citekey)
+    if not have_pdf and kept.is_file():  # fetch() refuses a body that is not a PDF and never writes over a file
+        result = fetch({"kind": "pdf", "url": "", "dest": PAPERS / f"{stem}.pdf", "size": None,
+                        "source": "kept for the search", "body": kept.read_bytes()})
+        print(f"  pdf    fulltext/{stem}.pdf  [kept for the search]  -> {result}")
+        have_pdf = result.startswith(("saved", "already"))
     preprint_copy = False  # version-of-record mode: a preprint server's copy, filed as <citekey>-preprint.pdf
     if not have_pdf:
         for item in oa_items:
