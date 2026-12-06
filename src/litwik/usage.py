@@ -29,9 +29,11 @@ Standard library only. Only the published server (`litwik serve`, `create_app(..
 A hit (hits_of) is a work that search_works, get_work or similar_works returned at stage `scope` or `fulltext`.
 
 `litwik usage` (main) prints a day's calls and the works members asked for most; `--queue N` adds the most requested
-works that are not yet in the active wiki to its ingest queue (queue_top, through runs.queue_add).
+works that are not yet in the active wiki to its ingest queue (queue_top, through runs.queue_add). Usage.dashboard is
+what the published server's GET /api/wikis/<wiki>/usage answers (service.py) and the app's Lab servers tab shows.
 
-The `results` column has no reader in litwik: it is kept for audits with `sqlite3`.
+The dashboard reads neither `arguments` nor `results`. The `results` column has no reader in litwik: it is kept for
+audits with `sqlite3`.
 
 Failure model: a row is written once and never updated or deleted. Usage.record is the only writer; a failed write
 prints one line `litwik usage: not logged: <reason>` to stderr and does not raise, so the member's call still answers
@@ -49,7 +51,8 @@ import re
 import sqlite3
 import statistics
 import sys
-from datetime import date, datetime
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import config, runs
@@ -81,7 +84,9 @@ CREATE INDEX IF NOT EXISTS hits_openalex ON hits(openalex);
 
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 ARGUMENTS_SHOWN = 120  # characters of a call's stored arguments that `litwik usage` prints
-QUEUE_READ = 200  # most-requested works queue_top reads
+QUEUE_READ = 200  # most-requested works queue_top and dashboard read
+DASHBOARD_TOOLS = 5  # top tools the dashboard shows
+DASHBOARD_WORKS = 10  # most wanted works not yet in the wiki the dashboard shows
 TEXT_KEYS = ("id", "pid", "citekey", "title", "stage")
 HIT_TOOLS = ("search_works", "get_work", "similar_works")
 HIT_STAGES = ("scope", "fulltext")
@@ -233,6 +238,39 @@ class Usage:
                                            (last, openalex)).fetchone()
                 out.append({"openalex": openalex, "title": title, "stage": stage, "hits": hits, "members": members})
         return out
+
+    def dashboard(self, wiki: str, ingested: Callable[[str], bool], days: int = 14) -> dict:
+        """The Lab servers tab's usage block for one wiki: requests per local day (the last `days`, oldest first, zero
+        days included), all-time requests and distinct members, the top tools, the most requested works that
+        `ingested(id)` says are not yet in the wiki (the first 10 of top_works(200, wiki)), and every member by
+        requests. Reads no `arguments` and no `results`: counts, tool and member names, ids, titles and stages only."""
+        if isinstance(days, bool) or not isinstance(days, int) or days < 1:
+            raise ValueError(f"days is a number from 1, not {days!r}")
+        today = date.today()
+        shown = [(today - timedelta(days=back)).isoformat() for back in range(days - 1, -1, -1)]
+        per_day: dict[str, int] = {}
+        requests, members, tools, leaderboard = 0, 0, [], []
+        with self._read() as con:
+            if con is not None:
+                per_day = dict(con.execute("SELECT day, count(*) FROM calls WHERE wiki = ? AND day >= ? GROUP BY day",
+                                           (wiki, shown[0])).fetchall())
+                requests, members = con.execute("SELECT count(*), count(DISTINCT member) FROM calls WHERE wiki = ?",
+                                                (wiki,)).fetchone()
+                tools = [{"tool": tool, "calls": calls} for tool, calls in con.execute(
+                    "SELECT tool, count(*) AS calls FROM calls WHERE wiki = ? GROUP BY tool ORDER BY calls DESC, tool"
+                    " LIMIT ?", (wiki, DASHBOARD_TOOLS))]
+                leaderboard = [{"member": member, "requests": n} for member, n in con.execute(
+                    "SELECT member, count(*) AS n FROM calls WHERE wiki = ? GROUP BY member ORDER BY n DESC, member",
+                    (wiki,))]
+        works = []
+        for w in self.top_works(QUEUE_READ, wiki):
+            if len(works) >= DASHBOARD_WORKS:
+                break
+            if not ingested(w["openalex"]):
+                works.append({"id": w["openalex"], "title": w["title"], "stage": w["stage"], "hits": w["hits"],
+                              "members": w["members"]})
+        return {"days": [{"day": day, "requests": per_day.get(day, 0)} for day in shown], "requests": requests,
+                "members": members, "tools": tools, "works": works, "leaderboard": leaderboard}
 
 
 def queue_top(wiki: config.Wiki, n: int, usage: Usage | None = None) -> list[dict]:

@@ -1,7 +1,7 @@
 """Tests for the published server: its members' tokens stored only as their sha256, the MembersOnly gate (lab
 networks only, read-only framing, a known member's token, a limit on each member's requests at once), and published
 mode (`litwik serve`): read routes only, no paths in its answers, every read tool, bounded tool arguments, and the
-usage log of every member tool call (usage.py; `litwik service` logs nothing).
+usage log of every member tool call (usage.py; `litwik service` logs nothing) and its dashboard route (no query text).
 
 Run:  litwik's Python:  python tests/test_published.py   (or through tests/run_portable.py)
 
@@ -584,6 +584,75 @@ def test_local_service_logs_nothing() -> None:
         os.environ["LITWIK_HOME"] = was
 
 
+def test_dashboard_has_no_query_text() -> None:
+    print("test_dashboard_has_no_query_text")
+    path = T / "usage" / "dashboard_text" / "usage.sqlite"
+    port, server, thread = serve(usage_file=path)
+    try:
+        status, text = request(port, "POST", "/api/wikis/pub/tools/search_works", {"query": "zebra-finch-unique-words"})
+        check(status in (200, 400, 500, 503), f"tools/search_works answers ({status}, {text[:120]})")
+        status, text = request(port, "GET", "/api/wikis/pub/usage")
+        missing, _ = request(port, "GET", "/api/wikis/nope/usage")
+    finally:
+        stopped(server, thread)
+    check(status == 200, f"GET /api/wikis/pub/usage gets 200 ({status}, {text[:160]})")
+    got = json.loads(text) if status == 200 else {}
+    check(got.get("requests") == 1, f"requests is 1 ({got.get('requests')})")
+    check(got.get("leaderboard") == [{"member": "ana", "requests": 1}], f"the leaderboard is ana with 1 ({got.get('leaderboard')})")
+    check(got.get("members") == 1 and got.get("tools") == [{"tool": "search_works", "calls": 1}],
+          f"1 member and search_works 1 call ({got.get('members')}, {got.get('tools')})")
+    days = got.get("days") or []
+    check(len(days) == 14 and days[-1] == {"day": time.strftime("%Y-%m-%d"), "requests": 1},
+          f"14 days, oldest first, today last with 1 request ({days[-1:] if days else days})")
+    check("zebra-finch-unique-words" not in text, "the body holds no query text")
+    check(missing == 404, f"an unknown wiki's usage gets 404 ({missing})")
+
+
+def test_dashboard_drops_ingested() -> None:
+    print("test_dashboard_drops_ingested")
+    from litwik import usage as usage_mod
+    from litwik import works as works_mod
+    path = T / "usage" / "dashboard_ingested" / "usage.sqlite"
+    log = usage_mod.Usage(path)
+    for member in ("ana", "bo"):
+        log.record(member=member, wiki="pub", release="r", via="api", tool="search_works", arguments={"query": "q"},
+                   status=200, ms=1, result=[{"id": "W1", "title": "One", "stage": "scope"},
+                                             {"id": "W2", "title": "Two", "stage": "fulltext"}])
+    log.record(member="cy", wiki="other", release="r", via="api", tool="get_work", arguments={"id": "W3"},
+               status=200, ms=1, result={"id": "W3", "title": "Three", "stage": "scope"})
+    stages = {"W1": "scope", "W2": "wiki"}
+    real_get = works_mod.Works.get
+    works_mod.Works.get = lambda self, key: {"id": key, "stage": stages[key]} if key in stages else None
+    port, server, thread = serve(usage_file=path)
+    try:
+        status, text = request(port, "GET", "/api/wikis/pub/usage")
+    finally:
+        stopped(server, thread)
+        works_mod.Works.get = real_get
+    got = json.loads(text) if status == 200 else {}
+    check(status == 200, f"GET /api/wikis/pub/usage gets 200 ({status}, {text[:160]})")
+    check([w.get("id") for w in got.get("works", [])] == ["W1"], f"works ids are ['W1'] ({got.get('works')})")
+    check(got.get("works", [{}])[0] == {"id": "W1", "title": "One", "stage": "scope", "hits": 2, "members": 2},
+          f"W1 has its title, stage, hits and members ({got.get('works')})")
+    check(got.get("requests") == 2 and got.get("leaderboard") == [{"member": "ana", "requests": 1}, {"member": "bo", "requests": 1}],
+          f"only the pub wiki's calls are counted, members by requests then name ({got.get('requests')}, {got.get('leaderboard')})")
+    empty = usage_mod.Usage(T / "usage" / "none" / "usage.sqlite").dashboard("pub", lambda key: False, days=3)
+    check(len(empty["days"]) == 3 and all(d["requests"] == 0 for d in empty["days"])
+          and {k: empty[k] for k in ("requests", "members", "tools", "works", "leaderboard")}
+          == {"requests": 0, "members": 0, "tools": [], "works": [], "leaderboard": []},
+          f"no usage file: zero-filled days, zero counts and empty lists ({empty})")
+
+
+def test_usage_route_published_only() -> None:
+    print("test_usage_route_published_only")
+    port, server, thread = serve(local=True)
+    try:
+        status, text = request(port, "GET", "/api/wikis/pub/usage", local=True)
+    finally:
+        stopped(server, thread)
+    check(status == 404, f"local: GET /api/wikis/pub/usage gets 404 ({status}, {text[:120]})")
+
+
 if __name__ == "__main__":
     test_member_token_stored_hashed()
     test_revoked_token_refused()
@@ -601,6 +670,9 @@ if __name__ == "__main__":
     test_mcp_call_logged_with_member()
     test_log_failure_keeps_answer()
     test_local_service_logs_nothing()
+    test_dashboard_has_no_query_text()
+    test_dashboard_drops_ingested()
+    test_usage_route_published_only()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

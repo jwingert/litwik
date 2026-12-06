@@ -1746,6 +1746,21 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
         return StreamingResponse(stream(), media_type="application/gzip", headers={"x-litwik-release": published})
 
+    async def usage_view(request):
+        """The published server's usage of one wiki for the Lab servers tab (usage.Usage.dashboard): counts, tool and
+        member names, and the most requested works not yet in it. No query arguments and no result text."""
+        from starlette.concurrency import run_in_threadpool
+
+        name = request.path_params["wiki"]
+        if name not in wikis:
+            return fail(404, f"no wiki '{name}'")
+
+        def ingested(key: str) -> bool:  # in the wiki: indexed for search, or on a wiki page
+            work = works[name].get(key)
+            return work is not None and work.get("stage") in ("search", "wiki")
+
+        return JSONResponse(await run_in_threadpool(usage_log.dashboard, name, ingested))
+
     if published:
         # `litwik serve`: reads, search and MCP only. Nothing that writes, runs a step, opens a chat, stops the service
         # or opens a dialog on this computer; no map to lay out (/works/map makes one) and no lookup that goes online.
@@ -1754,7 +1769,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         # the gate is the lab network and the member's token: the MCP mounts check no Host or Origin
         security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
         routes = [Route("/api/health", health), Route("/api/wikis", list_wikis),
-                  *[r for r in read_routes if r.path != f"{base}/works/map"], Route(f"{base}/mirror", mirror)]
+                  *[r for r in read_routes if r.path != f"{base}/works/map"], Route(f"{base}/mirror", mirror),
+                  Route(f"{base}/usage", usage_view)]
         routes += [Mount(f"/mcp/{name}", app=server.streamable_http_app(streamable_http_path="/", transport_security=security))
                    for name, server in servers.items()]
         routes += [Route("/api/{rest:path}", lambda request: fail(404, "no such route"), methods=["GET", "HEAD", "POST", "DELETE"])]
