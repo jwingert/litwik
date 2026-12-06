@@ -88,7 +88,24 @@ def test_existing_raw_kept() -> None:
     check(code == 0 and CALLS == [], "the PDF already in raw/papers/ counts: main() returns 0")
 
 
-for test in (test_store_pdf_reused, test_store_non_pdf_ignored, test_no_store_falls_back, test_existing_raw_kept):
+class RacyPath(type(Path())):
+    """A raw/papers/ path whose file appears after fetch() checks exists(): another ingest made it in between."""
+
+    def exists(self, *a, **k) -> bool:
+        return False
+
+
+def test_writer_never_overwrites() -> None:
+    run()
+    (RAW / "smith-2020.pdf").write_bytes(b"%PDF-old")
+    result = fetch_paper.fetch({"kind": "pdf", "url": "", "dest": RacyPath(RAW / "smith-2020.pdf"), "size": None,
+                                "source": "kept for the search", "body": b"%PDF-new"})
+    check((RAW / "smith-2020.pdf").read_bytes() == b"%PDF-old", "a file made after the exists() check is not overwritten")
+    check(result.startswith("already"), "that file counts as already in raw/")
+
+
+for test in (test_store_pdf_reused, test_store_non_pdf_ignored, test_no_store_falls_back, test_existing_raw_kept,
+             test_writer_never_overwrites):
     print(test.__name__)
     test()
 

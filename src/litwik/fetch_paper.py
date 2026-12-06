@@ -319,7 +319,11 @@ def fetch(item: dict) -> str:
     if item["kind"] == "pdf" and not body.startswith(b"%PDF"):
         return "rejected: response is not a PDF"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(body)
+    try:
+        with open(dest, "xb") as out:  # exclusive create: a file made since the exists() check is never overwritten
+            out.write(body)
+    except FileExistsError:
+        return "already in raw/, kept"
     return f"saved ({len(body) / 1e6:.1f} MB)"
 
 
