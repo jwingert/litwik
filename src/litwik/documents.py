@@ -13,7 +13,7 @@ A document is a folder under litwik's documents folder (`~/.litwik/settings.toml
 
 A document can also link folders that lie elsewhere (a manuscript's figures, the code of its analysis): document.json
 names them, and linked.py reads them where they are, never writing to them.
-      exports/        the .docx and .pdf files produced
+      exports/        the .docx and .pdf files produced; <doc>.docx carries the draft's modification time as read before the build
       reviews/        one folder per round sent to co-authors: what was sent, what came back, what was decided
 
 The editor is what-you-see-is-what-you-get: fonts, sizes, indents, spacing and margins are set with its toolbar and
@@ -827,8 +827,14 @@ class Documents:
             path.write_bytes(data)
         return path
 
-    def export(self, doc: str, fmt: str = "docx") -> dict:
-        """Write exports/<doc>.docx (and .pdf through Word). Returns the file and notes about anything left out."""
+    def export(self, doc: str, fmt: str = "docx", unless_open=None) -> dict:
+        """Write exports/<doc>.docx (and .pdf through Word). Returns the file and notes about anything left out.
+
+        The Word file is written whole or not at all: it is built in a temp file in exports/, then put in place with
+        os.replace. On any failure the temp file is removed and the previous .docx stays as it was. unless_open, when
+        given, is called with the final .docx path right before the swap; its exception (a file open in Word) stops
+        the export the same way. The .docx's modification time is the draft's as read before the build, so a draft
+        saved during the build is newer than the copy."""
         if fmt not in ("docx", "pdf"):
             raise DocumentError("export to docx or pdf")
         from . import get_pandoc
@@ -837,7 +843,20 @@ class Documents:
         folder = self.folder(doc)
         (folder / "exports").mkdir(exist_ok=True)
         out = folder / "exports" / f"{doc}.docx"
-        warnings = self._docx(doc, folder, self.tree(folder), out)
+        drafted = self.draft(folder).stat().st_mtime_ns
+        root = self.tree(folder)
+        handle, name = tempfile.mkstemp(dir=folder / "exports", prefix=f".{doc}.", suffix=".docx")
+        os.close(handle)
+        tmp = Path(name)
+        try:
+            warnings = self._docx(doc, folder, root, tmp)
+            os.utime(tmp, ns=(drafted, drafted))
+            if unless_open is not None:
+                unless_open(out)
+            os.replace(tmp, out)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         if fmt == "pdf":
             out = self._pdf_through_word(out)
         return {"file": str(out), "name": out.name, "warnings": warnings}
