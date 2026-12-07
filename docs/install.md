@@ -150,7 +150,7 @@ under Actions on GitHub or a tag `v*` is pushed; it does not run on every push t
 | Poppler (`pdftotext`, `pdfimages`) | papers read from a PDF, figures out of a PDF, PDF supplements | `winget install oschwartz10612.Poppler` | `sudo apt install poppler-utils` |
 | Xpdf 4 (`pdftotext`) | PDF supplements, read as every builder has read them | fetched by litwik on first need (or `litwik get-xpdf`; Git for Windows' copy also counts) | fetched by litwik on first need (or `litwik get-xpdf`) |
 | antiword | `.doc` supplements | (none packaged) | `sudo apt install antiword` |
-| Pandoc | citation styles in an export | fetched by litwik (Pandoc 3.14, into `~/.litwik/programs/pandoc`) on the first export with citations (or `litwik get-pandoc`); a Pandoc on PATH is used first | fetched by litwik (Pandoc 3.14, into `~/.litwik/programs/pandoc`) on the first export with citations (or `litwik get-pandoc`); a Pandoc on PATH is used first |
+| Pandoc | citation styles in an export | fetched by litwik (Pandoc 3.14, into `~/.litwik/programs/pandoc`) on the first export when none is found (or `litwik get-pandoc`); a Pandoc on PATH is used first | fetched by litwik (Pandoc 3.14, into `~/.litwik/programs/pandoc`) on the first export when none is found (or `litwik get-pandoc`); a Pandoc on PATH is used first |
 | Claude Code | only for Claude on your own Claude plan (Claude with an API key needs none) | code.claude.com/docs/en/setup | `curl -fsSL https://claude.ai/install.sh \| bash` |
 | Microsoft Word | PDF export and tracked-change revisions | Office | not available: both stay greyed out |
 
