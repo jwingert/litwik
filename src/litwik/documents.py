@@ -831,6 +831,9 @@ class Documents:
         """Write exports/<doc>.docx (and .pdf through Word). Returns the file and notes about anything left out."""
         if fmt not in ("docx", "pdf"):
             raise DocumentError("export to docx or pdf")
+        from . import get_pandoc
+
+        get_pandoc.ensure()  # before any lock is taken: a download never holds the document's lock
         folder = self.folder(doc)
         (folder / "exports").mkdir(exist_ok=True)
         out = folder / "exports" / f"{doc}.docx"
@@ -891,7 +894,8 @@ class Documents:
         exe = pandoc()
         if exe is None:
             return plain, [simple(e) for e in sorted(cited, key=label)], [
-                "Pandoc was not found, so citations are in a plain author-year form and the citation style was not applied"]
+                "Pandoc was not found and could not be downloaded, so citations are in a plain author-year form and the "
+                "citation style was not applied (`litwik get-pandoc` installs it)"]
         source = "".join(richdoc.cite_markdown(g, passages=False) + "\n\n" for g in groups) + "::: {#refs}\n:::\n"
         cmd = [exe, "--from", "markdown", "--to", "html", "--wrap=none", "--citeproc", "--bibliography", str(folder / "refs.json"),
                "--metadata", "link-citations=false"]

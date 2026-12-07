@@ -179,9 +179,12 @@ def check_programs() -> None:
                             ("antiword", "antiword", "For .doc supplements: `sudo apt install antiword` on Debian or Ubuntu.")):
         where = programs.tool(name)
         add(name, "ok" if where else "optional", what, where or "not found", fix)
-    where = programs.pandoc()
+    from . import get_pandoc
+
+    where = get_pandoc.ensure()  # downloaded here when missing, unless downloads are off, as Xpdf above
     add("pandoc", "ok" if where else "optional", "Pandoc", where or "not found",
-        "For citation styles in an export: pandoc.org/installing.html (`sudo apt install pandoc`).")
+        f"For citation styles in an export: `litwik get-pandoc` installs it into {programs.pandoc_home()}"
+        + (f" ({get_xpdf.downloads_off()}, so litwik did not download it by itself)." if get_xpdf.downloads_off() else "."))
     claude = next((str(c) for c in (Path.home() / ".local" / "bin" / "claude.exe", Path.home() / ".local" / "bin" / "claude") if c.is_file()), None)
     claude = claude or shutil.which("claude")
     behind = programs.claude_behind(claude)

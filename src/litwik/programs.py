@@ -8,6 +8,9 @@ distribution's packages put them on PATH (poppler-utils, antiword).
 
 Xpdf 4 (xpdf()) is the exception: `litwik get-xpdf` puts it in litwik's own folder (xpdf_home()), which is never on
 PATH, because its programs have Poppler's names and would hide them.
+
+Pandoc (pandoc()) is looked for on PATH and in its Windows install folders first, then in litwik's own Pandoc folder
+(pandoc_home()), which `litwik get-pandoc` fills (and an export, by itself, when no Pandoc is found).
 """
 
 from __future__ import annotations
@@ -30,16 +33,35 @@ def poppler_dirs() -> list[Path]:
     return sorted(Path(local).glob(POPPLER_GLOB), reverse=True)
 
 
-def pandoc() -> str | None:
-    """Pandoc (citations and reference lists in an export): on PATH, else where its Windows installer or zip puts it."""
-    found = shutil.which("pandoc")
-    if found or os.name != "nt":
-        return found
+def pandoc_windows_paths() -> list[Path]:
+    """Where Pandoc's Windows installer or zip puts it, in the order pandoc() looks."""
     local = Path(os.environ.get("LOCALAPPDATA", ""))
-    for exe in (local / "Programs" / "pandoc" / "pandoc.exe", local / "Pandoc" / "pandoc.exe", Path(r"C:\Program Files\Pandoc\pandoc.exe")):
-        if exe.is_file():
-            return str(exe)
-    return None
+    return [local / "Programs" / "pandoc" / "pandoc.exe", local / "Pandoc" / "pandoc.exe", Path(r"C:\Program Files\Pandoc\pandoc.exe")]
+
+
+def pandoc_home() -> Path:
+    """The folder `litwik get-pandoc` installs Pandoc into: <litwik home>/programs/pandoc (LITWIK_HOME, else ~/.litwik,
+    as xpdf_home()), the program in bin/ and SOURCE.txt beside it."""
+    return Path(os.environ.get("LITWIK_HOME") or Path.home() / ".litwik") / "programs" / "pandoc"
+
+
+def pandoc_installed() -> Path:
+    """Where `litwik get-pandoc` puts Pandoc (whether or not it is there)."""
+    return pandoc_home() / "bin" / ("pandoc.exe" if os.name == "nt" else "pandoc")
+
+
+def pandoc() -> str | None:
+    """Pandoc (citations and reference lists in an export): on PATH, else where its Windows installer or zip puts it
+    (pandoc_windows_paths()), else litwik's own Pandoc folder (pandoc_installed(), filled by `litwik get-pandoc`)."""
+    found = shutil.which("pandoc")
+    if found:
+        return found
+    if os.name == "nt":
+        for exe in pandoc_windows_paths():
+            if exe.is_file():
+                return str(exe)
+    own = pandoc_installed()
+    return str(own) if own.is_file() else None
 
 
 def tool(name: str) -> str | None:

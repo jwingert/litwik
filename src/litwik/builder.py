@@ -801,7 +801,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     # writing
     pandoc = documents.pandoc()
     add("Writing", "pandoc", "Pandoc", "ok" if pandoc else "optional", pandoc or "Not found.", "formatting citations and the reference list in an export",
-        "Install Pandoc (pandoc.org/installing.html). Without it an export keeps author-year citations and has no formatted reference list.")
+        "Run `litwik get-pandoc` (or install Pandoc from pandoc.org). Without it an export keeps author-year citations and has no formatted reference list.")
     word = os.name == "nt" and bool(shutil.which("winword") or _word_installed())
     add("Writing", "word", "Microsoft Word", "ok" if word else "optional", "Found." if word else "Not found on this computer.",
         "PDF export, and sending a revision as tracked changes", "Word files are written and read without it; only PDF export and tracked-change revisions need Word itself.")

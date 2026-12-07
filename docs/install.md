@@ -150,7 +150,7 @@ under Actions on GitHub or a tag `v*` is pushed; it does not run on every push t
 | Poppler (`pdftotext`, `pdfimages`) | papers read from a PDF, figures out of a PDF, PDF supplements | `winget install oschwartz10612.Poppler` | `sudo apt install poppler-utils` |
 | Xpdf 4 (`pdftotext`) | PDF supplements, read as every builder has read them | fetched by litwik on first need (or `litwik get-xpdf`; Git for Windows' copy also counts) | fetched by litwik on first need (or `litwik get-xpdf`) |
 | antiword | `.doc` supplements | (none packaged) | `sudo apt install antiword` |
-| Pandoc | citation styles in an export | pandoc.org | `sudo apt install pandoc` |
+| Pandoc | citation styles in an export | fetched by litwik (Pandoc 3.14, into `~/.litwik/programs/pandoc`) on the first export with citations (or `litwik get-pandoc`); a Pandoc on PATH is used first | fetched by litwik (Pandoc 3.14, into `~/.litwik/programs/pandoc`) on the first export with citations (or `litwik get-pandoc`); a Pandoc on PATH is used first |
 | Claude Code | only for Claude on your own Claude plan (Claude with an API key needs none) | code.claude.com/docs/en/setup | `curl -fsSL https://claude.ai/install.sh \| bash` |
 | Microsoft Word | PDF export and tracked-change revisions | Office | not available: both stay greyed out |
 
@@ -203,7 +203,7 @@ installed first from pytorch.org's index for a CUDA build. The models are loaded
 - **Python.** The download brings its own. A checkout needs a Python whose SQLite can load extensions: uv's,
   the distribution's on Debian and Ubuntu, or python.org's. pyenv's default build cannot, and every database open
   fails (`litwik doctor` says so).
-- **Programs.** `sudo apt install poppler-utils antiword pandoc` (Fedora: `sudo dnf install poppler-utils antiword pandoc`).
+- **Programs.** `sudo apt install poppler-utils antiword` (Fedora: `sudo dnf install poppler-utils antiword`).
   Xpdf 4, which reads PDF supplements, is fetched by litwik into its own folder (above); a system-wide Xpdf would
   hide Poppler's programs. Without Xpdf, new papers' supplements are read with Poppler's `pdftotext` and stay read with it.
 - **Graphics card.** NVIDIA's driver; the `cu128` and `cu126` downloads bring CUDA themselves. A GTX 9xx or 10xx
