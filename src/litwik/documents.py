@@ -954,7 +954,8 @@ class Documents:
             for key in sorted(missing & self._corpus()):  # cited by its citekey, by hand or by an agent: add its entry, as the export does
                 self.cite(doc, citekey=key)
         refs = folder / "refs.json"
-        key = (str(folder), meta.get("style", ""), refs.stat().st_mtime_ns if refs.is_file() else 0, tuple(values))
+        exe = pandoc()  # in the key: a Pandoc installed since (an export downloads one) sets the citations again
+        key = (str(folder), meta.get("style", ""), refs.stat().st_mtime_ns if refs.is_file() else 0, tuple(values), exe)
         cached = self._previews.get(key)
         if cached is None:
             shown, entries, notes = self._citations(folder, meta, groups)
@@ -964,7 +965,7 @@ class Documents:
             if len(self._previews) >= 16:
                 self._previews.pop(next(iter(self._previews)))
             self._previews[key] = cached
-        return {"style": meta.get("style", ""), "cites": values, "title": "References", "processor": pandoc() is not None} | cached
+        return {"style": meta.get("style", ""), "cites": values, "title": "References", "processor": exe is not None} | cached
 
     # -- what could be cited for a claim
     def support(self, doc: str, claim: str, k: int = 8) -> dict:

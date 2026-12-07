@@ -243,9 +243,40 @@ def test_downloads_off_no_fetch() -> None:
     check(got is None and spy.calls == 0, f"test_downloads_off_no_fetch: ensure() returns {got}, install called {spy.calls} times")
 
 
+def test_preview_after_install() -> None:
+    """A citation preview set without Pandoc is set again once Pandoc is installed (an export downloads it)."""
+    wiki = T / "wiki"  # documents.py reads the active wiki at import: a bare one here
+    wiki.mkdir(exist_ok=True)
+    (wiki / "wiki.toml").write_text(f'name = "pandoc"\n[kb]\ndir = "{(wiki / "kb").as_posix()}"\n', encoding="utf-8")
+    os.environ["LITWIK_WIKI"] = str(wiki)
+    from litwik import documents
+
+    clean()
+    folder = T / "doc"
+    folder.mkdir(exist_ok=True)
+    docs = documents.Documents.__new__(documents.Documents)  # only what citation_preview reads; no wiki
+    docs._previews = {}
+    docs.folder = lambda doc: folder
+    docs._meta = lambda f: {"style": "apa"}
+    docs._refs = lambda f: []
+    docs._corpus = lambda: set()
+    calls: list[str | None] = []
+
+    def citations(f, meta, groups):
+        calls.append(documents.pandoc())
+        return [], [], [] if calls[-1] else ["Pandoc was not found"]
+
+    docs._citations = citations
+    before = docs.citation_preview("d", [])
+    place(programs.pandoc_installed())
+    after = docs.citation_preview("d", [])
+    check(len(calls) == 2 and before["notes"] and not after["notes"] and after["processor"],
+          f"test_preview_after_install: set again with Pandoc: {len(calls)} sets, notes {after['notes']}, processor {after['processor']}")
+
+
 print(f"temp folder: {T}")
 for test in (test_targets, test_install_extracts_only_program, test_bad_hash_installs_nothing, test_member_link_refused,
-             test_path_pandoc_first, test_installed_copy_found, test_downloads_off_no_fetch):
+             test_path_pandoc_first, test_installed_copy_found, test_downloads_off_no_fetch, test_preview_after_install):
     print(f"== {test.__name__}")
     try:
         test()
