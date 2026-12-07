@@ -232,14 +232,21 @@ def test_installed_copy_found() -> None:
 
 def test_downloads_off_no_fetch() -> None:
     clean()
-    os.environ["LITWIK_NO_DOWNLOADS"] = "1"
-    held, spy = get_pandoc.install, Spy()
-    get_pandoc.install = spy
+    hf_offline = os.environ.pop("HF_HUB_OFFLINE", None)  # run_portable.py sets it: only LITWIK_NO_DOWNLOADS may turn downloads off here
     try:
-        got = quiet(get_pandoc.ensure)
+        allowed = get_xpdf.downloads_off()
+        os.environ["LITWIK_NO_DOWNLOADS"] = "1"
+        held, spy = get_pandoc.install, Spy()
+        get_pandoc.install = spy
+        try:
+            got = quiet(get_pandoc.ensure)
+        finally:
+            get_pandoc.install = held
+            del os.environ["LITWIK_NO_DOWNLOADS"]
     finally:
-        get_pandoc.install = held
-        del os.environ["LITWIK_NO_DOWNLOADS"]
+        if hf_offline is not None:
+            os.environ["HF_HUB_OFFLINE"] = hf_offline
+    check(allowed == "", f"test_downloads_off_no_fetch: downloads are on before LITWIK_NO_DOWNLOADS is set ({allowed!r})")
     check(got is None and spy.calls == 0, f"test_downloads_off_no_fetch: ensure() returns {got}, install called {spy.calls} times")
 
 
