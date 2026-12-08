@@ -712,6 +712,17 @@ def _log(wiki: config.Wiki, record: dict) -> None:
         pass
 
 
+def _papers(works) -> list[set[str]]:
+    """The papers these works are, each as the DOIs it goes by. Each wiki keys its works by its own record ID (an
+    OpenAlex ID in one, a PMID in another), so works are one paper when their DOIs meet, not when their IDs do."""
+    papers: list[set[str]] = []
+    for work in works:
+        dois = (set(work["dois"]) | {work["doi"]}) - {""}
+        met = [p for p in papers if p & dois] if dois else []
+        papers = [p for p in papers if p not in met] + [dois.union(*met)]
+    return papers
+
+
 def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str = "", source: str = "") -> tuple[int, dict]:
     """Take a PDF sent with the DOI of the page it came from (or none, from a tab showing the PDF itself), and save
     it as raw/inbox/<citekey>.pdf in every served wiki that has a page with that DOI and lacks its PDF. Gives the HTTP
@@ -758,9 +769,10 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
                     hits[name, work["openalex"]] = work
         if not hits:
             return None
-        if len({key[1] for key in hits}) > 1:
-            return 409, {"error": "the PDF's first page gives several DOIs (" + ", ".join(own) + "), so it is not clear which "
-                         "paper it is; save it from the paper's own page"}
+        if len(_papers(hits.values())) > 1:
+            return 409, {"error": ("the PDF's first page gives several DOIs (" + ", ".join(own) + "), so it is not clear which paper it is"
+                                   if not claimed else f"the DOI {claimed} is a record of several papers in the wikis")
+                         + "; save it from the paper's own page"}
         if read is None:
             return 409, {"error": "without Poppler the service cannot check the PDF of a paper the wiki has not read"}
         saved, skipped, notes = [], [], []

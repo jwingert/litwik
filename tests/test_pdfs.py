@@ -737,6 +737,31 @@ if POPPLER:
     check(status == 409 and call("/api/pdfs/match?doi=10.7000/scope.1", headers={"Origin": pdfs.EXTENSION_ORIGIN})[0] == 200,
           "the extension's origin reaches both routes for such a paper as for one of the wiki")
 
+    # The same paper in two wikis under each wiki's own record ID (an OpenAlex ID in one, a PMID in the other).
+    db = sqlite3.connect(W1.db_path)
+    db.execute("INSERT INTO candidates (openalex, doi, title, year, first_author, type, decision) VALUES "
+               "('S9', '10.7000/scope.9', 'A study two wikis keep under two record IDs', 2019, 'Ida Twice', 'article', 'include')")
+    db.commit()
+    db.close()
+    db = sqlite3.connect(W2.db_path)
+    db.executescript(CANDIDATES_DDL)
+    db.execute(ahead.DDL)
+    db.execute("INSERT INTO candidates (openalex, doi, title, year, first_author, type, decision) VALUES "
+               "('PMID:9', '10.7000/scope.9', 'A study two wikis keep under two record IDs', 2019, 'Ida Twice', 'article', 'include')")
+    db.commit()
+    db.close()
+    S9 = paperpdf.article(doi="10.7000/scope.9", title="A study two wikis keep under two record IDs")
+    status, twice = call("/api/pdfs/inbox?doi=10.7000/scope.9", S9)
+    in_one, in_two = W1.fulltext_dir / "inbox" / "S9.pdf", W2.fulltext_dir / "inbox" / "PMID:9.pdf"
+    check(status == 200 and sorted(x["wiki"] for x in twice["saved"]) == ["one", "two"]
+          and in_one.read_bytes() == S9 and in_two.read_bytes() == S9,
+          "one paper that two wikis keep under different record IDs (an OpenAlex ID, a PMID) is one paper: each wiki keeps its PDF")
+    status, both = call("/api/pdfs/inbox", make_pdf("Commentary", "On doi:10.7000/scope.9 and doi:10.7000/scope.6"))
+    check(status == 409 and "several DOIs" in both["error"] and "10.7000/scope.6" in both["error"],
+          "a first page that gives the DOIs of two different papers still names neither")
+    in_one.unlink()
+    in_two.unlink()
+
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = ahead.cmd_add([], "", True)
