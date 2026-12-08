@@ -47,7 +47,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, config, install, lookup, owntext, pdfs, runs, servicetoken
+from . import __version__, config, docxcopy, install, lookup, owntext, pdfs, runs, servicetoken
 
 LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
 DEFAULT_PORT = 8765
@@ -427,7 +427,7 @@ class FirstRun:
         what it opens must be closed by the task that opened it)."""
         from starlette.concurrency import run_in_threadpool
 
-        full = await run_in_threadpool(create_app, {name: wiki}, self.port, self.file_inbox)
+        full = await run_in_threadpool(create_app, {name: wiki}, self.port, self.file_inbox, docx_copies=True)
         inner = full.app.app  # create_app's wrapping, outside in: LocalOnly → remote.Relay → Starlette
         started, self._stop = asyncio.Event(), asyncio.Event()
 
@@ -769,14 +769,15 @@ class HandedOver:
             self._timers.clear()
 
 
-def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inbox: bool = False, published: str = "",
-               networks: list[str] | None = None, members_file: Path | None = None, usage_file: Path | None = None):
+def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inbox: bool = False, docx_copies: bool = False,
+               published: str = "", networks: list[str] | None = None, members_file: Path | None = None, usage_file: Path | None = None):
     """The ASGI app. Imports the query code here, after the process's first wiki is settled (common.py reads it).
 
     `published` (a release id) makes it the published service `litwik serve` runs: reads, search and MCP only, for
     the lab members in `members_file` on `networks` (members.MembersOnly), and no folder of this computer in its answers.
     The published service logs every member tool call (the tools route and MCP) to `usage_file` (default
-    ~/.litwik/usage.sqlite; usage.py); any other app logs nothing."""
+    ~/.litwik/usage.sqlite; usage.py); any other app logs nothing. `docx_copies` keeps the switched-on documents' .docx
+    copies rebuilt (docxcopy.Copier); only `litwik service` turns it on."""
     if published and (not networks or members_file is None):
         raise ValueError("a published service needs the networks it answers and its members file")
     from starlette.applications import Starlette
@@ -826,6 +827,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     # PDFs that land in a wiki's raw/inbox/ are filed as they arrive (pdfs.Watcher). Only the service started by
     # `litwik service` does this: an app made for a test, or by another program, files nothing unless it asks to.
     inbox = pdfs.Watcher(wikis) if file_inbox and not published else None
+    # the .docx copies documents keep by themselves (docxcopy.py), also only in the service `litwik service` starts
+    copier = docxcopy.Copier(docs) if docx_copies and not published else None
     handed = HandedOver(wikis, jobs)
 
     def adopt(name: str, wiki: config.Wiki) -> None:
@@ -1436,7 +1439,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         Route(f"{base}/documents/{{doc}}", document_route(
             lambda d, r, data: d.save(doc_id(r), None if data.get("html") is None else str(data["html"]), data.get("stamp"), data.get("title"),
                                       data.get("style"), data.get("page") if isinstance(data.get("page"), dict) else None,
-                                      data.get("folders") if isinstance(data.get("folders"), list) else None),
+                                      data.get("folders") if isinstance(data.get("folders"), list) else None, data.get("docx_copy")),
             body=True), methods=["PUT"]),
         # the folders linked to a document: their files, one file's text or picture, and the system's dialog to choose one
         Route(f"{base}/documents/{{doc}}/linked", document_route(
@@ -1468,6 +1471,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         threading.Thread(target=warm, daemon=True).start()
         if inbox is not None:
             inbox.start()
+        if copier is not None:
+            copier.start()
         async with contextlib.AsyncExitStack() as stack:
             # a published service mounts no chats' server, so it has no session manager to run
             for server in (*(() if published else (chat_server,)), *servers.values()):
@@ -1477,6 +1482,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             finally:
                 if inbox is not None:
                     inbox.stop()
+                if copier is not None:
+                    copier.stop()
                 handed.stop()
                 updates.stop_all()
                 jobs.stop_all()
@@ -1862,7 +1869,7 @@ def main() -> int:
 
     # with no wiki yet, the app opens on making the first one, and the rest of the service starts when it exists; the
     # lab server wikis are read through remote.Relay from the start, and chats on them run here (FirstRun)
-    app = (create_app(wikis, args.port, file_inbox=not args.no_filing) if wikis
+    app = (create_app(wikis, args.port, file_inbox=not args.no_filing, docx_copies=True) if wikis
            else LocalOnly(remote_mod.Relay(FirstRun(args.port, not args.no_filing)), args.port))
     if args.idle is not None:
         from . import search as search_mod

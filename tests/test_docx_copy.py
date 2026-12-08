@@ -1,4 +1,6 @@
-"""Tests for the whole-file .docx export (documents.Documents.export): a temp file in exports/, then a swap.
+"""Tests for the whole-file .docx export (documents.Documents.export): a temp file in exports/, then a swap; and for the
+copy kept by itself (docxcopy.py): the `docx_copy` switch, the 30 s rule, and the Word and LibreOffice owner files.
+The copier's looks are called directly with `now`, and modification times are set with os.utime: no thread is started.
 
 Run:  litwik's Python:  python tests/test_docx_copy.py   (or through tests/run_portable.py)
 
@@ -9,6 +11,7 @@ and no Pandoc of the computer is used. Exit code 0 when every check passes.
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import shutil
 import sys
@@ -40,7 +43,8 @@ def make_wiki(name: str) -> Path:
 WIKI = make_wiki("a")
 os.environ["LITWIK_WIKI"] = str(WIKI)  # common.py reads the active wiki when it is imported
 
-from litwik import build, common, config, docxwrite, documents, get_pandoc  # noqa: E402
+from litwik import build, common, config, docxcopy, docxwrite, documents, get_pandoc  # noqa: E402
+import time  # noqa: E402
 
 documents.coverage = lambda statement, passages, *args, **kwargs: [0.9 for _ in passages]  # no model
 documents.pandoc = lambda: None  # no Pandoc of the computer is found
@@ -128,10 +132,208 @@ def test_failed_export_keeps_old():
     check(len(list((folder / "exports").iterdir())) == 1, "exports/ holds 1 file (the temp file is removed)")
 
 
+def own_doc(title: str, docs: documents.Documents | None = None) -> tuple[documents.Documents, str, Path]:
+    """A new document in a documents folder of its own, so a look sees only this test's documents."""
+    docs = docs or documents.Documents(config.load(WIKI))
+    docs.root = T / "roots" / documents.slugify(title)
+    doc = docs.create(title)["id"]
+    return docs, doc, docs.folder(doc)
+
+
+def set_time(path: Path, seconds: float) -> None:
+    os.utime(path, (seconds, seconds))
+
+
+def copy_of(folder: Path) -> Path:
+    return folder / "exports" / f"{folder.name}.docx"
+
+
+def built(title: str, now: float) -> tuple[documents.Documents, str, Path]:
+    """A switched-on document with a copy made from a draft of `now - 100`, then the draft newer and quiet (`now - 31`)."""
+    docs, doc, folder = own_doc(title)
+    docs.save(doc, None, docx_copy=True)
+    set_time(folder / "draft.html", now - 100)
+    docs.export(doc)
+    set_time(folder / "draft.html", now - 31)
+    return docs, doc, folder
+
+
+def test_save_stores_switch():
+    docs, doc, folder = own_doc("Switch")
+    saved = docs.save(doc, None, docx_copy=True)
+    meta = json.loads((folder / "document.json").read_text(encoding="utf-8"))
+    check(meta.get("docx_copy") is True, 'save(docx_copy=True) stores "docx_copy": true in document.json')
+    check(saved.get("docx_copy") is True, "save returns docx_copy True")
+    before = (folder / "document.json").read_bytes()
+    try:
+        docs.save(doc, None, docx_copy="yes")
+        check(False, 'save(docx_copy="yes") raises DocumentError')
+    except documents.DocumentError as e:
+        check(str(e) == "docx_copy is true or false", 'save(docx_copy="yes") raises DocumentError("docx_copy is true or false")')
+    check((folder / "document.json").read_bytes() == before, "a refused docx_copy writes nothing")
+
+
+def test_rebuilds_after_quiet():
+    now = time.time()
+    docs, doc, folder = own_doc("Quiet")
+    docs.save(doc, None, docx_copy=True)
+    set_time(folder / "draft.html", now - 31)
+    got = docxcopy.Copier({"a": docs}).look(now)
+    check(got == [doc], f"look(now) rebuilds a draft quiet for 31 s (got {got})")
+    out = copy_of(folder)
+    check(out.is_file() and out.stat().st_mtime_ns == (folder / "draft.html").stat().st_mtime_ns, "the copy's time is the draft's")
+    check(docs.get(doc)["docx_copy_state"] == "current", "the state is current")
+    check(docs.get(doc)["docx_copy"] is True, "get reports docx_copy True")
+
+
+def test_waits_while_typing():
+    now = time.time()
+    docs, doc, folder = own_doc("Typing")
+    docs.save(doc, None, docx_copy=True)
+    set_time(folder / "draft.html", now - 5)
+    got = docxcopy.Copier({"a": docs}).look(now)
+    check(got == [], f"look(now) waits on a draft changed 5 s ago (got {got})")
+    check(not copy_of(folder).exists(), "no copy is made")
+    check(docs.get(doc)["docx_copy_state"] == "waiting", "the state is waiting")
+
+
+def test_off_by_default():
+    now = time.time()
+    docs, doc, folder = own_doc("Off")
+    set_time(folder / "draft.html", now - 31)
+    got = docxcopy.Copier({"a": docs}).look(now)
+    check(got == [], f"a new document is not copied (got {got})")
+    check(docs.get(doc)["docx_copy_state"] == "off", "the state is off")
+    check(docs.get(doc)["docx_copy"] is False, "get reports docx_copy False")
+
+
+def test_skips_word_owner():
+    now = time.time()
+    docs, doc, folder = built("Word owner", now)
+    out = copy_of(folder)
+    before = out.read_bytes()
+    (folder / "exports" / f"~${out.name[2:]}").write_bytes(b"owner")
+    got = docxcopy.Copier({"a": docs}).look(now)
+    check(got == [], f"a copy open in Word is not rebuilt (got {got})")
+    check(out.read_bytes() == before, "the copy's bytes are unchanged")
+    check(docs.get(doc)["docx_copy_state"] == "open", "the state is open")
+
+
+def test_skips_libreoffice_lock():
+    now = time.time()
+    docs, doc, folder = built("LibreOffice lock", now)
+    out = copy_of(folder)
+    before = out.read_bytes()
+    (folder / "exports" / f".~lock.{out.name}#").write_bytes(b"owner")
+    got = docxcopy.Copier({"a": docs}).look(now)
+    check(got == [], f"a copy open in LibreOffice is not rebuilt (got {got})")
+    check(out.read_bytes() == before, "the copy's bytes are unchanged")
+
+
+def test_refused_replace_keeps_copy():
+    now = time.time()
+    docs, doc, folder = built("Refused replace", now)
+    out = copy_of(folder)
+    before = out.read_bytes()
+    held = documents.os.replace
+
+    def refused(*args, **kwargs):
+        raise PermissionError("the file is in use")
+
+    documents.os.replace = refused
+    try:
+        got = docxcopy.Copier({"a": docs}).look(now)
+    finally:
+        documents.os.replace = held
+    check(got == [], f"a refused swap rebuilds nothing (got {got})")
+    check(out.read_bytes() == before, "the copy's bytes are unchanged")
+    check(len(list((folder / "exports").iterdir())) == 1, "exports/ holds 1 file")
+    check(docs.get(doc)["docx_copy_state"] == "open", "the state is open")
+
+
+def test_edit_during_build_rebuilds():
+    now = time.time()
+    docs, doc, folder = own_doc("Edit during build")
+    docs.save(doc, None, docx_copy=True)
+    set_time(folder / "draft.html", now - 31)
+    held = docxwrite.write
+
+    def editing(*args, **kwargs):
+        result = held(*args, **kwargs)
+        set_time(folder / "draft.html", now + 1)
+        return result
+
+    docxwrite.write = editing
+    try:
+        docxcopy.Copier({"a": docs}).look(now)
+        out = copy_of(folder)
+        check(out.is_file() and out.stat().st_mtime_ns < (folder / "draft.html").stat().st_mtime_ns,
+              "a draft saved during the build is newer than the copy")
+        got = docxcopy.Copier({"a": docs}).look(now + 40)
+        check(got == [doc], f"the next quiet look rebuilds it (got {got})")
+    finally:
+        docxwrite.write = held
+
+
+def test_download_clears_failure():
+    now = time.time()
+    docs, doc, folder = own_doc("Download clears")
+    docs.save(doc, None, docx_copy=True)
+    docxcopy.ERRORS[str(folder)] = "boom"
+    docs.export(doc)
+    meta = json.loads((folder / "document.json").read_text(encoding="utf-8"))
+    check(docxcopy.state(folder, meta) == "current", "a copy made by Download is current, whatever ERRORS holds")
+    docxcopy.Copier({"a": docs}).look(now)
+    check(str(folder) not in docxcopy.ERRORS, "the next look clears the failure")
+
+
+def test_bad_wiki_value_falls_back():
+    now = time.time()
+    docs, doc, folder = own_doc("Bad wiki value")
+    meta = json.loads((folder / "document.json").read_text(encoding="utf-8"))
+    (folder / "document.json").write_text(json.dumps(meta | {"wiki": ["x"], "docx_copy": True}), encoding="utf-8")
+    set_time(folder / "draft.html", now - 31)
+    got = docxcopy.Copier({"a": docs}).look(now)
+    check(got == [doc], f'"wiki": ["x"] falls back to the first served wiki (got {got})')
+
+
+def test_uses_document_wiki():
+    now = time.time()
+    docs_a = documents.Documents(config.load(WIKI))
+    docs_b = documents.Documents(config.load(make_wiki("b")))
+    docs_a, doc, folder = own_doc("Document wiki", docs_a)
+    docs_b.root = docs_a.root
+    meta = json.loads((folder / "document.json").read_text(encoding="utf-8"))
+    (folder / "document.json").write_text(json.dumps(meta | {"wiki": "b", "docx_copy": True}), encoding="utf-8")
+    set_time(folder / "draft.html", now - 31)
+    calls = []
+
+    def spy(name):
+        def export(doc, *args, **kwargs):
+            calls.append(name)
+            return {}
+        return export
+
+    docs_a.export, docs_b.export = spy("a"), spy("b")
+    docxcopy.Copier({"a": docs_a, "b": docs_b}).look(now)
+    check(calls == ["b"], f'the export runs on docs["b"] (got {calls})')
+
+
 if __name__ == "__main__":
     test_export_stamps_draft_time()
     test_unless_open_refuses()
     test_failed_export_keeps_old()
+    test_save_stores_switch()
+    test_rebuilds_after_quiet()
+    test_waits_while_typing()
+    test_off_by_default()
+    test_skips_word_owner()
+    test_skips_libreoffice_lock()
+    test_refused_replace_keeps_copy()
+    test_edit_during_build_rebuilds()
+    test_download_clears_failure()
+    test_bad_wiki_value_falls_back()
+    test_uses_document_wiki()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

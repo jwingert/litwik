@@ -1,0 +1,138 @@
+"""The .docx copy a document keeps by itself: exports/<doc>.docx, rebuilt from the draft without pressing Download.
+
+A document opts in with the `docx_copy` switch (document.json "docx_copy": true). The copy is rebuilt once the draft
+has not changed for 30 s (QUIET_S), so it is never built while someone is typing, and it is looked at every 10 s
+(EVERY). A copy whose modification time is the draft's or later is current (Documents.export stamps the copy with the
+draft's time).
+
+A copy open in Word or LibreOffice is never replaced: Word keeps an owner file beside it (~$<name>, with the first one
+or two letters of the name dropped for longer names), LibreOffice a lock file (.~lock.<name>#). While one is there,
+the copy is left as it is and tried again at a later look.
+
+The copier runs only in the service `litwik service` starts (service.create_app with docx_copies=True); an app made by a
+test or by `litwik serve` keeps no copy.
+"""
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .documents import Documents
+
+QUIET_S = 30.0  # the draft must be this long unchanged before its copy is rebuilt
+EVERY = 10.0  # seconds between looks
+
+# folder path → "open" (the copy was open in Word or LibreOffice) or the text of the error of the last rebuild
+ERRORS: dict[str, str] = {}
+
+
+def owner_file(out: Path) -> Path | None:
+    """The file Word or LibreOffice keeps beside `out` while it has `out` open; None when there is none."""
+    name = out.name
+    for candidate in (out.parent / f"~${name}", out.parent / f"~${name[1:]}", out.parent / f"~${name[2:]}",  # Word
+                      out.parent / f".~lock.{name}#"):  # LibreOffice
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def state(folder: Path, meta: dict) -> str:
+    """The copy's state for the editor: off, open, current, failed or waiting. Never fails: a document read does not
+    fail over its copy."""
+    if meta.get("docx_copy") is not True:
+        return "off"
+    out = folder / "exports" / f"{folder.name}.docx"
+    try:
+        if owner_file(out) is not None:
+            return "open"
+        if out.is_file() and out.stat().st_mtime_ns >= (folder / "draft.html").stat().st_mtime_ns:
+            return "current"  # a copy made current by Download counts, whatever ERRORS holds
+    except OSError:
+        return "waiting"
+    if ERRORS.get(str(folder)) == "open":
+        return "open"
+    if str(folder) in ERRORS:
+        return "failed"
+    return "waiting"
+
+
+class Copier:
+    """Rebuilds the switched-on documents' copies. `docs` is the service's own mapping of wiki name → Documents, read
+    at each look, so a wiki adopted later counts. `start` looks every `every` seconds on a thread of its own."""
+
+    def __init__(self, docs: Mapping[str, Documents], every: float = EVERY):
+        self.docs, self.every = docs, every
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="litwik-docx-copy", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.every):
+            try:
+                self.look()
+            except Exception as exc:  # one look that fails must not end the copying
+                print(f"  docx copy look failed: {exc}", file=sys.stderr, flush=True)
+
+    def look(self, now: float | None = None) -> list[str]:
+        """One look at every served documents folder. Gives the names of the documents whose copy was rebuilt."""
+        from .documents import SLUG, DocumentError, Documents
+
+        if now is None:
+            now = time.time()
+        by_root: dict[Path, list[tuple[str, Documents]]] = {}
+        for name, d in list(self.docs.items()):  # a wiki kept after a failed reload can hold an older root
+            by_root.setdefault(d.root, []).append((name, d))
+        made: list[str] = []
+        for root, served in by_root.items():
+            if not root.is_dir():
+                continue
+            for folder in sorted(root.iterdir()):
+                if not SLUG.match(folder.name) or not (folder / "draft.html").is_file():
+                    continue
+                try:
+                    try:
+                        meta = Documents._json(folder, "document.json", dict, "a JSON object")
+                    except DocumentError:
+                        continue  # unreadable: skipped, never written
+                    if meta is None or meta.get("docx_copy") is not True:
+                        continue
+                    out = folder / "exports" / f"{folder.name}.docx"
+                    drafted = (folder / "draft.html").stat()
+                    if out.is_file() and drafted.st_mtime_ns <= out.stat().st_mtime_ns:
+                        ERRORS.pop(str(folder), None)
+                        continue
+                    if now - drafted.st_mtime < QUIET_S:
+                        continue
+                    if owner_file(out) is not None:
+                        ERRORS[str(folder)] = "open"
+                        continue
+                    wiki = meta.get("wiki")
+                    exporter = next((d for name, d in served if isinstance(wiki, str) and name == wiki), served[0][1])
+
+                    def check(path: Path) -> None:
+                        if owner_file(path) is not None:
+                            raise PermissionError(f"{path.name} is open in Word or LibreOffice")
+
+                    try:
+                        exporter.export(folder.name, unless_open=check)
+                    except PermissionError:
+                        ERRORS[str(folder)] = "open"
+                        continue
+                    ERRORS.pop(str(folder), None)
+                    made.append(folder.name)
+                except Exception as exc:  # OSError included: one document's failure never stops the look
+                    ERRORS[str(folder)] = str(exc)
+                    print(f"  docx copy of {folder.name} failed: {exc}", file=sys.stderr, flush=True)
+        return made

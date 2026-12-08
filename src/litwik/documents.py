@@ -57,7 +57,7 @@ import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import docxread, docxwrite, linked, review, richdoc
+from . import docxcopy, docxread, docxwrite, linked, review, richdoc
 from .common import connect, figure_path
 from . import config
 from .config import Wiki, home
@@ -452,24 +452,27 @@ class Documents:
                 "context": sorted(p.name for p in (folder / "context").glob("*") if p.is_file()) if (folder / "context").is_dir() else [],
                 "folders": linked.stored(meta),
                 "can_export": {"docx": True, "pdf": os.name == "nt"}, "citation_styles": pandoc() is not None,
-                "cutoff": self._cutoff(self.kb.conn()) if self.wiki.db_path.is_file() else 0.5}
+                "cutoff": self._cutoff(self.kb.conn()) if self.wiki.db_path.is_file() else 0.5,
+                "docx_copy": meta.get("docx_copy") is True, "docx_copy_state": docxcopy.state(folder, meta)}
 
     @_holding
     def save(self, doc: str, text: str | None, stamp: str | None = None, title: str | None = None, style: str | None = None,
-             page: dict | None = None, folders: list | None = None) -> dict:
+             page: dict | None = None, folders: list | None = None, docx_copy: bool | None = None) -> dict:
         """Write the draft (its HTML) and any changed settings. `stamp` is the one the caller last read: when the file
         has changed since (the agent, or another window, wrote it), nothing is written and the current text comes
         back with conflict set. `text` None leaves the draft alone. `folders` is the list of folders linked to the
-        document ({name, path}); each must exist."""
+        document ({name, path}); each must exist. `docx_copy` switches the .docx copy kept by itself (docxcopy.py)."""
         folder = self.folder(doc)
         meta = self._readable(folder)
+        if docx_copy is not None and not isinstance(docx_copy, bool):
+            raise DocumentError("docx_copy is true or false")
         draft = self.draft(folder)
         if text is not None:
             if stamp is not None and stamp != self._stamp(draft):
                 return self.get(doc) | {"conflict": True}
             self._keep_if_stale(folder, "auto", AUTO_SNAPSHOT_S)
             self._write(draft, text)
-        if title is not None or style is not None or page is not None or folders is not None:
+        if title is not None or style is not None or page is not None or folders is not None or docx_copy is not None:
             if style is not None and style and not STYLE.match(style):
                 raise DocumentError("a citation style is named like 'nature' or 'apa' (letters, digits, hyphens)")
             meta |= {k: v for k, v in (("title", title), ("style", style)) if v is not None}
@@ -477,8 +480,11 @@ class Documents:
                 meta["page"] = self._page(page)
             if folders is not None:
                 meta["folders"] = self._linked(linked.clean, folders, linked.stored(meta))
+            if docx_copy is not None:
+                meta["docx_copy"] = docx_copy
             self._write(folder / "document.json", json.dumps(meta, indent=2) + "\n")
-        return {"id": doc, "stamp": self._stamp(draft), "conflict": False, **meta, "folders": linked.stored(meta)}
+        return {"id": doc, "stamp": self._stamp(draft), "conflict": False, **meta, "folders": linked.stored(meta),
+                "docx_copy": meta.get("docx_copy") is True}
 
     # -- folders linked to the document (linked.py): the user's own figures, code and notes, read where they are
     @staticmethod
