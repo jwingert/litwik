@@ -206,6 +206,14 @@ interface CheckPart {
   text: string;
   n: number;
 }
+/** The badge beside the Keep .docx switch, by the copy's state (docxcopy.state). */
+const DOCX_COPY: Record<Exclude<DocumentFull['docx_copy_state'], 'off'>, { label: string; tone: 'ok' | 'warn' | 'bad' }> = {
+  current: { label: 'copy current', tone: 'ok' },
+  waiting: { label: 'copy waiting', tone: 'warn' },
+  open: { label: 'open in Word', tone: 'warn' },
+  failed: { label: 'copy failed', tone: 'bad' },
+};
+
 type Panel = 'chat' | 'cite' | 'figures' | 'files' | 'check' | 'review';
 const PANELS: Panel[] = ['chat', 'cite', 'figures', 'files', 'check', 'review'];
 const PANEL_KEPT = 'litwik.write.panel';
@@ -272,7 +280,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   }, [doc, adopt]);
 
   const save = useCallback(
-    async (changes: { title?: string; style?: string; page?: PageSetup } = {}, force = false): Promise<void> => {
+    async (changes: { title?: string; style?: string; page?: PageSetup; docx_copy?: boolean } = {}, force = false): Promise<void> => {
       const settingsOnly = Object.keys(changes).length > 0 && live.current.state === 'saved';
       if (!settingsOnly) setState('saving');
       try {
@@ -283,7 +291,19 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           return;
         }
         live.current.stamp = result.stamp;
-        setLoaded((d) => (d ? { ...d, title: result.title, style: result.style, page: result.page } : d));
+        setLoaded((d) =>
+          d
+            ? {
+                ...d,
+                title: result.title,
+                style: result.style,
+                page: result.page,
+                docx_copy: result.docx_copy,
+                // the state until the next look of the 4 s poll
+                docx_copy_state: changes.docx_copy === undefined ? d.docx_copy_state : result.docx_copy ? 'waiting' : 'off',
+              }
+            : d,
+        );
         if (!settingsOnly) {
           setState(live.current.text === sent ? 'saved' : 'unsaved');
           setSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
@@ -335,7 +355,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         .get(wiki.name, doc)
         .then((d) => {
           if (live.current.state === 'saved' && d.stamp !== live.current.stamp) adopt(d);
-          else if (live.current.state === 'saved') setLoaded((old) => (old ? { ...old, refs: d.refs, figures: d.figures } : old));
+          else if (live.current.state === 'saved') setLoaded((old) => (old ? { ...old, refs: d.refs, figures: d.figures, docx_copy_state: d.docx_copy_state } : old));
         })
         .catch(() => undefined);
     }, 4000);
@@ -553,6 +573,18 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         <button type="button" className="btn" disabled={!loaded.can_export.docx || working !== ''} onClick={() => void runExport('docx')}>
           <Download size={14} /> {working === 'docx' ? 'Writing' : 'Word'}
         </button>
+        {loaded.can_export.docx ? (
+          <label
+            className="write__styled"
+            title={`Rebuild exports/${doc}.docx by itself once the draft has not changed for at least 30 s (checked every 10 s while litwik service runs); paused while Word or LibreOffice has it open`}
+          >
+            <input type="checkbox" checked={loaded.docx_copy} onChange={(e) => void save({ docx_copy: e.target.checked })} />
+            Keep .docx
+            {loaded.docx_copy && loaded.docx_copy_state !== 'off' ? (
+              <span className={`badge ${DOCX_COPY[loaded.docx_copy_state].tone}`}>{DOCX_COPY[loaded.docx_copy_state].label}</span>
+            ) : null}
+          </label>
+        ) : null}
         <button type="button" className="btn" disabled={!loaded.can_export.pdf || working !== ''} onClick={() => void runExport('pdf')}>
           <Download size={14} /> {working === 'pdf' ? 'Writing' : 'PDF'}
         </button>

@@ -39,6 +39,9 @@ export interface DocumentFull {
   /** folders of the user's own working files linked to this document (linked.py) */
   folders: LinkedFolder[];
   can_export: { docx: boolean; pdf: boolean };
+  /** exports/<doc>.docx is rebuilt by itself once the draft has not changed for 30 s (docxcopy.py) */
+  docx_copy: boolean;
+  docx_copy_state: 'off' | 'waiting' | 'current' | 'open' | 'failed';
   /** the relevance from which the corpus clearly covers a statement */
   cutoff: number;
   conflict?: boolean;
@@ -99,6 +102,7 @@ export interface SaveResult {
   page: PageSetup;
   html?: string;
   folders?: LinkedFolder[];
+  docx_copy: boolean;
 }
 
 export interface CheckedCitation {
@@ -258,7 +262,7 @@ export const documentsApi = {
   importWord: (wiki: string, name: string, data: string) => send<DocumentFull & { imported: Imported }>(`${root(wiki)}/import`, 'POST', { name, data }),
   get: (wiki: string, doc: string) => send<DocumentFull>(one(wiki, doc)),
   /** `html` null changes only the settings (title, citation style, page setup). */
-  save: (wiki: string, doc: string, html: string | null, stamp: string | null, changes: { title?: string; style?: string; page?: PageSetup; folders?: { name?: string; path: string }[] } = {}) =>
+  save: (wiki: string, doc: string, html: string | null, stamp: string | null, changes: { title?: string; style?: string; page?: PageSetup; folders?: { name?: string; path: string }[]; docx_copy?: boolean } = {}) =>
     send<SaveResult>(one(wiki, doc), 'PUT', { html, stamp, ...changes }),
   /** The files of the folders linked to a document. */
   linked: (wiki: string, doc: string) => send<LinkedListing>(`${one(wiki, doc)}/linked`),
