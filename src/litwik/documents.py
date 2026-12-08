@@ -867,6 +867,7 @@ class Documents:
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
+        docxcopy.record(folder, out, warnings)  # a Download's clean copy clears an automatic rebuild's warnings
         if fmt == "pdf":
             out = self._pdf_through_word(out)
         return {"file": str(out), "name": out.name, "warnings": warnings}

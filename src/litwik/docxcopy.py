@@ -5,7 +5,9 @@ document's settings (document.json: citation style, page setup): its stamp (`sta
 draft.html and document.json. The copy is rebuilt once that stamp is 30 s old (QUIET_S), so it is never built while
 someone is typing or changing settings, and it is looked at every 10 s (EVERY). A copy whose modification time is the
 stamp or later is current (Documents.export stamps the copy with `stamp`). A rebuild whose export returned warnings
-(something left out of the copy) keeps them in WARNINGS; the state is then "warnings" instead of "current".
+(something left out of the copy) keeps them in WARNINGS; the state is then "warnings" instead of "current". Every
+successful .docx export records its warnings there (`record`), a Download included, so the state describes the file on
+disk whoever wrote it.
 
 A copy open in Word or LibreOffice is never replaced: Word keeps an owner file beside it (~$<name>, with the first one
 or two letters of the name dropped for longer names), LibreOffice a lock file (.~lock.<name>#). While one is there,
@@ -39,6 +41,15 @@ def stamp(folder: Path) -> int:
     """The time the copy follows: the newer st_mtime_ns of draft.html and document.json (a missing document.json is 0)."""
     meta = folder / "document.json"
     return max((folder / "draft.html").stat().st_mtime_ns, meta.stat().st_mtime_ns if meta.is_file() else 0)
+
+
+def record(folder: Path, out: Path, warnings: list[str]) -> None:
+    """Keep the warnings of the export that just wrote `out` (the copy's time with them), or forget them when there are
+    none. Documents.export calls it after every .docx it puts in place."""
+    if warnings:
+        WARNINGS[str(folder)] = (out.stat().st_mtime_ns, list(warnings))
+    else:
+        WARNINGS.pop(str(folder), None)
 
 
 def owner_file(out: Path) -> Path | None:
@@ -147,11 +158,9 @@ class Copier:
                         continue
                     ERRORS.pop(str(folder), None)
                     warnings = list(result.get("warnings") or []) if isinstance(result, dict) else []
+                    record(folder, out, warnings)  # export() records too; a spy standing in for it does not
                     if warnings:
-                        WARNINGS[str(folder)] = (out.stat().st_mtime_ns, warnings)
                         print(f"  docx copy of {folder.name} has warnings: {'; '.join(warnings)}", file=sys.stderr, flush=True)
-                    else:
-                        WARNINGS.pop(str(folder), None)
                     made.append(folder.name)
                 except Exception as exc:  # OSError included: one document's failure never stops the look
                     ERRORS[str(folder)] = str(exc)

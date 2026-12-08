@@ -420,6 +420,30 @@ def test_rebuild_warnings_shown():
     check(docs.get(doc)["docx_copy_warnings"] == [], "docx_copy_warnings is []")
 
 
+def test_download_clears_warnings():
+    now = time.time()
+    docs, doc, folder = own_doc("Download clears warnings")
+    docs.save(doc, None, docx_copy=True)
+    settle(folder, now - 100)
+    set_time(folder / "draft.html", now - 100)
+    held = documents.Documents._docx
+
+    def warned(self, *args, **kwargs):
+        held(self, *args, **kwargs)
+        return ["picture left out"]
+
+    documents.Documents._docx = warned
+    try:
+        got = docxcopy.Copier({"a": docs}).look(now)
+    finally:
+        documents.Documents._docx = held
+    check(got == [doc], f"look(now) rebuilds the copy with warnings (got {got})")
+    check(docs.get(doc)["docx_copy_state"] == "warnings", "the state is warnings")
+    docs.export(doc)  # Download: same stamp, no warnings
+    check(docs.get(doc)["docx_copy_state"] == "current", "after a clean Download the state is current")
+    check(docs.get(doc)["docx_copy_warnings"] == [], "after a clean Download docx_copy_warnings is []")
+
+
 if __name__ == "__main__":
     test_export_stamps_draft_time()
     test_unless_open_refuses()
@@ -439,6 +463,7 @@ if __name__ == "__main__":
     test_settings_change_rebuilds()
     test_settings_wait_quiet()
     test_rebuild_warnings_shown()
+    test_download_clears_warnings()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
