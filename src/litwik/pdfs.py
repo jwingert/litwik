@@ -215,7 +215,8 @@ def short_cite(authors: str, year: str) -> str:
 
 
 def _names(folder: Path) -> set[str]:
-    return {p.name for p in folder.iterdir() if p.is_file()} if folder.is_dir() else set()
+    """The files of a folder by name, leaving out a `.` name: a PDF still being written waits as `.<name>.part`."""
+    return {p.name for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")} if folder.is_dir() else set()
 
 
 def _stamp(*folders: Path) -> tuple:
@@ -659,18 +660,43 @@ def _host(value: str) -> str:
 
 
 def _write_new(target: Path, data: bytes) -> str:
-    """Write a file that must not exist yet. '' when written; else why not (an existing file is never touched)."""
+    """Write a file that must not exist yet. '' when written; else why not (an existing file is never touched). The
+    bytes go to `.<name>.part` first and are linked in under the name only when complete, so no reader sees half a
+    file."""
     target.parent.mkdir(exist_ok=True)
+    part = target.with_name("." + target.name + ".part")
     try:
-        with open(target, "xb") as f:
-            f.write(data)
+        f = open(part, "xb")
     except FileExistsError:
         return "exists"
     except OSError as exc:
-        if target.exists() and target.stat().st_size != len(data):
-            target.unlink()  # our own partial write, never another file: "xb" made it
         return f"could not write {target.name}: {exc}"
+    try:
+        with f:
+            f.write(data)
+        os.link(part, target)
+    except FileExistsError:
+        return "exists"
+    except OSError as exc:
+        return f"could not write {target.name}: {exc}"
+    finally:
+        part.unlink(missing_ok=True)  # our own part file, never another: "xb" made it
     return ""
+
+
+def set_aside(path: Path) -> Path:
+    """Rename a refused file to the first of `<name>.refused`, `<name>.2.refused`, `<name>.3.refused`, … that does not
+    exist; linked, then unlinked, so an earlier refused file is never replaced. The new path."""
+    n = 1
+    while True:
+        new = path.with_name(f"{path.name}.refused" if n == 1 else f"{path.name}.{n}.refused")
+        try:
+            os.link(path, new)
+        except FileExistsError:
+            n += 1
+            continue
+        path.unlink()
+        return new
 
 
 def _save(wiki: config.Wiki, page: dict, data: bytes) -> tuple[bool, str]:

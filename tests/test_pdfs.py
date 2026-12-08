@@ -659,6 +659,30 @@ print("\n== 10. A paper the wiki has not read: its PDF goes to the search")
 doi_name = pdfs.work_file_name("DOI:10.1101/2025.11.15.688660")
 check(doi_name == "DOI%3A10.1101%2F2025.11.15.688660.pdf" and pdfs.work_of_file(Path(doi_name)) == "DOI:10.1101/2025.11.15.688660",
       "test_doi_id_name: a DOI record ID is percent-encoded into one file name, and decodes back to itself")
+half = T / "half"
+half.mkdir()
+seen_at_link: list[list[str]] = []
+real_link = os.link
+
+
+def watching_link(src, dst):
+    seen_at_link.append(sorted(p.name for p in half.iterdir()))
+    return real_link(src, dst)
+
+
+os.link = watching_link
+try:
+    half_why = pdfs._write_new(half / "S9.pdf", b"%PDF-1.4 whole\n%%EOF\n")
+finally:
+    os.link = real_link
+check(half_why == "" and len(seen_at_link) == 1 and ".S9.pdf.part" in seen_at_link[0] and "S9.pdf" not in seen_at_link[0]
+      and (half / "S9.pdf").read_bytes() == b"%PDF-1.4 whole\n%%EOF\n" and not any(p.name.endswith(".part") for p in half.iterdir()),
+      "test_no_half_pdf: an inbox PDF is written under a hidden .part name and shows under its own name only when complete")
+listed = T / "listed" / "raw" / "inbox"
+listed.mkdir(parents=True)
+(listed / ".x.pdf.part").write_bytes(b"%PDF-1.4 half")
+(listed / "y.pdf").write_bytes(b"%PDF-1.4 whole\n%%EOF\n")
+check(pdfs._names(listed) == {"y.pdf"}, "test_part_not_listed: a .part file being written is never listed in raw/inbox")
 import contextlib  # noqa: E402
 import io  # noqa: E402
 
@@ -797,6 +821,13 @@ if POPPLER:
     check(not stray.exists() and stray.with_name("S4.pdf.refused").is_file() and conn.execute("SELECT count(*) FROM ahead WHERE openalex = 'S4'").fetchone()[0] == 0
           and pdfs.match(WIKIS, "10.7000/scope.1", scope=True)["scope"][0]["status"] == "stored",
           "a waiting PDF whose work has left scope is set aside, not taken in; a work taken in wants nothing more")
+    first_refused = stray.with_name("S4.pdf.refused")
+    first_refused.write_bytes(b"first")
+    stray.write_bytes(b"second")
+    refused_again = ahead.take_staged(conn)
+    check(refused_again == {"not for a work the search is waiting for": 1} and not stray.exists()
+          and first_refused.read_bytes() == b"first" and stray.with_name("S4.pdf.2.refused").read_bytes() == b"second",
+          "test_refused_kept: a second refusal of S4.pdf is set aside as S4.pdf.2.refused; the first S4.pdf.refused is kept")
     conn.close()
 
     class FakeJobs:

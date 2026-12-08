@@ -522,8 +522,8 @@ def cmd_fetch_pdf(limit: int, retry: bool = False, get=download_pdf) -> int:
 
 def take_staged(conn: sqlite3.Connection) -> dict[str, int]:
     """The PDFs the browser extension handed over (pdfs.py keeps them in the store's inbox, named by their work) go into
-    the store, by the same rule as a PDF added by hand. One that is not kept is set aside as `<name>.refused`, with the
-    reason in its row."""
+    the store, by the same rule as a PDF added by hand. One that is not kept is set aside as `<name>.refused` (or
+    `<name>.2.refused` …, never over an earlier one), with the reason in its row."""
     from . import pdfs
 
     folder = pdfs.staged_dir(WIKI)
@@ -539,7 +539,7 @@ def take_staged(conn: sqlite3.Connection) -> dict[str, int]:
         was = conn.execute("SELECT state FROM ahead WHERE openalex = ?", (work_id,)).fetchone()
         if work is None or found.get(work_id, {}).get("wiki") or work["citekey"]:
             what = "not for a work the search is waiting for"  # it left scope, or the wiki has read it since
-            path.replace(path.with_name(path.name + ".refused"))
+            pdfs.set_aside(path)
         elif was is not None and was["state"] in HELD:
             what = "in the store already"
             path.unlink()
@@ -551,7 +551,7 @@ def take_staged(conn: sqlite3.Connection) -> dict[str, int]:
                 path.unlink()
             else:
                 what = "not kept"
-                path.replace(path.with_name(path.name + ".refused"))
+                pdfs.set_aside(path)
         counts[what] = counts.get(what, 0) + 1
     return counts
 
