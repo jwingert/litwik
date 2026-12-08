@@ -68,8 +68,8 @@ record's. It is read by pdftext.py (paragraphs, legends, references), and the re
 `<file>.json`: the paper's passage IDs stay what they were however the reader changes later.
 
 A third way needs no command: the browser extension. On a paper's page, its button sends the PDF, fetched with your
-own browser session, to the running service, which keeps it in `<kb dir>/fulltext/inbox/<work>.pdf` when the paper is
-a work in scope that the wiki has not read (pdfs.py). `litwik ahead index` takes what waits there into the store
+own browser session, to the running service, which keeps it in `<kb dir>/fulltext/inbox/<work, percent-encoded>.pdf`
+when the paper is a work in scope that the wiki has not read (pdfs.py). `litwik ahead index` takes what waits there into the store
 first, by the same rule as `add`, and the service starts that step a few minutes after the last PDF came.
 
 Requests name the tool honestly (fetch_paper.UA). XML comes from PMC's open dataset on AWS, which is there for
@@ -534,9 +534,10 @@ def take_staged(conn: sqlite3.Connection) -> dict[str, int]:
     found = status.read(WIKI)["works"]
     tags, used = work_tags(), used_names(conn)
     for path in files:
-        work = conn.execute(f"SELECT * FROM candidates WHERE openalex = ? AND {KEPT}", (path.stem,)).fetchone()
-        was = conn.execute("SELECT state FROM ahead WHERE openalex = ?", (path.stem,)).fetchone()
-        if work is None or found.get(path.stem, {}).get("wiki") or work["citekey"]:
+        work_id = pdfs.work_of_file(path)
+        work = conn.execute(f"SELECT * FROM candidates WHERE openalex = ? AND {KEPT}", (work_id,)).fetchone()
+        was = conn.execute("SELECT state FROM ahead WHERE openalex = ?", (work_id,)).fetchone()
+        if work is None or found.get(work_id, {}).get("wiki") or work["citekey"]:
             what = "not for a work the search is waiting for"  # it left scope, or the wiki has read it since
             path.replace(path.with_name(path.name + ".refused"))
         elif was is not None and was["state"] in HELD:

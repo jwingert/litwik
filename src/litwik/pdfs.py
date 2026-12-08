@@ -31,9 +31,9 @@ wiki cannot place stays in the inbox and is tried again only when the inbox chan
 wiki's inbox at a time. The PDFs filed this way on one day share one entry in log.md.
 
 A paper the wiki has not read can be handed over too. When a DOI is no source page's but is a work in scope (the
-candidates table), its PDF is not for raw/: it goes to `<kb dir>/fulltext/inbox/<work>.pdf`, where `litwik ahead index`
-takes it into the full-text store and the search (ahead.py). The file is kept only when it names a DOI of that work
-as its own or, naming none, shows the work's title on its first page.
+candidates table), its PDF is not for raw/: it goes to `<kb dir>/fulltext/inbox/<work, percent-encoded>.pdf`, where
+`litwik ahead index` takes it into the full-text store and the search (ahead.py). The file is kept only when it names
+a DOI of that work as its own or, naming none, shows the work's title on its first page.
 
 The match and inbox routes are for litwik's Chrome extension, which lives in a repository of its own (EXTENSION_URL).
 It fetches a paper's PDF with your own browser session, only when you click its button, one paper at a time. The service lets that one extension's origin
@@ -435,10 +435,23 @@ def staged_dir(wiki: config.Wiki) -> Path:
     return wiki.fulltext_dir / "inbox"
 
 
+def work_file_name(work_id: str) -> str:
+    """The name a work's PDF waits under in staged_dir. A record ID (`W…`, `PMID:…`, `PPR:PPR…`, `DOI:10.…/…`) may hold
+    `:` or `/`, which Windows or any file system refuses in a name, so the ID is percent-encoded. The encoding is
+    reversible (work_of_file), and a name without `%` decodes to itself."""
+    return urllib.parse.quote(work_id, safe="") + ".pdf"
+
+
+def work_of_file(path: Path) -> str:
+    """The record ID of the work a PDF in staged_dir waits for: its name, percent-decoded (work_file_name). A record ID
+    may hold `:` or `/`, which Windows or any file system refuses in a name; a name without `%` decodes to itself."""
+    return urllib.parse.unquote(path.stem)
+
+
 def staged(wiki: config.Wiki) -> list[str]:
     """The PDFs waiting there, by the work they are for."""
     folder = staged_dir(wiki)
-    return sorted(p.stem for p in folder.glob("*.pdf")) if folder.is_dir() else []
+    return sorted(work_of_file(p) for p in folder.glob("*.pdf")) if folder.is_dir() else []
 
 
 def _work_cite(conn: sqlite3.Connection, tables: set[str], work: sqlite3.Row) -> str:
@@ -788,7 +801,7 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
             elif why:
                 skipped.append(row | {"reason": why})
             else:
-                target = staged_dir(wikis[name]) / f"{work['openalex']}.pdf"
+                target = staged_dir(wikis[name]) / work_file_name(work["openalex"])
                 target.parent.parent.mkdir(parents=True, exist_ok=True)
                 problem = _write_new(target, data)
                 if problem == "exists":

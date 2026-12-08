@@ -656,6 +656,9 @@ else:
     print("  skipped: Poppler is not installed, so filing by itself was not tried")
 
 print("\n== 10. A paper the wiki has not read: its PDF goes to the search")
+doi_name = pdfs.work_file_name("DOI:10.1101/2025.11.15.688660")
+check(doi_name == "DOI%3A10.1101%2F2025.11.15.688660.pdf" and pdfs.work_of_file(Path(doi_name)) == "DOI:10.1101/2025.11.15.688660",
+      "test_doi_id_name: a DOI record ID is percent-encoded into one file name, and decodes back to itself")
 import contextlib  # noqa: E402
 import io  # noqa: E402
 
@@ -752,10 +755,12 @@ if POPPLER:
     db.close()
     S9 = paperpdf.article(doi="10.7000/scope.9", title="A study two wikis keep under two record IDs")
     status, twice = call("/api/pdfs/inbox?doi=10.7000/scope.9", S9)
-    in_one, in_two = W1.fulltext_dir / "inbox" / "S9.pdf", W2.fulltext_dir / "inbox" / "PMID:9.pdf"
+    in_one, in_two = W1.fulltext_dir / "inbox" / "S9.pdf", W2.fulltext_dir / "inbox" / "PMID%3A9.pdf"
     check(status == 200 and sorted(x["wiki"] for x in twice["saved"]) == ["one", "two"]
           and in_one.read_bytes() == S9 and in_two.read_bytes() == S9,
           "one paper that two wikis keep under different record IDs (an OpenAlex ID, a PMID) is one paper: each wiki keeps its PDF")
+    check(in_two.is_file() and not (W2.fulltext_dir / "inbox" / "PMID:9.pdf").exists() and pdfs.staged(W2) == ["PMID:9"],
+          "test_pmid_staged_name: a PMID's PDF waits as PMID%3A9.pdf (a name Windows accepts), never PMID:9.pdf, and is staged for PMID:9")
     status, both = call("/api/pdfs/inbox", make_pdf("Commentary", "On doi:10.7000/scope.9 and doi:10.7000/scope.6"))
     check(status == 409 and "several DOIs" in both["error"] and "10.7000/scope.6" in both["error"],
           "a first page that gives the DOIs of two different papers still names neither")
@@ -772,6 +777,16 @@ if POPPLER:
           and all(rows[k]["state"] == "fetched" and rows[k]["note"] == "a PDF saved with the browser extension" for k in rows)
           and (W1.fulltext_dir / rows["S1"]["file"]).read_bytes() == S1 and rows["S1"]["citekey"].startswith("scope-2021-"),
           "`litwik ahead add --staged` takes what waits into the store, each under a name reserved for its work")
+    conn.execute("INSERT INTO candidates (openalex, doi, title, year, first_author, type, decision) VALUES "
+                 "('PMID:10', '10.7000/scope.10', 'A study the wiki keeps under its PMID', 2020, 'Pim Med', 'article', 'include')")
+    conn.commit()
+    S10 = paperpdf.article(doi="10.7000/scope.10", title="A study the wiki keeps under its PMID")
+    waiting10 = W1.fulltext_dir / "inbox" / "PMID%3A10.pdf"
+    waiting10.write_bytes(S10)
+    taken10 = ahead.take_staged(conn)
+    row10 = conn.execute("SELECT state FROM ahead WHERE openalex = 'PMID:10'").fetchone()
+    check(taken10 == {"taken in": 1} and row10 is not None and row10["state"] == "fetched" and not waiting10.exists(),
+          "test_take_staged_decodes: a PDF waiting as PMID%3A10.pdf is taken in for the work PMID:10")
     check(rows["S7"]["version"] == "preprint" and rows["S7"]["file"].endswith("-preprint.pdf") and rows["S7"]["doi"] == "10.1101/2023.03.03.333333"
           and rows["S1"]["version"] == "published",
           "a PDF that goes by the preprint's DOI is the work's preprint, whatever its kept record is")
