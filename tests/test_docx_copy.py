@@ -314,9 +314,39 @@ def test_uses_document_wiki():
             return {}
         return export
 
+    saved_a, saved_b = docs_a.export, docs_b.export
     docs_a.export, docs_b.export = spy("a"), spy("b")
-    docxcopy.Copier({"a": docs_a, "b": docs_b}).look(now)
+    try:
+        docxcopy.Copier({"a": docs_a, "b": docs_b}).look(now)
+    finally:
+        docs_a.export, docs_b.export = saved_a, saved_b
     check(calls == ["b"], f'the export runs on docs["b"] (got {calls})')
+
+
+def test_unreadable_draft_does_not_stop_look():
+    now = time.time()
+    docs, first, blocked = own_doc("A unreadable draft")
+    second = docs.create("B readable draft")["id"]
+    fine = docs.folder(second)
+    for doc, folder in ((first, blocked), (second, fine)):
+        docs.save(doc, None, docx_copy=True)
+        set_time(folder / "draft.html", now - 31)
+    is_file = Path.is_file
+
+    def refusing(self):
+        if self == blocked / "draft.html":
+            raise PermissionError(f"Permission denied: '{self}'")
+        return is_file(self)
+
+    Path.is_file = refusing
+    try:
+        got = docxcopy.Copier({"a": docs}).look(now)
+    except Exception as e:
+        got = f"{type(e).__name__}: {e}"
+    finally:
+        Path.is_file = is_file
+    check(got == [second], f"a draft that cannot be read does not stop the look (got {got})")
+    check("Permission denied" in docxcopy.ERRORS.get(str(blocked), ""), "the error is recorded for that document")
 
 
 if __name__ == "__main__":
@@ -334,6 +364,7 @@ if __name__ == "__main__":
     test_download_clears_failure()
     test_bad_wiki_value_falls_back()
     test_uses_document_wiki()
+    test_unreadable_draft_does_not_stop_look()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

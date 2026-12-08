@@ -99,9 +99,11 @@ class Copier:
             if not root.is_dir():
                 continue
             for folder in sorted(root.iterdir()):
-                if not SLUG.match(folder.name) or not (folder / "draft.html").is_file():
+                if not SLUG.match(folder.name):
                     continue
                 try:
+                    if not (folder / "draft.html").is_file():
+                        continue
                     try:
                         meta = Documents._json(folder, "document.json", dict, "a JSON object")
                     except DocumentError:
