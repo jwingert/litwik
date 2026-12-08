@@ -88,7 +88,9 @@ What it has so far:
   litwik's own.
   The **Keep .docx** switch beside the Word button keeps `exports/<doc>.docx` rebuilt by itself once the draft has
   not changed for at least 30 s, paused while an owner file (`~$…`, `.~lock.…#`) sits beside the copy, and only while
-  `litwik service` runs; a badge beside it says whether the copy is current, waiting, open in Word or failed.
+  `litwik service` runs; it also follows changes to the citation style and page settings. A badge beside it says
+  whether the copy is current, waiting, open in Word or failed; "copy has warnings" lists, when pointed at, what the
+  rebuild left out.
 - A paper's reader shows where to get its PDF when it has none ([PDFs the scripts cannot fetch](pdfs.md)).
 - **Chat**: a chat pane beside every view, opened with the Chat button; while a document is open it is a tab of
   the writer's side panel instead. It is one conversation: it goes on as you move between views, and closing the

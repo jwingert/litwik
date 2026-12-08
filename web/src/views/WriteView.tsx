@@ -209,6 +209,7 @@ interface CheckPart {
 /** The badge beside the Keep .docx switch, by the copy's state (docxcopy.state). */
 const DOCX_COPY: Record<Exclude<DocumentFull['docx_copy_state'], 'off'>, { label: string; tone: 'ok' | 'warn' | 'bad' }> = {
   current: { label: 'copy current', tone: 'ok' },
+  warnings: { label: 'copy has warnings', tone: 'warn' },
   waiting: { label: 'copy waiting', tone: 'warn' },
   open: { label: 'open in Word', tone: 'warn' },
   failed: { label: 'copy failed', tone: 'bad' },
@@ -301,6 +302,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
                 docx_copy: result.docx_copy,
                 // the state until the next look of the 4 s poll
                 docx_copy_state: changes.docx_copy === undefined ? d.docx_copy_state : result.docx_copy ? 'waiting' : 'off',
+                docx_copy_warnings: changes.docx_copy === undefined ? d.docx_copy_warnings : [],
               }
             : d,
         );
@@ -355,7 +357,19 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         .get(wiki.name, doc)
         .then((d) => {
           if (live.current.state === 'saved' && d.stamp !== live.current.stamp) adopt(d);
-          else if (live.current.state === 'saved') setLoaded((old) => (old ? { ...old, refs: d.refs, figures: d.figures, docx_copy_state: d.docx_copy_state } : old));
+          else if (live.current.state === 'saved')
+            setLoaded((old) =>
+              old
+                ? {
+                    ...old,
+                    refs: d.refs,
+                    figures: d.figures,
+                    docx_copy: d.docx_copy,
+                    docx_copy_state: d.docx_copy_state,
+                    docx_copy_warnings: d.docx_copy_warnings,
+                  }
+                : old,
+            );
         })
         .catch(() => undefined);
     }, 4000);
@@ -581,7 +595,12 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
             <input type="checkbox" checked={loaded.docx_copy} onChange={(e) => void save({ docx_copy: e.target.checked })} />
             Keep .docx
             {loaded.docx_copy && loaded.docx_copy_state !== 'off' ? (
-              <span className={`badge ${DOCX_COPY[loaded.docx_copy_state].tone}`}>{DOCX_COPY[loaded.docx_copy_state].label}</span>
+              <span
+                className={`badge ${DOCX_COPY[loaded.docx_copy_state].tone}`}
+                title={loaded.docx_copy_warnings.length > 0 ? loaded.docx_copy_warnings.join('\n') : undefined}
+              >
+                {DOCX_COPY[loaded.docx_copy_state].label}
+              </span>
             ) : null}
           </label>
         ) : null}

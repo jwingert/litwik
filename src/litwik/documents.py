@@ -453,7 +453,8 @@ class Documents:
                 "folders": linked.stored(meta),
                 "can_export": {"docx": True, "pdf": os.name == "nt"}, "citation_styles": pandoc() is not None,
                 "cutoff": self._cutoff(self.kb.conn()) if self.wiki.db_path.is_file() else 0.5,
-                "docx_copy": meta.get("docx_copy") is True, "docx_copy_state": docxcopy.state(folder, meta)}
+                "docx_copy": meta.get("docx_copy") is True, "docx_copy_state": (copy_state := docxcopy.state(folder, meta)),
+                "docx_copy_warnings": list(docxcopy.WARNINGS.get(str(folder), (0, []))[1]) if copy_state == "warnings" else []}
 
     @_holding
     def save(self, doc: str, text: str | None, stamp: str | None = None, title: str | None = None, style: str | None = None,
@@ -839,8 +840,9 @@ class Documents:
         The Word file is written whole or not at all: it is built in a temp file in exports/, then put in place with
         os.replace. On any failure the temp file is removed and the previous .docx stays as it was. unless_open, when
         given, is called with the final .docx path right before the swap; its exception (a file open in Word) stops
-        the export the same way. The .docx's modification time is the draft's as read before the build, so a draft
-        saved during the build is newer than the copy."""
+        the export the same way. The .docx's modification time is docxcopy.stamp (the newer of the draft's and
+        document.json's) as read before the build, so a draft or settings change saved during the build is newer than
+        the copy."""
         if fmt not in ("docx", "pdf"):
             raise DocumentError("export to docx or pdf")
         from . import get_pandoc
@@ -849,7 +851,8 @@ class Documents:
         folder = self.folder(doc)
         (folder / "exports").mkdir(exist_ok=True)
         out = folder / "exports" / f"{doc}.docx"
-        drafted = self.draft(folder).stat().st_mtime_ns
+        self.draft(folder)  # a missing draft fails here, as before
+        drafted = docxcopy.stamp(folder)
         root = self.tree(folder)
         handle, name = tempfile.mkstemp(dir=folder / "exports", prefix=f".{doc}.", suffix=".docx")
         os.close(handle)

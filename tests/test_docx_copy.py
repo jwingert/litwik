@@ -74,6 +74,7 @@ def new_doc(title: str) -> tuple[documents.Documents, str, Path]:
 def test_export_stamps_draft_time():
     docs, doc, folder = new_doc("Stamped")
     out = folder / "exports" / f"{doc}.docx"
+    os.utime(folder / "document.json", ns=((folder / "draft.html").stat().st_mtime_ns - 10**9,) * 2)
     try:
         docs.export(doc)
     except Exception as e:
@@ -144,6 +145,12 @@ def set_time(path: Path, seconds: float) -> None:
     os.utime(path, (seconds, seconds))
 
 
+def settle(folder: Path, seconds: float) -> None:
+    """document.json's time set to `seconds`: the copy follows the settings too (docxcopy.stamp), so a test that is
+    about the draft's time puts the settings' time before it."""
+    set_time(folder / "document.json", seconds)
+
+
 def copy_of(folder: Path) -> Path:
     return folder / "exports" / f"{folder.name}.docx"
 
@@ -152,6 +159,7 @@ def built(title: str, now: float) -> tuple[documents.Documents, str, Path]:
     """A switched-on document with a copy made from a draft of `now - 100`, then the draft newer and quiet (`now - 31`)."""
     docs, doc, folder = own_doc(title)
     docs.save(doc, None, docx_copy=True)
+    settle(folder, now - 100)
     set_time(folder / "draft.html", now - 100)
     docs.export(doc)
     set_time(folder / "draft.html", now - 31)
@@ -177,6 +185,7 @@ def test_rebuilds_after_quiet():
     now = time.time()
     docs, doc, folder = own_doc("Quiet")
     docs.save(doc, None, docx_copy=True)
+    settle(folder, now - 100)
     set_time(folder / "draft.html", now - 31)
     got = docxcopy.Copier({"a": docs}).look(now)
     check(got == [doc], f"look(now) rebuilds a draft quiet for 31 s (got {got})")
@@ -255,6 +264,7 @@ def test_edit_during_build_rebuilds():
     now = time.time()
     docs, doc, folder = own_doc("Edit during build")
     docs.save(doc, None, docx_copy=True)
+    settle(folder, now - 100)
     set_time(folder / "draft.html", now - 31)
     held = docxwrite.write
 
@@ -292,6 +302,7 @@ def test_bad_wiki_value_falls_back():
     docs, doc, folder = own_doc("Bad wiki value")
     meta = json.loads((folder / "document.json").read_text(encoding="utf-8"))
     (folder / "document.json").write_text(json.dumps(meta | {"wiki": ["x"], "docx_copy": True}), encoding="utf-8")
+    settle(folder, now - 100)
     set_time(folder / "draft.html", now - 31)
     got = docxcopy.Copier({"a": docs}).look(now)
     check(got == [doc], f'"wiki": ["x"] falls back to the first served wiki (got {got})')
@@ -305,6 +316,7 @@ def test_uses_document_wiki():
     docs_b.root = docs_a.root
     meta = json.loads((folder / "document.json").read_text(encoding="utf-8"))
     (folder / "document.json").write_text(json.dumps(meta | {"wiki": "b", "docx_copy": True}), encoding="utf-8")
+    settle(folder, now - 100)
     set_time(folder / "draft.html", now - 31)
     calls = []
 
@@ -330,6 +342,7 @@ def test_unreadable_draft_does_not_stop_look():
     fine = docs.folder(second)
     for doc, folder in ((first, blocked), (second, fine)):
         docs.save(doc, None, docx_copy=True)
+        settle(folder, now - 100)
         set_time(folder / "draft.html", now - 31)
     is_file = Path.is_file
 
@@ -349,6 +362,62 @@ def test_unreadable_draft_does_not_stop_look():
     check("Permission denied" in docxcopy.ERRORS.get(str(blocked), ""), "the error is recorded for that document")
 
 
+
+def test_settings_change_rebuilds():
+    now = time.time()
+    docs, doc, folder = own_doc("Settings change")
+    docs.save(doc, None, docx_copy=True)
+    settle(folder, now - 100)
+    set_time(folder / "draft.html", now - 100)
+    docs.export(doc)
+    check(docs.get(doc)["docx_copy_state"] == "current", "the copy is current")
+    settle(folder, now - 31)  # newer than the copy
+    check(docs.get(doc)["docx_copy_state"] == "waiting", "a newer document.json makes the state waiting")
+    got = docxcopy.Copier({"a": docs}).look(now)
+    check(got == [doc], f"look(now) rebuilds after a settings change quiet for 31 s (got {got})")
+    out = copy_of(folder)
+    check(out.stat().st_mtime_ns == docxcopy.stamp(folder), "the copy's time is stamp(folder)")
+    check(docs.get(doc)["docx_copy_state"] == "current", "the state is current")
+
+
+def test_settings_wait_quiet():
+    now = time.time()
+    docs, doc, folder = own_doc("Settings quiet")
+    docs.save(doc, None, docx_copy=True)
+    set_time(folder / "draft.html", now - 60)
+    settle(folder, now - 5)
+    got = docxcopy.Copier({"a": docs}).look(now)
+    check(got == [], f"look(now) waits on settings changed 5 s ago (got {got})")
+    check(not copy_of(folder).exists(), "no copy is made")
+
+
+def test_rebuild_warnings_shown():
+    now = time.time()
+    docs, doc, folder = own_doc("Rebuild warnings")
+    docs.save(doc, None, docx_copy=True)
+    settle(folder, now - 100)
+    set_time(folder / "draft.html", now - 100)
+    held = documents.Documents._docx
+
+    def warned(self, *args, **kwargs):
+        held(self, *args, **kwargs)
+        return ["picture left out"]
+
+    documents.Documents._docx = warned
+    try:
+        got = docxcopy.Copier({"a": docs}).look(now)
+    finally:
+        documents.Documents._docx = held
+    check(got == [doc], f"look(now) rebuilds the copy (got {got})")
+    check(docs.get(doc)["docx_copy_state"] == "warnings", "the state is warnings")
+    check(docs.get(doc)["docx_copy_warnings"] == ["picture left out"], 'get gives docx_copy_warnings ["picture left out"]')
+    set_time(folder / "draft.html", now - 50)
+    got = docxcopy.Copier({"a": docs}).look(now)
+    check(got == [doc], f"a later look rebuilds the copy without warnings (got {got})")
+    check(docs.get(doc)["docx_copy_state"] == "current", "the state is current")
+    check(docs.get(doc)["docx_copy_warnings"] == [], "docx_copy_warnings is []")
+
+
 if __name__ == "__main__":
     test_export_stamps_draft_time()
     test_unless_open_refuses()
@@ -365,6 +434,9 @@ if __name__ == "__main__":
     test_bad_wiki_value_falls_back()
     test_uses_document_wiki()
     test_unreadable_draft_does_not_stop_look()
+    test_settings_change_rebuilds()
+    test_settings_wait_quiet()
+    test_rebuild_warnings_shown()
     failed = [m for ok, m in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

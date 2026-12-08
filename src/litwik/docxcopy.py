@@ -1,9 +1,11 @@
 """The .docx copy a document keeps by itself: exports/<doc>.docx, rebuilt from the draft without pressing Download.
 
-A document opts in with the `docx_copy` switch (document.json "docx_copy": true). The copy is rebuilt once the draft
-has not changed for 30 s (QUIET_S), so it is never built while someone is typing, and it is looked at every 10 s
-(EVERY). A copy whose modification time is the draft's or later is current (Documents.export stamps the copy with the
-draft's time).
+A document opts in with the `docx_copy` switch (document.json "docx_copy": true). The copy follows the draft and the
+document's settings (document.json: citation style, page setup): its stamp (`stamp`) is the newer modification time of
+draft.html and document.json. The copy is rebuilt once that stamp is 30 s old (QUIET_S), so it is never built while
+someone is typing or changing settings, and it is looked at every 10 s (EVERY). A copy whose modification time is the
+stamp or later is current (Documents.export stamps the copy with `stamp`). A rebuild whose export returned warnings
+(something left out of the copy) keeps them in WARNINGS; the state is then "warnings" instead of "current".
 
 A copy open in Word or LibreOffice is never replaced: Word keeps an owner file beside it (~$<name>, with the first one
 or two letters of the name dropped for longer names), LibreOffice a lock file (.~lock.<name>#). While one is there,
@@ -29,6 +31,14 @@ EVERY = 10.0  # seconds between looks
 
 # folder path → "open" (the copy was open in Word or LibreOffice) or the text of the error of the last rebuild
 ERRORS: dict[str, str] = {}
+# folder path → (the copy's st_mtime_ns after the rebuild, the warnings the rebuild's export returned)
+WARNINGS: dict[str, tuple[int, list[str]]] = {}
+
+
+def stamp(folder: Path) -> int:
+    """The time the copy follows: the newer st_mtime_ns of draft.html and document.json (a missing document.json is 0)."""
+    meta = folder / "document.json"
+    return max((folder / "draft.html").stat().st_mtime_ns, meta.stat().st_mtime_ns if meta.is_file() else 0)
 
 
 def owner_file(out: Path) -> Path | None:
@@ -42,15 +52,18 @@ def owner_file(out: Path) -> Path | None:
 
 
 def state(folder: Path, meta: dict) -> str:
-    """The copy's state for the editor: off, open, current, failed or waiting. Never fails: a document read does not
-    fail over its copy."""
+    """The copy's state for the editor: off, open, current, warnings, failed or waiting. Never fails: a document read
+    does not fail over its copy."""
     if meta.get("docx_copy") is not True:
         return "off"
     out = folder / "exports" / f"{folder.name}.docx"
     try:
         if owner_file(out) is not None:
             return "open"
-        if out.is_file() and out.stat().st_mtime_ns >= (folder / "draft.html").stat().st_mtime_ns:
+        if out.is_file() and (copied := out.stat().st_mtime_ns) >= stamp(folder):
+            held = WARNINGS.get(str(folder))
+            if held is not None and held[0] == copied:
+                return "warnings"
             return "current"  # a copy made current by Download counts, whatever ERRORS holds
     except OSError:
         return "waiting"
@@ -111,11 +124,11 @@ class Copier:
                     if meta is None or meta.get("docx_copy") is not True:
                         continue
                     out = folder / "exports" / f"{folder.name}.docx"
-                    drafted = (folder / "draft.html").stat()
-                    if out.is_file() and drafted.st_mtime_ns <= out.stat().st_mtime_ns:
+                    stamped = stamp(folder)
+                    if out.is_file() and stamped <= out.stat().st_mtime_ns:
                         ERRORS.pop(str(folder), None)
                         continue
-                    if now - drafted.st_mtime < QUIET_S:
+                    if now - stamped / 1e9 < QUIET_S:
                         continue
                     if owner_file(out) is not None:
                         ERRORS[str(folder)] = "open"
@@ -128,11 +141,17 @@ class Copier:
                             raise PermissionError(f"{path.name} is open in Word or LibreOffice")
 
                     try:
-                        exporter.export(folder.name, unless_open=check)
+                        result = exporter.export(folder.name, unless_open=check)
                     except PermissionError:
                         ERRORS[str(folder)] = "open"
                         continue
                     ERRORS.pop(str(folder), None)
+                    warnings = list(result.get("warnings") or []) if isinstance(result, dict) else []
+                    if warnings:
+                        WARNINGS[str(folder)] = (out.stat().st_mtime_ns, warnings)
+                        print(f"  docx copy of {folder.name} has warnings: {'; '.join(warnings)}", file=sys.stderr, flush=True)
+                    else:
+                        WARNINGS.pop(str(folder), None)
                     made.append(folder.name)
                 except Exception as exc:  # OSError included: one document's failure never stops the look
                     ERRORS[str(folder)] = str(exc)

@@ -41,7 +41,9 @@ export interface DocumentFull {
   can_export: { docx: boolean; pdf: boolean };
   /** exports/<doc>.docx is rebuilt by itself once the draft has not changed for 30 s (docxcopy.py) */
   docx_copy: boolean;
-  docx_copy_state: 'off' | 'waiting' | 'current' | 'open' | 'failed';
+  docx_copy_state: 'off' | 'waiting' | 'current' | 'warnings' | 'open' | 'failed';
+  /** what the last rebuild of the copy left out, when docx_copy_state is 'warnings' */
+  docx_copy_warnings: string[];
   /** the relevance from which the corpus clearly covers a statement */
   cutoff: number;
   conflict?: boolean;
