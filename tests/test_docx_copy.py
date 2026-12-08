@@ -199,6 +199,7 @@ def test_waits_while_typing():
     now = time.time()
     docs, doc, folder = own_doc("Typing")
     docs.save(doc, None, docx_copy=True)
+    settle(folder, now - 100)
     set_time(folder / "draft.html", now - 5)
     got = docxcopy.Copier({"a": docs}).look(now)
     check(got == [], f"look(now) waits on a draft changed 5 s ago (got {got})")
@@ -209,6 +210,7 @@ def test_waits_while_typing():
 def test_off_by_default():
     now = time.time()
     docs, doc, folder = own_doc("Off")
+    settle(folder, now - 100)
     set_time(folder / "draft.html", now - 31)
     got = docxcopy.Copier({"a": docs}).look(now)
     check(got == [], f"a new document is not copied (got {got})")

@@ -13,7 +13,8 @@ A document is a folder under litwik's documents folder (`~/.litwik/settings.toml
 
 A document can also link folders that lie elsewhere (a manuscript's figures, the code of its analysis): document.json
 names them, and linked.py reads them where they are, never writing to them.
-      exports/        the .docx and .pdf files produced; <doc>.docx carries the draft's modification time as read before the build
+      exports/        the .docx and .pdf files produced; <doc>.docx carries the newer modification time of draft.html and
+                      document.json, as read before the build (docxcopy.stamp)
       reviews/        one folder per round sent to co-authors: what was sent, what came back, what was decided
 
 The editor is what-you-see-is-what-you-get: fonts, sizes, indents, spacing and margins are set with its toolbar and
