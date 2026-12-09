@@ -207,13 +207,71 @@ def test_relay_reads_remote_page() -> None:
 def test_relay_refuses_writes() -> None:
     print("test_relay_refuses_writes")
     before = len(LOG)
-    status, body, _ = member("POST", "/api/wikis/lab-ac/documents")
+    status, body, _ = member("PUT", "/api/wikis/lab-ac/pages/a")
     check(status == 403 and json.loads(body).get("error") == "a lab server wiki is read-only",
-          f"POST /api/wikis/lab-ac/documents gets 403 ({status}, {body[:160]!r})")
+          f"PUT /api/wikis/lab-ac/pages/a gets 403 ({status}, {body[:160]!r})")
     status, body, _ = member("DELETE", "/api/wikis/lab-ac/pages/a")
     check(status == 403, f"DELETE /api/wikis/lab-ac/pages/a gets 403 ({status})")
     check(LOG[before:].count("/api/wikis/ac/documents") == 0 and len(LOG) == before,
           f"the server's log counts 0 requests for them ({LOG[before:]})")
+
+
+def test_lab_documents_stay_local() -> None:
+    """The writer's routes on a lab alias are served by the member's app: nothing of them reaches the server."""
+    print("test_lab_documents_stay_local")
+    before = len(LOG)
+    folder = config.documents_root() / "lab-notes"
+    try:
+        status, body, _ = member("POST", "/api/wikis/lab-ac/documents", {"title": "Lab notes"})
+        made = json.loads(body) if status == 200 else {}
+        check(status == 200 and made.get("id") == "lab-notes",
+              f"POST /api/wikis/lab-ac/documents makes lab-notes ({status}, {body[:160]!r})")
+        status, body, _ = member("GET", "/api/wikis/lab-ac/documents/lab-notes")
+        check(status == 200, f"GET /api/wikis/lab-ac/documents/lab-notes gets 200 ({status}, {body[:160]!r})")
+        status, body, _ = member("POST", "/api/wikis/lab-ac/documents/lab-notes/cite", {"citekey": "smith-2020"})
+        got = json.loads(body) if status == 200 else {}
+        check(status == 200 and got.get("key") == "smith-2020", f"cite smith-2020 gives the key smith-2020 ({status}, {body[:160]!r})")
+        sent = [p for p in LOG[before:] if "/documents" in p]
+        check(sent == [], f"the server's log gains 0 paths containing /documents ({sent})")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_copier_uses_lab_exporter() -> None:
+    """A switched-on document of a lab alias has its copy built by the alias's LabDocuments, not the first served wiki's."""
+    print("test_copier_uses_lab_exporter")
+    from litwik import docxcopy, documents
+
+    docs_loc = documents.Documents(LOC_WIKI)
+    spy = lab_documents()
+    calls = {"spy": 0, "loc": 0}
+
+    def spy_export(doc, *args, **kwargs):
+        calls["spy"] += 1
+        return {"warnings": []}
+
+    def loc_export(doc, *args, **kwargs):
+        calls["loc"] += 1
+        return {"warnings": []}
+
+    spy.export, docs_loc.export = spy_export, loc_export
+    asked: list[str] = []
+
+    def spy_lookup(name):
+        asked.append(name)
+        return spy if name == "lab-ac" else None
+
+    doc = docs_loc.create("Lab copy")["id"]
+    folder = config.documents_root() / doc
+    try:
+        meta = json.loads((folder / "document.json").read_text(encoding="utf-8"))
+        (folder / "document.json").write_text(json.dumps(meta | {"wiki": "lab-ac", "docx_copy": True}), encoding="utf-8")
+        docxcopy.Copier({"loc": docs_loc}, lookup=spy_lookup).look(time.time() + 3600)
+        check(calls == {"spy": 1, "loc": 0}, f"the spy's export runs 1 time and loc's 0 times ({calls}, asked {asked})")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        docxcopy.ERRORS.pop(str(folder), None)
+        docxcopy.WARNINGS.pop(str(folder), None)
 
 
 def test_relay_passes_range() -> None:
@@ -441,6 +499,21 @@ def test_first_run_agents() -> None:
 
 
 FIRST_CHAT: list[str] = []
+
+
+def test_first_run_lab_writer() -> None:
+    """A member with no wiki of this computer writes on a lab alias; a name that is neither here nor connected is 404."""
+    print("test_first_run_lab_writer")
+    folder = config.documents_root() / "first-notes"
+    try:
+        status, body = first_run("POST", "/api/wikis/lab-ac/documents", {"title": "First notes"})
+        check(status == 200 and json.loads(body).get("id") == "first-notes",
+              f"first-run POST /api/wikis/lab-ac/documents makes first-notes ({status}, {body[:160]!r})")
+        status, body = first_run("GET", "/api/wikis/nope/documents")
+        check(status == 404 and json.loads(body).get("error") == "no wiki 'nope'",
+              f"first-run /api/wikis/nope/documents gets 404 ({status}, {body[:160]!r})")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def test_take_over_after_relay() -> None:
@@ -1168,12 +1241,15 @@ if __name__ == "__main__":
         test_lab_figure_copied()
         test_lab_check_no_local_db()
         test_lab_offline_writes_nothing()
+        test_lab_documents_stay_local()
+        test_copier_uses_lab_exporter()
         try:
             start_first_run()
             test_first_run_lists_remote()
             test_first_run_relays()
             test_remotes_first_run()
             test_first_run_agents()
+            test_first_run_lab_writer()
             test_take_over_after_relay()
         finally:
             stop_first_run()

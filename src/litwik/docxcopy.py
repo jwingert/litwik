@@ -87,10 +87,12 @@ def state(folder: Path, meta: dict) -> str:
 
 class Copier:
     """Rebuilds the switched-on documents' copies. `docs` is the service's own mapping of wiki name → Documents, read
-    at each look, so a wiki adopted later counts. `start` looks every `every` seconds on a thread of its own."""
+    at each look, so a wiki adopted later counts. `start` looks every `every` seconds on a thread of its own.
+    `lookup(name)` gives the Documents of a wiki that is not in `docs` (a lab server wiki's labdocs.LabDocuments), or
+    None: a document written on it is exported by it when its folder is the same."""
 
-    def __init__(self, docs: Mapping[str, Documents], every: float = EVERY):
-        self.docs, self.every = docs, every
+    def __init__(self, docs: Mapping[str, Documents], every: float = EVERY, lookup=None):
+        self.docs, self.every, self.lookup = docs, every, lookup
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -145,7 +147,12 @@ class Copier:
                         ERRORS[str(folder)] = "open"
                         continue
                     wiki = meta.get("wiki")
-                    exporter = next((d for name, d in served if isinstance(wiki, str) and name == wiki), served[0][1])
+                    exporter = next((d for name, d in served if isinstance(wiki, str) and name == wiki), None)
+                    if exporter is None and isinstance(wiki, str) and self.lookup is not None:
+                        found = self.lookup(wiki)  # a lab server wiki's documents, when they are kept in this folder
+                        exporter = found if found is not None and found.root == root else None
+                    if exporter is None:
+                        exporter = served[0][1]
 
                     def check(path: Path) -> None:
                         if owner_file(path) is not None:

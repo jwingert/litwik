@@ -502,7 +502,8 @@ async def _drained(receive) -> bytes | None:
 class Relay:
     """ASGI wrapper of the member's local app: requests for a lab server wiki go to its server.
 
-    /api/wikis/<alias>/agent/... stays here (chats run on this computer). GET and HEAD under /api/wikis/<alias>/, POST
+    /api/wikis/<alias>/agent/... stays here (chats run on this computer), and so does /api/wikis/<alias>/documents...
+    (the member's documents, written in the member's own folder: labdocs.py). GET and HEAD under /api/wikis/<alias>/, POST
     to its tools/<tool>, citations and check-draft, and GET, POST and DELETE under /mcp/<alias>/ are forwarded with the
     member's token; anything else on a lab server wiki is refused (403). Every other path goes to `app`."""
 
@@ -529,7 +530,8 @@ class Relay:
             await self.app(scope, receive, send)
             return
         record = config.remotes().get(alias)
-        if record is None or (kind == "api" and rest.startswith("agent/")):
+        local = kind == "api" and (rest.startswith("agent/") or rest == "documents" or rest.startswith("documents/"))
+        if record is None or local:
             await self.app(scope, receive, send)
             return
         method = scope.get("method", "GET").upper()

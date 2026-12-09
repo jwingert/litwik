@@ -320,6 +320,184 @@ def connection_routes_for(wikis: dict[str, config.Wiki]) -> list:
     ]
 
 
+def number(request, name: str, default: int, low: int, high: int) -> int:
+    """The query parameter `name` as an int held to [low, high]; `default` when it is missing or not a number."""
+    try:
+        return max(low, min(high, int(request.query_params.get(name, default))))
+    except ValueError:
+        return default
+
+
+_LAB_DOCUMENTS: dict[tuple[str, str, str, str], object] = {}  # (alias, url, wiki, documents folder) -> LabDocuments
+
+
+def lab_documents(alias: str, wikis):
+    """The member's documents on the lab server wiki `alias` (labdocs.LabDocuments), or None when `alias` is not a lab
+    server wiki of `litwik connect`. One is kept per alias, server url, server wiki and documents folder, so an alias
+    connected again or a new documents folder gets a new one. `wikis` are the local wikis its citations may come from."""
+    record = config.remotes().get(alias)
+    if record is None:
+        return None
+    from . import labdocs, remote
+
+    key = (alias, record["url"], record["wiki"], str(config.documents_root()))
+    found = _LAB_DOCUMENTS.get(key)
+    if found is None:  # (two threads may each make one: it keeps no state of a call, so either serves)
+        found = _LAB_DOCUMENTS.setdefault(key, labdocs.LabDocuments(remote.context_of(alias), wikis))
+    return found
+
+
+def document_routes_for(lookup, fail, body_of, folder_changed) -> list:
+    """The writer's routes: a wiki's documents and their review rounds, and PUT /api/documents/folder.
+    `lookup(name)` gives the Documents of the wiki `name` (a wiki of this computer, or a lab server wiki's
+    labdocs.LabDocuments), or None: the route then answers 404. `folder_changed()` runs after the documents folder is
+    set and gives the names of the wikis that kept their old settings (create_app passes its reload_all)."""
+    from starlette.concurrency import run_in_threadpool
+    from starlette.responses import FileResponse, JSONResponse, Response
+    from starlette.routing import Route
+
+    from .documents import DocumentError
+
+    base = "/api/wikis/{wiki}"
+
+    def document_route(work, *, body: bool = False):
+        """A route on one wiki's documents. `work(documents, request, data)` runs in a worker thread, since saving,
+        looking a DOI up, checking and exporting all take time; a DocumentError becomes its status and message."""
+        async def endpoint(request):
+            name = request.path_params["wiki"]
+            d = await run_in_threadpool(lookup, name)
+            if d is None:
+                return fail(404, f"no wiki '{name}'")
+            data = await body_of(request) if body else {}
+            try:
+                result = await run_in_threadpool(work, d, request, data)
+            except DocumentError as exc:
+                return fail(exc.status, str(exc))
+            return result if isinstance(result, Response) else JSONResponse(result)
+        return endpoint
+
+    async def documents_folder(request):
+        """PUT /api/documents/folder {"dir": ...}: set the one documents folder (settings.toml), then serve every wiki
+        as it now reads. A refusal writes nothing."""
+        data = await body_of(request)
+        if not isinstance(data.get("dir"), str):
+            return fail(400, "dir is a string: a full path, or empty for the default")
+        try:
+            await run_in_threadpool(config.set_documents_root, data["dir"])
+        except config.ConfigError as exc:
+            return fail(400, str(exc))
+        names = await run_in_threadpool(folder_changed)
+        return JSONResponse({"folder": str(config.documents_root()), "not_reloaded": names})
+
+    def doc_id(request) -> str:
+        return request.path_params["doc"]
+
+    def document_file(d, request, data):
+        path = d.file(doc_id(request), request.query_params.get("path", ""))
+        if not request.query_params.get("download"):
+            return FileResponse(path)
+        # "as" names the download: a round's file is sent.docx on disk, and <document>-round-2.docx for whoever receives it
+        name = re.sub(r"[^\w .()-]", "_", Path(request.query_params.get("as", "")).name).strip(" .")
+        return FileResponse(path, filename=name if name.lower().endswith(path.suffix.lower()) and len(name) > len(path.suffix) else path.name)
+
+    def document_figure(d, request, data):
+        import base64
+        import binascii
+
+        try:
+            raw = base64.b64decode(data.get("data", ""), validate=True) if data.get("data") else b""
+        except (binascii.Error, ValueError):
+            raise DocumentError("the uploaded figure is not valid base64")
+        return d.add_figure(doc_id(request), figure_id=str(data.get("figure", "")), name=str(data.get("name", "")), data=raw,
+                            linked_file=str(data.get("linked", "")))
+
+    def document_linked_file(d, request, data):
+        """One file of a linked folder: a picture (no larger than `side` when given), or with text=1 the start of its text."""
+        file = request.query_params.get("file", "")
+        if request.query_params.get("text"):
+            return d.linked_read(doc_id(request), file, number(request, "start", 0, 0, 10**9), 6000)
+        shown, media = d.linked_picture(doc_id(request), file, number(request, "side", 0, 0, 4000))
+        return Response(shown, media_type=media) if isinstance(shown, bytes) else FileResponse(shown, media_type=media)
+
+    def document_export(d, request, data):
+        result = d.export(doc_id(request), str(data.get("format", "docx")))
+        return {"name": result["name"], "warnings": result["warnings"], "path": result["file"],
+                "url": f"/api/wikis/{request.path_params['wiki']}/documents/{doc_id(request)}/file?path=exports/{result['name']}&download=1"}
+
+    def document_returned(d, request, data):
+        import base64
+        import binascii
+
+        try:
+            raw = base64.b64decode(data.get("data", ""), validate=True)
+        except (binascii.Error, ValueError):
+            raise DocumentError("the returned file is not valid base64")
+        # with no round in the address, the copy is filed under the round it was made from
+        return d.receive(doc_id(request), int(request.path_params.get("round", 0)), str(data.get("name", "")), raw)
+
+    def document_import(d, request, data):
+        import base64
+        import binascii
+
+        try:
+            raw = base64.b64decode(data.get("data", ""), validate=True)
+        except (binascii.Error, ValueError):
+            raise DocumentError("the uploaded file is not valid base64")
+        return d.import_word(str(data.get("name", "")), raw)
+
+    def document_send(d, request, data):
+        sent = d.send(doc_id(request), str(data.get("note", "")), bool(data.get("tracked")))
+        return sent | {"url": f"/api/wikis/{request.path_params['wiki']}/documents/{doc_id(request)}/file?path={sent['file']}&download=1"
+                              f"&as={doc_id(request)}-round-{sent['n']}.docx"}
+
+    review_routes = [
+        Route(f"{base}/documents/{{doc}}/reviews", document_route(lambda d, r, data: d.rounds(doc_id(r)))),
+        Route(f"{base}/documents/{{doc}}/reviews", document_route(document_send, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/reviews/returned", document_route(document_returned, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}", document_route(lambda d, r, data: d.review_state(doc_id(r), r.path_params["round"]))),
+        Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}/returned", document_route(document_returned, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}/decide", document_route(
+            lambda d, r, data: d.decide(doc_id(r), r.path_params["round"], int(data.get("returned", 0)), str(data.get("item", "")),
+                                        str(data.get("decision", ""))), body=True), methods=["POST"]),
+    ]
+
+    document_routes = [
+        Route("/api/documents/folder", documents_folder, methods=["PUT"]),
+        Route(f"{base}/documents", document_route(lambda d, r, data: {"folder": str(d.root), "documents": d.listing()})),
+        Route(f"{base}/documents", document_route(lambda d, r, data: d.create(str(data.get("title", ""))), body=True), methods=["POST"]),
+        Route(f"{base}/documents/import", document_route(document_import, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}", document_route(lambda d, r, data: d.get(doc_id(r)))),
+        Route(f"{base}/documents/{{doc}}", document_route(
+            lambda d, r, data: d.save(doc_id(r), None if data.get("html") is None else str(data["html"]), data.get("stamp"), data.get("title"),
+                                      data.get("style"), data.get("page") if isinstance(data.get("page"), dict) else None,
+                                      data.get("folders") if isinstance(data.get("folders"), list) else None, data.get("docx_copy")),
+            body=True), methods=["PUT"]),
+        # the folders linked to a document: their files, one file's text or picture, and the system's dialog to choose one
+        Route(f"{base}/documents/{{doc}}/linked", document_route(
+            lambda d, r, data: d.linked_files(doc_id(r), r.query_params.get("folder", ""), r.query_params.get("contains", "")))),
+        Route(f"{base}/documents/{{doc}}/linked/file", document_route(document_linked_file)),
+        Route(f"{base}/documents/{{doc}}/cite", document_route(
+            lambda d, r, data: d.cite(doc_id(r), str(data.get("citekey", "")), str(data.get("work", "")), str(data.get("doi", ""))),
+            body=True), methods=["POST"]),
+        # how the citations and the reference list read in the document's citation style, for the editor to show
+        Route(f"{base}/documents/{{doc}}/citations", document_route(
+            lambda d, r, data: d.citation_preview(doc_id(r), data.get("citations")), body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/figures", document_route(document_figure, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/check", document_route(
+            lambda d, r, data: d.check(doc_id(r), data.get("blocks"), str(data.get("text", ""))), body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/export", document_route(document_export, body=True), methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/file", document_route(document_file)),
+        Route(f"{base}/documents/{{doc}}/support", document_route(lambda d, r, data: d.support(doc_id(r), str(data.get("claim", ""))), body=True),
+              methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/outline", document_route(lambda d, r, data: d.outline(doc_id(r)))),
+        Route(f"{base}/documents/{{doc}}/edit", document_route(lambda d, r, data: d.edit(doc_id(r), data.get("operations"), "edit"), body=True),
+              methods=["POST"]),
+        Route(f"{base}/documents/{{doc}}/history", document_route(lambda d, r, data: d.history(doc_id(r)))),
+        Route(f"{base}/documents/{{doc}}/history/restore", document_route(lambda d, r, data: d.restore(doc_id(r), str(data.get("name", ""))), body=True),
+              methods=["POST"]),
+    ]
+    return [*document_routes, *review_routes]
+
 
 class FirstRun:
     """The service on a machine that has no wiki yet: the app's pages, and the routes that make or register the
@@ -418,6 +596,8 @@ class FirstRun:
             Route("/api/service/stop", stop_first, methods=["POST"]),
             *connection_routes_for({}),
             *chat_routes(self.chats, {}),
+            # a member who writes on a lab server wiki before making a wiki of this computer
+            *document_routes_for(lambda name: lab_documents(name, {}), fail, body_of, lambda: []),
             Route("/api/{rest:path}", lambda request: fail(404, "this machine has no wiki yet: make the first one in the app")),
             Route("/{path:path}", lambda request: app_page(request.path_params.get("path", ""))),
         ])
@@ -828,7 +1008,12 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     # `litwik service` does this: an app made for a test, or by another program, files nothing unless it asks to.
     inbox = pdfs.Watcher(wikis) if file_inbox and not published else None
     # the .docx copies documents keep by themselves (docxcopy.py), also only in the service `litwik service` starts
-    copier = docxcopy.Copier(docs) if docx_copies and not published else None
+    # (named find_documents: `lookup` is the module lookup.py here)
+    if published:
+        find_documents = docs.get
+    else:  # a lab server wiki's documents are the member's, written here (labdocs.py)
+        find_documents = lambda name: docs.get(name) or lab_documents(name, wikis)  # noqa: E731
+    copier = docxcopy.Copier(docs, lookup=find_documents) if docx_copies and not published else None
     handed = HandedOver(wikis, jobs)
 
     def adopt(name: str, wiki: config.Wiki) -> None:
@@ -897,12 +1082,6 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
     def kb_of(request) -> Kb | None:
         return kbs.get(request.path_params["wiki"])
-
-    def number(request, name: str, default: int, low: int, high: int) -> int:
-        try:
-            return max(low, min(high, int(request.query_params.get(name, default))))
-        except ValueError:
-            return default
 
     def describe(name: str) -> dict:
         wiki, row, has, counted = wikis[name], {}, ready(kbs[name]), works[name].counts()
@@ -1322,69 +1501,6 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
     base = "/api/wikis/{wiki}"
 
-    # ------------------------------------------------------------------ documents (the writer)
-    def document_route(work, *, body: bool = False):
-        """A route on one wiki's documents. `work(documents, request, data)` runs in a worker thread, since saving,
-        looking a DOI up, checking and exporting all take time; a DocumentError becomes its status and message."""
-        async def endpoint(request):
-            from starlette.concurrency import run_in_threadpool
-
-            d = docs.get(request.path_params["wiki"])
-            if d is None:
-                return fail(404, f"no wiki '{request.path_params['wiki']}' (serving: {', '.join(wikis)})")
-            data = await body_of(request) if body else {}
-            try:
-                result = await run_in_threadpool(work, d, request, data)
-            except DocumentError as exc:
-                return fail(exc.status, str(exc))
-            return result if isinstance(result, Response) else JSONResponse(result)
-        return endpoint
-
-    async def documents_folder(request):
-        """PUT /api/documents/folder {"dir": ...}: set the one documents folder (settings.toml), then serve every wiki
-        as it now reads. A refusal writes nothing."""
-        from starlette.concurrency import run_in_threadpool
-
-        data = await body_of(request)
-        if not isinstance(data.get("dir"), str):
-            return fail(400, "dir is a string: a full path, or empty for the default")
-        try:
-            await run_in_threadpool(config.set_documents_root, data["dir"])
-        except config.ConfigError as exc:
-            return fail(400, str(exc))
-        names = await run_in_threadpool(reload_all)
-        return JSONResponse({"folder": str(config.documents_root()), "not_reloaded": names})
-
-    def doc_id(request) -> str:
-        return request.path_params["doc"]
-
-    def document_file(d, request, data):
-        path = d.file(doc_id(request), request.query_params.get("path", ""))
-        if not request.query_params.get("download"):
-            return FileResponse(path)
-        # "as" names the download: a round's file is sent.docx on disk, and <document>-round-2.docx for whoever receives it
-        name = re.sub(r"[^\w .()-]", "_", Path(request.query_params.get("as", "")).name).strip(" .")
-        return FileResponse(path, filename=name if name.lower().endswith(path.suffix.lower()) and len(name) > len(path.suffix) else path.name)
-
-    def document_figure(d, request, data):
-        import base64
-        import binascii
-
-        try:
-            raw = base64.b64decode(data.get("data", ""), validate=True) if data.get("data") else b""
-        except (binascii.Error, ValueError):
-            raise DocumentError("the uploaded figure is not valid base64")
-        return d.add_figure(doc_id(request), figure_id=str(data.get("figure", "")), name=str(data.get("name", "")), data=raw,
-                            linked_file=str(data.get("linked", "")))
-
-    def document_linked_file(d, request, data):
-        """One file of a linked folder: a picture (no larger than `side` when given), or with text=1 the start of its text."""
-        file = request.query_params.get("file", "")
-        if request.query_params.get("text"):
-            return d.linked_read(doc_id(request), file, number(request, "start", 0, 0, 10**9), 6000)
-        shown, media = d.linked_picture(doc_id(request), file, number(request, "side", 0, 0, 4000))
-        return Response(shown, media_type=media) if isinstance(shown, bytes) else FileResponse(shown, media_type=media)
-
     async def choose_folder(request):
         """Open the system's folder dialog on this computer and give back the folder chosen ('' when cancelled)."""
         from starlette.concurrency import run_in_threadpool
@@ -1397,83 +1513,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         except linked.LinkError as exc:
             return fail(501, str(exc))
 
-    def document_export(d, request, data):
-        result = d.export(doc_id(request), str(data.get("format", "docx")))
-        return {"name": result["name"], "warnings": result["warnings"], "path": result["file"],
-                "url": f"/api/wikis/{request.path_params['wiki']}/documents/{doc_id(request)}/file?path=exports/{result['name']}&download=1"}
-
-    def document_returned(d, request, data):
-        import base64
-        import binascii
-
-        try:
-            raw = base64.b64decode(data.get("data", ""), validate=True)
-        except (binascii.Error, ValueError):
-            raise DocumentError("the returned file is not valid base64")
-        # with no round in the address, the copy is filed under the round it was made from
-        return d.receive(doc_id(request), int(request.path_params.get("round", 0)), str(data.get("name", "")), raw)
-
-    def document_import(d, request, data):
-        import base64
-        import binascii
-
-        try:
-            raw = base64.b64decode(data.get("data", ""), validate=True)
-        except (binascii.Error, ValueError):
-            raise DocumentError("the uploaded file is not valid base64")
-        return d.import_word(str(data.get("name", "")), raw)
-
-    def document_send(d, request, data):
-        sent = d.send(doc_id(request), str(data.get("note", "")), bool(data.get("tracked")))
-        return sent | {"url": f"/api/wikis/{request.path_params['wiki']}/documents/{doc_id(request)}/file?path={sent['file']}&download=1"
-                              f"&as={doc_id(request)}-round-{sent['n']}.docx"}
-
-    review_routes = [
-        Route(f"{base}/documents/{{doc}}/reviews", document_route(lambda d, r, data: d.rounds(doc_id(r)))),
-        Route(f"{base}/documents/{{doc}}/reviews", document_route(document_send, body=True), methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}/reviews/returned", document_route(document_returned, body=True), methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}", document_route(lambda d, r, data: d.review_state(doc_id(r), r.path_params["round"]))),
-        Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}/returned", document_route(document_returned, body=True), methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}/decide", document_route(
-            lambda d, r, data: d.decide(doc_id(r), r.path_params["round"], int(data.get("returned", 0)), str(data.get("item", "")),
-                                        str(data.get("decision", ""))), body=True), methods=["POST"]),
-    ]
-
-    document_routes = [
-        Route("/api/documents/folder", documents_folder, methods=["PUT"]),
-        Route(f"{base}/documents", document_route(lambda d, r, data: {"folder": str(d.root), "documents": d.listing()})),
-        Route(f"{base}/documents", document_route(lambda d, r, data: d.create(str(data.get("title", ""))), body=True), methods=["POST"]),
-        Route(f"{base}/documents/import", document_route(document_import, body=True), methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}", document_route(lambda d, r, data: d.get(doc_id(r)))),
-        Route(f"{base}/documents/{{doc}}", document_route(
-            lambda d, r, data: d.save(doc_id(r), None if data.get("html") is None else str(data["html"]), data.get("stamp"), data.get("title"),
-                                      data.get("style"), data.get("page") if isinstance(data.get("page"), dict) else None,
-                                      data.get("folders") if isinstance(data.get("folders"), list) else None, data.get("docx_copy")),
-            body=True), methods=["PUT"]),
-        # the folders linked to a document: their files, one file's text or picture, and the system's dialog to choose one
-        Route(f"{base}/documents/{{doc}}/linked", document_route(
-            lambda d, r, data: d.linked_files(doc_id(r), r.query_params.get("folder", ""), r.query_params.get("contains", "")))),
-        Route(f"{base}/documents/{{doc}}/linked/file", document_route(document_linked_file)),
-        Route(f"{base}/documents/{{doc}}/cite", document_route(
-            lambda d, r, data: d.cite(doc_id(r), str(data.get("citekey", "")), str(data.get("work", "")), str(data.get("doi", ""))),
-            body=True), methods=["POST"]),
-        # how the citations and the reference list read in the document's citation style, for the editor to show
-        Route(f"{base}/documents/{{doc}}/citations", document_route(
-            lambda d, r, data: d.citation_preview(doc_id(r), data.get("citations")), body=True), methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}/figures", document_route(document_figure, body=True), methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}/check", document_route(
-            lambda d, r, data: d.check(doc_id(r), data.get("blocks"), str(data.get("text", ""))), body=True), methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}/export", document_route(document_export, body=True), methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}/file", document_route(document_file)),
-        Route(f"{base}/documents/{{doc}}/support", document_route(lambda d, r, data: d.support(doc_id(r), str(data.get("claim", ""))), body=True),
-              methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}/outline", document_route(lambda d, r, data: d.outline(doc_id(r)))),
-        Route(f"{base}/documents/{{doc}}/edit", document_route(lambda d, r, data: d.edit(doc_id(r), data.get("operations"), "edit"), body=True),
-              methods=["POST"]),
-        Route(f"{base}/documents/{{doc}}/history", document_route(lambda d, r, data: d.history(doc_id(r)))),
-        Route(f"{base}/documents/{{doc}}/history/restore", document_route(lambda d, r, data: d.restore(doc_id(r), str(data.get("name", ""))), body=True),
-              methods=["POST"]),
-    ]
+    document_routes = document_routes_for(find_documents, fail, body_of, reload_all)
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
@@ -1799,7 +1839,6 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
         *read_routes,
         *document_routes,
         *connection_routes,
-        *review_routes,
         *builder_routes,
         *chat_routes(chats, wikis),
     ]
