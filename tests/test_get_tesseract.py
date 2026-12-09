@@ -91,8 +91,8 @@ def test_lock_files_pinned() -> None:
         urls = [line for line in rest if line.startswith("http")]
         check(lines[0] == "# tesseract 5.5.5, conda-forge, 2026-12-08", f"test_lock_files_pinned: {sub}: first line {lines[0]!r}")
         check(rest and rest[0] == "@EXPLICIT", f"test_lock_files_pinned: {sub}: first non-comment line is @EXPLICIT")
-        check(urls and len(urls) == len(rest) - 1 and all(re.search(r"#sha256=[0-9a-f]{64}$", u) for u in urls),
-              f"test_lock_files_pinned: {sub}: every one of {len(urls)} URL lines ends in #sha256= and 64 hex digits")
+        check(urls and len(urls) == len(rest) - 1 and all(re.search(r"#sha256:[0-9a-f]{64}$", u) for u in urls),
+              f"test_lock_files_pinned: {sub}: every one of {len(urls)} URL lines ends in #sha256: and 64 hex digits")
         check(sum("/tesseract-5.5.5-" in u for u in urls) == 1, f"test_lock_files_pinned: {sub}: one URL names tesseract-5.5.5")
 
 

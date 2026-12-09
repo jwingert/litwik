@@ -178,33 +178,31 @@ def install(force: bool = False, fetch=None, system: str | None = None, machine:
             raise Refused(f"{url} is not the micromamba {MICROMAMBA} pinned for {sub}: its SHA-256 is {found}, not "
                           f"{expected} (deleted). Nothing was installed.")
         micromamba = extract_micromamba(archive, sub, work / "micromamba")
-        env = work / "env"
-        print(f"  installing Tesseract {TESSERACT} from conda-forge with micromamba {MICROMAMBA}", file=sys.stderr, flush=True)
-        try:
-            done = subprocess.run([str(micromamba), "create", "--yes", "--prefix", str(env), "--file", str(LOCKS / f"{sub}.txt")],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                                  env={**os.environ, "MAMBA_ROOT_PREFIX": str(work / "root")},
-                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise Refused(f"micromamba could not be run: {exc}. Nothing was installed.") from exc
-        if done.returncode != 0:
-            raise Refused(f"micromamba could not install Tesseract (exit {done.returncode}): "
-                          f"{((done.stderr or '') + (done.stdout or '')).strip()[-600:]}. Nothing was installed.")
-        checked(env, sub)
+        # Created at its final folder: a conda env records its own prefix (Tesseract finds tessdata through it), so an
+        # env moved after creation looks for its data in the folder it left. The previous install is set aside first.
         old = work / "old"
         if home.exists():
             home.rename(old)
         try:
-            env.rename(home)
+            print(f"  installing Tesseract {TESSERACT} from conda-forge with micromamba {MICROMAMBA}", file=sys.stderr, flush=True)
+            try:
+                done = subprocess.run([str(micromamba), "create", "--yes", "--prefix", str(home), "--file", str(LOCKS / f"{sub}.txt")],
+                                      capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                                      env={**os.environ, "MAMBA_ROOT_PREFIX": str(work / "root")},
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise Refused(f"micromamba could not be run: {exc}") from exc
+            if done.returncode != 0:
+                raise Refused(f"micromamba could not install Tesseract (exit {done.returncode}): "
+                              f"{((done.stderr or '') + (done.stdout or '')).strip()[-600:]}")
             checked(home, sub)
-        except (OSError, Refused) as exc:
+        except BaseException as exc:  # any stop (Ctrl-C too) puts the previous install back before `work` is deleted
+            shutil.rmtree(home, ignore_errors=True)
             if old.exists():
-                shutil.rmtree(home, ignore_errors=True)
                 old.rename(home)
-            else:
-                shutil.rmtree(home, ignore_errors=True)
-            raise Refused(f"Tesseract did not work once moved into {home}: {exc}. "
-                          + ("The previous install was put back." if home.exists() else "Nothing was installed.")) from exc
+            if not isinstance(exc, Refused):
+                raise
+            raise Refused(f"{exc}. " + ("The previous install was put back." if home.exists() else "Nothing was installed.")) from exc
     finally:
         shutil.rmtree(work, ignore_errors=True)  # the download, micromamba, its cache, and a previous install set aside
     return str(home)
