@@ -14,11 +14,12 @@ Linux, macOS and Windows, with micromamba 2.10.0, conda-forge's one-file install
   - takes only the micromamba program out of it, refusing an archive with a member named by an absolute path, a drive
     or "..", or a member that is a link;
   - has micromamba install the packages the lock file for this platform names (tesseract_lock/<platform>.txt: one URL
-    per package, each with its SHA-256; micromamba refuses a package that differs) into a temporary folder, and asks
-    that Tesseract its version (5.5.5) and its languages (eng);
-  - moves the folder into <litwik home>/programs/tesseract (programs.tesseract_home()) and asks both again there. A
-    previous install is set aside first and deleted only then; when a step fails it is put back. Nothing is left behind
-    when a step fails.
+    per package, each with its SHA-256; micromamba refuses a package that differs) straight into
+    <litwik home>/programs/tesseract (programs.tesseract_home()): a conda environment records its folder, and Tesseract
+    finds its languages through it, so it is never moved after it is made;
+  - asks that Tesseract its version (5.5.5) and its languages (eng). A previous install is set aside into the
+    temporary folder first and deleted only then; when a step fails, or the install is stopped, the new folder is
+    removed and the previous one put back. Nothing else is left behind.
 
 A Tesseract on PATH is used first (programs.tesseract()); this one is for computers without it.
 """
