@@ -470,12 +470,18 @@ def keep_pdf(conn: sqlite3.Connection, work: sqlite3.Row, data: bytes, where: st
             need = ocr.needs_ocr(given)
         except ocr.Failed:
             need = ""  # not a PDF Poppler can read: pdf_is says why
+        q = None
         if need:
-            try:  # (ocr.Missing goes to the caller: the PDF waits for Tesseract)
+            try:  # a scan waits for Tesseract (ocr.Missing goes to the caller); poor text is kept as it is without OCR
                 q = ocr.ocr_pdf(given, Path(tmp) / "ocr.pdf")
                 before = ocr.pdf_quality(given)
-            except ocr.Failed as exc:
-                return row | {"note": f"{where}: OCR failed ({exc})"}
+            except (ocr.Missing, ocr.Failed) as exc:
+                if need == "no text":
+                    if isinstance(exc, ocr.Missing):
+                        raise
+                    return row | {"note": f"{where}: OCR failed ({exc})"}
+                q = None  # its own text was readable before OCR existed: keep it
+        if q is not None:
             if q["ok"] is True and q["clean"] > before["clean"]:
                 original, data = data, (Path(tmp) / "ocr.pdf").read_bytes()
                 said = f" · text by OCR ({q['engine']}, clean words {q['clean']:.2f})"

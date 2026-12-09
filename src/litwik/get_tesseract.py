@@ -167,6 +167,7 @@ def install(force: bool = False, fetch=None, system: str | None = None, machine:
             pass
     fetch = fetch or download
     home.parent.mkdir(parents=True, exist_ok=True)
+    keep = [False]  # True when a previous install could not be put back and is still in `work`
     work = Path(tempfile.mkdtemp(prefix=".tesseract-", dir=home.parent))  # beside the folder: the last move is a rename
     try:
         url = f"{CHANNEL}{sub}/micromamba-{MICROMAMBA}-0.tar.bz2"
@@ -200,12 +201,17 @@ def install(force: bool = False, fetch=None, system: str | None = None, machine:
         except BaseException as exc:  # any stop (Ctrl-C too) puts the previous install back before `work` is deleted
             shutil.rmtree(home, ignore_errors=True)
             if old.exists():
-                old.rename(home)
+                try:
+                    old.rename(home)
+                except OSError as moved:  # keep `work` so the previous install is not deleted with it
+                    keep[0] = True
+                    raise Refused(f"{exc}. The previous install could not be put back ({moved}); it is in {old}") from exc
             if not isinstance(exc, Refused):
                 raise
             raise Refused(f"{exc}. " + ("The previous install was put back." if home.exists() else "Nothing was installed.")) from exc
     finally:
-        shutil.rmtree(work, ignore_errors=True)  # the download, micromamba, its cache, and a previous install set aside
+        if not keep[0]:
+            shutil.rmtree(work, ignore_errors=True)  # the download, micromamba, its cache, and a previous install set aside
     return str(home)
 
 

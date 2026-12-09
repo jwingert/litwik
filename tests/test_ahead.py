@@ -545,6 +545,24 @@ def test_better_text_kept() -> None:
           f"test_better_text_kept: an OCR text less clean than the PDF's own leaves the PDF as it was ({said.strip()[:200]!r})")
 
 
+def test_poor_text_kept_without_ocr() -> None:
+    path = T / "poor_wv.pdf"
+    path.write_bytes(paperpdf.article(doi="10.9999/poor.text", title="A poorly scanned paper about cortical gain control"))
+    was_needs, was_ocr = ocr.needs_ocr, ocr.ocr_pdf
+
+    def missing(pdf, out):
+        raise ocr.Missing("Tesseract is not installed")
+    ocr.needs_ocr, ocr.ocr_pdf = (lambda pdf: "poor text"), missing
+    try:
+        code, said = quiet(ahead.cmd_add, [str(path)], "WV")
+    finally:
+        ocr.needs_ocr, ocr.ocr_pdf = was_needs, was_ocr
+    a = conn.execute("SELECT file, note FROM ahead WHERE openalex = 'WV'").fetchone()
+    check(code == 0 and a is not None and a["file"] and (STORE / a["file"]).read_bytes() == path.read_bytes()
+          and not (STORE / (a["file"] + ".original")).exists(),
+          f"test_poor_text_kept_without_ocr: a readable PDF with poor text is kept as it is when Tesseract is missing ({said.strip()[:200]!r})")
+
+
 def test_no_tesseract_waits() -> None:
     (STORE / "inbox").mkdir(exist_ok=True)
     staged = STORE / "inbox" / "WT.pdf"
@@ -577,11 +595,13 @@ else:
     conn.executemany("INSERT INTO candidates (openalex, doi, title, year, first_author, cited_by, decision, type) VALUES (?, ?, ?, ?, ?, ?, 'include', 'article')", [
         ("WS", "10.9999/a.scan", SCAN_TITLE, 2019, "Lovelace AB", 4),
         ("WU", "10.9999/clean.text", "A clean text paper about cortical gain control", 2019, "Lovelace AB", 4),
-        ("WT", "10.9999/waits.for.ocr", SCAN_TITLE, 2019, "Lovelace AB", 4)])
+        ("WT", "10.9999/waits.for.ocr", SCAN_TITLE, 2019, "Lovelace AB", 4),
+        ("WV", "10.9999/poor.text", "A poorly scanned paper about cortical gain control", 2019, "Lovelace AB", 4)])
     conn.commit()
     check(programs.tesseract() is not None, "Tesseract is installed (test_scan_stored needs it: litwik get-tesseract)")
     scan_file = test_scan_stored()
     test_better_text_kept()
+    test_poor_text_kept_without_ocr()
     test_no_tesseract_waits()
     test_drop_removes_original(scan_file)
 
