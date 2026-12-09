@@ -58,7 +58,7 @@ import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import docxcopy, docxread, docxwrite, linked, review, richdoc, writerkb
+from . import docxcopy, docxread, docxwrite, linked, remote, review, richdoc, writerkb
 from .common import connect, figure_path
 from . import config
 from .config import Wiki, home
@@ -341,6 +341,35 @@ class Documents:
         except sqlite3.OperationalError:
             return set()
 
+    # -- what the corpus holds: hooks a lab server wiki's documents (labdocs.LabDocuments) read from its server
+    def _paper(self, citekey: str) -> dict | None:
+        """The corpus's `papers` row of a citekey, as a dict; None when the corpus has no such paper (or no database)."""
+        if not self.wiki.db_path.is_file():
+            return None
+        conn = connect(self.wiki.db_path)
+        try:
+            row = conn.execute("SELECT * FROM papers WHERE citekey = ?", (citekey,)).fetchone()
+        finally:
+            conn.close()
+        return dict(row) if row is not None else None
+
+    def _work(self, work: str) -> dict | None:
+        """A work in scope, by its key."""
+        return self.works.get(work)
+
+    def _figure(self, figure_id: str) -> tuple[bytes, str, str]:
+        """A figure of the corpus: its image's bytes, the image's file name and the caption a document gives it."""
+        row = self.kb.conn().execute("SELECT p.pid, p.label, p.text, p.image, pa.cite FROM passages p JOIN papers pa ON pa.citekey = "
+                                     "p.citekey WHERE p.pid = ? AND p.kind IN ('figure', 'table')", (figure_id,)).fetchone()
+        source = figure_path(row["image"], self.kb.wiki.root / "raw" / "assets") if row is not None else None
+        if source is None or not source.is_file():
+            raise DocumentError(f"no image on disk for {figure_id}", 404)
+        return source.read_bytes(), source.name, f"{row['label'] or figure_id} of {row['cite']}, reproduced."
+
+    def _cutoff_now(self) -> float:
+        """The calibrated cutoff of this wiki as it stands now (0.5 before its knowledge base is built)."""
+        return self._cutoff(self.kb.conn()) if self.wiki.db_path.is_file() else 0.5
+
     def _refs(self, folder: Path) -> list[dict]:
         refs = self._json(folder, "refs.json", list, "a list of objects")
         return [] if refs is None else refs
@@ -451,7 +480,7 @@ class Documents:
                 "context": sorted(p.name for p in (folder / "context").glob("*") if p.is_file()) if (folder / "context").is_dir() else [],
                 "folders": linked.stored(meta),
                 "can_export": {"docx": True, "pdf": os.name == "nt"}, "citation_styles": pandoc() is not None,
-                "cutoff": self._cutoff(self.kb.conn()) if self.wiki.db_path.is_file() else 0.5,
+                "cutoff": self._cutoff_now(),
                 "docx_copy": meta.get("docx_copy") is True, "docx_copy_state": (copy_state := docxcopy.state(folder, meta)),
                 "docx_copy_warnings": list(docxcopy.WARNINGS.get(str(folder), (0, []))[1]) if copy_state == "warnings" else []}
 
@@ -588,17 +617,17 @@ class Documents:
         refs = self._refs(folder)
         known: dict = {}
         if citekey:
-            row = connect(self.wiki.db_path).execute("SELECT * FROM papers WHERE citekey = ?", (citekey,)).fetchone()
+            row = self._paper(citekey)
             if row is None:
                 raise DocumentError(f"no paper {citekey} in the corpus", 404)
-            known = {"title": row["title"], "author": _authors(row["authors"]), "issued": {"date-parts": [[row["year"]]]},
-                     "container-title": row["journal"], "DOI": row["doi"], "type": "article-journal"}
-            doi, key = row["doi"], citekey
+            known = {"title": row.get("title"), "author": _authors(row.get("authors") or ""), "issued": {"date-parts": [[row.get("year")]]},
+                     "container-title": row.get("journal"), "DOI": row.get("doi"), "type": "article-journal"}
+            doi, key = row.get("doi") or "", citekey
         elif work:
-            w = self.works.get(work)
+            w = self._work(work)
             if w is None:
                 raise DocumentError(f"no work {work}", 404)
-            if w.get("citekey") and connect(self.wiki.db_path).execute("SELECT 1 FROM papers WHERE citekey = ?", (w["citekey"],)).fetchone():
+            if w.get("citekey") and self._paper(w["citekey"]) is not None:
                 return self.cite(doc, citekey=w["citekey"])  # (a work with a name but no index entry is cited as a work)
             known = {"title": w["title"], "author": [{"literal": w["first_author"]}] if w.get("first_author") else [],
                      "issued": {"date-parts": [[w["year"]]]}, "container-title": w.get("venue") or "", "DOI": w.get("doi") or "",
@@ -669,20 +698,15 @@ class Documents:
                 target.write_bytes(data)
             return {"file": f"figures/{target.name}", "caption": "", "from": linked_file}
         if figure_id:
-            row = self.kb.conn().execute("SELECT p.pid, p.label, p.text, p.image, pa.cite FROM passages p JOIN papers pa ON pa.citekey = "
-                                         "p.citekey WHERE p.pid = ? AND p.kind IN ('figure', 'table')", (figure_id,)).fetchone()
-            source = figure_path(row["image"], self.kb.wiki.root / "raw" / "assets") if row is not None else None
-            if source is None or not source.is_file():
-                raise DocumentError(f"no image on disk for {figure_id}", 404)
+            data, file_name, caption = self._figure(figure_id)
             # another wiki's figure of the same file name may be there already: it is used only when it is this one
-            data = source.read_bytes()
-            target, n = folder / "figures" / source.name, 1
+            stem, suffix = Path(file_name).stem, Path(file_name).suffix
+            target, n = folder / "figures" / file_name, 1
             while target.exists() and target.read_bytes() != data:
                 n += 1
-                target = folder / "figures" / f"{source.stem}-{n}{source.suffix}"
+                target = folder / "figures" / f"{stem}-{n}{suffix}"
             if not target.exists():
                 target.write_bytes(data)
-            caption = f"{row['label'] or figure_id} of {row['cite']}, reproduced."
             return {"file": f"figures/{target.name}", "caption": caption, "from": figure_id}
         clean = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(name).name).strip("-.")
         if not clean or Path(clean).suffix.lower() not in IMAGE_EXT:
@@ -697,11 +721,47 @@ class Documents:
         return {"file": f"figures/{target.name}", "caption": "", "from": "upload"}
 
     # -- checking the draft against the corpus
+    def _own_source(self) -> dict | None:
+        """This wiki's knowledge base as `check` reads it: {"wiki", "kb", "conn", "corpus", "cutoff"}. None when it has
+        none on this computer (a lab server wiki's documents): its citations are then scored on its server."""
+        conn = self.kb.conn()
+        cutoff_row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()
+        cutoff = float(cutoff_row[0]) if cutoff_row else 0.5
+        corpus = {r[0] for r in conn.execute("SELECT citekey FROM papers")}
+        return {"wiki": self.wiki, "kb": self.kb, "conn": conn, "corpus": corpus, "cutoff": cutoff}
+
+    def _suggest_batch(self, items: list[dict]) -> list[dict | None]:
+        """For each uncited sentence ({"sentence", "previous"}), the closest passage of this wiki when it reaches the
+        cutoff, else None."""
+        conn = self.kb.conn()
+        cutoff = self._cutoff(conn)
+        return [writerkb.suggest(self.wiki, self.kb, conn, i["sentence"], i["previous"], cutoff, score=coverage) for i in items]
+
+    _lab_cutoffs: dict[str, float] = {}  # the last cutoff each lab server wiki's writer tools gave in this process
+
+    def _writer_tool(self, alias: str, name: str, arguments: dict) -> dict:
+        """One writer tool of a lab server wiki (writerkb.WriterTools), run on its server: its answer. A server that
+        cannot be reached, or that refuses, raises DocumentError 502 before anything is written."""
+        try:
+            got = remote.call(remote.context_of(alias), name, arguments)
+        except ValueError as exc:  # (disconnected since the citation was read)
+            got = {"error": str(exc)}
+        if isinstance(got, dict) and "error" in got:
+            raise DocumentError(f"the lab server wiki {alias}: {got['error']}; editing and export still work", 502)
+        if not isinstance(got, dict) or not isinstance(got.get("cutoff"), (int, float)) or isinstance(got.get("cutoff"), bool):
+            raise DocumentError(f"the lab server wiki {alias}: its answer to {name} could not be read; editing and export still work", 502)
+        Documents._lab_cutoffs[alias] = float(got["cutoff"])
+        return got
+
     def check(self, doc: str, blocks: list | None = None, text: str = "") -> dict:
         """Each sentence of the draft against the corpus. A cited sentence is scored against the passage or the paper it
         cites; an uncited one gets the closest passage, as a suggestion. Scores are the reranker's relevance (0-1), and
         the cutoff is the calibrated one. This retrieves and scores; whether a passage supports a sentence is for the
         author to judge by reading it.
+
+        A citation is read in the wiki it was cited from: this one, another wiki of this computer, or a lab server wiki
+        (config.remotes()), whose citations are scored on its server (its writer_check tool, at most
+        writerkb.MAX_SENTENCES sentences per call); one cited from a wiki this computer has neither way is flagged.
 
         `blocks` (ids from the outline) keeps the check to those blocks and the footnotes that stand in them; `text`
         (what the user selected) keeps it to the sentences the selection touches. With neither, the whole draft."""
@@ -710,18 +770,14 @@ class Documents:
         host = False  # whether the block a footnote stands in is one of the wanted ones
         folder = self.folder(doc)
         root = self.tree(folder)
-        conn = self.kb.conn()
-        cutoff_row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()
-        cutoff = float(cutoff_row[0]) if cutoff_row else 0.5
-        corpus = {r[0] for r in conn.execute("SELECT citekey FROM papers")}
+        own = self._own_source()
         meta = self._meta(folder)
         listed = {r.get("id"): r for r in self._refs(folder)}
         refs = set(listed)
-        import sqlite3
+        lab = config.remotes()
 
         # each cited paper is read in the wiki it was cited from: that wiki's knowledge base, reranker and cutoff
-        here = {"wiki": self.wiki, "kb": self.kb, "conn": conn, "corpus": corpus, "cutoff": cutoff}
-        opened: dict[str, dict | None] = {self.wiki.name: here}
+        opened: dict[str, dict | None] = {self.wiki.name: own}
 
         def source(name: str) -> dict | None:
             if name not in opened:
@@ -748,6 +804,10 @@ class Documents:
             return opened[name]
 
         out = []
+        uncited: list[tuple[dict, dict]] = []  # (item, {"sentence", "previous"}) for this wiki's suggestions
+        # per lab server wiki: the sentences sent to its writer_check, each with where its answers go: (item, the
+        # indexes of its placeholders in item["citations"], the keys they cite)
+        pending: dict[str, list[tuple[dict, dict, list[tuple[int, str]]]]] = {}
         for unit in richdoc.units(root):
             if unit["kind"] != "footnote":
                 host = unit["id"] in wanted
@@ -764,13 +824,23 @@ class Documents:
                     previous = plain
                     continue
                 item: dict = {"sentence": plain, "citations": [], "flags": [], "suggestion": None}
+                asked: dict[str, tuple[dict, dict, list[tuple[int, str]]]] = {}  # this sentence's request to each lab server wiki
                 for key, pid in cited:
                     if key in listed:
                         name = self.wiki_of(listed[key], meta)
                         corpus_key = listed[key].get("citekey") or key
                     else:
                         name, corpus_key = self.wiki.name, key
-                    src = source(name)
+                    src = own if name == self.wiki.name else source(name)
+                    if src is None and name in lab:  # a lab server wiki: scored on its server, after the loop
+                        if key not in refs:
+                            item["flags"].append(f"{key}: not in this document's bibliography yet")
+                        if name not in asked:
+                            asked[name] = (item, {"sentence": plain, "previous": previous, "cited": [], "suggest": False}, [])
+                        asked[name][1]["cited"].append({"citekey": corpus_key, "pid": pid or ""})
+                        asked[name][2].append((len(item["citations"]), key))
+                        item["citations"].append(None)  # (its placeholder)
+                        continue
                     if src is None:
                         item["flags"].append(f"{key}: cited from wiki '{name}', which is not on this computer")
                         item["citations"].append({"key": key, "in_corpus": False, "in_bibliography": key in refs, "wiki": name, "cutoff": None})
@@ -788,10 +858,41 @@ class Documents:
                         entry["note"] = "not read in full text, so it cannot be checked here"
                     item["citations"].append(entry)
                 if not cited:
-                    item["suggestion"] = writerkb.suggest(self.wiki, self.kb, conn, plain, previous, cutoff, score=coverage)
+                    if own is not None:
+                        uncited.append((item, {"sentence": plain, "previous": previous}))
+                    elif self.wiki.name in lab:  # this wiki's own suggestions come from its server, in the same batches
+                        asked[self.wiki.name] = (item, {"sentence": plain, "previous": previous, "cited": [], "suggest": True}, [])
+                for name, request in asked.items():
+                    pending.setdefault(name, []).append(request)
                 out.append(item)
                 previous = plain
-        return {"cutoff": cutoff, "sentences": out, "scope": "selection" if wanted or chosen else "document",
+        if uncited:
+            for (item, _), found in zip(uncited, self._suggest_batch([u for _, u in uncited])):
+                item["suggestion"] = found
+        for alias, requests in pending.items():
+            for at in range(0, len(requests), writerkb.MAX_SENTENCES):
+                batch = requests[at:at + writerkb.MAX_SENTENCES]
+                got = self._writer_tool(alias, "writer_check", {"sentences": [r[1] for r in batch]})
+                results, cutoff = got.get("results"), float(got["cutoff"])
+                if not isinstance(results, list) or len(results) != len(batch) or not all(
+                        isinstance(r, dict) and isinstance(r.get("citations"), list) and len(r["citations"]) == len(b[2])
+                        and all(isinstance(c, dict) for c in r["citations"]) for r, b in zip(results, batch)):
+                    raise DocumentError(f"the lab server wiki {alias}: its answer to writer_check could not be read; "
+                                        f"editing and export still work", 502)
+                for (item, request, places), result in zip(batch, results):
+                    for (index, key), scored in zip(places, result["citations"]):
+                        entry = {"key": key, "in_corpus": scored.get("in_corpus") is True, "in_bibliography": key in refs,
+                                 "wiki": alias, "cutoff": cutoff}
+                        if entry["in_corpus"]:
+                            entry |= {k: v for k, v in scored.items() if k in ("pid", "relevance", "suggested")}
+                            item["flags"] += writerkb.flags_for(key, scored, cutoff)
+                        else:
+                            entry["note"] = writerkb.NOT_READ
+                        item["citations"][index] = entry
+                    if request["suggest"]:
+                        found = result.get("suggestion")
+                        item["suggestion"] = found if isinstance(found, dict) else None
+        return {"cutoff": self._cutoff_now(), "sentences": out, "scope": "selection" if wanted or chosen else "document",
                 "summary": {"sentences": len(out), "cited": sum(bool(s["citations"]) for s in out),
                             "flagged": sum(bool(s["flags"]) for s in out), "could_cite": sum(s["suggestion"] is not None for s in out)}}
 
@@ -853,12 +954,14 @@ class Documents:
             out = self._pdf_through_word(out)
         return {"file": str(out), "name": out.name, "warnings": warnings}
 
-    def _docx(self, doc: str, folder: Path, root: richdoc.Node, out: Path, anchors: bool = False) -> list[str]:
+    def _docx(self, doc: str, folder: Path, root: richdoc.Node, out: Path, anchors: bool = False,
+              corpus: set[str] | None = None) -> list[str]:
         """The document as a Word file: its own formatting (docxwrite.py), citations and reference list in the
-        document's citation style, pictures embedded. With `anchors`, each block carries a hidden bookmark."""
+        document's citation style, pictures embedded. With `anchors`, each block carries a hidden bookmark. A key cited
+        by hand that is in the corpus (`corpus`, else `_corpus()`) gets its refs.json entry first."""
         meta = self._meta(folder)
         groups = richdoc.citation_groups(root)
-        corpus = self._corpus()
+        corpus = self._corpus() if corpus is None else corpus
         have = {r.get("id") for r in self._refs(folder)}
         for key in sorted({k for g in groups for k, _ in g} - have):
             if key in corpus:  # cited by hand or by an agent, by citekey: add its entry
@@ -1149,9 +1252,10 @@ class Documents:
         self.snapshot(folder, by)
         richdoc.ensure_ids(root)
         self._write(draft, richdoc.serialize(root))
-        corpus = self._corpus()
         have = {r.get("id") for r in self._refs(folder)}
-        for key in sorted({k for g in richdoc.citation_groups(root) for k, _ in g} - have):
+        new = sorted({k for g in richdoc.citation_groups(root) for k, _ in g} - have)
+        corpus = self._corpus() if new else set()  # an edit that cites nothing new needs no corpus (nor a lab server)
+        for key in new:
             if key in corpus:
                 with contextlib.suppress(DocumentError):
                     self.cite(doc, citekey=key)
@@ -1162,19 +1266,15 @@ class Documents:
         of that citekey with another DOI, is refused: the agent means this wiki's paper, the document names the other."""
         listed = {r.get("id"): r for r in self._refs(folder)}
         clashing = [k for k in sorted(inserted) if k in listed and self.wiki_of(listed[k], meta) != self.wiki.name]
-        if not clashing or not self.wiki.db_path.is_file():
+        if not clashing:
             return
         try:  # a knowledge base that cannot be read refuses the edit: the guard is never skipped
-            conn = connect(self.wiki.db_path)
-            try:
-                rows = {key: conn.execute("SELECT doi FROM papers WHERE citekey = ?", (key,)).fetchone() for key in clashing}
-            finally:
-                conn.close()
+            rows = {key: self._paper(key) for key in clashing}
         except sqlite3.Error as exc:
             raise DocumentError(f"the knowledge base of wiki '{self.wiki.name}' could not be read ({exc}), so the citations "
                                 f"{', '.join(clashing)} could not be checked; nothing was changed", 503)
         for key, row in rows.items():
-            if row is not None and (row["doi"] or "").lower() != (listed[key].get("DOI") or "").lower():
+            if row is not None and (row.get("doi") or "").lower() != (listed[key].get("DOI") or "").lower():
                 other = self.wiki_of(listed[key], meta)
                 # agents have no cite tool: the refusal adds this wiki's entry itself and names its key, so a retry works
                 mine = self.cite(doc, citekey=key)["key"]

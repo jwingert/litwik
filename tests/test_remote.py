@@ -90,10 +90,29 @@ with_database(other_root, "a")
 source = make_wiki("ac", "AC wiki")
 with_database(source, "ac")
 conn = sqlite3.connect(T / "kb" / "ac" / "ac.sqlite")
-conn.execute("INSERT INTO papers (citekey, title) VALUES ('smith-2020', 'A paper')")
+conn.execute("INSERT INTO papers (citekey, title, cite) VALUES ('smith-2020', 'A paper', 'Smith et al. 2020')")
 conn.execute("INSERT INTO passages (pid, citekey, kind, text) VALUES ('smith-2020#p1', 'smith-2020', 'body', 'a passage')")
+conn.execute("INSERT INTO passages (pid, citekey, kind, label, text, image) VALUES ('smith-2020#fig1', 'smith-2020', 'figure', "
+             "'Figure 1', 'Figure 1. A figure.', 'smith-fig1.png')")
 conn.commit()
 conn.close()
+
+
+def one_pixel_png() -> bytes:
+    """A 1x1 PNG, made here (no image library)."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00")) + chunk(b"IEND", b""))
+
+
+PNG = one_pixel_png()
+(source / "raw" / "assets").mkdir(parents=True)
+(source / "raw" / "assets" / "smith-fig1.png").write_bytes(PNG)
 (source / "wiki" / "sources" / "smith-2020.md").write_text("---\ntitle: Smith 2020\n---\n# Smith 2020\n", encoding="utf-8")
 (source / "wiki" / "a.md").write_text("---\ntitle: A\n---\n# A\n\nPAGE-A-31\n", encoding="utf-8")
 (source / "raw" / "papers").mkdir(parents=True)
@@ -974,6 +993,151 @@ def test_ollama_chat_on_remote() -> None:
         member("DELETE", f"/api/agent/sessions/{info['id']}")
 
 
+LOC_WIKI = config.load(local_root / "wiki.toml")
+SENTENCE = "Sounds drive the neurons of auditory cortex strongly"
+
+
+def lab_documents(alias: str = "lab-ac"):
+    from litwik import labdocs
+
+    return labdocs.LabDocuments(remote.context_of(alias), {"loc": LOC_WIKI})
+
+
+def drafted(docs, title: str, body: str) -> str:
+    """A new document of `docs` whose draft is one paragraph `body` (HTML); returns its id."""
+    made = docs.create(title)
+    docs.save(made["id"], f'<p data-id="b1">{body}</p>\n', made["stamp"])
+    return made["id"]
+
+
+def refs_of(doc: str) -> list:
+    return json.loads((config.documents_root() / doc / "refs.json").read_text(encoding="utf-8"))
+
+
+def test_lab_cite_tags_alias() -> None:
+    print("test_lab_cite_tags_alias")
+    docs = lab_documents()
+    doc = docs.create("Lab cite")["id"]
+    try:
+        got = docs.cite(doc, citekey="smith-2020")
+        entry = next((r for r in refs_of(doc) if r.get("id") == got.get("key")), {})
+        check(entry.get("wiki") == "lab-ac" and entry.get("citekey") == "smith-2020" and entry.get("title") == "A paper",
+              f"refs.json holds smith-2020 tagged with lab-ac ({entry})")
+    finally:
+        shutil.rmtree(config.documents_root() / doc, ignore_errors=True)
+
+
+def test_lab_check_scores_on_server() -> None:
+    print("test_lab_check_scores_on_server")
+    docs = lab_documents()
+    doc = drafted(docs, "Lab check", f'{SENTENCE} <span data-cite="smith-2020#p1"></span>.')
+    try:
+        docs.cite(doc, citekey="smith-2020")
+        route = "/api/wikis/ac/tools/writer_check"
+        before = LOG.count(route)
+        got = docs.check(doc)
+        cited = got["sentences"][0]["citations"][0] if got.get("sentences") and got["sentences"][0]["citations"] else {}
+        check(cited.get("relevance") == 0.9 and cited.get("wiki") == "lab-ac", f"the citation is scored on the server ({cited})")
+        check(LOG.count(route) - before == 1, f"the server's log gains 1 writer_check ({LOG.count(route) - before})")
+    finally:
+        shutil.rmtree(config.documents_root() / doc, ignore_errors=True)
+
+
+def test_check_mixed_sources() -> None:
+    print("test_check_mixed_sources")
+    from litwik import documents
+
+    db = sqlite3.connect(LOC_WIKI.db_path)
+    db.execute("INSERT OR IGNORE INTO papers (citekey, title) VALUES ('smith-2020', 'A local paper')")
+    db.execute("INSERT OR IGNORE INTO passages (pid, citekey, kind, text) VALUES ('smith-2020#p1', 'smith-2020', 'body', 'local passage')")
+    db.commit()
+    db.close()
+    real = documents.coverage
+    documents.coverage = lambda statement, passages, *a, **k: [0.3 if p["text"] == "local passage" else 0.9 for p in passages]
+    docs = lab_documents()
+    doc = docs.create("Mixed")["id"]
+    try:
+        lab_key = docs.cite(doc, citekey="smith-2020")["key"]
+        loc_key = documents.Documents(LOC_WIKI).cite(doc, citekey="smith-2020")["key"]
+        stamp = docs.get(doc)["stamp"]
+        docs.save(doc, f'<p data-id="b1">{SENTENCE} <span data-cite="{lab_key}#p1;{loc_key}#p1"></span>.</p>\n', stamp)
+        got = docs.check(doc)
+        cited = got["sentences"][0]["citations"] if got.get("sentences") else []
+        check([c.get("relevance") for c in cited] == [0.9, 0.3] and [c.get("wiki") for c in cited] == ["lab-ac", "loc"],
+              f"the lab citation scores 0.9 on its server, the loc one 0.3 here ({lab_key}, {loc_key}, {cited})")
+    finally:
+        documents.coverage = real
+        shutil.rmtree(config.documents_root() / doc, ignore_errors=True)
+
+
+def test_lab_figure_copied() -> None:
+    print("test_lab_figure_copied")
+    docs = lab_documents()
+    doc = docs.create("Lab figure")["id"]
+    try:
+        with remote.httpx.Client() as client:
+            cite = client.get(f"{URL}/api/wikis/ac/figure", params={"id": "smith-2020#fig1"},
+                              headers={"Authorization": f"Bearer {TOKEN}"}).json().get("cite")
+        got = docs.add_figure(doc, figure_id="smith-2020#fig1")
+        check({k: got.get(k) for k in ("file", "caption")} == {"file": "figures/smith-2020-fig1.png",
+                                                                "caption": f"Figure 1 of {cite}, reproduced."},
+              f"the figure is copied with its caption ({got})")
+        path = config.documents_root() / doc / "figures" / "smith-2020-fig1.png"
+        check(path.is_file() and path.read_bytes() == PNG, "the file's bytes are the server's PNG")
+    finally:
+        shutil.rmtree(config.documents_root() / doc, ignore_errors=True)
+
+
+def test_lab_check_no_local_db() -> None:
+    print("test_lab_check_no_local_db")
+    docs = lab_documents()
+    doc = drafted(docs, "Lab no db", f'{SENTENCE} <span data-cite="smith-2020#p1"></span>. The cortex answers every sound it hears.')
+    try:
+        got = docs.check(doc)
+        check(len(got.get("sentences", [])) == 2, f"both sentences are checked ({got.get('summary')})")
+        cache = config.home() / "remotes" / "lab-ac" / "writer-cache"
+        check(not (cache / "none.sqlite").exists(), "writer-cache/none.sqlite does not exist")
+    finally:
+        shutil.rmtree(config.documents_root() / doc, ignore_errors=True)
+
+
+def test_lab_offline_writes_nothing() -> None:
+    print("test_lab_offline_writes_nothing")
+    from litwik import documents, keyfiles, tomlfile
+
+    with remote._locked():
+        remote._write(tomlfile.set_values(remote._read(), [("remotes.lab-off", "url", f"http://127.0.0.1:{free_port()}"),
+                                                           ("remotes.lab-off", "wiki", "ac")]))
+    keyfiles.write_private(remote.token_file("lab-off"), "dummy-token")
+    docs = lab_documents("lab-off")
+    doc = drafted(docs, "Lab offline", f'{SENTENCE} <span data-cite="smith-2020#p1"></span>.')
+    folder = config.documents_root() / doc
+    try:
+        before = {name: (folder / name).read_bytes() for name in ("refs.json", "draft.html")}
+        for what, run in (("cite", lambda: docs.cite(doc, citekey="smith-2020")), ("check", lambda: docs.check(doc)),
+                          ("support", lambda: docs.support(doc, "sounds drive auditory cortex neurons"))):
+            try:
+                run()
+                check(False, f"{what} on lab-off raises DocumentError")
+            except documents.DocumentError as exc:
+                check(exc.status == 502 and "did not answer" in str(exc), f"{what} on lab-off raises DocumentError 502 ({exc.status}, {exc})")
+        after = {name: (folder / name).read_bytes() for name in ("refs.json", "draft.html")}
+        check(after == before, "refs.json and draft.html are unchanged")
+        try:
+            got = docs.get(doc)
+            check(got.get("id") == doc, "get works offline")
+        except Exception as exc:  # noqa: BLE001
+            check(False, f"get works offline ({type(exc).__name__}: {exc})")
+        try:
+            exported = docs.export(doc)
+            check(Path(exported["file"]).is_file(), f"export works offline ({exported.get('warnings')})")
+        except Exception as exc:  # noqa: BLE001
+            check(False, f"export works offline ({type(exc).__name__}: {exc})")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        remote.disconnect("lab-off")
+
+
 if __name__ == "__main__":
     try:
         test_connect_saves_token_privately()
@@ -998,6 +1162,12 @@ if __name__ == "__main__":
         test_remote_tools_same_schemas()
         test_remote_tools_no_writes()
         test_ollama_chat_on_remote()
+        test_lab_cite_tags_alias()
+        test_lab_check_scores_on_server()
+        test_check_mixed_sources()
+        test_lab_figure_copied()
+        test_lab_check_no_local_db()
+        test_lab_offline_writes_nothing()
         try:
             start_first_run()
             test_first_run_lists_remote()

@@ -274,6 +274,59 @@ def call(context: RemoteContext, name: str, arguments: dict) -> object:
     return {"error": f"HTTP {response.status_code}"}
 
 
+class Unreachable(Exception):
+    """A lab server wiki that could not be read: no longer connected, not answering, or answering with an error."""
+
+
+def context_of(alias: str) -> RemoteContext:
+    """A lab server wiki as a member's documents read it: its record, with no release mirrored (no network)."""
+    record = config.remotes().get(alias)
+    if record is None:
+        raise ValueError(f"no lab server wiki {alias}")
+    return RemoteContext(alias=alias, url=record["url"], wiki=record["wiki"], title=alias, release="",
+                         pages=config.home() / "remotes" / alias)
+
+
+def _get(context: RemoteContext, rest: str, params: dict | None) -> httpx.Response | None:
+    """One GET of a read route of the lab server wiki, with the member's token: its answer when 200, None when 404;
+    anything else raises Unreachable. A context whose alias no longer names its server (`_credential`) sends nothing."""
+    token = _credential(context)
+    if not token:
+        raise Unreachable(f"the lab server wiki {context.alias} is no longer connected to {context.url}")
+    try:
+        with httpx.Client(follow_redirects=False, timeout=httpx.Timeout(10.0, read=60.0)) as client:
+            response = client.get(f"{context.url}/api/wikis/{context.wiki}/{rest}", params=params,
+                                  headers={"Authorization": f"Bearer {token}"})
+    except httpx.HTTPError:  # (a timeout or a connection error)
+        raise Unreachable(f"the lab server {context.url} did not answer") from None
+    if response.status_code == 404:
+        return None
+    if response.status_code != 200:
+        raise Unreachable(f"the lab server answered HTTP {response.status_code}: {_error_of(response)}")
+    return response
+
+
+def get_json(context: RemoteContext, rest: str, params: dict | None = None) -> object:
+    """The JSON a read route of the lab server wiki answers (`rest` after /api/wikis/<wiki>/), or None when it answers
+    404. A server that cannot be read raises Unreachable."""
+    response = _get(context, rest, params)
+    if response is None:
+        return None
+    try:
+        return response.json()
+    except ValueError:
+        raise Unreachable("the lab server's answer is not JSON") from None
+
+
+def get_bytes(context: RemoteContext, rest: str, params: dict | None = None) -> tuple[bytes, str] | None:
+    """The bytes and content type a read route of the lab server wiki answers, or None when it answers 404. A server
+    that cannot be read raises Unreachable."""
+    response = _get(context, rest, params)
+    if response is None:
+        return None
+    return response.content, response.headers.get("content-type", "")
+
+
 _HELD: dict[str, int] = {}  # the mirror folders the open chats of this service are in (mirror holds one), with how many chats hold each
 _HELD_LOCK = threading.Lock()
 
