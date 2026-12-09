@@ -356,14 +356,15 @@ def document_routes_for(lookup, fail, body_of, folder_changed) -> list:
     from starlette.responses import FileResponse, JSONResponse, Response
     from starlette.routing import Route
 
-    from .documents import DocumentError
-
     base = "/api/wikis/{wiki}"
 
     def document_route(work, *, body: bool = False):
         """A route on one wiki's documents. `work(documents, request, data)` runs in a worker thread, since saving,
         looking a DOI up, checking and exporting all take time; a DocumentError becomes its status and message."""
         async def endpoint(request):
+            # (imported here: documents.py reads the active wiki when imported, and the first-run service has none)
+            from .documents import DocumentError
+
             name = request.path_params["wiki"]
             d = await run_in_threadpool(lookup, name)
             if d is None:
@@ -404,6 +405,8 @@ def document_routes_for(lookup, fail, body_of, folder_changed) -> list:
         import base64
         import binascii
 
+        from .documents import DocumentError
+
         try:
             raw = base64.b64decode(data.get("data", ""), validate=True) if data.get("data") else b""
         except (binascii.Error, ValueError):
@@ -428,6 +431,8 @@ def document_routes_for(lookup, fail, body_of, folder_changed) -> list:
         import base64
         import binascii
 
+        from .documents import DocumentError
+
         try:
             raw = base64.b64decode(data.get("data", ""), validate=True)
         except (binascii.Error, ValueError):
@@ -438,6 +443,8 @@ def document_routes_for(lookup, fail, body_of, folder_changed) -> list:
     def document_import(d, request, data):
         import base64
         import binascii
+
+        from .documents import DocumentError
 
         try:
             raw = base64.b64decode(data.get("data", ""), validate=True)
