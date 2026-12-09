@@ -839,7 +839,47 @@ if POPPLER:
     check(refused_again == {"not for a work the search is waiting for": 1} and not stray.exists()
           and first_refused.read_bytes() == b"first" and stray.with_name("S4.pdf.2.refused").read_bytes() == b"second",
           "test_refused_kept: a second refusal of S4.pdf is set aside as S4.pdf.2.refused; the first S4.pdf.refused is kept")
+    conn.execute("INSERT INTO candidates (openalex, doi, title, year, first_author, type, decision) VALUES "
+                 "('S11', '10.7000/scope.11', 'A study that came as a scan', 2018, 'Ima Scan', 'article', 'include')")
+    conn.commit()
     conn.close()
+
+    def image_only_pdf() -> bytes:
+        """One page of grey bars saved by Pillow as a PDF: an image, no text layer (a scan)."""
+        from PIL import Image, ImageDraw
+        page = Image.new("L", (850, 1100), 255)
+        draw = ImageDraw.Draw(page)
+        for y in range(100, 1000, 40):
+            draw.rectangle((80, y, 770, y + 14), fill=60)
+        out = io.BytesIO()
+        page.save(out, format="PDF", resolution=100)
+        return out.getvalue()
+
+    SCAN = image_only_pdf()
+    held11 = W1.fulltext_dir / "inbox" / "S11.pdf"
+
+    def test_scan_handed_over() -> None:
+        status, got = call("/api/pdfs/inbox?doi=10.7000/scope.11", SCAN)
+        check(status == 200 and held11.is_file() and held11.read_bytes() == SCAN and any("OCR" in w for w in got.get("warnings", [])),
+              f"test_scan_handed_over: a scan sent with its work's DOI waits in wiki one's inbox, with a warning about OCR ({status}, {got})")
+        held11.unlink(missing_ok=True)
+        real = pdfs.pdf_read
+        pdfs.pdf_read = lambda data: {"readable": True, "pages": None, "own": [], "dois": [], "page1": "", "head": "",
+                                      "why": "Poppler failed: x"}
+        try:
+            status, got = call("/api/pdfs/inbox?doi=10.7000/scope.11", SCAN)
+        finally:
+            pdfs.pdf_read = real
+        check(status == 409 and not held11.exists(),
+              f"test_scan_handed_over: a PDF Poppler failed to read is not taken for a scan, and is refused ({status}, {got})")
+
+    def test_scan_without_doi_refused() -> None:
+        status, got = call("/api/pdfs/inbox", SCAN)
+        check(status == 404 and not held11.exists(),
+              f"test_scan_without_doi_refused: a scan sent with no DOI is refused ({status}, {got})")
+
+    test_scan_handed_over()
+    test_scan_without_doi_refused()
 
     class FakeJobs:
         """Stands in for the service's job runner: the first start finds another step running."""

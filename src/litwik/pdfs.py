@@ -779,6 +779,10 @@ def _papers(works) -> list[set[str]]:
     return papers
 
 
+SCAN_WARNING = ("This PDF has no text on its first page: litwik ahead add --staged reads it with OCR, then checks that it "
+                "is this work's.")
+
+
 def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str = "", source: str = "") -> tuple[int, dict]:
     """Take a PDF sent with the DOI of the page it came from (or none, from a tab showing the PDF itself), and save
     it as raw/inbox/<citekey>.pdf in every served wiki that has a page with that DOI and lacks its PDF. Gives the HTTP
@@ -794,7 +798,9 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
     raw/inbox/<citekey>-supp-<N>.pdf, never under the paper's own name, unless the same file is there already.
 
     A DOI that is no page's but is a work in scope that the wiki has not read: the PDF is kept for the search, in
-    <kb dir>/fulltext/inbox/, when it is that work's (pdf_names). Its answer has kind "ahead"."""
+    <kb dir>/fulltext/inbox/, when it is that work's (pdf_names). Its answer has kind "ahead". A scan (fewer than 20
+    words on a first page Poppler read) sent with such a work's DOI is kept without that check, with a warning:
+    `litwik ahead add --staged` reads it with OCR, then checks that it is this work's."""
     if len(data) > MAX_BYTES:
         return 413, {"error": f"the file is larger than {MAX_BYTES // 2**20} MB"}
     problem = pdf_problem(data)
@@ -832,9 +838,12 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
         if read is None:
             return 409, {"error": "without Poppler the service cannot check the PDF of a paper the wiki has not read"}
         saved, skipped, notes = [], [], []
+        # a scan: Poppler read the file, but its first page holds fewer than 20 words (no text layer to check yet)
+        scan = (read["readable"] is True and isinstance(read["pages"], int) and not read.get("why")
+                and len(read["page1"].split(" | ")[0].split()) < 20)
         for (name, _), work in hits.items():
             row = {"wiki": name, "citekey": work["stored_as"], "cite": work["cite"], "title": work["title"], "kind": "ahead"}
-            why, _ = pdf_names(read, set(work["dois"]), work["title"])
+            why = "" if scan and claimed else pdf_names(read, set(work["dois"]), work["title"])[0]
             if work["status"] == "other":
                 skipped.append(row | {"reason": f"this is the {work['relation']} of the paper, not its text; its PDF is at {work['wanted_link']}"})
             elif supplement:
@@ -854,6 +863,8 @@ def receive(wikis: dict[str, config.Wiki], data: bytes, doi: str = "", only: str
                     skipped.append(row | {"reason": problem})
                 else:
                     saved.append(row | {"path": "the search's inbox", "bytes": len(data), "pages": read["pages"], "version": work["version"]})
+                    if scan and claimed and SCAN_WARNING not in notes:
+                        notes.append(SCAN_WARNING)
                     if work["relation"].startswith("preprint"):
                         notes.append(f"This is the preprint of {work['cite']}: it is kept for the search as the preprint. "
                                      f"The published paper is at {work['wanted_link']}.")
