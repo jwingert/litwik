@@ -58,11 +58,11 @@ import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import docxcopy, docxread, docxwrite, linked, review, richdoc
+from . import docxcopy, docxread, docxwrite, linked, review, richdoc, writerkb
 from .common import connect, figure_path
 from . import config
 from .config import Wiki, home
-from .kb import Kb, _brief, _sentences
+from .kb import Kb, _sentences
 from .search import coverage  # a statement against a passage's own text: what the calibrated cutoff is set on
 from .works import Works
 
@@ -71,9 +71,7 @@ CITATION = re.compile(r"(?<![\w.])@(?P<key>[A-Za-z0-9](?:[A-Za-z0-9_:.-]*[A-Za-z
 GROUP = re.compile(r"\[[^\[\]]*@[^\[\]]*\]")  # a bracketed citation group: [@a; see @b, p. 3]
 
 
-def _no_table(exc: sqlite3.OperationalError) -> bool:
-    """A database the build has not filled yet: its tables are missing. Any other error (locked, unreadable) is not this."""
-    return str(exc).startswith("no such table")
+_no_table = writerkb._no_table  # a database the build has not filled yet: its tables are missing
 
 
 def _written_keys(op) -> set[str]:
@@ -783,31 +781,14 @@ class Documents:
                     if key not in refs:
                         item["flags"].append(f"{key}: not in this document's bibliography yet")
                     if corpus_key in src["corpus"]:
-                        full_pid = f"{corpus_key}#{pid}" if pid else None
-                        row = wconn.execute("SELECT text FROM passages WHERE pid = ?", (full_pid,)).fetchone() if full_pid else None
-                        if full_pid and row is None:
-                            item["flags"].append(f"{full_pid}: no such passage")
-                        if row is not None:
-                            entry |= {"pid": full_pid, "relevance": round(coverage(plain, [{"text": row["text"]}], wiki.rerank_model)[0], 3)}
-                        else:
-                            inner = kb.search(f"{previous} {plain}".strip(), k=3, paper=[corpus_key], rerank=False, conn=wconn)
-                            if inner:
-                                scores = coverage(plain, inner, wiki.rerank_model)
-                                best = max(zip(inner, scores), key=lambda x: x[1])
-                                entry |= {"pid": best[0]["pid"], "relevance": round(float(best[1]), 3), "suggested": True}
-                        if entry.get("relevance", 1.0) < wcutoff:
-                            what = "the cited passage" if pid and row is not None else "any passage of the cited paper"
-                            item["flags"].append(f"{key}: this sentence does not clearly match {what} (relevance {entry['relevance']:.2f} < {wcutoff:.2f})")
+                        scored = writerkb.score_cited(wiki, kb, wconn, corpus_key, pid or "", plain, previous, score=coverage)
+                        item["flags"] += writerkb.flags_for(key, scored, wcutoff)
+                        entry |= {k: v for k, v in scored.items() if k in ("pid", "relevance", "suggested")}
                     else:
                         entry["note"] = "not read in full text, so it cannot be checked here"
                     item["citations"].append(entry)
                 if not cited:
-                    pool = self.kb.search(f"{previous} {plain}".strip(), k=8, rerank=False, conn=conn)
-                    if pool:
-                        scores = coverage(plain, pool, self.wiki.rerank_model)
-                        best = max(zip(pool, scores), key=lambda x: x[1])
-                        if best[1] >= cutoff:
-                            item["suggestion"] = _brief(best[0], 300) | {"relevance": round(float(best[1]), 3)}
+                    item["suggestion"] = writerkb.suggest(self.wiki, self.kb, conn, plain, previous, cutoff, score=coverage)
                 out.append(item)
                 previous = plain
         return {"cutoff": cutoff, "sentences": out, "scope": "selection" if wanted or chosen else "document",
@@ -1010,33 +991,11 @@ class Documents:
         conn = self.kb.conn()
         cutoff = self._cutoff(conn)
         listed = {r.get("id") for r in self._refs(folder)}
-        pool = self.kb.search(claim[:1200], k=24, rerank=False, conn=conn)
-        scores = coverage(claim[:1200], pool, self.wiki.rerank_model)
-        passages, per_paper = [], {}
-        for hit, score in sorted(zip(pool, scores), key=lambda x: x[1], reverse=True):
-            key = hit["pid"].split("#")[0]
-            if per_paper.get(key, 0) >= 2:
-                continue
-            per_paper[key] = per_paper.get(key, 0) + 1
-            relevance = round(float(score), 3)
-            passages.append(_brief(hit, 700) | {"citekey": key, "relevance": relevance, "in_bibliography": key in listed,
-                                                "fit": "strong" if relevance >= max(0.8, cutoff) else "plausible" if relevance >= cutoff else "weak"})
-            if len(passages) >= k:
-                break
+        passages = writerkb.support_passages(self.wiki, self.kb, conn, claim, k, listed, cutoff, score=coverage)
         works = [w for w in self.works.listing(q=claim[:600], limit=14)["items"] if not w.get("citekey")][:5]
         return {"claim": claim, "cutoff": cutoff, "passages": passages, "works": works}
 
-    @staticmethod
-    def _cutoff(conn) -> float:
-        import sqlite3
-
-        try:
-            row = conn.execute("SELECT value FROM meta WHERE key = 'novelty_cutoff'").fetchone()
-        except sqlite3.OperationalError as exc:
-            if not _no_table(exc):  # a locked or unreadable database is an error, never the default cutoff
-                raise
-            return 0.5  # a database with no tables yet: the build has not run
-        return float(row[0]) if row else 0.5
+    _cutoff = staticmethod(writerkb.cutoff_of)
 
     # -- versions of the draft
     def snapshot(self, folder: Path, why: str) -> str | None:

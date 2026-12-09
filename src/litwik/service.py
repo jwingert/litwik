@@ -1156,17 +1156,22 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
         from .server import FORWARDED
         from .works import LibraryTools
+        from .writerkb import WriterTools
 
         name, tool = request.path_params["wiki"], request.path_params["tool"]
         kb = kb_of(request)
         if kb is None:
             return fail(404, f"no wiki '{name}'")
-        allowed = (*Kb.TOOLS, *LibraryTools.TOOLS) if published else FORWARDED  # a member's litwik relays every read tool
+        # a member's litwik relays every read tool; the published service also scores its members' writing (writerkb.py)
+        allowed = (*Kb.TOOLS, *LibraryTools.TOOLS, *WriterTools.TOOLS) if published else FORWARDED
         if tool not in allowed:
             return fail(404, f"no tool '{tool}' is run here for another server: {', '.join(allowed)}")
         if not ready(kb):
             return fail(409, f"wiki '{name}' has no knowledge base yet: run `litwik --wiki {name} build`")
-        method = getattr(kb, tool, None) or getattr(LibraryTools(works[name]), tool)
+        if tool in WriterTools.TOOLS:
+            method = getattr(WriterTools(kb, works[name]), tool)
+        else:
+            method = getattr(kb, tool, None) or getattr(LibraryTools(works[name]), tool)
         # the published service logs the call (usage.py): its member, arguments, status, time and result
         arguments, start, status, result = {}, time.monotonic(), 500, None
         try:
@@ -1194,8 +1199,12 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             return Response(text, media_type="application/json")
         finally:
             if usage_log is not None:
+                logged = arguments
+                if tool == "writer_check":  # a member's draft is never logged: only how many sentences were checked (D10)
+                    sent = arguments.get("sentences") if isinstance(arguments, dict) else None
+                    logged = {"sentences": len(sent)} if isinstance(sent, list) else {}
                 await run_in_threadpool(usage_log.record, member=request.scope.get("state", {}).get("member", ""),
-                                        wiki=name, release=published, via="api", tool=tool, arguments=arguments,
+                                        wiki=name, release=published, via="api", tool=tool, arguments=logged,
                                         status=status, ms=int((time.monotonic() - start) * 1000),
                                         result=result if status == 200 else None)
 

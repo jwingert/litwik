@@ -57,12 +57,13 @@ WIKIS_TOML.write_text(f'[wikis]\nloc = "{(local_root / "wiki.toml").as_posix()}"
 
 import uvicorn  # noqa: E402
 
-from litwik import build, common, config, facets, members, release, remote, search, service, servicetoken  # noqa: E402
+from litwik import build, common, config, facets, members, release, remote, search, service, servicetoken, writerkb  # noqa: E402
 from litwik.kb import Kb  # noqa: E402
 
 search.embedder = lambda name: None
 search.reranker = lambda name: None
 Kb.search = lambda self, query, **options: []
+writerkb.coverage = lambda statement, passages, *a, **k: [0.9 for _ in passages]  # no model
 
 RESULTS: list[tuple[bool, str]] = []
 
@@ -134,8 +135,9 @@ def started(app, port: int):
 
 
 SERVER_PORT = free_port()
+USAGE = T / "server" / "usage.sqlite"
 SERVER = started(Logged(service.create_app({"ac": PUBLISHED}, SERVER_PORT, published=RID, networks=["127.0.0.0/8"],
-                                           members_file=MEMBERS)), SERVER_PORT)
+                                           members_file=MEMBERS, usage_file=USAGE)), SERVER_PORT)
 URL = f"http://127.0.0.1:{SERVER_PORT}"
 MEMBER_PORT = free_port()
 MEMBER = started(service.create_app({"loc": config.load(local_root / "wiki.toml"), "a": config.load(other_root / "wiki.toml")},
@@ -853,6 +855,25 @@ def test_remote_call_unwraps_result() -> None:
         remote.httpx = real
 
 
+def test_writer_check_log_has_no_text() -> None:
+    print("test_writer_check_log_has_no_text")
+    got = remote.call(remote_context(), "writer_check", {"sentences": [
+        {"sentence": "SECRET-DRAFT-WORDS here now", "previous": "", "cited": [{"citekey": "smith-2020", "pid": "p1"}], "suggest": False}]})
+    citations = got.get("results", [{}])[0].get("citations", [{}]) if isinstance(got, dict) else [{}]
+    check(citations[0].get("relevance") == 0.9, f"writer_check scores the cited passage on the server ({got})")
+    con = sqlite3.connect(USAGE)
+    try:
+        con.row_factory = sqlite3.Row
+        rows = [dict(r) for r in con.execute("SELECT * FROM calls WHERE tool = 'writer_check'")]
+        hits = [tuple(r) for r in con.execute("SELECT * FROM hits")]
+    finally:
+        con.close()
+    check(len(rows) == 1 and json.loads(rows[0]["arguments"]) == {"sentences": 1},
+          f"its usage row holds only how many sentences were checked ({rows})")
+    check(not any("SECRET-DRAFT-WORDS" in str(v) for r in rows for v in r.values()) and "SECRET-DRAFT-WORDS" not in str(hits),
+          "no column of the usage file holds the sentence")
+
+
 def test_remote_tools_same_schemas() -> None:
     print("test_remote_tools_same_schemas")
     import asyncio
@@ -973,6 +994,7 @@ if __name__ == "__main__":
         test_remote_chat_mcp_config()
         test_remote_chat_refuses_switch()
         test_remote_call_unwraps_result()
+        test_writer_check_log_has_no_text()
         test_remote_tools_same_schemas()
         test_remote_tools_no_writes()
         test_ollama_chat_on_remote()
