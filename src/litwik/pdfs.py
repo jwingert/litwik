@@ -65,6 +65,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -76,7 +77,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import config
+from . import config, ocr
 
 # The extension's ID follows from the public key in its manifest.json ("key"), so it is the same wherever its folder
 # is loaded from. LocalOnly lets this exact origin through on EXTENSION_PATHS only.
@@ -1313,7 +1314,8 @@ def _is_preprint(wiki: config.Wiki, page: dict, read: dict) -> bool:
 
 def _file_one(wiki: config.Wiki, item: dict, books: Catalogue, write: bool, today: str) -> dict:
     """File one PDF from raw/inbox/. Its content can make it other than its name says: a supplement under the paper's
-    own name is filed as a supplement, and a preprint of the work as <citekey>-preprint.pdf."""
+    own name is filed as a supplement, and a preprint of the work as <citekey>-preprint.pdf. A scan or a poorly OCR'd
+    article or preprint is filed OCR'd (_ocr_for_filing), its original kept in raw/originals/ under the same name."""
     page, name, kind = item["page"], item["name"], item["kind"]
     key, src, papers_dir = page["citekey"], wiki.root / "raw" / "inbox" / item["name"], wiki.root / "raw" / "papers"
     out: dict = {"citekey": key, "cite": page["cite"], "inbox": f"raw/inbox/{name}", "kind": kind, "filed": False, "figures": []}
@@ -1359,8 +1361,21 @@ def _file_one(wiki: config.Wiki, item: dict, books: Catalogue, write: bool, toda
     if dest.exists():
         out["why"] = f"raw/papers/{dest_name} is there already"
         return out
-    if write:
-        _move(src, dest)
+    made, used = _ocr_for_filing(wiki, src, dest_name, out, write) if kind in ("article", "preprint") else (None, "")
+    try:
+        if made is not None:  # the OCR'd copy is filed; the scan itself is kept, byte for byte, in raw/originals/
+            why = _write_new(wiki.root / "raw" / "originals" / dest_name, data)
+            if why:
+                out["why"] = f"raw/originals/{dest_name} is there already" if why == "exists" else why
+                return out
+            _move(made, dest)
+            src.unlink()
+            out["ocr"] = used
+        elif write:
+            _move(src, dest)
+    finally:
+        if made is not None:
+            shutil.rmtree(made.parent, ignore_errors=True)
     out |= {"filed": True, "file": f"raw/papers/{dest_name}"}
     if kind == "supplement":
         out["figures_value"] = "figures: unchanged (a supplement)"
@@ -1371,6 +1386,41 @@ def _file_one(wiki: config.Wiki, item: dict, books: Catalogue, write: bool, toda
         out["error"] = f"{type(exc).__name__}: {exc}"
         out.setdefault("figures_value", "figures: not changed (stopped before it)")
     return out
+
+
+OCR_MISSING = "a scan: install Tesseract (litwik get-tesseract) and file it again to place its figures"
+
+
+def _ocr_for_filing(wiki: config.Wiki, src: Path, dest_name: str, out: dict, write: bool) -> tuple[Path | None, str]:
+    """A scan or a poorly OCR'd PDF is OCR'd before it is filed, so its figures' legends can be found in its text. The
+    OCR'd copy (in a folder of its own under raw/, which the caller removes) and the note to set as out["ocr"], when the
+    copy passes the text lint and is cleaner than the PDF's own text; else (None, "") and out["ocr"] says why, if it
+    needs saying. With `write` False nothing is OCR'd: out["ocr"] says it would be."""
+    try:
+        reason = ocr.needs_ocr(src)
+        if not reason:
+            return None, ""
+        if not write:
+            out["ocr"] = f"would OCR ({reason})"
+            return None, ""
+        scratch = Path(tempfile.mkdtemp(prefix=".litwik-ocr-", dir=wiki.root / "raw"))  # beside raw/papers: moved by a link
+        try:
+            got = ocr.ocr_pdf(src, scratch / "ocr.pdf")
+            before = ocr.pdf_quality(src)
+        except BaseException:
+            shutil.rmtree(scratch, ignore_errors=True)
+            raise
+    except ocr.Missing:
+        out["ocr"] = OCR_MISSING
+        return None, ""
+    except ocr.Failed as exc:
+        out["ocr"] = f"OCR failed ({exc})"
+        return None, ""
+    if got["ok"] and got["clean"] > before["clean"]:
+        return scratch / "ocr.pdf", (f"text by OCR ({got['engine']}, clean words {got['clean']:.2f}); "
+                                     f"original in raw/originals/{dest_name}")
+    shutil.rmtree(scratch, ignore_errors=True)
+    return None, ""
 
 
 def _figures_and_page(wiki: config.Wiki, page: dict, out: dict, pdf: Path, write: bool, today: str, preprint: bool,
@@ -1465,6 +1515,7 @@ def _run_report(wiki: config.Wiki, result: dict) -> str:
                 "figures_value": r.get("figures_value"), "checklist_row_removed": bool(r.get("checklist")),
                 **({"figures_linked": r["linked"]} if r.get("linked") else {}),
                 **({"identified_by": r["identified"]} if r.get("identified") else {}),
+                **({"ocr": r["ocr"]} if r.get("ocr") else {}),
                 **({"note": r["note"]} if r.get("note") else {}), **({"error": r["error"]} if r.get("error") else {})}
 
     record = {"run": time.strftime("%Y-%m-%dT%H:%M:%S"), "wiki": wiki.name, "filed": [filed(r) for r in result["filed"]],
@@ -1776,6 +1827,8 @@ def file_main(argv: list[str]) -> int:
         for f in r["figures"]:
             if "page" in f or "missing" in f:
                 print(f"    {f['label']}: {f.get('how') or f.get('missing')}")
+        if r.get("ocr"):
+            print(f"    {r['ocr']}")
         if r.get("error"):
             print(f"    stopped part way: {r['error']}")
     for r in result["not_filed"]:

@@ -497,6 +497,89 @@ if POPPLER and pdfs.poppler("pdftoppm") and pdfs.poppler("pdfimages"):
                          capture_output=True, text=True, encoding="utf-8", env=env3, cwd=str(T))
     check(cli.returncode == 1 and "left   p-2021-pi: the PDF gives 10.2000/mu.2" in cli.stdout and "left   s-2024-sigma: the published PDF" in cli.stdout,
           f"`litwik pdfs file` says what it leaves, and why: {cli.stdout.strip()[:160]}")
+
+    import io  # noqa: E402
+    import textwrap  # noqa: E402
+
+    import paperpdf as _paper  # noqa: E402  (a paper as a PDF, made here)
+    from litwik import programs  # noqa: E402
+
+    def scan_of_mu() -> bytes:
+        """A 2-page paper for m-2019-mu whose page 2 shows `Figure 1. Licking suppresses auditory responses`, its pages
+        drawn by Poppler at 200 dpi and saved by Pillow as a PDF of images only: a scan, with no text layer."""
+        from PIL import Image
+
+        prose = ("Neurons in the auditory cortex respond to sounds, and their responses change when the animal licks "
+                 "for water. We recorded from many cells while mice heard short tones and licked a spout for a reward. "
+                 "Most cells fired less when the mouse was licking than when it sat still, and the change was largest "
+                 "for the sounds the cell liked best. ")
+
+        def lines_of(head: list[str], words: str) -> list[tuple[float, float, float, str]]:
+            rows = head + textwrap.wrap(words, 78)
+            return [(54, 740 - 16 * i, 11, row) for i, row in enumerate(rows)]
+        page1 = lines_of(["Mu et al. 2019", "Licking and hearing in the mouse"], prose * 4)
+        page2 = lines_of(["Figure 1. Licking suppresses auditory responses in A1.", "(A) Panel text."], prose * 3)
+        text_pdf = T / "mu_text.pdf"
+        text_pdf.write_bytes(_paper.pdf([page1, page2]))
+        drawn = T / "mu_scan_pages"
+        shutil.rmtree(drawn, ignore_errors=True)
+        drawn.mkdir()
+        subprocess.run([pdfs.poppler("pdftoppm"), "-r", "200", "-png", str(text_pdf), str(drawn / "p")], check=True, timeout=300)
+        images = [Image.open(p).convert("RGB") for p in sorted(drawn.glob("p-*.png"))]
+        out = io.BytesIO()
+        images[0].save(out, format="PDF", save_all=True, append_images=images[1:], resolution=200)
+        return out.getvalue()
+
+    MU_SCAN = scan_of_mu()
+    held_mu = T / "held_mu"
+
+    def mu_fresh() -> None:
+        """m-2019-mu as before its PDF came: no raw/papers/m-2019-mu.pdf, no image, no original; the scan waits."""
+        for p in (papers3 / "m-2019-mu.pdf", THREE / "raw" / "originals" / "m-2019-mu.pdf"):
+            p.unlink(missing_ok=True)
+        shutil.rmtree(THREE / "raw" / "assets" / "m-2019-mu", ignore_errors=True)
+        (inbox3 / "m-2019-mu.pdf").write_bytes(MU_SCAN)
+
+    held_mu.mkdir()  # what section 7 filed for m-2019-mu, put back after these two tests
+    shutil.move(str(papers3 / "m-2019-mu.pdf"), str(held_mu / "m-2019-mu.pdf"))
+    shutil.move(str(THREE / "raw" / "assets" / "m-2019-mu"), str(held_mu / "assets"))
+
+    def test_scan_figures_placed() -> None:
+        mu_fresh()
+        done = pdfs.file_waiting(W3, ["m-2019-mu"])
+        r = next((r for r in done["filed"] if r["citekey"] == "m-2019-mu" and r["kind"] == "article"), {})
+        filed = papers3 / "m-2019-mu.pdf"
+        text = pdfs.page_texts(filed) if filed.is_file() else []
+        report = json.loads(Path(done["report"]).read_text(encoding="utf-8")) if done.get("report") else {"filed": []}
+        rm = next((x for x in report["filed"] if x["citekey"] == "m-2019-mu"), {})
+        fig1 = next((f for f in rm.get("figures_placed", []) if f["label"] == "Figure 1"), {})
+        check(len(" ".join(text).split()) >= 200 and "Licking suppresses auditory responses" in " ".join(" ".join(text).split())
+              and (THREE / "raw" / "originals" / "m-2019-mu.pdf").read_bytes() == MU_SCAN and not (inbox3 / "m-2019-mu.pdf").exists()
+              and fig1.get("page") == 2 and r.get("ocr", "").startswith("text by OCR (Tesseract ")
+              and "original in raw/originals/m-2019-mu.pdf" in r.get("ocr", ""),
+              f"test_scan_figures_placed: a filed scan is OCR'd, its original kept in raw/originals, and Figure 1 placed on "
+              f"page 2 ({r.get('ocr')}; {r.get('figures')}; {r.get('why')})")
+
+    def test_scan_files_without_tesseract() -> None:
+        mu_fresh()
+        real = programs.tesseract
+        programs.tesseract = lambda: None
+        try:
+            done = pdfs.file_waiting(W3, ["m-2019-mu"])
+        finally:
+            programs.tesseract = real
+        r = next((r for r in done["filed"] if r["citekey"] == "m-2019-mu" and r["kind"] == "article"), {})
+        check((papers3 / "m-2019-mu.pdf").read_bytes() == MU_SCAN and not (THREE / "raw" / "originals" / "m-2019-mu.pdf").exists()
+              and not (inbox3 / "m-2019-mu.pdf").exists() and "litwik get-tesseract" in r.get("ocr", ""),
+              f"test_scan_files_without_tesseract: without Tesseract the scan is filed as before, and says to run "
+              f"litwik get-tesseract ({r.get('ocr')}; {r.get('why')})")
+
+    test_scan_figures_placed()
+    test_scan_files_without_tesseract()
+    mu_fresh()
+    (inbox3 / "m-2019-mu.pdf").unlink()
+    shutil.move(str(held_mu / "m-2019-mu.pdf"), str(papers3 / "m-2019-mu.pdf"))
+    shutil.move(str(held_mu / "assets"), str(THREE / "raw" / "assets" / "m-2019-mu"))
 else:
     print("  skipped: Poppler (pdftotext, pdfimages, pdftoppm) is not installed, so filing was not tried")
 
