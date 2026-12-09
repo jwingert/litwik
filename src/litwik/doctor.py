@@ -175,6 +175,10 @@ def check_programs() -> None:
         "Xpdf 4 reads PDF supplements as every builder has (Poppler's pdftotext lays them out otherwise, and the "
         f"claims citing their passages would lose their words): `litwik get-xpdf` installs it into {programs.xpdf_home()}"
         + (f" ({get_xpdf.downloads_off()}, so litwik did not download it by itself)." if get_xpdf.downloads_off() else "."))
+    tesseract = programs.tesseract()  # what reads scanned PDFs (`litwik get-tesseract`)
+    add("tesseract", "ok" if tesseract else "optional", "Tesseract (scanned PDFs)",
+        f"{tesseract} (Tesseract {programs.version_of(tesseract) or 'version not read'})" if tesseract else "not found",
+        f"scanned PDFs cannot be read: `litwik get-tesseract` installs Tesseract into {programs.tesseract_home()}")
     for name, what, fix in (("pdfimages", "Poppler (pdfimages)", "Comes with Poppler, as above."),
                             ("antiword", "antiword", "For .doc supplements: `sudo apt install antiword` on Debian or Ubuntu.")):
         where = programs.tool(name)

@@ -58,6 +58,7 @@ TOOLS = {
     "request_openalex_key": "request your own OpenAlex key (interactive)",
     "get_models": "download the search models into litwik's models folder (--dir DIR saves it; --no-download)",
     "get_xpdf": "install Xpdf 4's pdftotext, which reads PDF supplements, into litwik's own folder (--force: again)",
+    "get_tesseract": "install Tesseract 5.5.5, which reads scanned PDFs, into litwik's own folder (--force: again)",
     "get_pandoc": "install Pandoc 3.14, which sets citation styles in an export, into litwik's own folder (--force: again)",
     "doctor": "check that this install works: Python, SQLite, PyTorch, the app, the models, outside programs; a small test build",
 }

@@ -11,6 +11,9 @@ PATH, because its programs have Poppler's names and would hide them.
 
 Pandoc (pandoc()) is looked for on PATH and in its Windows install folders first, then in litwik's own Pandoc folder
 (pandoc_home()), which `litwik get-pandoc` fills (and an export, by itself, when no Pandoc is found).
+
+Tesseract (tesseract(), which reads scanned PDFs) is looked for on PATH first, then in litwik's own Tesseract folder
+(tesseract_home()), which `litwik get-tesseract` fills.
 """
 
 from __future__ import annotations
@@ -61,6 +64,22 @@ def pandoc() -> str | None:
             if exe.is_file():
                 return str(exe)
     own = pandoc_installed()
+    return str(own) if own.is_file() else None
+
+
+def tesseract_home() -> Path:
+    """The folder `litwik get-tesseract` installs Tesseract into: <litwik home>/programs/tesseract (LITWIK_HOME, else
+    ~/.litwik, as xpdf_home()), a conda environment holding Tesseract 5.5.5."""
+    return Path(os.environ.get("LITWIK_HOME") or Path.home() / ".litwik") / "programs" / "tesseract"
+
+
+def tesseract() -> str | None:
+    """Tesseract (scanned PDFs): on PATH, else litwik's own (tesseract_home()/bin/tesseract; Windows
+    Library/bin/tesseract.exe), filled by `litwik get-tesseract`; None when neither is there."""
+    found = shutil.which("tesseract")
+    if found:
+        return found
+    own = tesseract_home() / ("Library/bin/tesseract.exe" if os.name == "nt" else "bin/tesseract")
     return str(own) if own.is_file() else None
 
 
