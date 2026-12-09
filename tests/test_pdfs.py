@@ -574,8 +574,28 @@ if POPPLER and pdfs.poppler("pdftoppm") and pdfs.poppler("pdfimages"):
               f"test_scan_files_without_tesseract: without Tesseract the scan is filed as before, and says to run "
               f"litwik get-tesseract ({r.get('ocr')}; {r.get('why')})")
 
+    def test_scan_failed_move_leaves_no_original() -> None:
+        mu_fresh()
+        real = pdfs._move
+
+        def refuse(src, dest):
+            raise OSError("move refused (test)")
+        pdfs._move = refuse
+        try:
+            pdfs.file_waiting(W3, ["m-2019-mu"])
+            raised = ""
+        except OSError as exc:
+            raised = str(exc)
+        finally:
+            pdfs._move = real
+        check(raised == "move refused (test)" and not (THREE / "raw" / "originals" / "m-2019-mu.pdf").exists()
+              and (inbox3 / "m-2019-mu.pdf").read_bytes() == MU_SCAN and not (papers3 / "m-2019-mu.pdf").exists(),
+              f"test_scan_failed_move_leaves_no_original: a failed move of the OCR'd copy removes the original it wrote to "
+              f"raw/originals, so a rerun is not refused ({raised!r})")
+
     test_scan_figures_placed()
     test_scan_files_without_tesseract()
+    test_scan_failed_move_leaves_no_original()
     mu_fresh()
     (inbox3 / "m-2019-mu.pdf").unlink()
     shutil.move(str(held_mu / "m-2019-mu.pdf"), str(papers3 / "m-2019-mu.pdf"))

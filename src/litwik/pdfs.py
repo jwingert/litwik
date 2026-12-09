@@ -1364,11 +1364,16 @@ def _file_one(wiki: config.Wiki, item: dict, books: Catalogue, write: bool, toda
     made, used = _ocr_for_filing(wiki, src, dest_name, out, write) if kind in ("article", "preprint") else (None, "")
     try:
         if made is not None:  # the OCR'd copy is filed; the scan itself is kept, byte for byte, in raw/originals/
-            why = _write_new(wiki.root / "raw" / "originals" / dest_name, data)
+            original = wiki.root / "raw" / "originals" / dest_name
+            why = _write_new(original, data)
             if why:
                 out["why"] = f"raw/originals/{dest_name} is there already" if why == "exists" else why
                 return out
-            _move(made, dest)
+            try:
+                _move(made, dest)
+            except BaseException:  # nothing was filed: the original written above goes too, so a rerun is not refused
+                original.unlink(missing_ok=True)
+                raise
             src.unlink()
             out["ocr"] = used
         elif write:
