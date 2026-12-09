@@ -667,8 +667,10 @@ def _write_new(target: Path, data: bytes) -> str:
     part = target.with_name("." + target.name + ".part")
     try:
         f = open(part, "xb")
-    except FileExistsError:
-        return "exists"
+    except FileExistsError:  # "exists" means the target itself: callers read it then
+        if target.exists():
+            return "exists"
+        return f"could not write {target.name}: another write of it is in progress or was cut off ({part.name})"
     except OSError as exc:
         return f"could not write {target.name}: {exc}"
     try:
