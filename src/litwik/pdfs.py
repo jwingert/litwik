@@ -659,20 +659,35 @@ def _host(value: str) -> str:
     return host if re.fullmatch(r"[a-z0-9.-]{1,253}", host) else ""
 
 
+STALE_PART_S = 300  # a .part file older than this with no target was left by a write that was cut off
+
+
+def _stale_part(part: Path) -> bool:
+    try:
+        return time.time() - part.stat().st_mtime > STALE_PART_S
+    except OSError:
+        return False
+
+
 def _write_new(target: Path, data: bytes) -> str:
     """Write a file that must not exist yet. '' when written; else why not (an existing file is never touched). The
     bytes go to `.<name>.part` first and are linked in under the name only when complete, so no reader sees half a
     file."""
     target.parent.mkdir(exist_ok=True)
     part = target.with_name("." + target.name + ".part")
-    try:
-        f = open(part, "xb")
-    except FileExistsError:  # "exists" means the target itself: callers read it then
-        if target.exists():
-            return "exists"
-        return f"could not write {target.name}: another write of it is in progress or was cut off ({part.name})"
-    except OSError as exc:
-        return f"could not write {target.name}: {exc}"
+    for retry in (False, True):
+        try:
+            f = open(part, "xb")
+            break
+        except FileExistsError:  # "exists" means the target itself: callers read it then
+            if target.exists():
+                return "exists"
+            if not retry and _stale_part(part):  # a write cut off long ago: no live writer owns it
+                part.unlink(missing_ok=True)
+                continue
+            return f"could not write {target.name}: another write of it is in progress or was cut off ({part.name})"
+        except OSError as exc:
+            return f"could not write {target.name}: {exc}"
     try:
         with f:
             f.write(data)

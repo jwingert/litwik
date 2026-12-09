@@ -683,6 +683,12 @@ stale_why = pdfs._write_new(half / "S8.pdf", b"%PDF-1.4 whole\n%%EOF\n")
 check(stale_why.startswith("could not write S8.pdf:") and ".S8.pdf.part" in stale_why and not (half / "S8.pdf").exists()
       and (half / ".S8.pdf.part").read_bytes() == b"cut off",
       "test_no_half_pdf: a .part file left by another write is reported, never called 'exists', and is left as it is")
+old_part = half / ".S7.pdf.part"
+old_part.write_bytes(b"cut off long ago")
+os.utime(old_part, (time.time() - pdfs.STALE_PART_S - 60,) * 2)
+old_why = pdfs._write_new(half / "S7.pdf", b"%PDF-1.4 whole\n%%EOF\n")
+check(old_why == "" and (half / "S7.pdf").read_bytes() == b"%PDF-1.4 whole\n%%EOF\n" and not old_part.exists(),
+      "test_stale_part_cleared: a .part file older than STALE_PART_S with no target is removed and the write goes through")
 listed = T / "listed" / "raw" / "inbox"
 listed.mkdir(parents=True)
 (listed / ".x.pdf.part").write_bytes(b"%PDF-1.4 half")
