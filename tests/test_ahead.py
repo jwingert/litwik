@@ -4,8 +4,9 @@ Run:  litwik's Python, with LITWIK_WIKI naming the AC wiki:  python tests/test_a
 
 The fixtures are real JATS XML files in that wiki's raw/papers, which are only read. Everything else happens in a temp
 wiki with its own database and full-text store; the download from PMC and the embedding model are stood in for. Nothing
-is fetched and no model is loaded. The PDFs of section 8 are made here and read with Poppler; without Poppler that
-section is skipped. Exit code 0 when every check passes.
+is fetched and no model is loaded. The PDFs of sections 8 and 10 are made here and read with Poppler; without Poppler
+those sections are skipped. Section 10 OCRs a scan with the Tesseract programs.tesseract() finds (litwik get-tesseract);
+without it that check FAILs. Exit code 0 when every check passes.
 """
 from __future__ import annotations
 
@@ -480,6 +481,109 @@ quiet(ahead.cmd_index, 0, True, True, encode)
 have = {r[0] for r in conn.execute("SELECT citekey FROM paper_docs_state")}
 check(set(keys) <= have and not build.missing_vectors(conn),
       "the next run finishes the rest: every paper is in the paper index and every passage has its vector")
+
+print("\n== 10. A scan is OCR'd before it is checked")
+from litwik import ocr, programs  # noqa: E402
+
+SCAN_TITLE = "Pupil-linked arousal sharpens tone responses in mouse auditory cortex"
+
+
+def scanned(name: str, doi: str) -> Path:
+    """paperpdf.article(doi=doi) rendered at 150 dpi and saved by Pillow as a PDF of images only: a scan, no text layer."""
+    import subprocess
+
+    from PIL import Image
+
+    src, pages = T / f"{name}.text.pdf", T / f"{name}_pages"
+    src.write_bytes(paperpdf.article(doi=doi))
+    pages.mkdir()
+    pdftoppm = Path(pdftext.poppler()[0]).with_name("pdftoppm" + (".exe" if os.name == "nt" else ""))
+    subprocess.run([str(pdftoppm), "-r", "150", "-png", str(src), str(pages / "p")], check=True, timeout=300)
+    images = [Image.open(p).convert("RGB") for p in sorted(pages.glob("p-*.png"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))]
+    scan = T / f"{name}.pdf"
+    images[0].save(scan, save_all=True, append_images=images[1:], resolution=150)
+    return scan
+
+
+def first_page(pdf: Path) -> str:
+    import subprocess
+
+    done = subprocess.run([pdftext.poppler()[0], "-enc", "UTF-8", "-l", "1", str(pdf), "-"], capture_output=True, timeout=120)
+    return " ".join(done.stdout.decode("utf-8", "replace").split())
+
+
+def test_scan_stored() -> str | None:
+    """The OCR'd paper's file, for test_drop_removes_original."""
+    path = scanned("scan_ws", "10.9999/a.scan")
+    code, said = quiet(ahead.cmd_add, [str(path)], "WS")
+    a = conn.execute("SELECT * FROM ahead WHERE openalex = 'WS'").fetchone()
+    file = a["file"] if a is not None else None
+    check(code == 0 and a is not None and a["state"] == "fetched" and file and SCAN_TITLE in first_page(STORE / file)
+          and (STORE / (file + ".original")).read_bytes() == path.read_bytes() and "text by OCR" in (a["note"] or ""),
+          f"test_scan_stored: a scan added for its work is stored with OCR text, its original beside it ({said.strip()[:200]!r}, "
+          f"note {a['note'] if a is not None else None!r})")
+    quiet(ahead.cmd_index, 0, True, False, encode)
+    b = conn.execute("SELECT state, note FROM ahead WHERE openalex = 'WS'").fetchone()
+    check(b is not None and b["state"] == "indexed" and "text by OCR" in (b["note"] or ""),
+          f"test_scan_stored: after the index the note still says the text is by OCR ({tuple(b) if b is not None else None})")
+    return file
+
+
+def test_better_text_kept() -> None:
+    path = T / "clean_wu.pdf"
+    path.write_bytes(paperpdf.article(doi="10.9999/clean.text", title="A clean text paper about cortical gain control"))
+    was_needs, was_ocr = ocr.needs_ocr, ocr.ocr_pdf
+    ocr.needs_ocr = lambda pdf: "poor text"
+    ocr.ocr_pdf = lambda pdf, out: {"words": 900, "letters": 5000, "latin": 1.0, "clean": 0.5, "ok": True, "engine": "Tesseract 5"}
+    try:
+        code, said = quiet(ahead.cmd_add, [str(path)], "WU")
+    finally:
+        ocr.needs_ocr, ocr.ocr_pdf = was_needs, was_ocr
+    a = conn.execute("SELECT file, note FROM ahead WHERE openalex = 'WU'").fetchone()
+    check(code == 0 and a is not None and a["file"] and (STORE / a["file"]).read_bytes() == path.read_bytes()
+          and not (STORE / (a["file"] + ".original")).exists() and "text by OCR" not in (a["note"] or ""),
+          f"test_better_text_kept: an OCR text less clean than the PDF's own leaves the PDF as it was ({said.strip()[:200]!r})")
+
+
+def test_no_tesseract_waits() -> None:
+    (STORE / "inbox").mkdir(exist_ok=True)
+    staged = STORE / "inbox" / "WT.pdf"
+    shutil.copyfile(scanned("scan_wt", "10.9999/waits.for.ocr"), staged)
+    was = programs.tesseract
+    programs.tesseract = lambda *args, **kwargs: None
+    try:
+        counts = ahead.take_staged(conn)
+    finally:
+        programs.tesseract = was
+    check(staged.is_file() and not list((STORE / "inbox").glob("WT.pdf*.refused"))
+          and counts == {"waiting for Tesseract (run litwik get-tesseract)": 1}
+          and conn.execute("SELECT count(*) FROM ahead WHERE openalex = 'WT'").fetchone()[0] == 0,
+          f"test_no_tesseract_waits: without Tesseract a staged scan stays in the inbox, not set aside ({counts})")
+    staged.unlink(missing_ok=True)
+
+
+def test_drop_removes_original(file: str | None) -> None:
+    a = conn.execute("SELECT * FROM ahead WHERE openalex = 'WS'").fetchone()
+    had = a is not None and file is not None and (STORE / file).is_file() and (STORE / (file + ".original")).is_file()
+    if a is not None:
+        ahead._remove(conn, a)
+    check(had and not (STORE / file).exists() and not (STORE / (file + ".original")).exists(),
+          "test_drop_removes_original: _remove takes the OCR'd PDF and its original out of the store")
+
+
+if pdftext.poppler() is None:
+    print("  skipped: Poppler's pdftotext is not installed")
+else:
+    conn.executemany("INSERT INTO candidates (openalex, doi, title, year, first_author, cited_by, decision, type) VALUES (?, ?, ?, ?, ?, ?, 'include', 'article')", [
+        ("WS", "10.9999/a.scan", SCAN_TITLE, 2019, "Lovelace AB", 4),
+        ("WU", "10.9999/clean.text", "A clean text paper about cortical gain control", 2019, "Lovelace AB", 4),
+        ("WT", "10.9999/waits.for.ocr", SCAN_TITLE, 2019, "Lovelace AB", 4)])
+    conn.commit()
+    check(programs.tesseract() is not None, "Tesseract is installed (test_scan_stored needs it: litwik get-tesseract)")
+    scan_file = test_scan_stored()
+    test_better_text_kept()
+    test_no_tesseract_waits()
+    test_drop_removes_original(scan_file)
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

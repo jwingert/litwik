@@ -65,7 +65,9 @@ keeps what comes back only if it is a PDF; `add` takes a file you downloaded you
 only when it names a DOI of this work, or, naming none, shows the work's title on its first page. A PDF says nothing
 of itself the way XML does, so the paper's title, authors and year are the record's, and its version is the kept
 record's. It is read by pdftext.py (paragraphs, legends, references), and the reading is kept beside it as
-`<file>.json`: the paper's passage IDs stay what they were however the reader changes later.
+`<file>.json`: the paper's passage IDs stay what they were however the reader changes later. A scan (no text) or a
+poorly OCR'd PDF is OCR'd first (ocr.py) when Tesseract is installed, and checked by its OCR'd text; its original is
+kept beside it as `<file>.original`. Without Tesseract a scan is not kept: `litwik get-tesseract` installs it.
 
 A third way needs no command: the browser extension. On a paper's page, its button sends the PDF, fetched with your
 own browser session, to the running service, which keeps it in `<kb dir>/fulltext/inbox/<work, percent-encoded>.pdf`
@@ -87,6 +89,7 @@ import json
 import re
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -457,6 +460,27 @@ def keep_pdf(conn: sqlite3.Connection, work: sqlite3.Row, data: bytes, where: st
     row = {"openalex": work["openalex"], "citekey": None, "doi": None, "pmcid": fetch_paper.norm_pmcid(work["pmcid"]),
            "version": None, "file": None, "tags": json.dumps(tags.get(work["openalex"], {}).get("tags", [])),
            "state": "no-pdf", "note": "", "fetched": now(), "indexed": None}
+    from . import ocr
+
+    original, said = None, ""
+    with tempfile.TemporaryDirectory(prefix="litwik_keep_") as tmp:
+        given = Path(tmp) / "given.pdf"
+        given.write_bytes(data)
+        try:
+            need = ocr.needs_ocr(given)
+        except ocr.Failed:
+            need = ""  # not a PDF Poppler can read: pdf_is says why
+        if need:
+            try:  # (ocr.Missing goes to the caller: the PDF waits for Tesseract)
+                q = ocr.ocr_pdf(given, Path(tmp) / "ocr.pdf")
+                before = ocr.pdf_quality(given)
+            except ocr.Failed as exc:
+                return row | {"note": f"{where}: OCR failed ({exc})"}
+            if q["ok"] is True and q["clean"] > before["clean"]:
+                original, data = data, (Path(tmp) / "ocr.pdf").read_bytes()
+                said = f" · text by OCR ({q['engine']}, clean words {q['clean']:.2f})"
+            elif need == "no text":
+                return row | {"note": f"{where}: OCR text failed the lint (clean words {q['clean']:.2f})"}
     why, doi = pdf_is(conn, work, data)
     if why:
         return row | {"note": f"{where}: {why}"}
@@ -470,8 +494,20 @@ def keep_pdf(conn: sqlite3.Connection, work: sqlite3.Row, data: bytes, where: st
     used.add(citekey)
     file = f"{citekey}{'-preprint' if version == 'preprint' else ''}.pdf"
     STORE.mkdir(parents=True, exist_ok=True)
-    (STORE / file).write_bytes(data)
-    return row | {"citekey": citekey, "doi": doi or None, "version": version, "file": file, "state": "fetched", "note": where}
+    if original is None:
+        (STORE / file).write_bytes(data)
+    else:  # the original first, then the OCR'd PDF; neither over an existing file, and nothing half-kept
+        wrote: list[Path] = []
+        try:
+            for path, body in ((STORE / (file + ".original"), original), (STORE / file, data)):
+                with open(path, "xb") as handle:
+                    wrote.append(path)
+                    handle.write(body)
+        except BaseException:
+            for path in wrote:
+                path.unlink(missing_ok=True)
+            raise
+    return row | {"citekey": citekey, "doi": doi or None, "version": version, "file": file, "state": "fetched", "note": where + said}
 
 
 def _put(conn: sqlite3.Connection, row: dict) -> None:
@@ -511,7 +547,14 @@ def cmd_fetch_pdf(limit: int, retry: bool = False, get=download_pdf) -> int:
                        "version": None, "file": None, "tags": json.dumps(tags.get(r["openalex"], {}).get("tags", [])),
                        "state": state, "note": note, "fetched": now(), "indexed": None}
             else:
-                row = keep_pdf(conn, r, body, note, used, tags)
+                from . import ocr
+
+                try:
+                    row = keep_pdf(conn, r, body, note, used, tags)
+                except ocr.Missing:
+                    row = {"openalex": r["openalex"], "citekey": None, "doi": None, "pmcid": fetch_paper.norm_pmcid(r["pmcid"]),
+                           "version": None, "file": None, "tags": json.dumps(tags.get(r["openalex"], {}).get("tags", [])),
+                           "state": "no-pdf", "note": f"{note}: a scan, and Tesseract is not installed", "fetched": now(), "indexed": None}
             _put(conn, row)
             counts[row["state"]] = counts.get(row["state"], 0) + 1
             if n % 25 == 0 or n == len(todo):
@@ -523,8 +566,9 @@ def cmd_fetch_pdf(limit: int, retry: bool = False, get=download_pdf) -> int:
 def take_staged(conn: sqlite3.Connection) -> dict[str, int]:
     """The PDFs the browser extension handed over (pdfs.py keeps them in the store's inbox, named by their work) go into
     the store, by the same rule as a PDF added by hand. One that is not kept is set aside as `<name>.refused` (or
-    `<name>.2.refused` …, never over an earlier one), with the reason in its row."""
-    from . import pdfs
+    `<name>.2.refused` …, never over an earlier one), with the reason in its row. A scan, while Tesseract is not
+    installed, waits where it is."""
+    from . import ocr, pdfs
 
     folder = pdfs.staged_dir(WIKI)
     files = sorted(folder.glob("*.pdf")) if folder.is_dir() else []
@@ -544,7 +588,12 @@ def take_staged(conn: sqlite3.Connection) -> dict[str, int]:
             what = "in the store already"
             path.unlink()
         else:
-            row = keep_pdf(conn, work, path.read_bytes(), "a PDF saved with the browser extension", used, tags)
+            try:
+                row = keep_pdf(conn, work, path.read_bytes(), "a PDF saved with the browser extension", used, tags)
+            except ocr.Missing:
+                what = "waiting for Tesseract (run litwik get-tesseract)"  # left in the inbox: the next run after installing takes it
+                counts[what] = counts.get(what, 0) + 1
+                continue
             _put(conn, row)
             if row["state"] == "fetched":
                 what = "taken in"
@@ -559,7 +608,7 @@ def take_staged(conn: sqlite3.Connection) -> dict[str, int]:
 def cmd_add(files: list[str], work_id: str = "", staged: bool = False) -> int:
     """PDFs from disk, each for the work in scope it belongs to: the one named, or the one whose DOI the PDF gives as
     its own. The file is copied; yours stays where it is. `staged`: the PDFs the browser extension handed over."""
-    from . import pdfs
+    from . import ocr, pdfs
 
     conn = open_db()
     if staged:
@@ -594,7 +643,12 @@ def cmd_add(files: list[str], work_id: str = "", staged: bool = False) -> int:
         elif was is not None and was["state"] in HELD:
             print(f"  {path.name}: its work is in the store already, as {was['citekey']}")
         else:
-            row = keep_pdf(conn, work, data, "a PDF added from a file", used, tags)
+            try:
+                row = keep_pdf(conn, work, data, "a PDF added from a file", used, tags)
+            except ocr.Missing:
+                print(f"  {path.name}: a scan, and Tesseract is not installed: run litwik get-tesseract")
+                bad += 1
+                continue
             if row["state"] == "fetched":
                 _put(conn, row)
                 print(f"  {path.name}: kept as {row['file']}")
@@ -708,10 +762,12 @@ def cmd_index(limit: int, embed: bool = True, everything: bool = False, encode=N
                 meta = record_meta(conn, work, a["doi"] or "") if path.suffix.lower() == ".pdf" else front(ET.parse(path).getroot())
                 row = paper_row(key, meta, work, mine, a["version"], a["file"])
                 build.say_left_out(key, paper)
+                was = a["note"] or ""
+                kept = was[was.index(" · text by OCR"):] if " · text by OCR" in was else None
                 with conn:
                     build.put_paper(conn, key, row, paper)
-                    conn.execute("UPDATE ahead SET state = 'indexed', indexed = ?, tags = ?, note = NULL WHERE openalex = ?",
-                                 (now(), json.dumps(mine["tags"]), a["openalex"]))
+                    conn.execute("UPDATE ahead SET state = 'indexed', indexed = ?, tags = ?, note = ? WHERE openalex = ?",
+                                 (now(), json.dumps(mine["tags"]), kept, a["openalex"]))
                 done.append(key)
                 waiting.append(key)
                 counts["indexed"] += 1
@@ -758,7 +814,7 @@ def _remove(conn: sqlite3.Connection, a: sqlite3.Row, forget: bool = True) -> No
                 paperindex.drop(conn, a["citekey"])
         if forget:
             conn.execute("DELETE FROM ahead WHERE openalex = ?", (a["openalex"],))
-    for name in ([a["file"], a["file"] + ".json"] if a["file"] else []):  # (a PDF's reading is kept beside it)
+    for name in ([a["file"], a["file"] + ".json", a["file"] + ".original"] if a["file"] else []):  # (a PDF's reading, and an OCR'd PDF's original, are kept beside it)
         if (STORE / name).exists():
             (STORE / name).unlink()
 
