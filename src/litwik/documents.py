@@ -1544,10 +1544,10 @@ class Documents:
             n = state["n"]
             row = {"n": n, "file": state["shared"]["file"]}
             path = self.folder(doc) / "share" / f"{doc}-round-{n}.docx"  # derived, never read from round.json
-            if path.is_symlink():
-                out.append(row | {"state": "unreadable", "why": "a link, not a file"})
-                continue
-            try:
+            try:  # is_symlink raises too (PermissionError) when the share folder cannot be searched
+                if path.is_symlink():
+                    out.append(row | {"state": "unreadable", "why": "a link, not a file"})
+                    continue
                 data = path.read_bytes()
             except FileNotFoundError:
                 out.append(row | {"state": "missing"})

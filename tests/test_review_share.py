@@ -204,6 +204,22 @@ def test_check_missing_file():
     check((folder / "reviews" / "round-1" / "round.json").read_bytes() == before, "round.json is unchanged")
 
 
+def test_check_share_folder_not_traversable():
+    d, doc, folder = new_doc("Share no access")
+    d.send(doc)
+    share_dir = share_of(folder, doc).parent
+    share_dir.chmod(0o600)  # no search permission: even asking whether the file is a link fails
+    try:
+        got = d.check_shared(doc)["rounds"]
+    except Exception as exc:  # noqa: BLE001 - the check must report the round, not raise
+        got = [{"raised": f"{type(exc).__name__}: {exc}"}]
+    finally:
+        share_dir.chmod(0o700)
+    check(len(got) == 1 and got[0].get("state") == "unreadable" and got[0].get("why"),
+          f"a share folder that cannot be searched makes the round unreadable, with why ({got})")
+    check(round_json(folder)["shared"]["taken"] == [] and round_json(folder)["returned"] == [], "nothing is stamped or taken in")
+
+
 def test_check_reads_derived_path():
     d, doc, folder = new_doc("Share derived")
     d.send(doc)
@@ -292,7 +308,8 @@ def test_route_send_answers_shared():
 if __name__ == "__main__":
     for test in (test_send_writes_share_copy, test_send_refuses_taken_share_name, test_check_unchanged_takes_nothing,
                  test_check_takes_changed_copy_once, test_check_new_snapshot_new_copy, test_check_unreadable_stamps_nothing,
-                 test_check_skips_legacy_round, test_check_missing_file, test_check_reads_derived_path, test_upload_unchanged,
+                 test_check_skips_legacy_round, test_check_missing_file, test_check_share_folder_not_traversable,
+                 test_check_reads_derived_path, test_upload_unchanged,
                  test_route_checks_shared, test_route_send_answers_shared):
         try:
             test()
