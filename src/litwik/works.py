@@ -23,7 +23,7 @@ import unicodedata
 
 import numpy as np
 
-from .common import connect
+from .dbio import connect
 from .config import Wiki
 from . import pdfs, status, workmap
 from .search import embed_query

@@ -59,7 +59,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from . import docxcopy, docxread, docxwrite, linked, remote, review, richdoc, writerkb
-from .common import connect, figure_path
+from .dbio import connect, figure_path
 from . import config
 from .config import Wiki, home
 from .kb import Kb, _sentences

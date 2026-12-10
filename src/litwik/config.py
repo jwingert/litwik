@@ -73,6 +73,13 @@ from pathlib import Path
 CONFIG_NAME = "wiki.toml"
 DEFAULT_EMBED = "Qwen/Qwen3-Embedding-0.6B"
 DEFAULT_RERANK = "BAAI/bge-reranker-v2-m3"
+
+# Embedding models: dimension and how queries are marked (prefix string, or a named prompt).
+EMBED_MODELS = {
+    "BAAI/bge-base-en-v1.5": (768, {"prefix": "Represent this sentence for searching relevant passages: "}),
+    "BAAI/bge-large-en-v1.5": (1024, {"prefix": "Represent this sentence for searching relevant passages: "}),
+    "Qwen/Qwen3-Embedding-0.6B": (1024, {"prompt_name": "query"}),
+}
 # The Hugging Face commit each model is loaded at: the snapshot the AC wiki was built and measured with (2026-11-21).
 # A model's files at a commit never change, so every install embeds and reranks alike, and a cached model is used
 # without asking Hugging Face. A model not listed here is loaded at its newest commit.
@@ -89,7 +96,7 @@ DEFAULT_FILES = {"scope": "config/scope.json", "facets": "config/facets.json", "
 MARKED = ("review", "back")  # kinds of passages that are not the paper's own text, or not about its work (owntext.py)
 
 
-# The resolved database paths of published wikis (wiki.toml `mode = "published"`): common.connect opens these
+# The resolved database paths of published wikis (wiki.toml `mode = "published"`): dbio.connect opens these
 # read-only. Kept here, not in common: common reads the active wiki at import, so config must not import common.
 READ_ONLY: set[str] = set()
 

@@ -23,7 +23,7 @@ import sys
 
 import numpy as np
 
-from .common import connect
+from .dbio import connect
 from .config import Wiki
 
 DDL = "CREATE TABLE IF NOT EXISTS work_map (openalex TEXT PRIMARY KEY, x REAL, y REAL);"

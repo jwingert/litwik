@@ -1211,6 +1211,86 @@ def test_lab_offline_writes_nothing() -> None:
         remote.disconnect("lab-off")
 
 
+NO_WIKI_SCRIPT = r'''
+import json, sys, traceback
+sys.path.insert(0, sys.argv[1])
+out = {}
+try:
+    import litwik.labdocs, litwik.documents, litwik.writerkb  # noqa: F401
+    out["imports"] = "ok"
+    from starlette.testclient import TestClient
+    from litwik import service
+    client = TestClient(service.FirstRun(0, False))
+    r = client.post("/api/wikis/lab-ac/documents", json={"title": "Lab notes"})
+    out["create"] = [r.status_code, r.json()]
+    r = client.post("/api/wikis/lab-ac/documents/lab-notes/cite", json={"citekey": "smith-2020"})
+    out["cite"] = [r.status_code, r.json()]
+except BaseException as exc:  # ConfigError is a SystemExit
+    out.setdefault("imports", f"{type(exc).__name__}: {exc}")
+    out["error"] = traceback.format_exc()[-1500:]
+    print(json.dumps(out))
+    sys.exit(1)
+print(json.dumps(out))
+'''
+NO_WIKI: dict = {}  # the no-wiki subprocess's result, run once: {"code", "out", "err", "got"}
+
+
+def no_wiki_run() -> dict:
+    """Run NO_WIKI_SCRIPT with LITWIK_WIKI unset, HOME and LITWIK_HOME a temp folder holding only [remotes.lab-ac] and
+    its token, and the working folder outside any wiki."""
+    import subprocess
+
+    if NO_WIKI:
+        return NO_WIKI
+    folder = T / "nowiki"
+    cwd = T / "nowiki-cwd"
+    cwd.mkdir(parents=True)
+    saved = os.environ["LITWIK_HOME"]
+    os.environ["LITWIK_HOME"] = str(folder)
+    try:
+        remote.connect(URL, "lab-ac", TOKEN)
+    finally:
+        os.environ["LITWIK_HOME"] = saved
+    env = {k: v for k, v in os.environ.items() if k not in ("LITWIK_WIKI", "LITWIK_DOCUMENTS")}
+    env.update(HOME=str(folder), USERPROFILE=str(folder), LITWIK_HOME=str(folder))
+    run = subprocess.run([sys.executable, "-c", NO_WIKI_SCRIPT, str(SRC)], cwd=cwd, env=env, capture_output=True,
+                         text=True, timeout=600)
+    try:
+        got = json.loads(run.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        got = {}
+    NO_WIKI.update(code=run.returncode, out=run.stdout, err=run.stderr, got=got)
+    return NO_WIKI
+
+
+def test_no_wiki_imports() -> None:
+    print("test_no_wiki_imports")
+    got = no_wiki_run()
+    check(got["got"].get("imports") == "ok", f"import litwik.labdocs, documents and writerkb with no wiki raise nothing "
+                                             f"({got['got'].get('imports')}, {got['got'].get('error', '')}{got['err'][-600:]})")
+    check(got["code"] == 0, f"the no-wiki subprocess exits 0 ({got['code']})")
+
+
+def test_first_run_lab_writer_no_wiki() -> None:
+    print("test_first_run_lab_writer_no_wiki")
+    got = no_wiki_run()["got"]
+    status, body = got.get("create", [None, {}])
+    check(status == 200 and body.get("id") == "lab-notes", f"no-wiki POST /api/wikis/lab-ac/documents makes lab-notes ({status}, {body})")
+    status, body = got.get("cite", [None, {}])
+    check(status == 200 and body.get("key") == "smith-2020", f"no-wiki cite smith-2020 gives key smith-2020 ({status}, {body})")
+
+
+def test_common_reexports() -> None:
+    print("test_common_reexports")
+    try:
+        from litwik import dbio
+    except ImportError as exc:
+        check(False, f"litwik.dbio imports ({exc})")
+        return
+    check(common.connect is dbio.connect and common.figure_path is dbio.figure_path,
+          "common.connect and common.figure_path are dbio's")
+
+
 if __name__ == "__main__":
     try:
         test_connect_saves_token_privately()
@@ -1243,6 +1323,9 @@ if __name__ == "__main__":
         test_lab_offline_writes_nothing()
         test_lab_documents_stay_local()
         test_copier_uses_lab_exporter()
+        test_common_reexports()
+        test_no_wiki_imports()
+        test_first_run_lab_writer_no_wiki()
         try:
             start_first_run()
             test_first_run_lists_remote()

@@ -41,8 +41,8 @@ import numpy as np
 import sqlite_vec  # noqa: F401
 
 from . import install, paperindex, vectors
-from .common import EMBED_MODEL, EMBED_MODELS, RERANK_MODEL, connect, figure_path
-from .config import MODEL_REVISIONS
+from .config import EMBED_MODELS, MODEL_REVISIONS
+from .dbio import connect, figure_path
 from .install import device
 from .passagetext import paper_context, rerank_texts
 
@@ -58,6 +58,22 @@ BOOST_LISTS = 1000    # a boost that fits more papers than this gets no lists of
 MAX_TOKENS = 1024  # the reranker's input is cut here: a 139,000-character legend once filled the GPU (2026-11-23)
 RERANK_BATCH = 8   # passages the reranker reads at a time: 0.52 s a query against 0.65 s for 32, and 1.7 GB less held
 FTS_WEIGHTS = {"text": 1.0, "section": 0.3, "label": 0.5, "context": 0.6}  # columns of passages_fts, for bm25()
+
+
+def _model(name: str) -> str:
+    """The active wiki's EMBED_MODEL or RERANK_MODEL (common.py), read when a call needs it: common reads the active wiki
+    when it is imported, and a process with no wiki of this computer imports this module too (a member who writes on a
+    lab server wiki)."""
+    from . import common
+
+    return getattr(common, name)
+
+
+def __getattr__(name: str):
+    """search.EMBED_MODEL and search.RERANK_MODEL: the active wiki's (_model), read when asked for."""
+    if name in ("EMBED_MODEL", "RERANK_MODEL"):
+        return _model(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 STOP = set("a an and are as at be by for from has have in is it its of on or that the this to was were with "
            "which what when where who how does did do not no than then there these those into about".split())
 
@@ -184,7 +200,7 @@ def on_cpu(model: str) -> bool:
 
 
 def embedder(model: str | None = None):
-    model = model or EMBED_MODEL
+    model = model or _model("EMBED_MODEL")
 
     def make(on: str):
         from sentence_transformers import SentenceTransformer
@@ -199,7 +215,7 @@ def embedder(model: str | None = None):
 
 
 def reranker(model: str | None = None):
-    model = model or RERANK_MODEL
+    model = model or _model("RERANK_MODEL")
 
     def make(on: str):
         from sentence_transformers import CrossEncoder
@@ -214,9 +230,10 @@ def reranker(model: str | None = None):
         return _load(("rerank", model), make)
 
 
-def embed_query(query: str, model: str = EMBED_MODEL):
-    """The query's embedding, marked the way this model expects queries to be marked. When the card runs out of room
-    for it, the model goes to the processor and the query is embedded there."""
+def embed_query(query: str, model: str | None = None):
+    """The query's embedding, marked the way this model expects queries to be marked (default model: the active
+    wiki's). When the card runs out of room for it, the model goes to the processor and the query is embedded there."""
+    model = model or _model("EMBED_MODEL")
     style = EMBED_MODELS[model][1]
 
     def run():
@@ -257,9 +274,10 @@ def _when_there_is_room(work):
         _pause(wait)
 
 
-def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
+def encode_passages(texts: list[str], model: str | None = None) -> np.ndarray:
     """The embeddings of texts to be found, in order: texts of a length go together, long ones a few at a time. When the
     GPU runs out of memory on a batch, its texts are done one by one, waiting for room if there is none."""
+    model = model or _model("EMBED_MODEL")
     out = np.zeros((len(texts), EMBED_MODELS[model][0]), dtype="float32")
     order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
     at = 0
@@ -284,10 +302,11 @@ def encode_passages(texts: list[str], model: str = EMBED_MODEL) -> np.ndarray:
     return out
 
 
-def rerank_scores(pairs: list[tuple[str, str]], model: str = RERANK_MODEL, batch_size: int | None = None):
+def rerank_scores(pairs: list[tuple[str, str]], model: str | None = None, batch_size: int | None = None):
     """Cross-encoder relevance (0-1) of each (query, text) pair, `batch_size` at a time (by default RERANK_BATCH, or
     fewer on an old card: install.rerank_batch). When the GPU runs out of memory (several litwik processes share it),
     the pairs are done again a few at a time, never more than `batch_size`."""
+    model = model or _model("RERANK_MODEL")
     if batch_size is None:
         batch_size = install.rerank_batch(device(), RERANK_BATCH)
     with _GPU:
@@ -321,16 +340,18 @@ def _best_piece(query: str, read: list[list[str]], model: str) -> list[float]:
     return [max((float(next(scores)) for _ in texts), default=0.0) for texts in read]
 
 
-def relevance(query: str, hits: list[dict], model: str = RERANK_MODEL) -> list[float]:
+def relevance(query: str, hits: list[dict], model: str | None = None) -> list[float]:
     """How relevant each hit is to the query (0-1), to put hits in order. The reranker reads a passage with its paper's
     line and its heading, and a long passage in pieces, of which the best counts (passagetext.py)."""
+    model = model or _model("RERANK_MODEL")
     return _best_piece(query, [rerank_texts(h, h.get("context", "")) for h in hits], model)
 
 
-def coverage(statement: str, hits: list[dict], model: str = RERANK_MODEL) -> list[float]:
+def coverage(statement: str, hits: list[dict], model: str | None = None) -> list[float]:
     """How well each hit's own text matches a statement (0-1), to say whether the corpus covers it. Not `relevance`: the
     paper's line makes any passage of a paper on the topic look close. On the statements litwik calibrate uses, the ones
     281 papers do not cover scored up to 0.86 with the line and 0.63 without it (2026-11-23)."""
+    model = model or _model("RERANK_MODEL")
     return _best_piece(statement, [rerank_texts({"section": "", "label": "", "text": h["text"]}) for h in hits], model)
 
 
@@ -436,9 +457,10 @@ def _positions(conn, held: vectors.Signs, papers: set[str] | None, kind: list[st
     return np.concatenate([at, held.positions(loose)]) if loose else at
 
 
-def dense(conn, query: str, n: int, papers: set[str] | None = None, kind: list[str] | None = None, model: str = EMBED_MODEL,
+def dense(conn, query: str, n: int, papers: set[str] | None = None, kind: list[str] | None = None, model: str | None = None,
           vec=None) -> list[int]:
     """The n best passages by meaning. With `papers` or `kind`, among those only."""
+    model = model or _model("EMBED_MODEL")
     where = has_vectors(conn)
     if where is None:
         return []
@@ -502,7 +524,8 @@ def wiki_bm25(conn, query: str, n: int, page_type=None) -> list[int]:
     return [r[0] for r in rows]
 
 
-def wiki_dense(conn, query: str, n: int, page_type=None, model: str = EMBED_MODEL, vec=None) -> list[int]:
+def wiki_dense(conn, query: str, n: int, page_type=None, model: str | None = None, vec=None) -> list[int]:
+    model = model or _model("EMBED_MODEL")
     built = conn.execute("SELECT value FROM meta WHERE key = 'wiki_embed_model'").fetchone()
     if built is None or built[0] != model:  # indexed full-text only, or with another model's vectors
         return []
@@ -573,7 +596,7 @@ def about(conn, *lists: list[int]) -> list[str]:
 
 
 def paper_candidates(conn, query: str, n: int, papers: set[str] | None = None, kind: list[str] | None = None,
-                     share: dict[str, float] | None = None, model: str = EMBED_MODEL, vec=None) -> tuple[list[int], dict[int, float]]:
+                     share: dict[str, float] | None = None, model: str | None = None, vec=None) -> tuple[list[int], dict[int, float]]:
     """The paper layer's n candidates and their first-stage scores: the whole corpus (or `papers`) by words and by
     meaning, and the same within the papers whose passages come first there."""
     depth = max(DEPTH, n)
@@ -609,8 +632,8 @@ def search(query: str, k: int = 8, paper: list[str] | None = None, kind: list[st
     forward. Neither is ever applied unless asked for. An unknown field or tag raises paperindex.FilterError."""
     if layer not in ("paper", "wiki", "both"):
         raise ValueError("layer is 'paper', 'wiki' or 'both'")
-    embed_model = wiki.embed_model if wiki else EMBED_MODEL
-    rerank_model = wiki.rerank_model if wiki else RERANK_MODEL
+    embed_model = wiki.embed_model if wiki else _model("EMBED_MODEL")
+    rerank_model = wiki.rerank_model if wiki else _model("RERANK_MODEL")
     conn = conn or (connect(wiki.db_path) if wiki else connect())
     papers = paperindex.matching(conn, filters) if filters else None
     # "only papers that have a source page" (in_wiki) leaves the wiki's own pages in the search; a filter by tag or year does not

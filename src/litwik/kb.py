@@ -16,7 +16,7 @@ from mcp.server.mcpserver import Image
 from PIL import Image as PILImage  # at import, not in a tool thread: see search.py
 
 from . import owntext, paperindex, vectors
-from .common import connect, figure_path
+from .dbio import connect, figure_path
 from .config import Wiki
 from .search import coverage, has_wiki_layer, hydrate, rerank_scores, search, wiki_hydrate
 
