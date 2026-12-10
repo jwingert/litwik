@@ -208,13 +208,22 @@ def test_check_share_folder_not_traversable():
     d, doc, folder = new_doc("Share no access")
     d.send(doc)
     share_dir = share_of(folder, doc).parent
-    share_dir.chmod(0o600)  # no search permission: even asking whether the file is a link fails
+    # a folder that cannot be searched makes even asking whether the file is a link fail. chmod cannot make one on
+    # Windows (or for a privileged process), so the PermissionError is raised at that question for files in the folder
+    original = Path.is_symlink
+
+    def refused(self: Path) -> bool:
+        if self.parent == share_dir:
+            raise PermissionError(13, "Permission denied", str(self))
+        return original(self)
+
+    Path.is_symlink = refused
     try:
         got = d.check_shared(doc)["rounds"]
     except Exception as exc:  # noqa: BLE001 - the check must report the round, not raise
         got = [{"raised": f"{type(exc).__name__}: {exc}"}]
     finally:
-        share_dir.chmod(0o700)
+        Path.is_symlink = original
     check(len(got) == 1 and got[0].get("state") == "unreadable" and got[0].get("why"),
           f"a share folder that cannot be searched makes the round unreadable, with why ({got})")
     check(round_json(folder)["shared"]["taken"] == [] and round_json(folder)["returned"] == [], "nothing is stamped or taken in")
