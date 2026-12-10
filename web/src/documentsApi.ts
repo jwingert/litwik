@@ -220,6 +220,8 @@ export interface RoundRow {
   tracked: boolean;
   returned: { name: string; received: string; items: number; open: number }[];
   open: number;
+  /** the round's copy in the document's share/ folder ('share/<doc>-round-N.docx'), '' for a round sent before there was one */
+  shared: string;
 }
 
 export interface SentRound {
@@ -229,6 +231,15 @@ export interface SentRound {
   units: number;
   warnings: string[];
   url: string;
+  /** the copy written to the document's share/ folder, for a co-author to edit in place */
+  shared: string;
+}
+
+/** What a check of the shared copies found for one round: its share file and what became of it. */
+export type SharedRound = { n: number; file: string } & ({ state: 'missing' | 'unchanged' | 'seen' } | { state: 'taken'; returned: number; items: number } | { state: 'unreadable'; why: string });
+
+export interface SharedCheck {
+  rounds: SharedRound[];
 }
 
 export interface Decided {
@@ -293,6 +304,8 @@ export const documentsApi = {
   round: (wiki: string, doc: string, n: number) => send<ReviewRound>(`${one(wiki, doc)}/reviews/${n}`),
   /** A reviewed copy that came back; the service files it under the round it was made from. */
   returned: (wiki: string, doc: string, name: string, data: string) => send<ReviewRound>(`${one(wiki, doc)}/reviews/returned`, 'POST', { name, data }),
+  /** Take in each shared copy that changed since it was sent and was not taken in before. */
+  checkShared: (wiki: string, doc: string) => send<SharedCheck>(`${one(wiki, doc)}/reviews/shared`, 'POST', {}),
   decide: (wiki: string, doc: string, n: number, returned: number, item: string, decision: Decision) =>
     send<Decided>(`${one(wiki, doc)}/reviews/${n}/decide`, 'POST', { returned, item, decision }),
   roundUrl: (wiki: string, doc: string, round: { n: number; file: string }) =>

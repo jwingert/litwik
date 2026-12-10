@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { type JSX, useEffect, useState } from 'react';
 
-import { type Decision, documentsApi, type ReturnedCopy, type ReviewItem, type SentRound } from '../documentsApi';
+import { type Decision, documentsApi, type ReturnedCopy, type ReviewItem, type SentRound, type SharedCheck, type SharedRound } from '../documentsApi';
 import { acceptable, anchorText, findable, isOpen, kindLabel, openCount, summary, unfinished, withNoteMarks } from '../lib/review';
 import { plural } from '../lib/text';
 import { Empty, ErrorNote, Spinner } from './common';
@@ -32,9 +32,11 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
   const [error, setError] = useState<unknown>(null);
   const [sent, setSent] = useState<SentRound | null>(null);
   const [picked, setPicked] = useState<{ n: number; k: number } | null>(null);
+  const [checked, setChecked] = useState<SharedCheck | null>(null);
 
   const list = rounds.data ?? [];
   const latest = list.length ? list[list.length - 1] : undefined;
+  const anyShared = list.some((r) => r.shared !== '');
   // open on the copy that still has something to decide, the most recent first
   const chosen =
     picked ??
@@ -92,6 +94,16 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
     reader.readAsDataURL(file);
   };
 
+  const checkShared = (): Promise<void> =>
+    run('shared', async () => {
+      const result = await documentsApi.checkShared(wiki, doc);
+      setChecked(result);
+      await reload();
+      const taken = result.rounds.filter((r) => r.state === 'taken');
+      const last = taken[taken.length - 1];
+      if (last && last.state === 'taken') setPicked({ n: last.n, k: last.returned });
+    });
+
   const reveal = (text: string): boolean => findable(text).some((t) => onReveal(t));
 
   const decide = async (item: ReviewItem, decision: Decision): Promise<string> => {
@@ -135,7 +147,7 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
       {!canSend ? <p className="flag small">Writing the Word file needs Pandoc, which was not found on this machine.</p> : null}
       {sent ? (
         <p className="small">
-          Round {sent.n} is at {sent.path}.{sent.warnings.length ? ` ${plural(sent.warnings.length, 'warning')}: ${sent.warnings.slice(0, 2).join(' ')}` : ''}
+          Round {sent.n} is at {sent.path}.{sent.shared ? ` Shared as ${sent.shared}.` : ''}{sent.warnings.length ? ` ${plural(sent.warnings.length, 'warning')}: ${sent.warnings.slice(0, 2).join(' ')}` : ''}
         </p>
       ) : (
         <p className="muted small">
@@ -155,10 +167,23 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
             upload(e.target.files?.[0]);
             e.target.value = '';
           }}
-        />
+        />{' '}
+        <button type="button" className="btn small" disabled={busy !== '' || !anyShared} onClick={() => void checkShared()}>
+          Check shared copy
+        </button>
       </p>
       {list.length === 0 ? <p className="muted small">Send a round first: a returned copy is matched to the round it was made from.</p> : null}
       {busy === 'upload' ? <Spinner label="Reading the file" /> : null}
+      {busy === 'shared' ? <Spinner label="Checking the shared copy" /> : null}
+      {checked && checked.rounds.length ? (
+        <div className="small" style={{ margin: '0 16px 6px' }}>
+          {checked.rounds.map((r) => (
+            <div key={r.n}>
+              Round {r.n}: {sharedLine(r)}
+            </div>
+          ))}
+        </div>
+      ) : null}
       {error ? <ErrorNote error={error} /> : null}
 
       {rounds.isLoading ? <Spinner /> : null}
@@ -189,6 +214,22 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
       {copy && chosen ? <Copy key={`${chosen.n}-${chosen.k}`} n={chosen.n} copy={copy} busy={busy} onDecide={one} onAll={all} onReveal={reveal} /> : null}
     </div>
   );
+}
+
+/** What a check of the shared copy found for one round, in words. */
+function sharedLine(r: SharedRound): string {
+  switch (r.state) {
+    case 'taken':
+      return `taken in, ${r.items} items`;
+    case 'unchanged':
+      return 'no change since it was sent';
+    case 'seen':
+      return 'already taken in';
+    case 'missing':
+      return `not found at ${r.file}`;
+    case 'unreadable':
+      return `could not be read: ${r.why}`;
+  }
 }
 
 function Copy({ n, copy, busy, onDecide, onAll, onReveal }: { n: number; copy: ReturnedCopy; busy: string; onDecide: (item: ReviewItem, decision: Decision) => Promise<void>; onAll: (items: ReviewItem[]) => Promise<void>; onReveal: (text: string) => boolean }): JSX.Element {
