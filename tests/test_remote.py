@@ -487,8 +487,8 @@ def test_first_run_agents() -> None:
     check(not any(str(i).startswith("openalex") for i in ids), f"and no service key of a wiki ({ids})")
     status, body = first_run("POST", "/api/wikis/lab-ac/agent/sessions", {"agent": "claude", "mode": "full"})
     got = json.loads(body) if body else {}
-    check(status == 200 and got.get("id") and got.get("mode") == "read",
-          f"first-run opens a chat on lab-ac, read only ({status}, {body[:200]!r})")
+    check(status == 200 and got.get("id") and got.get("mode") == "edit",
+          f"first-run opens a chat on lab-ac, asked for full: it may edit documents ({status}, {body[:200]!r})")
     FIRST_CHAT[:] = [got.get("id", "")]
     status, body = first_run("POST", f"/api/agent/sessions/{FIRST_CHAT[0]}/turn", {"text": "hi", "effort": "extreme"})
     check(status == 400 and b"effort" in body, f"a turn with an effort Claude Code does not take is refused ({status}, {body[:160]!r})")
@@ -792,8 +792,8 @@ def test_mirror_refuses_bad_archive() -> None:
         check(True, "two pages landing on one file are refused")
 
 
-def test_remote_chat_read_only() -> None:
-    print("test_remote_chat_read_only")
+def test_remote_chat_modes() -> None:
+    print("test_remote_chat_modes")
     import asyncio
 
     from litwik import agents
@@ -802,18 +802,26 @@ def test_remote_chat_read_only() -> None:
         chats = agents.Sessions({"loc": config.load(local_root / "wiki.toml")}, f"http://127.0.0.1:{MEMBER_PORT}")
         session = chats.open("lab-ac", "claude", mode="full")
         try:
-            check(session.mode == "read", f"a chat on lab-ac opened with mode full is read ({session.mode})")
+            check(session.mode == "edit", f"a chat on lab-ac opened with mode full is edit ({session.mode})")
             check(session.wiki is None and session.remote.alias == "lab-ac", "the session carries the remote and no wiki")
             try:
                 session.mode = "full"
                 check(False, "setting mode full later raises ValueError")
             except ValueError as exc:
-                check(str(exc) == "a chat on a lab server wiki is read-only", f"setting mode full later raises ValueError ({exc})")
-            check(session.mode == "read", "the mode stays read")
+                check(str(exc) == "a chat on a lab server wiki may read, or edit documents only",
+                      f"setting mode full later raises ValueError ({exc})")
+            check(session.mode == "edit", "the mode stays edit")
             check(remote._HELD.get(str(session.remote.pages)) == 1, f"the open chat holds its mirror once ({remote._HELD})")
         finally:
             await chats.close_all()
         check(str(session.remote.pages) not in remote._HELD, "the closed chat holds its mirror no more")
+        reading = chats.open("lab-ac", "claude", mode="read")
+        try:
+            check(reading.mode == "read", f"a chat on lab-ac opened with mode read is read ({reading.mode})")
+            reading.mode = "edit"
+            check(reading.mode == "edit", f"setting mode edit later makes it edit ({reading.mode})")
+        finally:
+            await chats.close_all()
         try:
             chats.open("lab-ac", "no-such-agent")
             check(False, "a chat with an unknown agent is refused")
@@ -869,16 +877,18 @@ def test_remote_chat_mcp_config() -> None:
     options = given[0] if given else None
     check(options is not None and Path(options.cwd).parent.parent == config.home() / "remotes",
           f"Claude Code works in the mirrored pages ({options.cwd if options else None})")
-    check(options is not None and "mcp__lab-ac" in options.allowed_tools and not options.mcp_servers,
-          f"its allowed tools name mcp__lab-ac and it has no in-process servers ({options.allowed_tools if options else None})")
+    check(options is not None and set(options.mcp_servers) == {agents.DOCS_SERVER},
+          f"its only in-process server is {agents.DOCS_SERVER} ({sorted(options.mcp_servers) if options else None})")
+    check(options is not None and options.allowed_tools == agents.remote_allowed_tools("lab-ac"),
+          f"its allowed tools are remote_allowed_tools('lab-ac') ({options.allowed_tools if options else None})")
 
 
 def test_remote_chat_refuses_switch() -> None:
     print("test_remote_chat_refuses_switch")
     status, body, _ = member("POST", "/api/wikis/lab-ac/agent/sessions", {"agent": "claude", "mode": "full"})
     opened = json.loads(body) if status == 200 else {}
-    check(status == 200 and opened.get("mode") == "read" and opened.get("wiki") == "lab-ac",
-          f"a Claude chat opens on lab-ac, read-only ({status}, {body[:200]!r})")
+    check(status == 200 and opened.get("mode") == "edit" and opened.get("wiki") == "lab-ac",
+          f"a Claude chat opened with mode full on lab-ac may edit ({status}, {body[:200]!r})")
     if status != 200:
         return
     status, body, _ = member("POST", f"/api/agent/sessions/{opened['id']}/wiki", {"wiki": "a"})
@@ -989,20 +999,26 @@ def test_remote_tools_same_schemas() -> None:
 
 def test_remote_tools_no_writes() -> None:
     print("test_remote_tools_no_writes")
+    import asyncio
+
     from litwik import agents
     from litwik.buildtools import BuildTools
 
     tools = agents.RemoteWikiTools(remote_context())
     build = BuildTools(config.load(local_root / "wiki.toml"))
-    banned = {"edit_document", "switch_wiki", "list_linked_files", "read_linked_file", "search_linked_files",
-              "view_linked_image", *build.reads, *build.writes, *build.frees}
-    offered = set(tool_names(tools)) | set(tools.calls) | set(tools.writable("edit"))
-    check(not offered & banned, f"RemoteWikiTools offers none of the writes, switch_wiki, linked files or setup tools ({sorted(offered & banned)})")
-    ok, text = tools.call("edit_document", {"document": "x", "operations": []}, "edit")
-    check(not ok, f"a call of edit_document is refused ({text})")
+    banned = {"switch_wiki", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image",
+              *build.reads, *build.writes, *build.frees}
+    offered = set(tool_names(tools)) | {s["function"]["name"] for s in asyncio.run(tools.schemas("edit"))} | set(tools.calls) \
+        | set(tools.writable("edit"))
+    check(not offered & banned, f"RemoteWikiTools offers no switch_wiki, linked files or setup tools ({sorted(offered & banned)})")
+    check(tools.writable("read") == {}, f"a read-only chat has no writes ({tools.writable('read')})")
+    check(set(tools.writable("edit")) == {"edit_document"}, f"a chat that may edit has edit_document only ({sorted(tools.writable('edit'))})")
+    ok, text = tools.call("edit_document", {"document": "x", "operations": []}, "read")
+    check(not ok and text == "this chat is read-only; switch it to edit to change documents",
+          f"a call of edit_document in a read-only chat is refused ({ok}, {text})")
 
-    # the documents tools write nothing to the member's documents: a draft kept as draft.md is not converted to
-    # draft.html, and an outline's block ids are not saved
+    # read_document and list_documents write nothing to the member's documents: a draft kept as draft.md is not
+    # converted to draft.html
     docs = config.documents_root()
     md, bare = docs / "old-notes", docs / "no-ids"
     for folder in (md, bare):
@@ -1016,15 +1032,39 @@ def test_remote_tools_no_writes() -> None:
         check(sorted(d["id"] for d in listed) == ["no-ids", "old-notes"], f"list_documents lists both ({listed})")
         ok, text = tools.call("read_document", {"document": "old-notes"})
         check(ok and "MD-WORDS-7" in text, f"read_document reads a draft.md ({ok}, {text[:120]})")
-        ok, text = tools.call("document_outline", {"document": "no-ids"})
-        check(ok and "NO-IDS-5" in text, f"document_outline reads a draft without block ids ({ok}, {text[:120]})")
-        ok, text = tools.call("document_outline", {"document": "old-notes"})
-        check(ok and "MD-WORDS-7" in text, f"document_outline reads a draft.md ({ok}, {text[:120]})")
+        ok, text = tools.call("read_document", {"document": "no-ids"})
+        check(ok and "NO-IDS-5" in text, f"read_document reads a draft without block ids ({ok}, {text[:120]})")
         after = {p: p.read_bytes() for p in docs.rglob("*") if p.is_file()}
         check(after == before, f"the documents tools wrote nothing ({sorted(str(p) for p in set(after) ^ set(before))})")
     finally:
         shutil.rmtree(md, ignore_errors=True)
         shutil.rmtree(bare, ignore_errors=True)
+
+
+def test_remote_chat_edits_document() -> None:
+    print("test_remote_chat_edits_document")
+    from litwik import agents
+
+    context = remote_context()
+    doc = lab_documents().create("Lab chat edit")["id"]
+    try:
+        before = len(LOG)
+        got = agents.RemoteWikiTools(context).edit_document(doc, [{"op": "insert", "after": "end", "markdown": "EDIT-WORDS-9 added here"}])
+        sent = len(LOG) - before
+        draft = (config.documents_root() / doc / "draft.html").read_text(encoding="utf-8")
+        check("EDIT-WORDS-9" in draft, f"draft.html holds the inserted words ({got})")
+        check(sent == 0, f"the edit asked the server nothing ({sent} requests)")
+    finally:
+        shutil.rmtree(config.documents_root() / doc, ignore_errors=True)
+
+
+def test_remote_allowed_tools() -> None:
+    print("test_remote_allowed_tools")
+    from litwik import agents
+
+    got = agents.remote_allowed_tools("lab-ac")
+    check(got[-3:] == ["ToolSearch", "mcp__lab-ac", "mcp__litwik-docs__document_outline"],
+          f"remote_allowed_tools ends with ToolSearch, the server's tools and document_outline ({got})")
 
 
 def test_ollama_chat_on_remote() -> None:
@@ -1045,7 +1085,7 @@ def test_ollama_chat_on_remote() -> None:
     finally:
         agents.Sessions.open = real_open
     info = json.loads(body) if status == 200 else {}
-    check(status == 200 and info.get("mode") == "read", f"an ollama chat opens on lab-ac, read-only ({status}, {body[:200]!r})")
+    check(status == 200 and info.get("mode") == "edit", f"an ollama chat opened with mode edit on lab-ac may edit ({status}, {body[:200]!r})")
     if status != 200 or not opened:
         return
     try:
@@ -1307,13 +1347,15 @@ if __name__ == "__main__":
         test_mcp_entry_has_no_token()
         test_mirror_has_pages_only()
         test_mirror_refuses_bad_archive()
-        test_remote_chat_read_only()
+        test_remote_chat_modes()
         test_remote_chat_mcp_config()
         test_remote_chat_refuses_switch()
         test_remote_call_unwraps_result()
         test_writer_check_log_has_no_text()
         test_remote_tools_same_schemas()
         test_remote_tools_no_writes()
+        test_remote_chat_edits_document()
+        test_remote_allowed_tools()
         test_ollama_chat_on_remote()
         test_lab_cite_tags_alias()
         test_lab_check_scores_on_server()

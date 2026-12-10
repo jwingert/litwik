@@ -254,6 +254,13 @@ def _denied(why: str) -> dict:
 TOOL_RESULT_CHARS = 12_000                               # a tool result is cut to this before it goes to a model
 PERMISSION_WAIT_S = 600
 
+
+def _answer(result: Any) -> dict:
+    """A tool's result as an in-process MCP server's answer to Claude Code: an error when it is a dict with "error"."""
+    failed = isinstance(result, dict) and "error" in result
+    return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, default=str)[:TOOL_RESULT_CHARS]}], "is_error": failed}
+
+
 CLAUDE_APPEND = """You are running inside the litwik app, in a chat pane beside the user's library and reader. \
 The working folder is a literature wiki; its CLAUDE.md is the contract to follow. Two knowledge systems answer \
 questions here. The wiki (the pages under wiki/, found with search_literature layer="wiki") is a synthesis an agent \
@@ -379,6 +386,13 @@ REMOTE_NOTE = ("This chat is on {title}, a wiki a lab server publishes, and it i
 BUILD_SERVER = "litwik-setup"  # the in-process tools a Claude Code chat gets for the wiki's setup (buildtools.py)
 DOCS_SERVER = "litwik-docs"  # the in-process tools a Claude Code chat gets for the user's documents
 
+
+def remote_allowed_tools(name: str) -> list[str]:
+    """The tools a Claude Code chat on the lab server wiki `name` (its alias) may use without asking: the read tools,
+    the server's tools and the outline of the member's documents. edit_document is put to the user."""
+    return [*READ_TOOLS, "ToolSearch", f"mcp__{name}", f"mcp__{DOCS_SERVER}__document_outline"]
+
+
 # Which knowledge system a question is put to. The user chooses per message in the chat pane.
 KNOWLEDGE = ("auto", "wiki", "papers")
 KNOWLEDGE_NOTE = {
@@ -419,6 +433,9 @@ CLAUDE_MODE_NOTE = {
              "your own, besides the wiki's tools. Claude Code's safety check decides each action instead of the user; a few "
              "it may still put to them. Keys and sign-in files stay closed, and nothing is scheduled for later.]\n\n"),
 }
+# what a Claude Code chat on a lab server wiki is told when the user lets it edit (CLAUDE_MODE_NOTE's "edit" for one)
+CLAUDE_REMOTE_EDIT_NOTE = ("[The user has now allowed this chat to change their documents with edit_document; the lab server wiki "
+                           "stays read-only. Each change is put to them to allow first.]\n\n")
 # the tools of each system; a tool not listed (the corpus's size, the user's documents) is offered whatever the choice
 TOOL_SYSTEM = {
     "search_wiki": "wiki", "list_wiki_pages": "wiki", "read_wiki_page": "wiki",
@@ -1067,8 +1084,10 @@ def _read_only_documents() -> type:
 class RemoteWikiTools(WikiTools):
     """A lab server wiki's lookups for our own loop (remote.RemoteContext): the names and schemas of WikiTools, from the
     same definitions, with the papers' tools run on the server (remote.call), the wiki's pages read from the mirrored
-    release, and the member's own documents read here. Read only: no edit_document, no switch_wiki, no linked files and
-    no setup tools."""
+    release, and the member's own documents here. read_document and list_documents only read them; document_outline,
+    edit_document and describe_edit run on labdocs.LabDocuments (the outline saves block ids, as a local chat's does),
+    and edit_document is offered only to a chat that may change things. The server's wiki stays read-only: no
+    switch_wiki, no linked files and no setup tools."""
 
     def __init__(self, context: RemoteContext):
         from .kb import Kb
@@ -1088,7 +1107,7 @@ class RemoteWikiTools(WikiTools):
         self.calls |= {f.__name__: f for f in (self.get_figure_legend, self.list_wiki_pages, self.read_wiki_page,
                                                *(self._forwarded(t) for t in LibraryTools(None).tools()),
                                                self.list_documents, self.read_document, self.document_outline)}
-        self.writes = {}
+        self.writes = {"edit_document": self.edit_document}  # offered only in a chat that may edit
         self.seen = None
         self._schemas = {}
         self.switcher = None
@@ -1134,23 +1153,56 @@ class RemoteWikiTools(WikiTools):
     get_figure_legend.__doc__ = WikiTools.get_figure_legend.__doc__
 
     def _documents(self):
-        """The member's documents, read without writing anything: a draft kept only as draft.md is converted in memory,
-        and block ids an outline adds are not saved."""
+        """The member's documents, read without writing anything (read_document, list_documents): a draft kept only as
+        draft.md is converted in memory."""
         return _read_only_documents()(self.wiki)
 
+    def _lab_documents(self):
+        """The member's documents as a document on this lab server wiki writes them (labdocs.LabDocuments)."""
+        from .labdocs import LabDocuments
+
+        return LabDocuments(self.context, {})
+
+    def document_outline(self, document: str) -> dict:
+        from .documents import DocumentError
+
+        try:
+            return self._lab_documents().outline(document)
+        except DocumentError as exc:
+            return {"error": str(exc)}
+
+    document_outline.__doc__ = WikiTools.document_outline.__doc__
+
+    def edit_document(self, document: str, operations: list[dict]) -> dict:
+        from .documents import DocumentError
+
+        try:
+            return self._lab_documents().edit(document, operations, "agent")
+        except DocumentError as exc:
+            return {"error": str(exc)}
+
+    edit_document.__doc__ = WikiTools.edit_document.__doc__
+
+    def describe_edit(self, arguments: dict) -> str:
+        return self._lab_documents().describe_edit(str(arguments.get("document", "")), arguments.get("operations") or [])
+
+    describe_edit.__doc__ = WikiTools.describe_edit.__doc__
+
     def writable(self, mode: Any) -> dict[str, Callable[..., Any]]:
-        return {}
+        return self.writes if changes(mode) else {}
 
     def asks(self, name: str, mode: Any) -> bool:
-        return False
+        return changes(mode) and name in self.writes
 
     def refusal(self, name: str, arguments: dict, mode: Any = "edit") -> str:
         return ""
 
     def call(self, name: str, arguments: dict, mode: Any = "read", knowledge: str = "auto") -> tuple[bool, str]:
-        if name not in self.calls:
-            return False, f"no tool named {name} in a chat on a lab server wiki (it is read-only)"
-        return super().call(name, arguments, "read", knowledge)
+        if name not in self.calls and name not in self.writes:
+            return False, f"no tool named {name} in a chat on a lab server wiki"
+        if name in self.writes and not changes(mode):
+            return False, "this chat is read-only; switch it to edit to change documents"
+        return super().call(name, arguments, mode, knowledge)
 
 
 # ---------------------------------------------------------------------------------------------- runtimes
@@ -1189,6 +1241,8 @@ class OpenAIRuntime:
         editing = {"read": READ_ONLY_NOTE, "edit": EDIT_NOTE, "setup": SETUP_RUN_NOTE}[self.mode]
         setup = {"read": SETUP_READ_NOTE, "edit": SETUP_EDIT_NOTE, "setup": SETUP_RUN_SETUP_NOTE}[self.mode]
         remote = getattr(self.session, "remote", None)
+        if remote is not None and self.mode == "edit":  # a lab server wiki has no setup of the member's to change
+            editing, setup = EDIT_NOTE, ""
         title = self.session.wiki.title if remote is None else remote.title
         return OPENAI_SYSTEM.format(title=title, editing=editing, knowledge=KNOWLEDGE_NOTE[knowledge], setup=setup)
 
@@ -1359,8 +1413,10 @@ class ClaudeRuntime:
         self.client = None
         self.emit: Emit = lambda event: None
         self.streamed = False
-        # a chat on a lab server wiki has no tools of this computer: the server's come through the relay (_connect)
-        self.tools = WikiTools(session.wiki) if getattr(session, "remote", None) is None else None
+        # a chat on a lab server wiki: the server's tools come through the relay (_connect), and the member's documents
+        # are RemoteWikiTools' (document_outline and edit_document, by _remote_document_tools)
+        remote = getattr(session, "remote", None)
+        self.tools = WikiTools(session.wiki) if remote is None else RemoteWikiTools(remote)
         self.knowledge = "auto"
         self.told_mode = session.mode  # what Claude Code last knew about its permission to change things
         self.full = False         # whether Claude Code was started with its full tools: they are fixed when it starts
@@ -1644,25 +1700,36 @@ class ClaudeRuntime:
                     continue
         return roots
 
-    def _document_tools(self):
-        """The document tools as an in-process MCP server for Claude Code: the outline is free to call, a change is not."""
-        from claude_agent_sdk import create_sdk_mcp_server, tool
-
-        def answer(result: Any) -> dict:
-            failed = isinstance(result, dict) and "error" in result
-            return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, default=str)[:TOOL_RESULT_CHARS]}], "is_error": failed}
+    def _outline_and_edit(self) -> tuple[Any, Any]:
+        """document_outline and edit_document as tools of an in-process MCP server, run on self.tools."""
+        from claude_agent_sdk import tool
 
         @tool("document_outline", " ".join((self.tools.document_outline.__doc__ or "").split()),
               {"type": "object", "properties": {"document": {"type": "string"}}, "required": ["document"]})
         async def outline(args: dict) -> dict:
-            return answer(await asyncio.to_thread(self.tools.document_outline, str(args.get("document", ""))))
+            return _answer(await asyncio.to_thread(self.tools.document_outline, str(args.get("document", ""))))
 
         @tool("edit_document", " ".join((self.tools.edit_document.__doc__ or "").split()),
               {"type": "object", "properties": {"document": {"type": "string"}, "operations": {"type": "array", "items": {"type": "object"}}},
                "required": ["document", "operations"]})
         async def change(args: dict) -> dict:
-            return answer(await asyncio.to_thread(self.tools.edit_document, str(args.get("document", "")), args.get("operations") or []))
+            return _answer(await asyncio.to_thread(self.tools.edit_document, str(args.get("document", "")), args.get("operations") or []))
 
+        return outline, change
+
+    def _remote_document_tools(self):
+        """A chat on a lab server wiki's document tools for Claude Code: document_outline and edit_document only, on the
+        member's documents (RemoteWikiTools)."""
+        from claude_agent_sdk import create_sdk_mcp_server
+
+        return create_sdk_mcp_server(DOCS_SERVER, tools=list(self._outline_and_edit()))
+
+    def _document_tools(self):
+        """The document tools as an in-process MCP server for Claude Code: the outline is free to call, a change is not."""
+        from claude_agent_sdk import create_sdk_mcp_server, tool
+
+        answer = _answer  # (the linked folders' tools below)
+        outline, change = self._outline_and_edit()
         text = {"type": "string"}
 
         @tool("list_linked_files", " ".join((self.tools.list_linked_files.__doc__ or "").split()),
@@ -1844,8 +1911,10 @@ class ClaudeRuntime:
             system_prompt={"type": "preset", "preset": "claude_code"},
             # the wiki's own tools come from this service, so the chat shares the loaded models (`served`, below)
             extra_args={"append-system-prompt-file": str(instructions), "mcp-config": str(served)},
-            # (a chat on a lab server wiki: none; the server's tools come by --mcp-config)
-            mcp_servers={DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()} if remote is None else {},
+            # (a chat on a lab server wiki: the member's documents' outline and edit_document only; the server's tools
+            # come by --mcp-config)
+            mcp_servers={DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()} if remote is None
+            else {DOCS_SERVER: self._remote_document_tools()},
             strict_mcp_config=True, setting_sources=[], include_partial_messages=True,
             max_turns=CLAUDE_SETUP_TURNS if mode == "setup" else CLAUDE_FULL_TURNS if full else CLAUDE_TURNS,
             # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
@@ -1861,10 +1930,11 @@ class ClaudeRuntime:
             # reading is allowed outright: the wiki, the documents, and the files of the folders the user linked to one
             # ToolSearch only loads the definitions of tools Claude Code holds back until they are needed (ours among them)
             # (with its full tools the guard allows each read inside those folders, and a read elsewhere is asked about)
-            # (a chat on a lab server wiki: the read tools and the server's tools, nothing of this computer's)
+            # (a chat on a lab server wiki: the read tools, the server's tools and the documents' outline; edit_document
+            # is put to the user, as in a chat on a wiki of this computer)
             allowed_tools=[*([] if full else READ_TOOLS), "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
                 "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image", "switch_wiki")),
-                *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)] if remote is None else [*READ_TOOLS, "ToolSearch", f"mcp__{name}"],
+                *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)] if remote is None else remote_allowed_tools(name),
             # its own tools by a list, all others taken away; CHAT_NEVER once more; and keys by name, which Claude
             # Code leaves out of every Grep and Glob
             disallowed_tools=[*(FULL_NEVER if full else CHAT_NEVER), *_deny_rules(wiki)],
@@ -1916,7 +1986,8 @@ class ClaudeRuntime:
             await self._connect()
         note = CLAUDE_TURN_NOTE.get(knowledge, "")
         if self.session.mode != self.told_mode:  # the user flipped the switch since the last message
-            note += CLAUDE_MODE_NOTE[self.session.mode]
+            remote_edit = self._remote is not None and self.session.mode == "edit"
+            note += CLAUDE_REMOTE_EDIT_NOTE if remote_edit else CLAUDE_MODE_NOTE[self.session.mode]
             self.told_mode = self.session.mode
         if self.wiki_note:  # the chat changed wiki since the last message
             note, self.wiki_note = self.wiki_note + note, ""
@@ -1978,7 +2049,8 @@ class Session:
                  served: dict[str, config.Wiki] | None = None, remote: Any = None):
         self.id = uuid.uuid4().hex[:16]
         self.wiki_name, self.wiki, self.agent, self.spec = wiki_name, wiki, agent, spec
-        # a chat on a lab server wiki (remote.RemoteContext): no wiki of this computer, read-only, and it stays on it
+        # a chat on a lab server wiki (remote.RemoteContext): no wiki of this computer, and it stays on it; it reads, or
+        # edits the member's own documents (the server's wiki stays read-only)
         self.remote = remote
         # the wikis this service serves (the service's own dict, so a wiki adopted or reloaded later is seen): the chat
         # may change to any of them (switch). Its documents folder stays the one it was opened with (D27).
@@ -1986,7 +2058,8 @@ class Session:
         self.start_root = wiki.root if wiki is not None else Path(remote.pages)
         self.documents_dir = wiki.documents_dir if wiki is not None else None
         self.pending_wiki: str | None = None  # a wiki the person chose while a turn ran: taken when the turn ends
-        self._mode = "read" if remote is not None else mode  # (a chat on a lab server wiki reads, whatever was asked)
+        # (a chat on a lab server wiki edits documents when it was asked to change things, else reads)
+        self._mode = ("edit" if changes(mode) else "read") if remote is not None else mode
         self.model, self.service_url = model, service_url
         self.effort = ""  # Claude Code's effort level (EFFORTS), "" for the model's default: it may change between messages
         self.pending: dict[str, asyncio.Future] = {}
@@ -2007,8 +2080,8 @@ class Session:
 
     @mode.setter
     def mode(self, value: str) -> None:
-        if self.remote is not None and value != "read":
-            raise ValueError("a chat on a lab server wiki is read-only")
+        if self.remote is not None and value not in ("read", "edit"):
+            raise ValueError("a chat on a lab server wiki may read, or edit documents only")
         self._mode = value
 
     def info(self) -> dict:
@@ -2076,7 +2149,7 @@ class Session:
         if mode in MODES:
             try:
                 self.mode = mode if not full_tools(mode) or self.spec["kind"] == "claude-code" else "edit"
-            except ValueError as exc:  # a chat on a lab server wiki stays read-only
+            except ValueError as exc:  # a chat on a lab server wiki reads or edits, nothing more
                 yield {"type": "error", "message": str(exc)}
                 return
         if effort is not None:
