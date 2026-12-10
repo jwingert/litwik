@@ -451,6 +451,66 @@ if pdftext.poppler() is not None:
           and ahead.summary(W)["staged"] == 0,
           "a PDF the browser extension handed over is taken into the store by the index step and indexed with the rest")
 
+print("\n== 8b. Open locations OpenAlex lists now (fetch --locations)")
+if pdftext.poppler() is None:
+    print("  skipped: Poppler's pdftotext is not installed")
+else:
+    conn.executemany("INSERT INTO candidates (openalex, doi, title, year, first_author, cited_by, decision, type, oa_pdf) VALUES (?, ?, ?, ?, ?, ?, 'include', 'article', ?)", [
+        ("WL1", "10.9999/located.one", "Located one", 2017, "Loc L", 40, None),                            # no address on record
+        ("WL2", "10.9999/located.two", "Located two", 2017, "Loc L", 30, "https://landing.example.org/wl2"), # its address gave a web page
+        ("WL3", "10.9999/located.three", "Located three", 2017, "Loc L", 20, None)])                        # OpenAlex lists no open PDF
+    conn.execute("INSERT INTO ahead (openalex, state, note, fetched) VALUES ('WL2', 'no-pdf', 'landing.example.org answered with a web page, not a PDF', '2026-12-01')")
+    conn.commit()
+    LISTED = {"WL1": [{"is_oa": False, "pdf_url": "https://closed.example.com/wl1.pdf", "version": "publishedVersion"},
+                      {"is_oa": True, "pdf_url": "https://www.biorxiv.org/wl1.full.pdf", "version": "acceptedVersion"},
+                      {"is_oa": True, "pdf_url": "https://repo.example.edu/wl1.pdf", "version": "publishedVersion"}],
+              "WL2": [{"is_oa": True, "pdf_url": "https://landing.example.org/wl2", "version": "publishedVersion"}],
+              "WL3": [{"is_oa": True, "pdf_url": None, "version": "publishedVersion"}]}
+    PDFS["https://repo.example.edu/wl1.pdf"] = paperpdf.article(doi="10.9999/located.one", title="Located one")
+    ASKED_IDS: list[list[str]] = []
+
+    def ask(ids: list[str]) -> dict:
+        """Stands in for OpenAlex: the open PDF addresses of the works it knows."""
+        ASKED_IDS.append(list(ids))
+        return {i: ahead.open_pdf_urls({"locations": LISTED[i]}) for i in ids if i in LISTED}
+
+    check(ahead.open_pdf_urls({"locations": LISTED["WL1"]}) == ["https://repo.example.edu/wl1.pdf", "https://www.biorxiv.org/wl1.full.pdf"],
+          "only open locations with a PDF address are used, the version of record first and a preprint server last")
+    el = [r["openalex"] for r in ahead.eligible_locations(conn)]
+    check({"WL1", "WL2", "WL3"} <= set(el) and not {"WK", "WF", "WE"} & set(el),
+          "OpenAlex is asked about works with no open PDF had: none on record, or the one on record gave none; not about works in the store or the wiki")
+    _, said = quiet(ahead.cmd_plan, 0)
+    check(f"{len(el)} works without XML or an open PDF could be asked of OpenAlex" in said, "the plan counts them")
+    WENT.clear()
+    quiet(ahead.cmd_fetch_locations, 0, False, get_pdf, ask)
+    got = {r["openalex"]: dict(r) for r in conn.execute("SELECT * FROM ahead WHERE openalex LIKE 'WL%'")}
+    check(got["WL1"]["state"] == "fetched" and got["WL1"]["note"] == "OpenAlex location: open PDF from repo.example.edu"
+          and (STORE / got["WL1"]["file"]).read_bytes() == PDFS["https://repo.example.edu/wl1.pdf"],
+          "the version of record's open PDF is kept, under a name made from the work's record")
+    check("https://closed.example.com/wl1.pdf" not in WENT and "https://www.biorxiv.org/wl1.full.pdf" not in WENT
+          and "https://landing.example.org/wl2" not in WENT,
+          "a location OpenAlex does not mark open is never asked; once a PDF is had the preprint is not; the record's own address is not asked twice")
+    check(got["WL2"]["state"] == "no-pdf" and "WL3" not in got
+          and dict(conn.execute("SELECT openalex, pdfs FROM ahead_locations WHERE openalex LIKE 'WL%'").fetchall()) == {"WL1": 2, "WL2": 1, "WL3": 0},
+          "every work asked about is remembered with how many open PDFs OpenAlex listed; a work with none keeps no row in ahead")
+    check(sum(len(c) for c in ASKED_IDS) == len(el) and all(len(c) <= ahead.OPENALEX_CHUNK for c in ASKED_IDS)
+          and [r["openalex"] for r in ahead.eligible_locations(conn)] == []
+          and {"WL2", "WL3"} <= {r["openalex"] for r in ahead.eligible_locations(conn, True)},
+          "OpenAlex is asked once per work, in chunks; again only with --retry")
+    code, said = quiet(ahead.cmd_fetch_locations, 0, False, get_pdf, ask)
+    check(code == 0 and "no work is waiting" in said, "a second run has nothing to do")
+    import litwik.discover as discover_mod
+    SENT: list[str] = []
+    was_get = discover_mod.get
+    discover_mod.get = lambda path, params: SENT.append(params["filter"]) or {"results": []}
+    try:
+        none_sent = ahead.ask_openalex(["PMID:123", "DOI:10.1/x"])
+        mixed = ahead.ask_openalex(["W12", "PMID:123"])
+    finally:
+        discover_mod.get = was_get
+    check(none_sent == {} and mixed == {} and SENT == ["openalex:W12"],
+          "only OpenAlex work IDs are sent to OpenAlex; a record from another source is left out of the request")
+
 print("\n== 9. A run that stops half way")
 keys = [r[0] for r in conn.execute("SELECT citekey FROM ahead WHERE state = 'indexed' ORDER BY fetched, openalex")]
 for k in keys:

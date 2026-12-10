@@ -8,6 +8,9 @@ Usage:
                                      reserved for it
   litwik ahead fetch --pdf [--limit N] [--retry]
                                      for the works PMC gives no XML for: the open PDF their record names
+  litwik ahead fetch --locations [--limit N] [--retry]
+                                     for the works PMC gives no XML for and no open PDF was had from: ask OpenAlex now for
+                                     every open PDF address it lists for the work, and try them
   litwik ahead add FILE.pdf ... [--work ID]
                                      a PDF you have, for the work in scope it belongs to (found by the DOI it names)
   litwik ahead add --staged          the PDFs the browser extension handed over (index does this by itself)
@@ -61,7 +64,10 @@ ordinary way. `tidy` then drops the store's copy and the row. `tidy` also takes 
 
 PDFs. Where PMC gives no XML (no PMC copy, or a publisher that does not allow the download), the full text there
 is a PDF. One reaches the store in two ways: `fetch --pdf` asks the open-access address the work's record names, and
-keeps what comes back only if it is a PDF; `add` takes a file you downloaded yourself. Either way the file is kept
+keeps what comes back only if it is a PDF; `fetch --locations` asks OpenAlex again, now, for each such work's open
+locations and tries the PDF addresses they list (the record keeps one address from discovery, often a landing page and
+not a PDF, and copies appear after it), only locations OpenAlex marks as open, the version of record first and a
+preprint last; `add` takes a file you downloaded yourself. Either way the file is kept
 only when it names a DOI of this work, or, naming none, shows the work's title on its first page. A PDF says nothing
 of itself the way XML does, so the paper's title, authors and year are the record's, and its version is the kept
 record's. It is read by pdftext.py (paragraphs, legends, references), and the reading is kept beside it as
@@ -125,6 +131,14 @@ RESOLVERS = ("doi.org", "dx.doi.org", "hdl.handle.net", "linkinghub.elsevier.com
 WORKERS = 4                               # downloads at a time
 EMBED_BATCH = 25                          # papers whose vectors are written together (each write makes searches re-read)
 BASIS = "not read: indexed ahead of the wiki"
+LOCATIONS_DDL = """CREATE TABLE IF NOT EXISTS ahead_locations (
+    openalex TEXT PRIMARY KEY,  -- a work whose open locations OpenAlex was asked for (fetch --locations)
+    asked TEXT NOT NULL,        -- when
+    pdfs INTEGER NOT NULL       -- how many open PDF addresses OpenAlex listed for it then
+)"""
+MAX_LOCATIONS = 3                         # open PDF addresses tried per work
+OPENALEX_CHUNK = 50                       # works per OpenAlex request (its filter takes up to 100 IDs)
+OPENALEX_ID = re.compile(r"W\d+")         # a work ID OpenAlex knows; other sources' records are keyed DOI:... or PMID:...
 
 
 def now() -> str:
@@ -136,6 +150,7 @@ def open_db(write: bool = True) -> sqlite3.Connection:
     conn = connect()
     if write:
         conn.execute(DDL)
+        conn.execute(LOCATIONS_DDL)
     return conn
 
 
@@ -569,6 +584,120 @@ def cmd_fetch_pdf(limit: int, retry: bool = False, get=download_pdf) -> int:
     return 0
 
 
+def eligible_locations(conn: sqlite3.Connection, retry: bool = False) -> list[sqlite3.Row]:
+    """The works OpenAlex would be asked about for open PDF addresses, the most cited for their age first: in scope, not
+    in the wiki, nothing of them in the store, PMC's XML not to be had, and no open PDF had from the address on their
+    record (it gave none, or there is none). A work OpenAlex was asked about already waits for --retry."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "candidates" not in tables:
+        return []
+    found = status.read(WIKI)["works"]
+    state = dict(conn.execute("SELECT openalex, state FROM ahead").fetchall()) if "ahead" in tables else {}
+    asked = {r[0] for r in conn.execute("SELECT openalex FROM ahead_locations")} if "ahead_locations" in tables else set()
+    out = []
+    for r in conn.execute(f"SELECT * FROM candidates WHERE {KEPT}"):
+        was = state.get(r["openalex"])
+        if found.get(r["openalex"], {}).get("wiki") or r["citekey"] or was in HELD or (r["openalex"] in asked and not retry):
+            continue
+        untried = was is None and not fetch_paper.norm_pmcid(r["pmcid"])
+        no_address = was in NO_XML and not (r["oa_pdf"] or "")  # fetch --pdf has nothing to ask for these
+        if (untried and not (r["oa_pdf"] or "")) or no_address or was == "no-pdf":
+            out.append(r)
+    this_year = int(time.strftime("%Y"))
+    out.sort(key=lambda r: (-(r["cited_by"] or 0) / max(1, this_year + 1 - (r["year"] or this_year)), r["openalex"]))
+    return out
+
+
+def open_pdf_urls(work: dict) -> list[str]:
+    """The PDF addresses of an OpenAlex work's open locations, the version of record first, a preprint last."""
+    def rank(loc: dict) -> int:
+        preprint = loc.get("version") == "submittedVersion" or bool(fetch_paper.PREPRINT_HOSTS.search(loc.get("pdf_url") or ""))
+        return 9 if preprint else fetch_paper.VERSION_RANK.get(loc.get("version") or "", 3)
+
+    out: list[str] = []
+    for loc in sorted((w for w in work.get("locations") or [] if w.get("is_oa") and w.get("pdf_url")), key=rank):
+        if loc["pdf_url"] not in out:
+            out.append(loc["pdf_url"])
+    return out
+
+
+def ask_openalex(ids: list[str]) -> dict[str, list[str]]:
+    """{work ID: its open PDF addresses} for up to OPENALEX_CHUNK works, in one request (discover.get: the wiki's own
+    key when it has one, the tool named honestly, a wait between requests, backing off when OpenAlex is busy)."""
+    from . import discover
+
+    ids = [i for i in ids if OPENALEX_ID.fullmatch(i)]  # a record from another source ('DOI:...', 'PMID:...') has no OpenAlex work
+    if not ids:
+        return {}
+    page = discover.get("/works", {"filter": "openalex:" + "|".join(ids), "select": "id,locations", "per-page": len(ids)})
+    return {w["id"].rsplit("/", 1)[-1]: open_pdf_urls(w) for w in page.get("results") or []}
+
+
+def cmd_fetch_locations(limit: int, retry: bool = False, get=download_pdf, ask=ask_openalex) -> int:
+    """`get` (address -> (state, body, note)) and `ask` (work IDs -> {ID: addresses}) stand in for the network, for tests."""
+    conn = open_db()
+    todo = eligible_locations(conn, retry)
+    todo = todo[:limit] if limit else todo
+    if not todo:
+        print("ahead fetch --locations: no work is waiting for OpenAlex's open locations")
+        return 0
+    tags, used, counts = work_tags(), used_names(conn), {"no open PDF listed": 0}
+    refused: dict[str, int] = {}
+    guard = threading.Lock()
+
+    def try_urls(item: tuple[sqlite3.Row, list[str]]) -> tuple[str, bytes | None, str]:
+        """The first of the work's addresses that gives a PDF; else the last refusal."""
+        r, urls = item
+        last = ("no-pdf", None, "no open PDF address answered")
+        for url in urls[:MAX_LOCATIONS]:
+            host = urllib.parse.urlsplit(url).hostname or ""
+            with guard:
+                if host not in RESOLVERS and refused.get(host, 0) >= REFUSALS:
+                    last = ("no-pdf", None, f"{host} refuses programs: not asked")
+                    continue
+            state, body, note = get(url)
+            with guard:
+                refused[host] = 0 if body is not None else refused.get(host, 0) + 1
+            if body is not None:
+                return state, body, note
+            last = (state, body, note)
+        return last
+
+    print(f"ahead fetch --locations: {len(todo)} works; asking OpenAlex for their open locations, PDFs into {STORE}", flush=True)
+    done = 0
+    for i in range(0, len(todo), OPENALEX_CHUNK):
+        chunk = todo[i:i + OPENALEX_CHUNK]
+        listed = ask([r["openalex"] for r in chunk])
+        when = now()
+        with conn:
+            conn.executemany("INSERT OR REPLACE INTO ahead_locations VALUES (?, ?, ?)",
+                             [(r["openalex"], when, len(listed.get(r["openalex"], []))) for r in chunk])
+        items = []
+        for r in chunk:
+            tried = r["oa_pdf"] or ""
+            urls = [u for u in listed.get(r["openalex"], []) if u != tried]  # the record's own address was asked already
+            if urls:
+                items.append((r, urls))
+            else:
+                counts["no open PDF listed"] += 1
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for (r, _), (state, body, note) in zip(items, pool.map(try_urls, items)):
+                note = f"OpenAlex location: {note}"
+                if body is None:
+                    row = {"openalex": r["openalex"], "citekey": None, "doi": None, "pmcid": fetch_paper.norm_pmcid(r["pmcid"]),
+                           "version": None, "file": None, "tags": json.dumps(tags.get(r["openalex"], {}).get("tags", [])),
+                           "state": state, "note": note, "fetched": now(), "indexed": None}
+                else:
+                    row = keep_pdf(conn, r, body, note, used, tags)
+                _put(conn, row)
+                counts[row["state"]] = counts.get(row["state"], 0) + 1
+        done += len(chunk)
+        print(f"  {done} of {len(todo)}: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()) if v), flush=True)
+    print("ahead fetch --locations done: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()) if v)
+          + ". Next: litwik ahead index")
+    return 0
+
+
 def take_staged(conn: sqlite3.Connection) -> dict[str, int]:
     """The PDFs the browser extension handed over (pdfs.py keeps them in the store's inbox, named by their work) go into
     the store, by the same rule as a PDF added by hand. One that is not kept is set aside as `<name>.refused` (or
@@ -904,6 +1033,9 @@ def cmd_plan(limit: int, retry: bool = False) -> int:
             hosts[host] = hosts.get(host, 0) + 1
         top = ", ".join(f"{h} {n}" for h, n in sorted(hosts.items(), key=lambda x: -x[1])[:6])
         print(f"  {len(pdf)} works without XML have an open PDF on record (litwik ahead fetch --pdf): {top}")
+    loc = len(eligible_locations(conn, retry))
+    if loc:
+        print(f"  {loc} works without XML or an open PDF could be asked of OpenAlex for open locations (litwik ahead fetch --locations)")
     return 0
 
 
@@ -940,6 +1072,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--limit", type=int, default=0, help="at most this many works (default: all that could be fetched)")
     p.add_argument("--retry", action="store_true", help="also the works a fetch failed for, or PMC had no XML for")
     p.add_argument("--pdf", action="store_true", help="for the works PMC gives no XML for: the open PDF their record names")
+    p.add_argument("--locations", action="store_true", help="for the works PMC gives no XML for and no open PDF was had "
+                   "from: every open PDF address OpenAlex lists for them now")
     p = sub.add_parser("add")
     p.add_argument("files", nargs="*", help="PDFs you have, each for a work in scope")
     p.add_argument("--work", default="", help="the work's ID (W...), when the PDF names no DOI")
@@ -959,6 +1093,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.step == "plan":
         return cmd_plan(args.limit, args.retry)
     if args.step == "fetch":
+        if args.pdf and args.locations:
+            parser.error("--pdf and --locations are two steps: run --pdf first, then --locations")
+        if args.locations:
+            return cmd_fetch_locations(args.limit, args.retry)
         return cmd_fetch_pdf(args.limit, args.retry) if args.pdf else cmd_fetch(args.limit, args.retry)
     if args.step == "add":
         if not args.files and not args.staged:
