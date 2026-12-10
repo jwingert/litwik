@@ -80,7 +80,9 @@ To remove it: `litwik disconnect lab-ac` (this also deletes the token file).
 - The server uses HTTP on the LAN. Tokens go over the network unencrypted (D11).
 - A chat on a server wiki sends passages to the member's own model provider (Claude, or the OpenAI-compatible
   endpoint the member set) (A3).
-- Server wikis are read-only: reads, search and MCP. Nothing can be written to the server from a member's litwik.
+- Server wikis stay read-only: reads, search and MCP. Nothing can be written to the server from a member's litwik.
+  A member writes their own documents on a lab wiki (the Write tab), in their own documents folder, citing and
+  checking through the server, and a writer chat may edit the open document.
 - The in-app chat works on a server wiki with no local wiki on the member's computer. The `.mcp.json` entry (step 5)
   is for Claude Code, Codex or Cursor.
 - The server logs who called which tool, when, with what query, and which works it returned (~/.litwik/usage.sqlite

@@ -14,13 +14,13 @@ export function hasStarted(wiki: Pick<WikiInfo, 'started' | 'works'>): boolean {
 }
 
 /** The navigation of one wiki. Database exists once a build has begun, and Wiki too for a wiki that builds pages. A lab
-    server wiki is read here only: Library, Database (its numbers, read only) once its build has begun, Wiki when it
-    builds pages, and Agents. Lab servers is in every list. */
+    server wiki has no Build: Library, Database (its numbers, read only) once its build has begun, Wiki when it builds
+    pages, Write (the member's own documents, citing the server's wiki) and Agents. Lab servers is in every list. */
 export function navItems(wiki: Pick<WikiInfo, 'started' | 'works' | 'has_wiki' | 'remote'> | undefined): NavItem[] {
   if (!wiki) return ['library', 'write', 'agents', 'servers', 'build'];
   const started = hasStarted(wiki);
   if (wiki.remote === true)
-    return ['library', ...(started ? (['database'] as const) : []), ...(wiki.has_wiki !== false ? (['wiki'] as const) : []), 'agents', 'servers'];
+    return ['library', ...(started ? (['database'] as const) : []), ...(wiki.has_wiki !== false ? (['wiki'] as const) : []), 'write', 'agents', 'servers'];
   return ['library', ...(started ? (['database'] as const) : []), ...(started && wiki.has_wiki !== false ? (['wiki'] as const) : []), 'write', 'agents', 'servers', 'build'];
 }
 
@@ -35,11 +35,10 @@ export function chatMoves(from?: WikiInfo, to?: WikiInfo): 'switch' | 'new' {
   return !isRemote(from) && !isRemote(to) ? 'switch' : 'new';
 }
 
-/** Where the wiki drop-down goes: the same view in the chosen wiki (switchPath), except that a lab server wiki has no
-    Write, so the writer and the document list go to its home. */
-export function chosenPath(pathname: string, to: string, chosen?: WikiInfo): string {
-  const path = switchPath(pathname, to);
-  return isRemote(chosen) && path.split('/')[2] === 'write' ? `/${encodeURIComponent(to)}` : path;
+/** Where the wiki drop-down goes: the same view in the chosen wiki (switchPath), lab server wikis too, since every wiki
+    has Write: an open document or the document list stays open. */
+export function chosenPath(pathname: string, to: string): string {
+  return switchPath(pathname, to);
 }
 
 /** Where a wiki opens: its Library, or Build while nothing is built yet. */

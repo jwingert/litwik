@@ -37,11 +37,11 @@ describe('keptMode', () => {
     expect(keptMode('full')).toBe('full');
     for (const before of ['auto', 'read', 'edit', undefined, 3]) expect(keptMode(before)).toBe('auto');
   });
-  it('gives another agent changes it asks about, and a lab server wiki reads', () => {
+  it('gives another agent changes it asks about, and a lab server wiki edits the open document', () => {
     const other = { edits: true, full: false };
     expect(sentMode(keptMode('auto'), other, undefined, false, false)).toBe('edit');
     expect(sentMode(keptMode('full'), other, undefined, false, false)).toBe('edit');
-    expect(sentMode(keptMode('auto'), claude, def, true, false)).toBe('read');
+    expect(sentMode(keptMode('auto'), claude, def, true, false)).toBe('edit');
   });
 });
 
@@ -55,7 +55,11 @@ describe('sentMode', () => {
     const other = { edits: true, full: false };
     expect(sentMode('auto', other, def, false, false)).toBe('edit');
     expect(sentMode('full', other, def, false, false)).toBe('edit');
-    expect(sentMode('auto', claude, def, true, false)).toBe('read');
+    expect(sentMode('auto', claude, def, true, false)).toBe('edit');
+    expect(sentMode('full', other, def, true, false)).toBe('edit');
+    expect(sentMode('read', claude, def, true, false)).toBe('read');
+    expect(sentMode('auto', { edits: false, full: false }, def, true, false)).toBe('read');
+    expect(sentMode('auto', claude, def, true, true)).toBe('read');
     expect(sentMode('auto', claude, def, false, true)).toBe('setup');
     expect(sentMode('edit', { edits: false, full: false }, def, false, false)).toBe('read');
   });

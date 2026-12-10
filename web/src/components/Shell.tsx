@@ -90,10 +90,10 @@ export function Shell(): JSX.Element {
           <Logo label="litwik" />
           <small>{health.data ? `v${health.data.version}` : ''}</small>
         </Link>
-        {/* another wiki keeps the open document (or the document list, or Agents) and the chat; other views go to its home, and
-            so does the writer when the chosen wiki is a lab server wiki (it has no Write) */}
-        {/* local wikis first, then the lab server wikis in their own group; a server that did not answer cannot be chosen */}
-        <select aria-label="Wiki" value={wiki} onChange={(e) => navigate(e.target.value === NEW_WIKI ? NEW_WIKI : chosenPath(location.pathname, e.target.value, wikis.data?.find((w) => w.name === e.target.value)))}>
+        {/* another wiki keeps the open document (or the document list, or Agents) and the chat; other views go to its home */}
+        {/* local wikis first, then the lab server wikis in their own group; a server that did not answer is marked (offline)
+            and can still be chosen: its Write works, and Library and Wiki show the server's error */}
+        <select aria-label="Wiki" value={wiki} onChange={(e) => navigate(e.target.value === NEW_WIKI ? NEW_WIKI : chosenPath(location.pathname, e.target.value))}>
           {(wikis.data ?? [])
             .filter((w) => w.remote !== true)
             .map((w) => (
@@ -106,7 +106,7 @@ export function Shell(): JSX.Element {
               {(wikis.data ?? [])
                 .filter((w) => w.remote === true)
                 .map((w) => (
-                  <option key={w.name} value={w.name} disabled={w.offline === true}>
+                  <option key={w.name} value={w.name}>
                     {w.offline === true ? `${w.title} (offline)` : w.title}
                   </option>
                 ))}

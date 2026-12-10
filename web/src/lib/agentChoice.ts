@@ -35,7 +35,8 @@ export function keptMode(stored: unknown): 'auto' | 'full' {
   return stored === 'full' ? 'full' : 'auto';
 }
 
-/** The mode a message is sent with. A lab server wiki's chat reads; a setup run is a setup run; full tools and auto mode
+/** The mode a message is sent with. A lab server wiki's chat reads, or edits the member's open document when the agent
+    may make changes and read was not chosen (the server's wiki stays read-only); a setup run is a setup run; full tools and auto mode
     are Claude's own (another agent may make changes and no more); auto falls back to full tools on a model without it. */
 export function sentMode(
   wanted: ChatMode,
@@ -44,7 +45,7 @@ export function sentMode(
   remote: boolean,
   setup: boolean,
 ): ChatMode {
-  if (remote) return 'read';
+  if (remote) return setup || !agent.edits || wanted === 'read' ? 'read' : 'edit';
   if (setup) return 'setup';
   if (!agent.edits) return 'read';
   if ((wanted === 'full' || wanted === 'auto') && !agent.full) return 'edit';

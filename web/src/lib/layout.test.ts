@@ -30,15 +30,15 @@ describe('the navigation', () => {
   });
 
   it('navItems remote wiki', () => {
-    expect(navItems({ ...wiki({ started: true }), remote: true })).toEqual(['library', 'database', 'wiki', 'agents', 'servers']);
+    expect(navItems({ ...wiki({ started: true }), remote: true })).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'servers']);
   });
 
   it('navItems remote search-only', () => {
-    expect(navItems({ ...wiki({ has_wiki: false }), remote: true })).toEqual(['library', 'agents', 'servers']);
+    expect(navItems({ ...wiki({ has_wiki: false }), remote: true })).toEqual(['library', 'write', 'agents', 'servers']);
   });
 
   it('navItems remote search-only, built: Database without Wiki', () => {
-    expect(navItems({ ...wiki({ started: true, has_wiki: false }), remote: true })).toEqual(['library', 'database', 'agents', 'servers']);
+    expect(navItems({ ...wiki({ started: true, has_wiki: false }), remote: true })).toEqual(['library', 'database', 'write', 'agents', 'servers']);
   });
 
   it('databaseStats: the four numbers, narrowing, with Library links on In scope and Searchable', () => {
@@ -255,13 +255,13 @@ describe('what needs the person', () => {
 
 describe('the wiki drop-down', () => {
   it('keeps an open document when the chosen wiki is local', () => {
-    expect(chosenPath('/ac/write/draft', 'mgb', info({ name: 'mgb' }))).toBe('/mgb/write/draft');
-    expect(chosenPath('/ac/write', 'mgb', info({ name: 'mgb' }))).toBe('/mgb/write');
+    expect(chosenPath('/ac/write/draft', 'mgb')).toBe('/mgb/write/draft');
+    expect(chosenPath('/ac/write', 'mgb')).toBe('/mgb/write');
   });
 
-  it('opens a lab server wiki at its home from the writer, since it has no Write', () => {
-    expect(chosenPath('/ac/write/draft', 'lab', info({ name: 'lab', remote: true }))).toBe('/lab');
-    expect(chosenPath('/ac/write', 'lab', info({ name: 'lab', remote: true }))).toBe('/lab');
-    expect(chosenPath('/ac/agents', 'lab', info({ name: 'lab', remote: true }))).toBe('/lab/agents');
+  it('keeps an open document when the chosen wiki is a lab server wiki, since it has Write', () => {
+    expect(chosenPath('/ac/write/draft', 'lab')).toBe('/lab/write/draft');
+    expect(chosenPath('/ac/write', 'lab')).toBe('/lab/write');
+    expect(chosenPath('/ac/agents', 'lab')).toBe('/lab/agents');
   });
 });
