@@ -1065,6 +1065,11 @@ def test_remote_allowed_tools() -> None:
     got = agents.remote_allowed_tools("lab-ac")
     check(got[-3:] == ["ToolSearch", "mcp__lab-ac", "mcp__litwik-docs__document_outline"],
           f"remote_allowed_tools ends with ToolSearch, the server's tools and document_outline ({got})")
+    note = agents.REMOTE_NOTE
+    check("no documents" not in note and "Nothing here can be changed" not in note,
+          f"REMOTE_NOTE does not tell the chat it has no documents or can change nothing ({note})")
+    check("document_outline" in note and "edit_document" in note,
+          f"REMOTE_NOTE names document_outline and edit_document ({note})")
 
 
 def test_ollama_chat_on_remote() -> None:

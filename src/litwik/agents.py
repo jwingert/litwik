@@ -380,9 +380,10 @@ def effort_of(value: Any) -> str:
     return value if value in EFFORTS else ""
 
 # what a Claude Code chat on a lab server wiki is told besides CLAUDE_APPEND
-REMOTE_NOTE = ("This chat is on {title}, a wiki a lab server publishes, and it is read-only. The working folder is a copy "
-               "of its pages (index.md and wiki/); its papers, passages and Library answer through the {name} tools. "
-               "Nothing here can be changed, and there are no documents, linked folders or setup tools in this chat.")
+REMOTE_NOTE = ("This chat is on {title}, a wiki a lab server publishes, and that wiki is read-only. The working folder is a "
+               "copy of its pages (index.md and wiki/); its papers, passages and Library answer through the {name} tools. "
+               "The user's own documents are read with document_outline and, when the user allows this chat to edit, changed "
+               "with edit_document. There are no linked folders or setup tools in this chat.")
 BUILD_SERVER = "litwik-setup"  # the in-process tools a Claude Code chat gets for the wiki's setup (buildtools.py)
 DOCS_SERVER = "litwik-docs"  # the in-process tools a Claude Code chat gets for the user's documents
 
@@ -1041,7 +1042,8 @@ class WikiTools:
 
 @functools.cache
 def _read_only_documents() -> type:
-    """documents.Documents that never writes (the documents tools of a chat on a lab server wiki, which is read only)."""
+    """documents.Documents that never writes (the read tools of a chat on a lab server wiki: the wiki is read-only, and
+    the member's documents change only through edit_document in edit mode)."""
     from . import richdoc
     from .documents import SLUG, Documents, pandoc
 
@@ -1214,7 +1216,8 @@ class OpenAIRuntime:
 
     def __init__(self, session: "Session"):
         self.session = session
-        # a chat on a lab server wiki (read only): the server's tools, the mirrored pages and the member's documents
+        # a chat on a lab server wiki (the wiki is read-only): the server's tools, the mirrored pages and the member's
+        # documents, which edit_document changes in edit mode
         remote = getattr(session, "remote", None)
         self.tools = WikiTools(session.wiki) if remote is None else RemoteWikiTools(remote)
         self.knowledge_last = "auto"  # the knowledge choice of the last message, for a system message rebuilt by rebind()
