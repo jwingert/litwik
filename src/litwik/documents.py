@@ -39,6 +39,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import functools
+import hashlib
 import mimetypes
 import html
 import itertools
@@ -1397,7 +1398,7 @@ class Documents:
                 data = json.loads((folder / "round.json").read_text(encoding="utf-8"))
                 back = [{"name": r["name"], "received": r["received"], "items": len(r["items"]), "open": self._open(r)} for r in data["returned"]]
                 out.append({"n": data["n"], "sent": data["sent"], "note": data["note"], "file": data["file"], "tracked": data["tracked"],
-                            "returned": back, "open": sum(r["open"] for r in back)})
+                            "returned": back, "open": sum(r["open"] for r in back), "shared": data.get("shared", {}).get("file", "")})
         return out
 
     @staticmethod
@@ -1409,15 +1410,19 @@ class Documents:
     def send(self, doc: str, note: str = "", tracked: bool = False) -> dict:
         """Start a round: write the .docx to send, with a hidden bookmark on every block, and keep what was sent.
         With `tracked`, the file shows the changes since the previous round as tracked changes (made by Word's own
-        Compare), so co-authors see what is new."""
+        Compare), so co-authors see what is new. The file sent is also written once to share/<doc>-round-N.docx, the
+        copy a co-author edits in place (check_shared takes it back in); litwik never rewrites or deletes it."""
         folder = self.folder(doc)
         self._readable(folder)
+        previous = self.rounds(doc)
+        n = (previous[-1]["n"] + 1) if previous else 1
+        share = folder / "share" / f"{doc}-round-{n}.docx"
+        if share.exists() or share.is_symlink():  # checked before anything is written (draft() may write the draft)
+            raise DocumentError(f"share/{share.name} is already there; move it away and send again", 409)
         draft = self.draft(folder)
         root = richdoc.parse(draft.read_text(encoding="utf-8"))
         if richdoc.ensure_ids(root):  # every block needs its id before it goes out
             self._write(draft, richdoc.serialize(root))
-        previous = self.rounds(doc)
-        n = (previous[-1]["n"] + 1) if previous else 1
         if tracked and not previous:
             raise DocumentError("there is no earlier round to show changes against")
         here = folder / "reviews" / f"round-{n}"
@@ -1428,11 +1433,26 @@ class Documents:
         if tracked:
             self._compare(folder / "reviews" / f"round-{previous[-1]['n']}" / "sent.docx", here / "sent.docx", here / "tracked.docx")
             file = "tracked.docx"
+        share.parent.mkdir(exist_ok=True)
+        data = (here / file).read_bytes()
+        handle, name = tempfile.mkstemp(dir=share.parent, prefix="." + share.name + ".", suffix=".tmp")
+        tmp = Path(name)
+        try:
+            with os.fdopen(handle, "wb") as f:
+                f.write(data)
+            os.link(tmp, share)  # never os.replace: a link refuses a name taken meanwhile, so no file is overwritten
+        except FileExistsError:
+            shutil.rmtree(here)
+            raise DocumentError(f"share/{share.name} is already there; move it away and send again", 409) from None
+        finally:
+            tmp.unlink(missing_ok=True)
+        sha = hashlib.sha256(data).hexdigest()
         units = [{"id": u["id"], "kind": u["kind"]} for u in richdoc.units(root) if u["id"]]
         data = {"n": n, "sent": time.strftime("%Y-%m-%d %H:%M"), "note": note, "file": file, "tracked": tracked, "units": units,
-                "returned": [], "warnings": warnings}
+                "returned": [], "warnings": warnings, "shared": {"file": f"share/{share.name}", "sent": sha, "taken": []}}
         self._save_round(here, data)
-        return {"n": n, "file": f"reviews/round-{n}/{file}", "path": str(here / file), "units": len(units), "warnings": warnings}
+        return {"n": n, "file": f"reviews/round-{n}/{file}", "path": str(here / file), "units": len(units), "warnings": warnings,
+                "shared": f"share/{share.name}"}
 
     @staticmethod
     def _word(script: str, values: dict[str, str], timeout: int = 240) -> str:
@@ -1468,9 +1488,10 @@ class Documents:
             raise DocumentError(f"Word did not produce the comparison: {wrong or 'no file was written'}", 500)
 
     @_holding
-    def receive(self, doc: str, n: int, name: str, data: bytes) -> dict:
+    def receive(self, doc: str, n: int, name: str, data: bytes, shared: str = "") -> dict:
         """Read a reviewed copy that came back: its tracked changes, added and removed paragraphs, comments.
-        With n = 0 the copy is filed under the round whose text it starts from (the latest, when they are equal)."""
+        With n = 0 the copy is filed under the round whose text it starts from (the latest, when they are equal).
+        `shared` is the sha256 of a share-file snapshot (check_shared): it is stamped as taken in that round."""
         if not data[:2] == b"PK":
             raise DocumentError("that is not a .docx file")
         self._readable(self.folder(doc))
@@ -1502,8 +1523,51 @@ class Documents:
             item["where"] = where.get(item.get("unit") or item.get("after") or "", "")[:160]  # the paragraph it is at
         state["returned"].append({"file": saved.name, "name": Path(name).name or saved.name, "received": time.strftime("%Y-%m-%d %H:%M"),
                                   "items": items, "decisions": {}})
+        if shared and "shared" in state:
+            state["shared"]["taken"].append(shared)
         self._save_round(here, state)
         return self.review_state(doc, n)
+
+    @_holding
+    def check_shared(self, doc: str) -> dict:
+        """Take in each changed snapshot of every round's share file (share/<doc>-round-N.docx) through receive, never
+        the same bytes twice. Each round is decided on its own: missing, unreadable (with why), unchanged (the bytes
+        sent), seen (bytes already taken) or taken (with the index of the new returned copy and its item count). A
+        file that cannot be read stamps nothing, so the next check tries it again. A round sent before share files
+        existed is skipped."""
+        self._readable(self.folder(doc))
+        out = []
+        for r in self.rounds(doc):
+            _, state = self._round(doc, r["n"])
+            if "shared" not in state:
+                continue
+            n = state["n"]
+            row = {"n": n, "file": state["shared"]["file"]}
+            path = self.folder(doc) / "share" / f"{doc}-round-{n}.docx"  # derived, never read from round.json
+            if path.is_symlink():
+                out.append(row | {"state": "unreadable", "why": "a link, not a file"})
+                continue
+            try:
+                data = path.read_bytes()
+            except FileNotFoundError:
+                out.append(row | {"state": "missing"})
+                continue
+            except OSError as exc:
+                out.append(row | {"state": "unreadable", "why": str(exc)})
+                continue
+            sha = hashlib.sha256(data).hexdigest()
+            if sha == state["shared"]["sent"]:
+                out.append(row | {"state": "unchanged"})
+            elif sha in state["shared"]["taken"]:
+                out.append(row | {"state": "seen"})
+            else:
+                try:
+                    result = self.receive(doc, n, Path(state["shared"]["file"]).name, data, shared=sha)
+                except DocumentError as exc:
+                    out.append(row | {"state": "unreadable", "why": str(exc)})
+                    continue
+                out.append(row | {"state": "taken", "returned": len(result["returned"]) - 1, "items": len(result["returned"][-1]["items"])})
+        return {"rounds": out}
 
     def review_state(self, doc: str, n: int) -> dict:
         _, state = self._round(doc, n)
