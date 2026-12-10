@@ -250,7 +250,7 @@ def call(method: str, path: str, body: dict | None = None) -> tuple[int, object]
         deadline = time.time() + 60
         while time.time() < deadline:
             try:
-                with urllib.request.urlopen(urllib.request.Request(SERVICE[0] + "/api/health", headers=servicetoken.header()), timeout=5):
+                with urllib.request.urlopen(urllib.request.Request(SERVICE[0] + "/api/health", headers={"X-Litwik": "1", **servicetoken.header()}), timeout=5):
                     break
             except (urllib.error.URLError, ConnectionError):
                 time.sleep(0.2)
