@@ -86,10 +86,13 @@ class LabDocuments(Documents):
 
     def _docx(self, doc: str, folder: Path, root: richdoc.Node, out: Path, anchors: bool = False,
               corpus: set[str] | None = None) -> list[str]:
-        if corpus is None:
-            corpus, reason = self._corpus_or_reason()
-        else:
-            reason = ""
+        reason = ""
+        if corpus is None:  # the server is asked only when a cited key is not yet in refs.json: export needs no server
+            have = {r.get("id") for r in self._refs(folder)}
+            if {k for g in richdoc.citation_groups(root) for k, _ in g} - have:
+                corpus, reason = self._corpus_or_reason()
+            else:
+                corpus = set()
         warnings = super()._docx(doc, folder, root, out, anchors, corpus=corpus)
         if reason:
             have = {r.get("id") for r in self._refs(folder)}

@@ -257,7 +257,7 @@ def call(context: RemoteContext, name: str, arguments: dict) -> object:
     if not token:
         return {"error": f"the lab server wiki {context.alias} is no longer connected to {context.url}; open a new chat"}
     try:
-        with httpx.Client(follow_redirects=False, timeout=120.0) as client:
+        with httpx.Client(follow_redirects=False, timeout=httpx.Timeout(10.0, read=120.0)) as client:
             response = client.post(f"{context.url}/api/wikis/{context.wiki}/tools/{name}",
                                    content=json.dumps(arguments, ensure_ascii=False).encode("utf-8"),
                                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})

@@ -929,7 +929,7 @@ def test_remote_call_unwraps_result() -> None:
             sent.append(request)
             return answer(request)
 
-        remote.httpx = types.SimpleNamespace(HTTPError=real.HTTPError, Client=lambda **kw: real.Client(transport=real.MockTransport(handler), **kw))
+        remote.httpx = types.SimpleNamespace(HTTPError=real.HTTPError, Timeout=real.Timeout, Client=lambda **kw: real.Client(transport=real.MockTransport(handler), **kw))
 
     try:
         served(lambda request: real.Response(403, json={"error": {"message": "token revoked"}}))
@@ -1256,6 +1256,41 @@ def test_lab_offline_writes_nothing() -> None:
         remote.disconnect("lab-off")
 
 
+def test_lab_export_cited_keys_known_asks_no_server() -> None:
+    print("test_lab_export_cited_keys_known_asks_no_server")
+    from litwik import keyfiles, labdocs, tomlfile
+
+    with remote._locked():
+        remote._write(tomlfile.set_values(remote._read(), [("remotes.lab-known", "url", f"http://127.0.0.1:{free_port()}"),
+                                                           ("remotes.lab-known", "wiki", "ac")]))
+    keyfiles.write_private(remote.token_file("lab-known"), "dummy-token")
+    docs = lab_documents("lab-known")
+    doc = drafted(docs, "Lab known", f'{SENTENCE} <span data-cite="smith-2020#p1"></span>.')
+    folder = config.documents_root() / doc
+    asked: list[str] = []
+    real = labdocs.remote.call
+
+    def counting(context, name, arguments):
+        asked.append(name)
+        return real(context, name, arguments)
+
+    labdocs.remote.call = counting
+    try:
+        (folder / "refs.json").write_text(json.dumps([{"id": "smith-2020", "type": "article-journal", "title": "Sounds",
+                                                       "author": [{"family": "Smith", "given": "A"}],
+                                                       "issued": {"date-parts": [[2020]]}}]) + "\n", encoding="utf-8")
+        exported = docs.export(doc)
+        check(Path(exported["file"]).is_file(), f"export with every cited key in refs.json works ({exported.get('warnings')})")
+        check("writer_corpus" not in asked, f"export with every cited key in refs.json asks the server nothing ({asked})")
+        (folder / "refs.json").write_text("[]\n", encoding="utf-8")
+        docs.export(doc)
+        check("writer_corpus" in asked, f"export with a key not in refs.json asks the server for its corpus ({asked})")
+    finally:
+        labdocs.remote.call = real
+        shutil.rmtree(folder, ignore_errors=True)
+        remote.disconnect("lab-known")
+
+
 NO_WIKI_SCRIPT = r'''
 import json, sys, traceback
 sys.path.insert(0, sys.argv[1])
@@ -1368,6 +1403,7 @@ if __name__ == "__main__":
         test_lab_figure_copied()
         test_lab_check_no_local_db()
         test_lab_offline_writes_nothing()
+        test_lab_export_cited_keys_known_asks_no_server()
         test_lab_documents_stay_local()
         test_copier_uses_lab_exporter()
         test_common_reexports()
