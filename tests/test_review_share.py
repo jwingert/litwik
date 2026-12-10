@@ -224,10 +224,76 @@ def test_upload_unchanged():
     check(data["shared"]["taken"] == [] and len(data["returned"]) == 1, "an upload is taken in and stamps nothing")
 
 
+SERVICE: list[str] = []  # the address of the one service the route tests share, once started
+
+
+def call(method: str, path: str, body: dict | None = None) -> tuple[int, object]:
+    """One request to a service made by create_app with wiki a alone (started on first use), as the web app sends it."""
+    import socket
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+
+    from litwik import service, servicetoken
+
+    if not SERVICE:
+        import uvicorn
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        app = service.create_app({"a": config.load(WIKI)}, port)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+        threading.Thread(target=server.run, daemon=True).start()
+        SERVICE.append(f"http://127.0.0.1:{port}")
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(urllib.request.Request(SERVICE[0] + "/api/health", headers=servicetoken.header()), timeout=5):
+                    break
+            except (urllib.error.URLError, ConnectionError):
+                time.sleep(0.2)
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(SERVICE[0] + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json", "X-Litwik": "1", **servicetoken.header()})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read()
+    try:
+        return status, json.loads(raw or b"{}")
+    except ValueError:  # an answer that is not JSON (no such route): its text, for the message
+        return status, {"error": raw.decode("utf-8", "replace")}
+
+
+def test_route_checks_shared():
+    d, doc, folder = new_doc("Share route check")
+    base = f"/api/wikis/a/documents/{doc}/reviews"
+    status, sent = call("POST", base, {})
+    check(status == 200, f"POST .../reviews sends round 1 ({status} {sent})")
+    edited(folder / "reviews" / "round-1" / "sent.docx", share_of(folder, doc))
+    status, got = call("POST", base + "/shared", {})
+    rounds = got.get("rounds") if isinstance(got, dict) else None
+    check(status == 200 and bool(rounds) and rounds[0]["state"] == "taken",
+          f"POST .../reviews/shared takes the edited copy in ({status} {got})")
+    status, listed = call("GET", base)
+    check(status == 200 and isinstance(listed, list) and [r.get("shared") for r in listed] == [f"share/{doc}-round-1.docx"],
+          f"GET .../reviews lists the round's share file ({status} {listed})")
+
+
+def test_route_send_answers_shared():
+    d, doc, folder = new_doc("Share route send")
+    status, sent = call("POST", f"/api/wikis/a/documents/{doc}/reviews", {})
+    check(status == 200 and sent.get("shared") == f"share/{doc}-round-1.docx", f"POST .../reviews answers the share file ({status} {sent})")
+
+
 if __name__ == "__main__":
     for test in (test_send_writes_share_copy, test_send_refuses_taken_share_name, test_check_unchanged_takes_nothing,
                  test_check_takes_changed_copy_once, test_check_new_snapshot_new_copy, test_check_unreadable_stamps_nothing,
-                 test_check_skips_legacy_round, test_check_missing_file, test_check_reads_derived_path, test_upload_unchanged):
+                 test_check_skips_legacy_round, test_check_missing_file, test_check_reads_derived_path, test_upload_unchanged,
+                 test_route_checks_shared, test_route_send_answers_shared):
         try:
             test()
         except Exception as exc:  # noqa: BLE001 - one broken test is reported and the rest still run

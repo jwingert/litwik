@@ -461,6 +461,8 @@ def document_routes_for(lookup, fail, body_of, folder_changed) -> list:
         Route(f"{base}/documents/{{doc}}/reviews", document_route(lambda d, r, data: d.rounds(doc_id(r)))),
         Route(f"{base}/documents/{{doc}}/reviews", document_route(document_send, body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}/reviews/returned", document_route(document_returned, body=True), methods=["POST"]),
+        # the share copy of each round: every changed snapshot of share/<doc>-round-N.docx is taken in once
+        Route(f"{base}/documents/{{doc}}/reviews/shared", document_route(lambda d, r, data: d.check_shared(doc_id(r)), body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}", document_route(lambda d, r, data: d.review_state(doc_id(r), r.path_params["round"]))),
         Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}/returned", document_route(document_returned, body=True), methods=["POST"]),
         Route(f"{base}/documents/{{doc}}/reviews/{{round:int}}/decide", document_route(
