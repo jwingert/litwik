@@ -1574,10 +1574,12 @@ class ClaudeRuntime:
             return _denied(f"Refused: this chat could not check the request ({type(exc).__name__}). Say so to the user.")
 
     def _closed(self) -> list[Path]:
-        """Folders the chat never reads, even inside a folder it may read: the knowledge base's, litwik's own, and Claude
-        Code's (its saved tool results of this session aside, `_own_results`)."""
+        """Folders the chat never writes, and never reads even inside a folder it may read: the knowledge base's,
+        litwik's own, and Claude Code's. The read check (`_held`) takes Claude Code's folder off this list and reads all
+        of it, keys aside (its skills, commands, settings and every session's records); writes and `_readable_roots`
+        keep the whole list."""
         wiki = self.session.wiki
-        if wiki is None:  # a lab server wiki: its pages, mirrored under litwik's folder, are all it reads (_readable_roots)
+        if wiki is None:  # a lab server wiki: it reads its pages mirrored under litwik's folder (_readable_roots), and Claude Code's
             return [_resolved(_claude_dir())]
         return [_resolved(Path(wiki.kb_dir)), _resolved(config.home()), _resolved(_claude_dir())]
 

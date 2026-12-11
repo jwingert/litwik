@@ -27,9 +27,8 @@ CODE = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".r", ".m", ".jl", 
 # Environment files that are templates, with no keys in them
 TEMPLATE = re.compile(r"^\.env\.(example|sample|template|dist|defaults)$", re.I)
 # Folders that hold keys: any file in them; and files that hold them by where they are (a repository's settings,
-# where remote addresses carry tokens). (Claude Code's own folder is not one: its saved tool results are the chat's
-# own reading. Its sign-in, .credentials.json, is a key by name; its user settings lie outside every folder the
-# chat may read.)
+# where remote addresses carry tokens). (Claude Code's own folder is not one: the chat reads all of it, its skills,
+# commands, settings and records, and writes none of it. Its sign-in, .credentials.json, is a key by name.)
 SECRET_PARTS = (".ssh/", ".aws/", ".gnupg/", ".azure/", ".kube/", ".docker/", ".config/gcloud/", ".config/gh/", ".git/config")
 
 

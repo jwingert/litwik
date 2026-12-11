@@ -127,10 +127,10 @@ def test_settings_note() -> None:
     target = "other/x.md"
     try:
         os.symlink(target, wiki / "CLAUDE.md")
-        want = f"Claude Code settings: {user_dir / 'settings.json'}; {wiki / 'CLAUDE.md'} → {target}"
-    except OSError:  # a Windows account that may not make links: the file itself
-        (wiki / "CLAUDE.md").write_text("rules\n", encoding="utf-8")
-        want = f"Claude Code settings: {user_dir / 'settings.json'}; {wiki / 'CLAUDE.md'}"
+    except OSError as exc:  # no link, no check of the link's entry: a failure, never a plain file in its place
+        check(False, f"the test's link to {target} is made ({type(exc).__name__}: {exc})")
+        return
+    want = f"Claude Code settings: {user_dir / 'settings.json'}; {wiki / 'CLAUDE.md'} → {target}"
     got = agents.settings_note(user_dir, wiki)
     check(got == want, f"the user's settings and the wiki's CLAUDE.md, a link with its target ({got!r})")
     alone = agents.settings_note(user_dir, None)
