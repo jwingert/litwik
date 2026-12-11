@@ -68,6 +68,8 @@ export interface Chat {
   images: Picked[];
   /** add pictures to the box; the reason the first one left out was refused, '' when all were taken */
   addImages: (files: File[]) => Promise<string>;
+  /** why a picture was left out at this tab's latest add ('' for none): it stays until the tab's next add ends */
+  refused: string;
   /** take the picture at `index` out of the box */
   dropImage: (index: number) => void;
   /** what the user has open, as a sentence for the agent; '' when it is nothing specific */
@@ -154,6 +156,8 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   const [images, setImages] = useState<Picked[]>([]);
   const held = useRef<Picked[]>([]); // the pictures in the box as last set, for an add that ends after a later change
   held.current = images;
+  const [refused, setRefused] = useState('');
+  const latestAdd = useRef(0); // the number of this tab's latest add: only that one sets the refusal line
   const adds = useRef(0); // raised by every send taken (box or one-click), a reset and unmount: an add that started before is dropped
   const [attention, setAttention] = useState(0);
   const [taken, setTaken] = useState(-1);
@@ -255,6 +259,13 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   };
 
   const addImages = async (files: File[]): Promise<string> => {
+    const n = (latestAdd.current += 1);
+    const why = await takeImages(files);
+    if (latestAdd.current === n) setRefused(why);
+    return why;
+  };
+
+  const takeImages = async (files: File[]): Promise<string> => {
     const mine = adds.current;
     const why: string[] = []; // the reason each file is left out, by its place in `files`
     const room = IMAGES_MAX - held.current.length;
@@ -470,6 +481,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     setDraft,
     images,
     addImages,
+    refused,
     dropImage,
     view,
     writing,
@@ -520,6 +532,7 @@ const PLACEHOLDER: Chat = {
   setDraft: () => undefined,
   images: [],
   addImages: async () => '',
+  refused: '',
   dropImage: () => undefined,
   view: '',
   writing: false,

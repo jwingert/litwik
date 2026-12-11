@@ -34,19 +34,9 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
   }, [hasWiki, askedOf, chooseKnowledge]);
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  // why a picture was left out at a tab's last add, by tab: it stays with its tab until that tab's next add
-  const [refusals, setRefusals] = useState<Record<string, string>>({});
-  const lastAdd = useRef<Record<string, number>>({}); // the number of a tab's latest add: only that one sets its line
-  const refused = refusals[tabs.shown] ?? '';
+  const refused = chat.refused; // kept by the tab's chat, so it outlives the pane being closed or hidden
   const sendable = Boolean(chat.draft.trim() || chat.images.length);
-  const add = (files: File[]): void => {
-    const tab = tabs.shown;
-    const n = (lastAdd.current[tab] ?? 0) + 1;
-    lastAdd.current[tab] = n;
-    void chat.addImages(files).then((why) => {
-      if (lastAdd.current[tab] === n) setRefusals((now) => ({ ...now, [tab]: why }));
-    });
-  };
+  const add = (files: File[]): void => void chat.addImages(files);
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     const files = [...event.clipboardData.files];
     if (!files.some((f) => f.type.startsWith('image/'))) return; // text is pasted as usual
@@ -314,14 +304,19 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
   );
 }
 
-/** Open a picture of the chat in a new tab. Browsers do not open a data URL as a page, so it goes as a blob of its bytes. */
+/** Open a picture of the chat in a new tab: its data URL, shown in a page of its own (browsers do not open a data URL as a page). */
 function openImage(url: string): void {
-  const comma = url.indexOf(',');
-  const media = url.slice(5, url.indexOf(';'));
-  const bytes = Uint8Array.from(atob(url.slice(comma + 1)), (c) => c.charCodeAt(0));
-  const link = URL.createObjectURL(new Blob([bytes], { type: media }));
-  window.open(link, '_blank', 'noopener');
-  window.setTimeout(() => URL.revokeObjectURL(link), 60_000);
+  const opened = window.open('', '_blank');
+  if (!opened) return; // the browser blocked the new tab
+  opened.opener = null;
+  const page = opened.document;
+  page.title = 'Image';
+  page.body.style.margin = '0';
+  const img = page.createElement('img');
+  img.src = url;
+  img.alt = 'Image';
+  img.style.maxWidth = '100%';
+  page.body.appendChild(img);
 }
 
 function BlockView({
