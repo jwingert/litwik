@@ -7,7 +7,7 @@ import type { WikiInfo } from '../api';
 import { builderApi, type Seat } from '../builderApi';
 import { BuildBar } from '../components/BuildBar';
 import { SeatPicker } from '../components/builder/SeatPicker';
-import { useChat } from '../components/ChatProvider';
+import { useSetupChat } from '../components/ChatProvider';
 import { ErrorNote, Spinner } from '../components/common';
 import { Needs } from '../components/Needs';
 import { ScopeEditor } from '../components/ScopeEditor';
@@ -32,7 +32,7 @@ type SeatName = 'decision' | 'reading';
 export function BuildView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
   const name = wiki.name;
-  const chat = useChat();
+  const chat = useSetupChat();
   const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();

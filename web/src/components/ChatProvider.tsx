@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { createContext, type JSX, type MutableRefObject, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, type JSX, type MutableRefObject, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import { type AgentInfo, agentApi, type Answers } from '../agentApi';
@@ -63,12 +63,14 @@ export interface Chat {
   attended: MutableRefObject<number>;
 }
 
-const Context = createContext<Chat | null>(null);
-
-export function useChat(): Chat {
-  const chat = useContext(Context);
-  if (!chat) throw new Error('useChat outside a ChatProvider');
-  return chat;
+/** A tab of the chat pane, as its strip shows it. */
+export interface TabInfo {
+  id: string;
+  title: string;
+  busy: boolean;
+  /** the agent waits for an answer: a permission or a question */
+  attention: boolean;
+  setup: boolean;
 }
 
 function stored(key: string): Partial<Choice> {
@@ -91,11 +93,15 @@ function stamped(blocks: Block[], wiki: string): Block[] {
 }
 
 /**
- * Holds the conversation, so that it goes on while its pane moves: beside the page in most views, in the writer's own
- * side panel while a document is open, or closed. It goes on when another wiki is chosen: the next message first moves
- * the chat to the wiki in the address, and a move the agent makes (switch_wiki) takes the address with it.
+ * One chat: holds the conversation, so that it goes on while its pane moves: beside the page in most views, in the
+ * writer's own side panel while a document is open, or closed. It goes on when another wiki is chosen: the next message
+ * first moves the chat to the wiki in the address, and a move the agent makes (switch_wiki) takes the address with it
+ * when its tab is shown. It shows nothing itself: it publishes its chat and its tab's state to the provider's store.
  */
-export function ChatProvider({ wiki, children }: { wiki: string; children: ReactNode }): JSX.Element {
+function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown: boolean; publish: (id: string, chat: Chat, info: Omit<TabInfo, 'id' | 'setup'>) => void }): null {
+  const store = useContext(StoreContext);
+  const showing = useRef(shown); // whether this tab is shown now, for an answer that is still streaming
+  showing.current = shown;
   const location = useLocation();
   const navigate = useNavigate();
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => agentApi.list(), staleTime: 20_000 });
@@ -137,7 +143,9 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     setChoice((now) => ({ ...now, agent: seat.agent ?? now.agent, model: seat.model ?? '' }));
   }, [seat?.agent, seat?.model, begun]);
   // a request prepared elsewhere in the app is put in the box, to be read and sent by hand; 'litwik:chat' only calls for the pane
+  // (only the shown tab listens: a hidden tab takes no request from the app)
   useEffect(() => {
+    if (!shown) return;
     const onAsk = (event: Event): void => {
       setDraft(String((event as CustomEvent<string>).detail ?? ''));
       setAttention((n) => n + 1);
@@ -159,9 +167,17 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
       window.removeEventListener('litwik:chat', onChat);
       window.removeEventListener('litwik:send', onSend);
     };
-  }, []);
+  }, [shown]);
   // leaving the wiki's views (the app's first page, a new wiki's form) ends the chat
   useEffect(() => () => void (session && agentApi.close(session).catch(() => undefined)), [session]);
+  // a closed tab: a chat still being opened is closed when it opens (it is no longer current), and the tab leaves the store
+  useEffect(
+    () => () => {
+      turn.current += 1;
+      store?.drop(id);
+    },
+    [id, store],
+  );
 
   /** A chat does not move to, from or between lab server wikis: the session is dropped, and the next message opens a
       new chat on the chosen wiki. What was said stays in the pane, under the line that says so. */
@@ -285,8 +301,8 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
           if (event.type === 'wiki') {
             onWiki.current = event.wiki;
             moveAsked.current = null;
-            // the agent moved the chat: the app goes with it, keeping the open document
-            if (event.wiki !== address.current.wiki) navigate(switchPath(address.current.path, event.wiki));
+            // the agent moved the chat: the app goes with it, keeping the open document (only from the shown tab)
+            if (showing.current && event.wiki !== address.current.wiki) navigate(switchPath(address.current.path, event.wiki));
           }
           const made = onWiki.current ?? wiki; // the wiki of this event, taken now: the update below may run after a later one
           setBlocks((b) => stamped(applyEvent(b, event), made));
@@ -384,7 +400,229 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
     attention,
     attended,
   };
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  // published on every render: the store hands each tab's latest chat to the views
+  useLayoutEffect(() => {
+    publish(id, value, { title: titleOf(blocks), busy, attention: waitsForAnswer(blocks) });
+  });
+  return null;
+}
+
+/** A tab's title: its first message, cut to 24 characters; a tab with none is a new chat. */
+function titleOf(blocks: Block[]): string {
+  const first = blocks.find((b) => b.kind === 'user');
+  if (!first || first.kind !== 'user') return 'New chat';
+  return first.text.length > 24 ? `${first.text.slice(0, 24)}…` : first.text;
+}
+
+/** The agent waits for the person: a permission or a question with no answer yet. */
+function waitsForAnswer(blocks: Block[]): boolean {
+  return blocks.some((b) => (b.kind === 'permission' && b.answer === undefined) || (b.kind === 'question' && b.answers === undefined));
+}
+
+const SETUP = 'setup';
+const FIRST = 'chat-1';
+
+/** What a tab shows before its chat has published once. */
+const PLACEHOLDER: Chat = {
+  wiki: '',
+  agents: undefined,
+  loading: true,
+  agent: undefined,
+  choice: { agent: 'claude', model: '', mode: 'auto', effort: '', knowledge: 'auto' },
+  choose: () => undefined,
+  blocks: [],
+  busy: false,
+  draft: '',
+  setDraft: () => undefined,
+  view: '',
+  writing: false,
+  send: async () => undefined,
+  stop: () => undefined,
+  reset: () => undefined,
+  decide: () => undefined,
+  reply: () => undefined,
+  accept: () => false,
+  taken: -1,
+  attention: 0,
+  attended: { current: 0 },
+};
+
+interface Info {
+  title: string;
+  busy: boolean;
+  attention: boolean;
+  count: number;
+}
+
+interface Tabs {
+  tabs: TabInfo[];
+  shown: string;
+  show: (id: string) => void;
+  open: () => void;
+  close: (id: string) => void;
+}
+
+/**
+ * The tabs' chats, outside React state: a tab publishes into it on every render, and the hooks below read it with
+ * useSyncExternalStore, so that a tab's change renders only what reads that tab and never the provider (whose render
+ * would render every tab again).
+ */
+class TabStore {
+  chats = new Map<string, Chat>();
+  infos = new Map<string, Info>();
+  listeners = new Set<() => void>();
+  order: string[] = [FIRST];
+  shown = FIRST;
+  actions: Pick<Tabs, 'show' | 'open' | 'close'> = { show: () => undefined, open: () => undefined, close: () => undefined };
+  listed: { tabs: TabInfo[]; shown: string } = { tabs: [], shown: FIRST };
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  };
+
+  private notify(): void {
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  /** The setup tab is listed while it has something to show or is working. */
+  setupListed = (): boolean => {
+    const info = this.infos.get(SETUP);
+    return Boolean(info && (info.count > 0 || info.busy));
+  };
+
+  /** The tab the pane shows: the chosen one while it is listed, else the first. */
+  visible(): string {
+    return this.shown === SETUP && !this.setupListed() ? (this.order[0] ?? FIRST) : this.shown;
+  }
+
+  private relist(): void {
+    const info = (id: string): TabInfo => {
+      const i = this.infos.get(id);
+      return { id, title: i?.title ?? (id === SETUP ? 'Build setup' : 'New chat'), busy: i?.busy ?? false, attention: i?.attention ?? false, setup: id === SETUP };
+    };
+    const ids = this.setupListed() ? [...this.order, SETUP] : this.order;
+    this.listed = { tabs: ids.map(info), shown: this.visible() };
+  }
+
+  publish = (id: string, chat: Chat, given: Omit<TabInfo, 'id' | 'setup'>): void => {
+    const before = this.infos.get(id);
+    const info: Info = { ...given, title: id === SETUP ? 'Build setup' : given.title, count: chat.blocks.length };
+    this.chats.set(id, chat);
+    if (!before || before.title !== info.title || before.busy !== info.busy || before.attention !== info.attention || before.count !== info.count) {
+      this.infos.set(id, info);
+      this.relist();
+    }
+    this.notify();
+  };
+
+  drop = (id: string): void => {
+    if (!this.chats.has(id) && !this.infos.has(id)) return;
+    this.chats.delete(id);
+    this.infos.delete(id);
+    this.relist();
+    this.notify();
+  };
+
+  /** The provider's tabs and the one it shows changed. */
+  arrange(order: string[], shown: string): void {
+    if (order.join('\n') === this.order.join('\n') && shown === this.shown) return;
+    this.order = order;
+    this.shown = shown;
+    this.relist();
+    this.notify();
+  }
+
+  chatOf = (id: string): Chat => this.chats.get(id) ?? PLACEHOLDER;
+}
+
+const StoreContext = createContext<TabStore | null>(null);
+
+function useStore(): TabStore {
+  const store = useContext(StoreContext);
+  if (!store) throw new Error('useChat outside a ChatProvider');
+  return store;
+}
+
+/** The chat of the tab the pane shows. */
+export function useChat(): Chat {
+  const store = useStore();
+  return useSyncExternalStore(store.subscribe, () => store.chatOf(store.visible()));
+}
+
+/** The chat of the Build setup tab, whichever tab is shown. */
+export function useSetupChat(): Chat {
+  const store = useStore();
+  return useSyncExternalStore(store.subscribe, () => store.chatOf(SETUP));
+}
+
+/** The chat pane's tabs: the ordinary ones in order, then the setup tab while it has something to show. */
+export function useTabs(): Tabs {
+  const store = useStore();
+  const listed = useSyncExternalStore(store.subscribe, () => store.listed);
+  return useMemo(() => ({ ...listed, show: (id: string) => store.actions.show(id), open: () => store.actions.open(), close: (id: string) => store.actions.close(id) }), [listed, store]);
+}
+
+/**
+ * Holds the chats, one per tab, plus the Build setup run's own tab, so that several chats go on at once without
+ * mixing: each turn writes into the tab that sent it, whichever tab is shown.
+ */
+export function ChatProvider({ wiki, children }: { wiki: string; children: ReactNode }): JSX.Element {
+  const store = useRef<TabStore | null>(null);
+  if (!store.current) store.current = new TabStore();
+  const tabStore = store.current;
+  const [tabs, setTabs] = useState<string[]>([FIRST]);
+  const [shown, setShown] = useState(FIRST);
+  const next = useRef(2); // the number of the next new tab
+  // the setup tab leaves the list when it is emptied: the pane then shows the first tab
+  const setupListed = useSyncExternalStore(tabStore.subscribe, tabStore.setupListed);
+  const visible = shown === SETUP && !setupListed ? (tabs[0] ?? FIRST) : shown;
+  useEffect(() => {
+    if (visible !== shown) setShown(visible);
+  }, [visible, shown]);
+  useLayoutEffect(() => tabStore.arrange(tabs, visible), [tabStore, tabs, visible]);
+
+  const newId = (): string => `chat-${next.current++}`;
+  tabStore.actions = {
+    show: (id) => {
+      if (tabs.includes(id) || (id === SETUP && tabStore.setupListed())) setShown(id);
+    },
+    open: () => {
+      const id = newId();
+      setTabs([...tabs, id]);
+      setShown(id);
+    },
+    close: (id) => {
+      if (id === SETUP) {
+        const setup = tabStore.chatOf(SETUP);
+        setup.stop();
+        setup.reset();
+        if (visible === SETUP) setShown(tabs[0] ?? FIRST);
+        return;
+      }
+      const at = tabs.indexOf(id);
+      if (at < 0) return;
+      const left = tabs.filter((t) => t !== id);
+      if (!left.length) {
+        const fresh = newId();
+        setTabs([fresh]);
+        setShown(fresh);
+        return;
+      }
+      setTabs(left);
+      if (visible === id) setShown(left[Math.max(0, at - 1)] ?? FIRST);
+    },
+  };
+
+  return (
+    <StoreContext.Provider value={tabStore}>
+      {tabs.map((id) => (
+        <OneChat key={id} id={id} wiki={wiki} shown={visible === id} publish={tabStore.publish} />
+      ))}
+      <OneChat key={SETUP} id={SETUP} wiki={wiki} shown={visible === SETUP} publish={tabStore.publish} />
+      {children}
+    </StoreContext.Provider>
+  );
 }
 
 /** The chat around the wiki's views: choosing another wiki keeps it, and it moves to that wiki with the next message. */

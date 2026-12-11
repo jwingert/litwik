@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 import { builderApi } from '../builderApi';
 import { draftProgress, lastTurn } from '../lib/build';
 import { buildIntent, useBuildPhase } from '../lib/intent';
-import { useChat } from './ChatProvider';
+import { useSetupChat } from './ChatProvider';
 
 /**
  * Carries a build from its draft into its first update, whichever page of the wiki is open: when the setup run that
@@ -12,7 +12,7 @@ import { useChat } from './ChatProvider';
  * nothing itself.
  */
 export function BuildRunner({ wiki }: { wiki: string }): null {
-  const chat = useChat();
+  const chat = useSetupChat();
   const queryClient = useQueryClient();
   const phase = useBuildPhase(wiki);
   const seen = useRef(false); // the draft's run was seen going: when it is no longer, it has ended
