@@ -25,6 +25,32 @@ export interface Choice {
   knowledge: 'auto' | 'wiki' | 'papers';
 }
 
+/** A picture waiting in the box to go with the next message: its media type, its base64 data and the whole data URL. */
+export interface Picked {
+  media: string;
+  data: string;
+  url: string;
+}
+
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGES_MAX = 5;
+
+/** Read one picture as a data URL; null when the reader fails or is stopped. */
+function readImage(file: File): Promise<Picked | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = typeof reader.result === 'string' ? reader.result : '';
+      const comma = url.indexOf(',');
+      resolve(comma < 0 ? null : { media: file.type, data: url.slice(comma + 1), url });
+    };
+    reader.onerror = () => resolve(null);
+    reader.onabort = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
 /** One conversation with an agent about the open wiki, wherever in the app its pane is shown. */
 export interface Chat {
   wiki: string;
@@ -38,6 +64,12 @@ export interface Chat {
   busy: boolean;
   draft: string;
   setDraft: (text: string) => void;
+  /** the pictures that go with the next message from the box (pasted or dropped screenshots) */
+  images: Picked[];
+  /** add pictures to the box; the reason the first one left out was refused, '' when all were taken */
+  addImages: (files: File[]) => Promise<string>;
+  /** take the picture at `index` out of the box */
+  dropImage: (index: number) => void;
   /** what the user has open, as a sentence for the agent; '' when it is nothing specific */
   view: string;
   /** a document is open in the writer */
@@ -119,6 +151,10 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   const [session, setSession] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState('');
+  const [images, setImages] = useState<Picked[]>([]);
+  const held = useRef<Picked[]>([]); // the pictures in the box as last set, for an add that ends after a later change
+  held.current = images;
+  const adds = useRef(0); // raised by a send, a reset and unmount: an add that started before is dropped
   const [attention, setAttention] = useState(0);
   const [taken, setTaken] = useState(-1);
   const attended = useRef(0);
@@ -174,6 +210,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   useEffect(
     () => () => {
       turn.current += 1;
+      adds.current += 1;
       store?.drop(id);
     },
     [id, store],
@@ -195,6 +232,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
 
   const reset = (): void => {
     turn.current += 1;
+    adds.current += 1; // (the pictures in the box stay, as the typed text does)
     if (session) void agentApi.close(session).catch(() => undefined);
     setSession(null);
     onWiki.current = null;
@@ -216,9 +254,42 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     }
   };
 
+  const addImages = async (files: File[]): Promise<string> => {
+    const mine = adds.current;
+    const why: string[] = []; // the reason each file is left out, by its place in `files`
+    const room = IMAGES_MAX - held.current.length;
+    const wanted: number[] = [];
+    files.forEach((file, i) => {
+      if (!IMAGE_TYPES.includes(file.type)) why[i] = 'Only png, jpeg, gif or webp';
+      else if (file.size > IMAGE_BYTES) why[i] = 'At most 5 MB per image';
+      else if (wanted.length >= room) why[i] = 'At most 5 images per message';
+      else wanted.push(i);
+    });
+    const read = await Promise.all(wanted.map((i) => readImage(files[i] as File)));
+    if (adds.current !== mine) return ''; // a message was sent, the chat reset or the tab closed while they were read
+    const got: Picked[] = [];
+    read.forEach((picked, k) => {
+      const i = wanted[k] as number;
+      if (!picked) why[i] = 'Could not read an image';
+      else if (held.current.length + got.length >= IMAGES_MAX) why[i] = 'At most 5 images per message';
+      else got.push(picked);
+    });
+    if (got.length) {
+      held.current = [...held.current, ...got];
+      setImages((now) => [...now, ...got].slice(0, IMAGES_MAX));
+    }
+    return why.find((w) => w) ?? '';
+  };
+
+  const dropImage = (index: number): void => {
+    held.current = held.current.filter((_, i) => i !== index);
+    setImages((now) => now.filter((_, i) => i !== index));
+  };
+
   const send = async (given?: string, run?: { setup: true; fresh?: boolean; agent?: string; model?: string }): Promise<void> => {
     const text = (given ?? draft).trim();
-    if (!text) return;
+    const pictures = given === undefined ? images : []; // the box's pictures go with the box's message only
+    if (!text && !pictures.length) return;
     // a run that names its agent is done by that one, whatever the pane was last set to
     const agent = (run?.agent ? agents.data?.find((a) => a.id === run.agent) : undefined) ?? chosen;
     const model = run?.agent && agent?.id === run.agent ? (run.model ?? '') : choice.model;
@@ -262,7 +333,14 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     }
     const mine = turn.current;
     const current = (): boolean => turn.current === mine;
-    if (given === undefined) setDraft('');
+    if (given === undefined) {
+      setDraft('');
+      adds.current += 1;
+      if (pictures.length) {
+        held.current = held.current.filter((p) => !pictures.includes(p));
+        setImages((now) => now.filter((p) => !pictures.includes(p)));
+      }
+    }
     setBusy(true);
     const knowledge = choice.knowledge;
     // (full tools are Claude Code's own: another agent, chosen while the switch was on, may make changes and no more)
@@ -272,7 +350,8 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     const mode = sentMode(choice.mode, agent, picked, isRemote(infoOf(wiki)), Boolean(run));
     const effort = agent.kind === 'claude-code' ? sentEffort(picked, choice.effort) : undefined;
     const on = onWiki.current ?? wiki;
-    const said: Block = knowledge === 'auto' || run ? { kind: 'user', text, wiki: on } : { kind: 'user', text, asked: knowledge, wiki: on };
+    const attached = pictures.length ? { images: pictures.map((i) => i.url) } : {};
+    const said: Block = knowledge === 'auto' || run ? { kind: 'user', text, wiki: on, ...attached } : { kind: 'user', text, asked: knowledge, wiki: on, ...attached };
     setBlocks((b) => (fresh ? [said] : [...b, said]));
     try {
       let id = fresh || renewed ? null : session;
@@ -291,7 +370,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
       const tools = new Map<string, string>();
       await agentApi.turn(
         id,
-        seen ? `${text}\n\n[${seen}]` : text,
+        [text, seen ? `[${seen}]` : ''].filter(Boolean).join('\n\n'),
         (event) => {
           if (!current()) return;
           if (event.type === 'tool') tools.set(event.id, event.name);
@@ -311,6 +390,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
         run ? 'auto' : knowledge,
         mode,
         effort,
+        pictures.map(({ media, data }) => ({ media, data })),
       );
     } catch (error) {
       if (current()) setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error), wiki: onWiki.current ?? wiki }]);
@@ -388,6 +468,9 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     busy,
     draft,
     setDraft,
+    images,
+    addImages,
+    dropImage,
     view,
     writing,
     send,
@@ -407,10 +490,11 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   return null;
 }
 
-/** A tab's title: its first message, cut to 24 characters; a tab with none is a new chat. */
+/** A tab's title: its first message, cut to 24 characters (a message of pictures alone: "Image"); a tab with none is a new chat. */
 function titleOf(blocks: Block[]): string {
   const first = blocks.find((b) => b.kind === 'user');
   if (!first || first.kind !== 'user') return 'New chat';
+  if (!first.text) return 'Image';
   return first.text.length > 24 ? `${first.text.slice(0, 24)}…` : first.text;
 }
 
@@ -434,6 +518,9 @@ const PLACEHOLDER: Chat = {
   busy: false,
   draft: '',
   setDraft: () => undefined,
+  images: [],
+  addImages: async () => '',
+  dropImage: () => undefined,
   view: '',
   writing: false,
   send: async () => undefined,

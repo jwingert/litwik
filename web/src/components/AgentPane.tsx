@@ -1,6 +1,6 @@
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Check, CircleAlert, Plus, Quote, Send, Square, Wrench, X } from 'lucide-react';
-import { type JSX, type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type ClipboardEvent, type DragEvent, type JSX, type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import type { Answers } from '../agentApi';
@@ -34,6 +34,24 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
   }, [hasWiki, askedOf, chooseKnowledge]);
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  const [refused, setRefused] = useState(''); // why a picture was left out at the last add
+  useEffect(() => setRefused(''), [tabs.shown]);
+  const sendable = Boolean(chat.draft.trim() || chat.images.length);
+  const add = (files: File[]): void => {
+    void chat.addImages(files).then(setRefused);
+  };
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    const files = [...event.clipboardData.files];
+    if (!files.some((f) => f.type.startsWith('image/'))) return; // text is pasted as usual
+    event.preventDefault();
+    add(files);
+  };
+  const onDrop = (event: DragEvent<HTMLElement>): void => {
+    const files = [...event.dataTransfer.files];
+    if (!files.length) return; // dropped text goes into the box as usual
+    event.preventDefault();
+    add(files);
+  };
 
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
@@ -62,7 +80,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
       chat.accept();
     } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      void chat.send();
+      if (sendable) void chat.send();
     }
   };
 
@@ -196,7 +214,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
         {busy ? <Spinner label="Working" /> : null}
       </div>
 
-      <footer className="agent__compose">
+      <footer className="agent__compose" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
         <div className="agent__ask" role="radiogroup" aria-label="Which knowledge to ask" hidden={!hasWiki}>
           <span className="muted">Ask</span>
           {KNOWLEDGE.map((k) => (
@@ -219,6 +237,19 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
             <Quote size={12} /> <span>{selectionNote(selected)}</span>
           </div>
         ) : null}
+        {chat.images.length ? (
+          <div className="agent__images" aria-label="Images to send">
+            {chat.images.map((image, i) => (
+              <span key={image.url.slice(-64) + String(i)} className="agent__image">
+                <img src={image.url} alt={`Image ${i + 1}`} />
+                <button type="button" aria-label={`Remove image ${i + 1}`} title="Remove" onClick={() => chat.dropImage(i)}>
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {refused ? <div className="muted agent__refused">{refused}</div> : null}
         <textarea
           ref={box}
           className="input"
@@ -236,6 +267,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
           disabled={!agent?.available}
           onChange={(e) => chat.setDraft(e.target.value)}
           onKeyDown={onKey}
+          onPaste={onPaste}
           onFocus={() => bridge.refresh()}
           aria-label="Message"
         />
@@ -265,7 +297,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
               <Square size={13} /> Stop
             </button>
           ) : (
-            <button type="button" className="btn primary" disabled={!chat.draft.trim() || !agent?.available} onClick={() => void chat.send()}>
+            <button type="button" className="btn primary" disabled={!sendable || !agent?.available} onClick={() => void chat.send()}>
               <Send size={13} /> Send
             </button>
           )}
@@ -273,6 +305,16 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
       </footer>
     </aside>
   );
+}
+
+/** Open a picture of the chat in a new tab. Browsers do not open a data URL as a page, so it goes as a blob of its bytes. */
+function openImage(url: string): void {
+  const comma = url.indexOf(',');
+  const media = url.slice(5, url.indexOf(';'));
+  const bytes = Uint8Array.from(atob(url.slice(comma + 1)), (c) => c.charCodeAt(0));
+  const link = URL.createObjectURL(new Blob([bytes], { type: media }));
+  window.open(link, '_blank', 'noopener');
+  window.setTimeout(() => URL.revokeObjectURL(link), 60_000);
 }
 
 function BlockView({
@@ -311,6 +353,15 @@ function BlockView({
       <div className="msg msg--user">
         {block.asked ? <span className="badge accent msg__asked">{block.asked === 'wiki' ? 'asked the wiki' : 'asked the papers'}</span> : null}
         {block.text}
+        {block.images?.length ? (
+          <div className="msg__images">
+            {block.images.map((url, i) => (
+              <button key={i} type="button" title="Open in a new tab" onClick={() => openImage(url)}>
+                <img src={url} alt={`Image ${i + 1}`} />
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
     );
   if (block.kind === 'text') {

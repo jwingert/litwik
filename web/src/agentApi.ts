@@ -133,11 +133,13 @@ export const agentApi = {
     mode?: ChatMode,
     /** a Claude chat's effort level from this message on ('' the model's default); left out, it stays */
     effort?: string,
+    /** pictures sent with the message (pasted or dropped screenshots): base64 data and its media type */
+    images?: { media: string; data: string }[],
   ): Promise<void> {
     const response = await fetch(`/api/agent/sessions/${chat}/turn`, {
       method: 'POST',
       headers: headersFor({}, { Accept: 'text/event-stream' }),
-      body: JSON.stringify({ text, knowledge, ...(mode ? { mode } : {}), ...(effort !== undefined ? { effort } : {}) }),
+      body: JSON.stringify({ text, knowledge, ...(mode ? { mode } : {}), ...(effort !== undefined ? { effort } : {}), ...(images?.length ? { images } : {}) }),
       signal: signal ?? null,
     });
     if (!response.ok || !response.body) {

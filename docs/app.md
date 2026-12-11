@@ -100,7 +100,9 @@ What it has so far:
   ends it, and a click shows it; a tab marks a chat that is working and one that waits for an answer from you. A
   Build view's setup run shows in its own "Build setup" tab. Each tab goes on as you move between views, and closing
   the pane keeps them; the tabs end when the page reloads. Answers stream in, tool use is shown, and passage IDs
-  and page names in an answer are links into the reader and the wiki. Another wiki picked in the switcher keeps the chat: the open document, the document list
+  and page names in an answer are links into the reader and the wiki. Paste or drop up to 5 screenshots into the
+  message box (png, jpeg, gif or webp, 5 MB each) and they go to the agent with the message; a lab server wiki's chat
+  does not take them. Another wiki picked in the switcher keeps the chat: the open document, the document list
   and Agents stay open in that wiki, any other view goes to its home, and the next message moves the chat to that
   wiki first (during an answer, the chat says it moves after that answer). The chat's agent can switch wiki too; the
   chat then says "Now on" and the wiki's name, and the app goes to that wiki with it. Earlier answers keep their

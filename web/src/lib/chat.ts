@@ -5,7 +5,7 @@ import { changesDocuments } from './bridge';
 
 /** One block of the chat. `wiki`: the wiki the chat was on when the block was made, so its links keep pointing there. */
 export type Block = (
-  | { kind: 'user'; text: string; asked?: 'wiki' | 'papers' }
+  | { kind: 'user'; text: string; asked?: 'wiki' | 'papers'; /** the pictures sent with it, as data URLs */ images?: string[] }
   | { kind: 'text'; text: string }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown>; ok?: boolean; summary?: string }
   | { kind: 'permission'; requestId: string; tool: string; input: Record<string, unknown>; title?: string; description?: string; answer?: 'allow' | 'deny' }
