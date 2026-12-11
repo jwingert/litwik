@@ -263,9 +263,8 @@ def settings_note(user_dir: Path, wiki_root: Path | None) -> str:
         if not os.path.lexists(place):
             continue
         entry = str(place)
-        if os.path.islink(place):
-            with contextlib.suppress(OSError):
-                entry += f" → {os.readlink(place)}"
+        if os.path.islink(place):  # a target that cannot be read raises: never a link named without its target
+            entry += f" → {os.readlink(place)}"
         entries.append(entry)
     return "Claude Code settings: " + ("; ".join(entries) if entries else "none")
 

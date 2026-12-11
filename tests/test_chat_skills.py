@@ -136,6 +136,20 @@ def test_settings_note() -> None:
     alone = agents.settings_note(user_dir, None)
     check(alone == f"Claude Code settings: {user_dir / 'settings.json'}" and str(wiki) not in alone,
           f"a chat with no wiki folder names no wiki path ({alone!r})")
+    real_readlink = agents.os.readlink
+
+    def broken(path):  # the link changes between islink and readlink
+        raise OSError("link gone")
+
+    agents.os.readlink = broken
+    try:
+        agents.settings_note(user_dir, wiki)
+    except OSError:
+        check(True, "a link whose target cannot be read raises")
+    else:
+        check(False, "a link whose target cannot be read raises, never a bare-path entry")
+    finally:
+        agents.os.readlink = real_readlink
 
 
 if __name__ == "__main__":
