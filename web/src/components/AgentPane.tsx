@@ -9,7 +9,7 @@ import { autoOpen, chosenModel, EFFORT_LABEL, modelChoices, sentEffort } from '.
 import { bridge, usePlace } from '../lib/bridge';
 import { type Block, KNOWLEDGE, lastAnswer, questionAnswers, reportsChange, selectionNote, toolName, toolSummary } from '../lib/chat';
 import { linkPassageIds, renderPage } from '../lib/markdown';
-import { useChat } from './ChatProvider';
+import { useChat, useTabs } from './ChatProvider';
 import { Spinner } from './common';
 
 /**
@@ -19,6 +19,7 @@ import { Spinner } from './common';
  */
 export function AgentPane({ onClose, embedded = false }: { onClose?: () => void; embedded?: boolean }): JSX.Element {
   const chat = useChat();
+  const tabs = useTabs();
   const place = usePlace();
   const { agent, choice, blocks, busy, wiki } = chat;
   const pages = useQuery({ queryKey: ['pages', wiki], queryFn: ({ signal }) => api.pages(wiki, signal), staleTime: 60_000 });
@@ -158,7 +159,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
             </datalist>
           </>
         ) : null}
-        <button type="button" className="btn small" title="Start a new chat" onClick={() => chat.reset()}>
+        <button type="button" className="btn small" title="Open a new chat tab" onClick={() => tabs.open()}>
           <Plus size={13} /> New
         </button>
         {onClose ? (
@@ -167,6 +168,20 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
           </button>
         ) : null}
       </header>
+      <div className="agent__tabs" role="tablist" aria-label="Chats">
+        {tabs.tabs.map((t) => (
+          <span key={t.id} className={`agent__tab${t.id === tabs.shown ? ' on' : ''}`}>
+            <button type="button" role="tab" aria-selected={t.id === tabs.shown} title={t.title} onClick={() => tabs.show(t.id)}>
+              <span className="agent__tabtitle">{t.title}</span>
+              {t.busy ? <span className="agent__tabbusy" aria-label="Working" /> : null}
+              {t.attention ? <CircleAlert size={12} aria-label="Waits for you" /> : null}
+            </button>
+            <button type="button" className="agent__tabclose" aria-label={`Close ${t.title}`} title={`Close ${t.title}`} onClick={() => tabs.close(t.id)}>
+              <X size={12} />
+            </button>
+          </span>
+        ))}
+      </div>
       {agent && !agent.available ? (
         <div className="agent__note warn">
           <CircleAlert size={14} /> {agent.note}
@@ -176,7 +191,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
       <div className="agent__log" ref={scroller}>
         {chat.loading ? <Spinner /> : null}
         {blocks.map((block, i) => (
-          <BlockView key={i} block={block} wiki={block.wiki ?? wiki} known={knownOn(block.wiki ?? wiki)} onDecide={chat.decide} onReply={chat.reply} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} keyed={i === keyed && i !== chat.taken} />
+          <BlockView key={`${tabs.shown}-${i}`} block={block} wiki={block.wiki ?? wiki} known={knownOn(block.wiki ?? wiki)} onDecide={chat.decide} onReply={chat.reply} writing={chat.writing && !busy && !reports[i]} replaces={Boolean(place?.selected)} keyed={i === keyed && i !== chat.taken} />
         ))}
         {busy ? <Spinner label="Working" /> : null}
       </div>

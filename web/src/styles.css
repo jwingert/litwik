@@ -3764,6 +3764,74 @@ mark {
   color: var(--accent-text);
 }
 
+/* The chat pane: one tab per chat, in one row that scrolls sideways */
+.agent__tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 8px 12px 0;
+  overflow-x: auto;
+  font-size: 12.5px;
+}
+
+.agent__tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: 160px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+}
+
+.agent__tab.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.agent__tab button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.agent__tab button[role='tab'] {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  padding: 2px 4px 2px 9px;
+}
+
+.agent__tabtitle {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.agent__tab svg {
+  flex: none;
+}
+
+.agent__tabbusy {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.agent__tabclose {
+  display: flex;
+  flex: none;
+  padding: 2px 6px 2px 2px;
+}
+
 .agent__askhint {
   margin: 3px 0 6px 0;
   font-size: 12px;
