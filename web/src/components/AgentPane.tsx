@@ -34,11 +34,18 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
   }, [hasWiki, askedOf, chooseKnowledge]);
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const [refused, setRefused] = useState(''); // why a picture was left out at the last add
-  useEffect(() => setRefused(''), [tabs.shown]);
+  // why a picture was left out at a tab's last add, by tab: it stays with its tab until that tab's next add
+  const [refusals, setRefusals] = useState<Record<string, string>>({});
+  const lastAdd = useRef<Record<string, number>>({}); // the number of a tab's latest add: only that one sets its line
+  const refused = refusals[tabs.shown] ?? '';
   const sendable = Boolean(chat.draft.trim() || chat.images.length);
   const add = (files: File[]): void => {
-    void chat.addImages(files).then(setRefused);
+    const tab = tabs.shown;
+    const n = (lastAdd.current[tab] ?? 0) + 1;
+    lastAdd.current[tab] = n;
+    void chat.addImages(files).then((why) => {
+      if (lastAdd.current[tab] === n) setRefusals((now) => ({ ...now, [tab]: why }));
+    });
   };
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     const files = [...event.clipboardData.files];

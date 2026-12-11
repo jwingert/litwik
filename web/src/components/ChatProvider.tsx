@@ -154,7 +154,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   const [images, setImages] = useState<Picked[]>([]);
   const held = useRef<Picked[]>([]); // the pictures in the box as last set, for an add that ends after a later change
   held.current = images;
-  const adds = useRef(0); // raised by a send, a reset and unmount: an add that started before is dropped
+  const adds = useRef(0); // raised by every send taken (box or one-click), a reset and unmount: an add that started before is dropped
   const [attention, setAttention] = useState(0);
   const [taken, setTaken] = useState(-1);
   const attended = useRef(0);
@@ -301,6 +301,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
       if (given !== undefined && !run) setDraft(text); // it waits in the box: the pane says why the agent cannot take it
       return;
     }
+    adds.current += 1; // every send taken drops an add that started before it, ahead of any wait below
     const fresh = run?.fresh === true; // a first draft is a chat of its own: what was said before plays no part in it
     // another wiki was chosen since the chat's last message: the chat moves to it first; when it cannot, the message is not sent
     let renewed = false; // (to, from or between lab server wikis: a new chat instead)
@@ -335,7 +336,6 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     const current = (): boolean => turn.current === mine;
     if (given === undefined) {
       setDraft('');
-      adds.current += 1;
       if (pictures.length) {
         held.current = held.current.filter((p) => !pictures.includes(p));
         setImages((now) => now.filter((p) => !pictures.includes(p)));
