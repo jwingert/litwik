@@ -79,18 +79,21 @@ BUILT_IN: dict[str, dict] = {
 }
 READ_TOOLS = ["Read", "Grep", "Glob"]                    # Claude Code tools a read-only chat may use without asking
 # Claude Code's own tools the chat is given (its MCP tools come from litwik's servers): reading, loading litwik's
-# tools, asking the user, and the two that change files, which the guard refuses unless the chat may edit and then
-# asks about. Every other tool of Claude Code's is taken away by this list (Claude Code denies what it does not name),
-# and CHAT_NEVER names the ones that act without asking once more, for a Claude Code that would read the list otherwise.
-CHAT_TOOLS = ["Read", "Grep", "Glob", "ToolSearch", "Edit", "Write", "AskUserQuestion"]
+# tools, asking the user, the two that change files, which the guard refuses unless the chat may edit and then
+# asks about, and Skill, which runs the user's and the wiki's skills (a skill's own tool calls are held by the guard
+# as any other). Every other tool of Claude Code's is taken away by this list (Claude Code denies what it does not
+# name), and CHAT_NEVER names the ones that act without asking once more, for a Claude Code that would read the list
+# otherwise.
+CHAT_TOOLS = ["Read", "Grep", "Glob", "ToolSearch", "Edit", "Write", "AskUserQuestion", "Skill"]
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")  # Claude Code lets some of their writes through unasked
 JUDGE_S = 20  # seconds the guard may take over one tool call before it refuses it
 # Claude Code's tools the chat is never offered, in any mode: what runs commands or code (a shell, PowerShell, a
 # monitor's command, a REPL), what starts agents or workflows of its own (they would read and act out of this chat's
 # sight), and what acts later or elsewhere (scheduled prompts and wakeups, remote triggers, notifications, messages to
 # other sessions, git worktrees, language servers). Several of these need no permission in Claude Code itself, so
-# they are taken away rather than asked about; the guard refuses them too.
-CHAT_NEVER = ("Bash", "PowerShell", "Monitor", "REPL", "Agent", "Task", "Workflow", "Skill", "LSP", "CronCreate",
+# they are taken away rather than asked about; the guard refuses them too. Skills run (Skill is in CHAT_TOOLS): what
+# a skill asks for goes through these same rules.
+CHAT_NEVER = ("Bash", "PowerShell", "Monitor", "REPL", "Agent", "Task", "Workflow", "LSP", "CronCreate",
               "CronDelete", "CronList", "RemoteTrigger", "ScheduleWakeup", "PushNotification", "SendMessage",
               "EnterWorktree", "ExitWorktree", "DesignSync", "BashOutput", "KillShell")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]", "::1")
@@ -105,7 +108,6 @@ SHELL_TOOLS = ("Bash", "PowerShell")
 CLAUDE_TURNS = 60                                        # tool rounds per message for Claude Code in the chat
 CLAUDE_FULL_TURNS = 300                                  # with its full tools: a task of commands and edits takes more
 CLAUDE_SETUP_TURNS = 150                                 # and in a setup run, which tries dozens of searches
-CLAUDE_MD_CHARS = 100_000                                # the wiki's CLAUDE.md, cut to this, goes in the chat's instructions
 def _project_slug(folder: Path | str) -> str:
     """The name Claude Code (2.1) gives a working folder's records under <config dir>/projects: every character that is
     not a plain letter or digit made '-', a long name cut to 200 with a hash of the whole path after it."""
@@ -246,6 +248,26 @@ def _resolved(path: Path) -> Path:
 def _claude_dir() -> Path:
     """Claude Code's own folder: CLAUDE_CONFIG_DIR, else ~/.claude."""
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+
+
+def settings_note(user_dir: Path, wiki_root: Path | None) -> str:
+    """The Claude Code settings a chat loads, in one line: each of the user's and (`wiki_root` not None) the wiki
+    folder's settings files, instruction files and folders of skills and commands that exists, a link with its target."""
+    places = [user_dir / "settings.json", user_dir / "CLAUDE.md", user_dir / "skills", user_dir / "commands"]
+    if wiki_root is not None:
+        places += [wiki_root / ".claude" / "settings.json", wiki_root / ".claude" / "settings.local.json", wiki_root / "CLAUDE.md",
+                   wiki_root / "CLAUDE.local.md", wiki_root / ".claude" / "CLAUDE.md", wiki_root / ".claude" / "skills",
+                   wiki_root / ".claude" / "commands"]
+    entries = []
+    for place in places:
+        if not os.path.lexists(place):
+            continue
+        entry = str(place)
+        if os.path.islink(place):
+            with contextlib.suppress(OSError):
+                entry += f" → {os.readlink(place)}"
+        entries.append(entry)
+    return "Claude Code settings: " + ("; ".join(entries) if entries else "none")
 
 
 def _named_keys(wiki: config.Wiki | None) -> set[Path]:
@@ -445,7 +467,7 @@ DOCS_SERVER = "litwik-docs"  # the in-process tools a Claude Code chat gets for 
 def remote_allowed_tools(name: str) -> list[str]:
     """The tools a Claude Code chat on the lab server wiki `name` (its alias) may use without asking: the read tools,
     the server's tools and the outline of the member's documents. edit_document is put to the user."""
-    return [*READ_TOOLS, "ToolSearch", f"mcp__{name}", f"mcp__{DOCS_SERVER}__document_outline"]
+    return [*READ_TOOLS, "ToolSearch", "Skill", f"mcp__{name}", f"mcp__{DOCS_SERVER}__document_outline"]
 
 
 # Which knowledge system a question is put to. The user chooses per message in the chat pane.
@@ -1646,8 +1668,10 @@ class ClaudeRuntime:
                 return deny("That folder holds a key file the settings name, so it is not searched as a whole: search a "
                             "folder inside it, or read the files by name.")
             own = self._own_results(input_data)
-            roots = self._readable_roots() + own
-            closed = self._closed()
+            # all of Claude Code's folder is read (its skills, commands, settings, records), its keys aside (above);
+            # nothing in it is written (the write path keeps _closed() whole)
+            roots = self._readable_roots() + own + [_resolved(_claude_dir())]
+            closed = [c for c in self._closed() if c != _resolved(_claude_dir())]
             if any(not any(t == r or r in t.parents for r in roots)
                    or (any(t == c or c in t.parents for c in closed) and not any(t == o or o in t.parents for o in own))
                    for t in targets):
@@ -1944,22 +1968,16 @@ class ClaudeRuntime:
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, HookMatcher
 
         wiki, name, remote = self.session.wiki, self._server_name(), self._remote
-        # The wiki folder's own Claude Code settings are not loaded (setting_sources=[]): a wiki someone shared could
-        # carry hooks that run commands, or allow rules, and the SDK asks no one whether to trust a folder. Its CLAUDE.md,
-        # the instructions, is given to the chat here instead.
-        # (a CLAUDE.md that is a link to a file outside the wiki's folder, or to a key, is not read into them)
-        rules, told = (wiki.root if wiki is not None else Path(remote.pages)) / "CLAUDE.md", ""
-        with contextlib.suppress(OSError, ValueError):
-            if wiki is None:  # a lab server wiki's mirror holds its pages only
-                raise ValueError
-            real = rules.resolve()
-            if rules.is_file() and real.is_relative_to(Path(wiki.root).resolve()) and not _secret_path(real, wiki):
-                told = real.read_text(encoding="utf-8")[:CLAUDE_MD_CHARS]
-        append = CLAUDE_APPEND + (f"\n\nThe wiki's own instructions, its CLAUDE.md:\n\n{told}" if told else "")
+        # Claude Code loads the user's own settings (its folder's settings, CLAUDE.md, skills, commands, hooks) and, for
+        # a wiki of this computer, the wiki folder's: its .claude settings and its CLAUDE.md (setting_sources). A chat
+        # on a lab server wiki loads the user's only: the mirror holds the server's pages. The guard's PreToolUse deny
+        # outranks every allow rule those settings carry, so they decide only what the guard leaves to Claude Code.
+        # After a wiki switch the chat keeps the project settings of the folder it started in (cwd stays).
+        append = CLAUDE_APPEND
         if remote is not None:
             append += "\n\n" + REMOTE_NOTE.format(title=remote.title, name=name)
         # The instructions reach Claude Code in a file it reads as it starts (deleted once it has): on the command line,
-        # a wiki's CLAUDE.md would pass Windows' limit on the length of a command (about 32,000 characters).
+        # long instructions would pass Windows' limit on the length of a command (about 32,000 characters).
         folder = Path(tempfile.mkdtemp(prefix="litwik-chat-"))
         instructions = folder / "instructions.md"
         instructions.write_bytes(append.encode("utf-8"))  # as it is: no byte-order mark, no line ends made \r\n
@@ -1981,7 +1999,8 @@ class ClaudeRuntime:
             # come by --mcp-config)
             mcp_servers={DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()} if remote is None
             else {DOCS_SERVER: self._remote_document_tools()},
-            strict_mcp_config=True, setting_sources=[], include_partial_messages=True,
+            # (MCP servers still come only from litwik's own config: strict_mcp_config)
+            strict_mcp_config=True, setting_sources=["user", "project"] if remote is None else ["user"], include_partial_messages=True,
             max_turns=CLAUDE_SETUP_TURNS if mode == "setup" else CLAUDE_FULL_TURNS if full else CLAUDE_TURNS,
             # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
             # keeps its own folder on its import path (empty is unset, for Python)
@@ -1998,7 +2017,7 @@ class ClaudeRuntime:
             # (with its full tools the guard allows each read inside those folders, and a read elsewhere is asked about)
             # (a chat on a lab server wiki: the read tools, the server's tools and the documents' outline; edit_document
             # is put to the user, as in a chat on a wiki of this computer)
-            allowed_tools=[*([] if full else READ_TOOLS), "ToolSearch", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
+            allowed_tools=[*([] if full else READ_TOOLS), "ToolSearch", "Skill", f"mcp__{name}", *(f"mcp__{DOCS_SERVER}__{t}" for t in (
                 "document_outline", "list_linked_files", "read_linked_file", "search_linked_files", "view_linked_image", "switch_wiki")),
                 *(f"mcp__{BUILD_SERVER}__{t}" for t in self.tools.build.reads)] if remote is None else remote_allowed_tools(name),
             # its own tools by a list, all others taken away; CHAT_NEVER once more; and keys by name, which Claude
@@ -2021,6 +2040,7 @@ class ClaudeRuntime:
             await client.connect()
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+        self.emit({"type": "note", "text": settings_note(_claude_dir(), Path(self.session.start_root) if remote is None else None)})
         self.client = client  # only once it has started: a start that failed is tried again with the next message
         self.full = full
         self.started = (mode == "auto", effort)

@@ -73,7 +73,9 @@ export type AgentEvent =
   | { type: 'done'; duration_ms?: number; cost_usd?: number | null; turns?: number; stopped?: boolean; usage?: Record<string, number> }
   | { type: 'error'; message: string }
   /** the chat moved to another wiki (the person's choice or the agent's switch_wiki) */
-  | { type: 'wiki'; wiki: string; title: string };
+  | { type: 'wiki'; wiki: string; title: string }
+  /** a line of the chat's own, such as the Claude Code settings it loaded */
+  | { type: 'note'; text: string };
 
 async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {

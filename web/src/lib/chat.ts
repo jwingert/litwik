@@ -38,6 +38,8 @@ export function applyEvent(blocks: Block[], event: AgentEvent): Block[] {
       return [...blocks, { kind: 'done', note: doneNote(event) }];
     case 'wiki':
       return [...blocks, { kind: 'line', text: `Now on ${event.title}` }];
+    case 'note':
+      return [...blocks, { kind: 'line', text: event.text }];
     default:
       return blocks;
   }

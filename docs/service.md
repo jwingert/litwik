@@ -150,8 +150,11 @@ one interface:
   Claude, starts none and sees none. `claude-api` runs the agent program the SDK brings with it on an Anthropic API
   key of your own (pasted in under Agents, kept in `~/.litwik/keys/anthropic_key.txt`, or `ANTHROPIC_API_KEY`), so
   it needs nothing else installed; it is billed to your Anthropic account by use and counted against the month's
-  limit. Either way it runs in the wiki's folder with the wiki's CLAUDE.md and this service's knowledge-base tools,
-  under the same limits. What each message cost goes into the spending ledger (`spend.py`): billed dollars on an
+  limit. Either way it runs in the wiki's folder with this service's knowledge-base tools, under the same limits. It
+  loads your own Claude Code settings and those of the wiki folder it started in (skills, commands, hooks, CLAUDE.md;
+  a folder's allow rules only once Claude Code has trusted that folder), and names them in its first line; a chat on
+  a lab server wiki loads yours only. Allow rules decide only what litwik's guard leaves to Claude Code. It reads all
+  of Claude Code's folder but the keys, and writes none of it. What each message cost goes into the spending ledger (`spend.py`): billed dollars on an
   API key, where a chat is not sent once the month's limit is reached, and an estimate at list prices on your plan,
   which never counts against the limit. An agent other than Claude may change the open
   document and the wiki, and every edit asks first. It runs no commands, starts no agents of its own and schedules
@@ -169,8 +172,9 @@ one interface:
   its own are each put to you first, and so is a command, except the few Claude Code takes for harmless and runs
   unasked in any session (a version check, a listing); reading inside the wiki's folders is not asked about. It still never reads or writes
   a key or sign-in file with its file tools, refuses a command that names one, writes nothing in Claude Code's,
-  litwik's or the knowledge base's folder, schedules nothing and loads no Claude Code settings from the wiki's
-  folder. What a command you allow does is yours to judge: text the chat has read (a paper, a page, a linked file)
+  litwik's or the knowledge base's folder and schedules nothing. It loads your Claude Code settings and the starting
+  wiki folder's (skills, commands, hooks, CLAUDE.md; a folder's allow rules only once Claude Code has trusted it), and
+  their allow rules decide only what litwik's guard leaves to Claude Code. What a command you allow does is yours to judge: text the chat has read (a paper, a page, a linked file)
   can ask it for a command, and the prompt is where you see it.
   **Auto**, for a model Claude Code offers it to, runs the chat in
   Claude Code's own auto mode: its safety check decides each command, change to a file, read outside the wiki's

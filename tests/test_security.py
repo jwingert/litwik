@@ -519,9 +519,21 @@ HOOK = {"session_id": SESSION, "transcript_path": str(results.parent.parent / f"
 check(verdict("Read", HOOK, file_path=str(results / "toolu_1.txt")) == "pass"
       and verdict("Read", {"session_id": SESSION}, file_path=str(results / "toolu_1.txt")) == "pass",
       "the chat reads back its own saved tool results (a result too long to show is saved in Claude Code's folder)")
-check(verdict("Read", HOOK, file_path=str(results.parent.parent / "another-session.jsonl")) == "deny"
-      and verdict("Read", {"session_id": "../.."}, file_path=str(results / "toolu_1.txt")) == "deny",
-      "but no other record there: another session's transcript is refused, and a made-up session name opens nothing")
+check(verdict("Read", HOOK, file_path=str(results.parent.parent / "another-session.jsonl")) == "pass"
+      and verdict("Read", {"session_id": "../.."}, file_path=str(results / "toolu_1.txt")) == "pass",
+      "all of Claude Code's folder but its keys is read: another session's transcript too, whatever session name the hook is told")
+# test_guard_claude_dir: the user's skills are read and run; the sign-in is not read; nothing in the folder is written
+(claude_dir / "skills" / "x").mkdir(parents=True)
+(claude_dir / "skills" / "x" / "SKILL.md").write_text("# x\n", encoding="utf-8")
+check(verdict("Read", file_path=str(claude_dir / "skills" / "x" / "SKILL.md")) == "pass",
+      "a skill file in Claude Code's folder is read")
+check(verdict("Read", file_path=str(claude_dir / ".credentials.json")) == "deny",
+      "Claude Code's sign-in (.credentials.json) is never read")
+fake.session.mode = "edit"
+check(verdict("Write", file_path=str(claude_dir / "skills" / "x" / "SKILL.md"), content="y") == "deny",
+      "nothing in Claude Code's folder is written, a skill file included, even by a chat that may edit")
+fake.session.mode = "read"
+check(verdict("Skill", skill="x") == "pass", "a skill runs (Skill is no longer refused)")
 del os.environ["CLAUDE_CONFIG_DIR"]
 
 # the guard refuses when it fails (a hook that fails is no decision to Claude Code, and reading is allowed outright)
@@ -573,8 +585,8 @@ if os.name == "nt":
     msys = "/" + str(ROOT)[0].lower() + str(ROOT)[2:].replace(os.sep, "/")
     check(verdict("Grep", pattern="x", path=msys) == "pass" and verdict("Grep", pattern="x", path="/" + str(KB)[0].lower() + str(KB)[2:].replace(os.sep, "/")) == "deny",
           "and a Windows path written /c/... is the C:/... folder Claude Code opens")
-check(verdict("Grep", pattern="x", path="~/.claude/projects") == "deny" and verdict("Glob", pattern="*", path="~") == "deny",
-      "~ is the home folder, as Claude Code takes it")
+check(verdict("Grep", pattern="x", path="~/.claude/projects") == "pass" and verdict("Glob", pattern="*", path="~") == "deny",
+      "~ is the home folder, as Claude Code takes it: its .claude folder is read, the home folder as a whole is not")
 
 # a wiki.toml or a document.json cannot widen what is read: the home folder, the knowledge base, litwik's and Claude Code's folders
 import dataclasses  # noqa: E402
@@ -698,7 +710,7 @@ B = chr(92)
 for spelling in (B * 2 + "?" + B + str(Path.home()), B * 2 + "127.0.0.1" + B + "C$" + B + str(Path.home())[3:]):
     fake.session.wiki = dataclasses.replace(wiki, documents_dir=Path(spelling))
     if (verdict("Read", file_path=spelling + B + ".claude" + B + "history.jsonl") != "deny" or verdict("Read", file_path=str(Path.home() / "x.txt")) != "deny"
-            or verdict("Glob", pattern=str(Path.home()).replace(B, "/") + "/.claude/**") != "deny"):
+            or verdict("Glob", pattern=str(Path.home()).replace(B, "/") + "/other/**") != "deny"):
         check(False, f"a wiki.toml whose documents folder is {spelling} opens nothing")
         break
 else:
@@ -733,8 +745,8 @@ check(verdict("Grep", pattern="x", path=chr(0x180E) + str(KB)) == "deny" and ver
 src = (SRC / "litwik" / "agents.py").read_text(encoding="utf-8")
 check('permission_mode="auto" if mode == "auto" else "default"' in src and '**({"effort": effort} if effort else {})' in src,
       "an auto-mode chat starts Claude Code in its auto mode, and a chosen effort is passed on")
-check('setting_sources=[]' in src and 'setting_sources=["project"]' not in src,
-      "the chat no longer loads the wiki folder's own Claude Code settings (chat-3)")
+check('setting_sources=["user", "project"] if remote is None else ["user"]' in src,
+      "the chat loads the user's Claude Code settings and, for a wiki of this computer, the wiki folder's (D4)")
 check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1", "X-Litwik-Chat": self.session.id, **servicetoken.header()}' in src,
       "the chat has a turn limit for each message (a setup run a larger one), and its MCP connection to the service carries the header and the token")
 check('"mcp-config": str(served)' in src and 'served = folder / "service_token.json"' in src and "keyfiles.write_private(served," in src
@@ -750,7 +762,7 @@ check('offered = {} if full else {"tools": CHAT_TOOLS}' in src and "**offered," 
 check("disallowed_tools=[*(FULL_NEVER if full else CHAT_NEVER)" in src and "allowed_tools=[*([] if full else READ_TOOLS)" in src and 'Read(**/{glob})' in src,
       "Claude Code is not offered those tools at all, and its deny rules name the key files (it leaves them out of Grep and Glob)")
 check('"append-system-prompt-file"' in src and '"append": append' not in src,
-      "the chat's instructions (the wiki's CLAUDE.md among them) reach Claude Code in a file, not on a command line Windows would refuse")
+      "the chat's instructions reach Claude Code in a file, not on a command line Windows would refuse (the wiki's CLAUDE.md is loaded by Claude Code)")
 
 check("cli_path=claude_program(self.session.spec)" in src and "**claude_env(self.session.spec)}" in src
       and agents.claude_env({"kind": "claude-code"}) == {} and agents.claude_env({"kind": "openai-compatible", "auth": "key", "key_env": "PATH"}) == {}

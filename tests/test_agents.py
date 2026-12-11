@@ -558,9 +558,10 @@ status, chat = call("/api/wikis/ac/agent/sessions", {"agent": "claude", "model":
 events = turn(chat["id"], "what suppresses tone responses? then write a note")
 o = OPTIONS[-1]
 RULES = (AC.root / "CLAUDE.md").read_text(encoding="utf-8").splitlines()[0]
-check(Path(o.cwd) == AC.root and o.model == "sonnet" and o.setting_sources == [] and TOLD and RULES in TOLD[-1]
+check(Path(o.cwd) == AC.root and o.model == "sonnet" and o.setting_sources == ["user", "project"] and TOLD and RULES not in TOLD[-1]
       and o.include_partial_messages and o.max_turns == agents.CLAUDE_TURNS,
-      "Claude Code runs in the wiki's folder with the chosen model, the wiki's CLAUDE.md in its instructions, none of the folder's own settings, and a cap on turns")
+      "Claude Code runs in the wiki's folder with the chosen model, loads the user's and the folder's own settings (the wiki's "
+      "CLAUDE.md among them, so it is not copied into the instructions), and has a cap on turns")
 told_file = Path(o.extra_args["append-system-prompt-file"])
 check("append" not in o.system_prompt and "\r\n" not in TOLD[-1] and not told_file.exists() and not told_file.parent.exists(),
       "the instructions reach it in a file (as written: no \\r\\n), not on the command line, and the file is gone once it has started")
@@ -577,7 +578,7 @@ try:
     check(servicetoken.read() not in line and command.count("--mcp-config") == 2,
           "the service's token is not on the command that starts Claude Code, which is given two MCP configs (the token's in a file)")
     check(len(line) < 20_000 and "--append-system-prompt-file" in command and "--append-system-prompt" not in command,
-          f"the command that starts Claude Code stays well inside Windows' limit of 32,767 characters ({len(line):,}), with the wiki's CLAUDE.md of {len(TOLD[-1]):,} characters in its instructions")
+          f"the command that starts Claude Code stays well inside Windows' limit of 32,767 characters ({len(line):,}), with instructions of {len(TOLD[-1]):,} characters")
 except ImportError as exc:
     print(f"  (the command's length is not measured: {exc})")
 served_at, served = SERVED[-1]
