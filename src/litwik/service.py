@@ -197,12 +197,18 @@ def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{w
 
     async def agent_turn(request):
         """Send one message; the answer streams back as server-sent events, one JSON event per `data:` line."""
+        data = await body_of(request)
+        try:  # the pictures sent with the message (a pasted screenshot) are checked first, whatever chat they are for
+            images = agent_mod.images_of(data.get("images"))
+        except ValueError as exc:
+            return fail(400, str(exc))
         session = chat_of(request)
         if session is None:
             return fail(404, "no such chat (chats end when the service restarts)")
-        data = await body_of(request)
+        if session.remote is not None and images:
+            return fail(400, "images are not sent to a lab server wiki's chat")
         text = str(data.get("text", "")).strip()
-        if not text:
+        if not text and not images:  # a message may be pictures alone
             return fail(400, 'send JSON with "text"')
         knowledge = data.get("knowledge", "auto")  # which knowledge system this message is put to
         if knowledge not in agent_mod.KNOWLEDGE:
@@ -216,7 +222,7 @@ def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{w
 
         async def stream():
             try:
-                async for event in session.turn(text, knowledge, mode, effort):
+                async for event in session.turn(text, knowledge, mode, effort, images=images):
                     yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
             except asyncio.CancelledError:  # the reader went away: stop the agent too
                 await session.stop()

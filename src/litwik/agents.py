@@ -34,6 +34,8 @@ options to choose from; you answer in the pane), done, error.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import dataclasses
 import functools
@@ -142,6 +144,58 @@ def unmentioned(text: str) -> str:
     """`text` with no @-mention Claude Code would read (MENTION) and no leading "/" it would take for a command."""
     text = MENTION.sub(lambda m: m.group(1) + JOINER + "@", text)
     return JOINER + text if text.lstrip().startswith("/") else text
+
+
+# Pictures the person sends with a message (a pasted or dropped screenshot): the kinds both model families take, each
+# at most IMAGE_BYTES once decoded, at most IMAGES_MAX to a message
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+IMAGE_BYTES = 5 * 1024 * 1024
+IMAGES_MAX = 5
+
+
+def images_of(raw: object) -> list[dict]:
+    """The pictures of a message's body, checked: [{"media", "data"}] with `data` base64 as given; ValueError names
+    what is wrong with them."""
+    if raw is None:
+        return []
+    shape = 'images is a list of {"media", "data"}'
+    if not isinstance(raw, list):
+        raise ValueError(shape)
+    if len(raw) > IMAGES_MAX:
+        raise ValueError(f"at most {IMAGES_MAX} images per message")
+    out = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("data"), str):
+            raise ValueError(shape)
+        media, data = item.get("media"), item["data"]
+        if media not in IMAGE_TYPES:
+            raise ValueError("an image is png, jpeg, gif or webp")
+        try:
+            size = len(base64.b64decode(data, validate=True))
+        except (binascii.Error, ValueError):  # (ValueError: a string with characters that are not ASCII)
+            raise ValueError("an image's data is not base64") from None
+        if size > IMAGE_BYTES:
+            raise ValueError("an image is at most 5 MB")
+        out.append({"media": media, "data": data})
+    return out
+
+
+def openai_user_message(text: str, images: list[dict]) -> dict:
+    """The person's message for a Chat Completions endpoint: its text alone, or its text and pictures as parts."""
+    if not images:
+        return {"role": "user", "content": text}
+    return {"role": "user", "content": [*([{"type": "text", "text": text}] if text else []),
+                                        *({"type": "image_url", "image_url": {"url": f"data:{i['media']};base64,{i['data']}"}}
+                                          for i in images)]}
+
+
+def claude_user_message(text: str, images: list[dict]) -> dict:
+    """The person's message with pictures, as one message of the stream the Claude Agent SDK sends Claude Code."""
+    return {"type": "user",
+            "message": {"role": "user", "content": [*([{"type": "text", "text": text}] if text else []),
+                                                    *({"type": "image", "source": {"type": "base64", "media_type": i["media"],
+                                                                                   "data": i["data"]}} for i in images)]},
+            "parent_tool_use_id": None, "session_id": "default"}
 
 
 # JavaScript's whitespace (what its trim() drops), U+FEFF and the no-break spaces among it
@@ -1310,11 +1364,13 @@ class OpenAIRuntime:
                         slot["arguments"] += fn.get("arguments") or ""
         return "".join(text), [calls[i] for i in sorted(calls)], usage
 
-    async def run(self, text: str, emit: Emit, knowledge: str = "auto") -> None:
+    async def run(self, text: str, emit: Emit, knowledge: str = "auto", images: list[dict] | None = None) -> None:
         self.knowledge_last = knowledge
         self.stop.clear()
         self.messages[0] = {"role": "system", "content": self._system(knowledge)}  # the choice holds for this message
-        self.messages.append({"role": "user", "content": text})
+        self.messages.append(openai_user_message(text, images or []))
+        asked = len(self.messages) - 1  # where the person's message is, while its pictures may have to go (D17)
+        first = True
         mode = self.mode
         schemas = await self.tools.schemas(mode, knowledge)
         writable = self.tools.writable(mode)
@@ -1339,7 +1395,14 @@ class OpenAIRuntime:
                 break
             try:
                 sent = sum(len(json.dumps(m, default=str)) for m in self.messages) // 4  # for an endpoint that reports no usage
-                content, calls, usage = await asyncio.to_thread(self._stream_once, schemas, emit)
+                try:
+                    content, calls, usage = await asyncio.to_thread(self._stream_once, schemas, emit)
+                except BaseException:
+                    if first and images:  # the message's text stays in the conversation; its pictures go (D17)
+                        self.messages[asked] = openai_user_message(text, [])
+                    raise
+                finally:
+                    first = False
                 if not rate.free:
                     tokens_in = int(usage.get("prompt_tokens") or sent)
                     tokens_out = int(usage.get("completion_tokens") or (len(content) + sum(len(c["arguments"]) for c in calls)) // 4)
@@ -1969,7 +2032,7 @@ class ClaudeRuntime:
                                                            "it asks before each action, as with full tools."})
         self.totals = [0, 0, 0.0]  # a program that has just started counts its session from nothing
 
-    async def run(self, text: str, emit: Emit, knowledge: str = "auto") -> None:
+    async def run(self, text: str, emit: Emit, knowledge: str = "auto", images: list[dict] | None = None) -> None:
         from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, SystemMessage, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
 
         self.emit = emit
@@ -1994,7 +2057,15 @@ class ClaudeRuntime:
             self.told_mode = self.session.mode
         if self.wiki_note:  # the chat changed wiki since the last message
             note, self.wiki_note = self.wiki_note + note, ""
-        await self.client.query(unmentioned(note + text))
+        if images:  # the pictures go as one message of the SDK's stream, with the text
+            message = claude_user_message(unmentioned(note + text), images)
+
+            async def one():
+                yield message
+
+            await self.client.query(one())
+        else:
+            await self.client.query(unmentioned(note + text))
         self.streamed = False
         async for message in self.client.receive_response():
             if isinstance(message, StreamEvent):
@@ -2125,9 +2196,10 @@ class Session:
             if item is None:
                 await self._runtime.close()
                 return
-            text, knowledge = item
+            text, knowledge, images = item
             try:
-                await self._runtime.run(text, self._put, knowledge)
+                # (no images: the call a runtime takes without them)
+                await self._runtime.run(text, self._put, knowledge, **({"images": images} if images else {}))
             except Exception as exc:  # noqa: BLE001 - the chat reports the failure and stays usable
                 self._put({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
             finally:
@@ -2140,11 +2212,12 @@ class Session:
                         self._put({"type": "error", "message": f"could not change to wiki '{name}': {type(exc).__name__}: {exc}"[:600]})
                 self._put(None)
 
-    async def turn(self, text: str, knowledge: str = "auto", mode: str | None = None, effort: str | None = None) -> AsyncIterator[dict]:
+    async def turn(self, text: str, knowledge: str = "auto", mode: str | None = None, effort: str | None = None,
+                   images: list[dict] | None = None) -> AsyncIterator[dict]:
         """Send one message and yield the agent's events until its turn ends. `knowledge` says which knowledge
         system this message is put to: "wiki", "papers", or "auto" for the agent to choose. `mode` (MODES), when given,
         sets what the chat may do from this message on; `effort` (EFFORTS, or "" for the default) how hard a Claude
-        chat thinks. The conversation goes on."""
+        chat thinks; `images` (images_of) go with the text. The conversation goes on."""
         knowledge = knowledge_of(knowledge)
         if self.busy:
             yield {"type": "error", "message": "This chat is still answering the last message."}
@@ -2161,7 +2234,7 @@ class Session:
         while not self._events.empty():
             self._events.get_nowait()
         yield {"type": "start", "session": self.id, "agent": self.agent, "model": self.model, "mode": self.mode, "knowledge": knowledge}
-        await self._inbox.put((text, knowledge))
+        await self._inbox.put((text, knowledge, images or []))
         try:
             while True:
                 event = await self._events.get()
