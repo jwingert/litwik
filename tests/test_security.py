@@ -745,8 +745,8 @@ check(verdict("Grep", pattern="x", path=chr(0x180E) + str(KB)) == "deny" and ver
 src = (SRC / "litwik" / "agents.py").read_text(encoding="utf-8")
 check('permission_mode="auto" if mode == "auto" else "default"' in src and '**({"effort": effort} if effort else {})' in src,
       "an auto-mode chat starts Claude Code in its auto mode, and a chosen effort is passed on")
-check('setting_sources=["user", "project"] if remote is None else ["user"]' in src,
-      "the chat loads the user's Claude Code settings and, for a wiki of this computer, the wiki folder's (D4)")
+check('setting_sources=["user", "project", "local"] if remote is None else ["user"]' in src,
+      "the chat loads the user's Claude Code settings and, for a wiki of this computer, the wiki folder's shared and local ones (D4)")
 check("max_turns=CLAUDE_SETUP_TURNS if" in src and "else CLAUDE_TURNS" in src and '"headers": {"X-Litwik": "1", "X-Litwik-Chat": self.session.id, **servicetoken.header()}' in src,
       "the chat has a turn limit for each message (a setup run a larger one), and its MCP connection to the service carries the header and the token")
 check('"mcp-config": str(served)' in src and 'served = folder / "service_token.json"' in src and "keyfiles.write_private(served," in src

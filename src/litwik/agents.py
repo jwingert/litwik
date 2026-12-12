@@ -1970,9 +1970,10 @@ class ClaudeRuntime:
 
         wiki, name, remote = self.session.wiki, self._server_name(), self._remote
         # Claude Code loads the user's own settings (its folder's settings, CLAUDE.md, skills, commands, hooks) and, for
-        # a wiki of this computer, the wiki folder's: its .claude settings and its CLAUDE.md (setting_sources). A chat
-        # on a lab server wiki loads the user's only: the mirror holds the server's pages. The guard's PreToolUse deny
-        # outranks every allow rule those settings carry, so they decide only what the guard leaves to Claude Code.
+        # a wiki of this computer, the wiki folder's, shared and local, as Claude Code itself would there: its .claude
+        # settings and settings.local.json, its CLAUDE.md and CLAUDE.local.md (setting_sources). A chat on a lab server
+        # wiki loads the user's only: the mirror holds the server's pages. The guard's PreToolUse deny outranks every
+        # allow rule those settings carry, so they decide only what the guard leaves to Claude Code.
         # After a wiki switch the chat keeps the project settings of the folder it started in (cwd stays).
         append = CLAUDE_APPEND
         if remote is not None:
@@ -2001,7 +2002,7 @@ class ClaudeRuntime:
             mcp_servers={DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()} if remote is None
             else {DOCS_SERVER: self._remote_document_tools()},
             # (MCP servers still come only from litwik's own config: strict_mcp_config)
-            strict_mcp_config=True, setting_sources=["user", "project"] if remote is None else ["user"], include_partial_messages=True,
+            strict_mcp_config=True, setting_sources=["user", "project", "local"] if remote is None else ["user"], include_partial_messages=True,
             max_turns=CLAUDE_SETUP_TURNS if mode == "setup" else CLAUDE_FULL_TURNS if full else CLAUDE_TURNS,
             # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
             # keeps its own folder on its import path (empty is unset, for Python)

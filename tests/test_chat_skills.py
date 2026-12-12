@@ -93,7 +93,7 @@ def connected(mode: str) -> tuple[object, str, list[dict]]:
 def test_options_load_settings() -> None:
     print("test_options_load_settings")
     options, _, events = connected("read")
-    check(options.setting_sources == ["user", "project"], f"the user's and the wiki folder's settings are loaded ({options.setting_sources})")
+    check(options.setting_sources == ["user", "project", "local"], f"the user's and the wiki folder's shared and local settings are loaded ({options.setting_sources})")
     check("Skill" in options.tools, f"Skill is among the tools offered ({options.tools})")
     check("Skill" in options.allowed_tools, "Skill is allowed outright")
     check("Skill" not in options.disallowed_tools, "and not taken away")
