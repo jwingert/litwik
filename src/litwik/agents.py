@@ -135,17 +135,42 @@ NOWHERE = Path("/litwik-refused-path")  # what a path the chat may not even look
 # message, outside its tools, this chat's guard and the folders it may read (an @-mention); and a message that starts
 # with "/" runs one of its own commands (/config writes the user's Claude Code settings). A message's text can come
 # from a page, a link or a document. A word joiner put before such an "@", and before a leading "/", keeps Claude Code
-# from acting on either, and the model still reads them. Claude Code's pattern wants the start of the text, whitespace
+# from acting on either, and the model still reads them (a "/name" of a skill or command Claude Code listed, not one of
+# its built-in commands, is left to run: is_command). Claude Code's pattern wants the start of the text, whitespace
 # in JavaScript's sense (Python's, plus U+FEFF), or one of 。、？！ right before the "@"; any other "@" is left as it
 # is, so a citation written [@citekey], as the app asks for, and an e-mail address stay what they are.
 JOINER = chr(0x2060)
 MENTION = re.compile("(^|[\\s" + "".join(map(chr, (0xFEFF, 0x3002, 0x3001, 0xFF1F, 0xFF01))) + "])@")
 
 
-def unmentioned(text: str) -> str:
-    """`text` with no @-mention Claude Code would read (MENTION) and no leading "/" it would take for a command."""
+def unmentioned(text: str, command: bool = False) -> str:
+    """`text` with no @-mention Claude Code would read (MENTION) and, unless it is a command the chat runs (`command`,
+    is_command), no leading "/" it would take for one."""
     text = MENTION.sub(lambda m: m.group(1) + JOINER + "@", text)
-    return JOINER + text if text.lstrip().startswith("/") else text
+    return JOINER + text if not command and text.lstrip().startswith("/") else text
+
+
+def command_names(info: dict | None) -> set[str]:
+    """The names a message may start with "/" to run (a skill's or a command's, and their aliases), from what Claude
+    Code lists as it starts (get_server_info's "commands"). A name of one of its built-in commands (/config, /model)
+    never runs, even as another record's alias."""
+    if not isinstance(info, dict) or not isinstance(info.get("commands"), list):
+        return set()
+    named: set[str] = set()
+    blocked: set[str] = set()
+    for record in info["commands"]:
+        if not isinstance(record, dict):
+            continue
+        aliases = record.get("aliases")
+        names = {n for n in [record.get("name"), *(aliases if isinstance(aliases, list) else [])] if isinstance(n, str) and n}
+        (blocked if record.get("builtin") else named).update(names)
+    return named - blocked
+
+
+def is_command(text: str, commands: set[str]) -> bool:
+    """Whether a message runs one of `commands` (command_names): it starts "/" and a listed name, nothing before them."""
+    m = re.match(r"/([^\s/]+)", text)
+    return bool(m) and m.group(1) in commands
 
 
 # Pictures the person sends with a message (a pasted or dropped screenshot): the kinds both model families take, each
@@ -1513,6 +1538,7 @@ class ClaudeRuntime:
         self.billed = on_key(getattr(session, "spec", None) or {})
         self.totals = [0, 0, 0.0]  # the session's running totals when last logged: tokens in, tokens out, dollars
         self.wiki_note = ""  # told at the head of the next message: the chat changed wiki since the last one
+        self.commands: set[str] = set()  # the skills and commands a message starting "/name" runs (command_names)
 
     @property
     def _remote(self):
@@ -2041,16 +2067,22 @@ class ClaudeRuntime:
             keyfiles.write_private(served, json.dumps(self._mcp_config()))
             # the note is made before Claude Code starts: a note that cannot be made then leaves no client running
             note = settings_note(_claude_dir(), Path(self.session.start_root) if remote is None else None)
+            # every start lists its own commands: a mode or effort change starts Claude Code again
+            self.commands, info = set(), None
             await client.connect()
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+        # what Claude Code lists as it starts: its skills and commands, and the permission mode it started in
+        with contextlib.suppress(Exception):
+            info = await client.get_server_info()
+        self.commands = command_names(info)
         self.emit({"type": "note", "text": note})
         self.client = client  # only once it has started: a start that failed is tried again with the next message
         self.full = full
         self.started = (mode == "auto", effort)
         if mode == "auto":  # an account or a model without auto mode: Claude Code starts in its default mode instead
             with contextlib.suppress(Exception):
-                now = ((await client.get_server_info()) or {}).get("current_permission_mode")
+                now = (info if isinstance(info, dict) else {}).get("current_permission_mode")
                 if now and now != "auto":
                     self.emit({"type": "error", "message": f"Claude Code did not start in auto mode (it is in '{now}' mode): "
                                                            "it asks before each action, as with full tools."})
@@ -2074,22 +2106,28 @@ class ClaudeRuntime:
             await self.close()
         if self.client is None:
             await self._connect()
-        note = CLAUDE_TURN_NOTE.get(knowledge, "")
-        if self.session.mode != self.told_mode:  # the user flipped the switch since the last message
-            remote_edit = self._remote is not None and self.session.mode == "edit"
-            note += CLAUDE_REMOTE_EDIT_NOTE if remote_edit else CLAUDE_MODE_NOTE[self.session.mode]
-            self.told_mode = self.session.mode
-        if self.wiki_note:  # the chat changed wiki since the last message
-            note, self.wiki_note = self.wiki_note + note, ""
-        if images:  # the pictures go as one message of the SDK's stream, with the text
-            message = claude_user_message(unmentioned(note + text), images)
-
-            async def one():
-                yield message
-
-            await self.client.query(one())
+        # "/name" of a skill or command Claude Code listed (not one of its built-in commands) runs it: it goes as typed,
+        # with no note, and the notes wait for the next plain message (D12). A message with pictures is never a command.
+        command = not images and is_command(text, self.commands)
+        if command:
+            await self.client.query(unmentioned(text, command=True))
         else:
-            await self.client.query(unmentioned(note + text))
+            note = CLAUDE_TURN_NOTE.get(knowledge, "")
+            if self.session.mode != self.told_mode:  # the user flipped the switch since the last message
+                remote_edit = self._remote is not None and self.session.mode == "edit"
+                note += CLAUDE_REMOTE_EDIT_NOTE if remote_edit else CLAUDE_MODE_NOTE[self.session.mode]
+                self.told_mode = self.session.mode
+            if self.wiki_note:  # the chat changed wiki since the last message
+                note, self.wiki_note = self.wiki_note + note, ""
+            if images:  # the pictures go as one message of the SDK's stream, with the text
+                message = claude_user_message(unmentioned(note + text), images)
+
+                async def one():
+                    yield message
+
+                await self.client.query(one())
+            else:
+                await self.client.query(unmentioned(note + text))
         self.streamed = False
         async for message in self.client.receive_response():
             if isinstance(message, StreamEvent):

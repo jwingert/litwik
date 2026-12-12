@@ -191,12 +191,112 @@ def test_note_before_connect() -> None:
     check(raised and not started, f"the note is made before Claude Code starts: its failure starts nothing (raised {raised}, started {started})")
 
 
+def test_command_names() -> None:
+    print("test_command_names")
+    info = {"commands": [{"name": "plan_artifact"}, {"name": "pdf", "aliases": ["anthropic-skills:pdf"]},
+                         {"name": "config", "builtin": True}, {"name": "mine", "aliases": ["config"]},
+                         {"name": "s", "aliases": "ab"}, {"name": ""}, "x"]}
+    got = agents.command_names(info)
+    check(got == {"plan_artifact", "pdf", "anthropic-skills:pdf", "mine", "s"},
+          f"the listed names and aliases, with no built-in name even as another record's alias ({got})")
+    check(all(agents.command_names(i) == set() for i in (None, "x", {"commands": "x"})), "no list of commands: none")
+
+
+def test_is_command() -> None:
+    print("test_is_command")
+    commands = {"plan_artifact"}
+    check(agents.is_command("/plan_artifact go", commands) is True, "a listed command is one")
+    check(not any(agents.is_command(t, commands) for t in ("/config x", " /plan_artifact", "//plan_artifact", "plan_artifact")),
+          "an unlisted name, a space before the /, a double / and no / are not commands")
+
+
+def ran(text: str, *, commands: set[str] = frozenset(), told_mode: str | None = None, wiki_note: str = "",
+        images: list[dict] | None = None, then: str | None = None) -> tuple[list, object]:
+    """Send `text` (and then `then`, when given) through a read-mode Claude chat on wiki a whose client is a fake: the
+    queries the client was given, and the runtime. Unless set here: told_mode is the session's mode, no wiki note,
+    knowledge "auto"."""
+    queries: list = []
+
+    class Fake:  # records each query; the answer is nothing
+        async def query(self, prompt) -> None:
+            if isinstance(prompt, str):
+                queries.append(prompt)
+            else:
+                queries.append([m async for m in prompt])
+
+        async def receive_response(self):
+            return
+            yield
+
+        async def disconnect(self) -> None:
+            pass
+
+    async def go():
+        session = agents.Session("a", WIKI, "claude", agents.BUILT_IN["claude"], "", "read", "http://127.0.0.1:9", {"a": WIKI})
+        rt = session._runtime
+        rt.client, rt.commands, rt.billed = Fake(), set(commands), False
+        rt.full = agents.full_tools(session.mode)
+        rt.started = (agents.mode_of(session.mode) == "auto", agents.effort_of(getattr(session, "effort", "")))
+        rt.told_mode = session.mode if told_mode is None else told_mode
+        rt.wiki_note = wiki_note
+        await rt.run(text, lambda e: None, "auto", images)
+        if then is not None:
+            await rt.run(then, lambda e: None, "auto")
+        rt.client = None
+        await session.close()
+        return rt
+
+    rt = asyncio.run(go())
+    return queries, rt
+
+
+def test_command_sent_raw() -> None:
+    print("test_command_sent_raw")
+    queries, rt = ran("/echo-word hi", commands={"echo-word"}, told_mode="edit")
+    check(queries == ["/echo-word hi"], f"a listed command goes as typed, with no note ({queries})")
+    check(rt.told_mode == "edit", f"the mode note waits for the next plain message ({rt.told_mode})")
+
+
+def test_builtin_command_defused() -> None:
+    print("test_builtin_command_defused")
+    queries, _ = ran("/config permissionMode=acceptEdits")
+    check(len(queries) == 1 and queries[0].startswith(agents.JOINER), f"a built-in command stays plain text ({queries})")
+
+
+def test_command_keeps_notes() -> None:
+    print("test_command_keeps_notes")
+    queries, _ = ran("/echo-word hi", commands={"echo-word"}, wiki_note="(Now on the wiki B.) ", then="hello")
+    check(len(queries) == 2 and queries[0] == "/echo-word hi" and queries[1].startswith("(Now on the wiki B.) "),
+          f"the wiki note goes with the next plain message ({queries})")
+
+
+def test_images_never_command() -> None:
+    print("test_images_never_command")
+    png = {"media": "image/png", "data": "iVBORw0KGgo="}
+    queries, _ = ran("/echo-word", commands={"echo-word"}, images=[png])
+    text = queries[0][0]["message"]["content"][0]["text"] if queries and isinstance(queries[0], list) else ""
+    check(text.startswith(agents.JOINER), f"a message with a picture is never a command ({text!r})")
+
+
+def test_mentions_still_defused() -> None:
+    print("test_mentions_still_defused")
+    got = agents.unmentioned("/echo-word @~/.ssh/id_rsa", command=True)
+    check(got.startswith("/echo-word") and agents.JOINER + "@" in got, f"a command's @-mentions are still defused ({got!r})")
+
+
 if __name__ == "__main__":
     test_options_load_settings()
     test_claude_md_not_appended()
     test_full_mode_offers_skill()
     test_settings_note()
     test_note_before_connect()
+    test_command_names()
+    test_is_command()
+    test_command_sent_raw()
+    test_builtin_command_defused()
+    test_command_keeps_notes()
+    test_images_never_command()
+    test_mentions_still_defused()
     failed = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
