@@ -152,11 +152,51 @@ def test_settings_note() -> None:
         agents.os.readlink = real_readlink
 
 
+def test_note_before_connect() -> None:
+    print("test_note_before_connect")
+    import claude_agent_sdk
+
+    started: list[bool] = []
+
+    class StandIn:  # the SDK client: records a start
+        def __init__(self, options=None, transport=None):
+            self.options = options
+
+        async def connect(self, prompt=None) -> None:
+            started.append(True)
+
+        async def disconnect(self) -> None:
+            pass
+
+    def broken(user_dir, wiki_root):  # the settings note cannot be made (a link changed between islink and readlink)
+        raise OSError("link gone")
+
+    raised: list[BaseException] = []
+
+    async def go():
+        session = agents.Session("a", WIKI, "claude", agents.BUILT_IN["claude"], "", "read", "http://127.0.0.1:9", {"a": WIKI})
+        session._runtime.emit = lambda e: None
+        real, real_note = claude_agent_sdk.ClaudeSDKClient, agents.settings_note
+        claude_agent_sdk.ClaudeSDKClient, agents.settings_note = StandIn, broken
+        try:
+            await session._runtime._connect()
+        except OSError as exc:
+            raised.append(exc)
+        finally:
+            claude_agent_sdk.ClaudeSDKClient, agents.settings_note = real, real_note
+        check(session._runtime.client is None, "a start whose note fails leaves no client")
+        await session.close()
+
+    asyncio.run(go())
+    check(raised and not started, f"the note is made before Claude Code starts: its failure starts nothing (raised {raised}, started {started})")
+
+
 if __name__ == "__main__":
     test_options_load_settings()
     test_claude_md_not_appended()
     test_full_mode_offers_skill()
     test_settings_note()
+    test_note_before_connect()
     failed = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

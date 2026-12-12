@@ -2039,10 +2039,12 @@ class ClaudeRuntime:
             # chat's guard and deny rules never let it be read (keyfiles.secret). Claude Code takes --mcp-config more
             # than once and loads them all.
             keyfiles.write_private(served, json.dumps(self._mcp_config()))
+            # the note is made before Claude Code starts: a note that cannot be made then leaves no client running
+            note = settings_note(_claude_dir(), Path(self.session.start_root) if remote is None else None)
             await client.connect()
         finally:
             shutil.rmtree(folder, ignore_errors=True)
-        self.emit({"type": "note", "text": settings_note(_claude_dir(), Path(self.session.start_root) if remote is None else None)})
+        self.emit({"type": "note", "text": note})
         self.client = client  # only once it has started: a start that failed is tried again with the next message
         self.full = full
         self.started = (mode == "auto", effort)
