@@ -133,6 +133,29 @@ def test_images_refused() -> None:
     check(refused(["x"]) == shape, f"an item that is not a dict → the list message ({refused(['x'])!r})")
     check(refused([{"media": "image/png", "data": 1}]) == shape, "data that is not a string → the list message")
 
+    # the same refusals through the service, on an open chat: status 400, the exact message, and nothing sent
+    status, opened = call("POST", "/api/wikis/a/agent/sessions", {"agent": "stand-in"})
+    check(status == 200 and isinstance(opened, dict) and opened.get("id"), f"a chat opens for the refusals ({status} {opened})")
+    if not (status == 200 and isinstance(opened, dict) and opened.get("id")):
+        return
+    sent: list = []
+    real_turn = agents.Session.turn
+
+    def counted(self, *args, **kwargs):
+        sent.append(args)
+        return real_turn(self, *args, **kwargs)
+
+    agents.Session.turn = counted
+    try:
+        for raw, message in cases[:2] + cases[4:5]:  # six images, image/bmp, 5 MB + 1 byte
+            status, body = call("POST", f"/api/agent/sessions/{opened['id']}/turn", {"text": "see", "images": raw})
+            check(status == 400 and isinstance(body, dict) and body.get("error") == message,
+                  f"route: {message!r} → 400 ({status} {str(body)[:80]})")
+        check(sent == [], f"route: no refused message reaches the chat ({len(sent)} sent)")
+    finally:
+        agents.Session.turn = real_turn
+        call("DELETE", f"/api/agent/sessions/{opened['id']}")
+
 
 def test_images_at_limit() -> None:
     print("test_images_at_limit")
