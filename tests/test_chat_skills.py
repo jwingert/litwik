@@ -64,13 +64,18 @@ def connected(mode: str) -> tuple[object, str, list[dict]]:
     class StandIn:  # the SDK client, as far as _connect uses it: nothing is started
         def __init__(self, options=None, transport=None):
             self.options = options
+            self.queue: asyncio.Queue = asyncio.Queue()
             seen.append(options)
 
         async def connect(self, prompt=None) -> None:
             told.append(Path(self.options.extra_args["append-system-prompt-file"]).read_bytes().decode("utf-8"))
 
+        async def receive_messages(self):  # stays open until disconnect
+            while (message := await self.queue.get()) is not None:
+                yield message
+
         async def disconnect(self) -> None:
-            pass
+            self.queue.put_nowait(None)
 
     events: list[dict] = []
 
@@ -161,12 +166,17 @@ def test_note_before_connect() -> None:
     class StandIn:  # the SDK client: records a start
         def __init__(self, options=None, transport=None):
             self.options = options
+            self.queue: asyncio.Queue = asyncio.Queue()
 
         async def connect(self, prompt=None) -> None:
             started.append(True)
 
+        async def receive_messages(self):  # stays open until disconnect
+            while (message := await self.queue.get()) is not None:
+                yield message
+
         async def disconnect(self) -> None:
-            pass
+            self.queue.put_nowait(None)
 
     def broken(user_dir, wiki_root):  # the settings note cannot be made (a link changed between islink and readlink)
         raise OSError("link gone")
@@ -217,24 +227,32 @@ def ran(text: str, *, commands: set[str] = frozenset(), told_mode: str | None = 
     knowledge "auto"."""
     queries: list = []
 
-    class Fake:  # records each query; the answer is nothing
+    from claude_agent_sdk import ResultMessage, TextBlock, UserMessage
+
+    class Fake:  # records each query; Claude Code replays it, and the answer is nothing
+        def __init__(self):
+            self.queue: asyncio.Queue = asyncio.Queue()
+
         async def query(self, prompt) -> None:
             if isinstance(prompt, str):
                 queries.append(prompt)
             else:
                 queries.append([m async for m in prompt])
+            self.queue.put_nowait(UserMessage(content=prompt if isinstance(prompt, str) else [TextBlock(text="(pictures)")]))
+            self.queue.put_nowait(ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="s"))
 
-        async def receive_response(self):
-            return
-            yield
+        async def receive_messages(self):  # stays open until disconnect
+            while (message := await self.queue.get()) is not None:
+                yield message
 
         async def disconnect(self) -> None:
-            pass
+            self.queue.put_nowait(None)
 
     async def go():
         session = agents.Session("a", WIKI, "claude", agents.BUILT_IN["claude"], "", "read", "http://127.0.0.1:9", {"a": WIKI})
         rt = session._runtime
         rt.client, rt.commands, rt.billed = Fake(), set(commands), False
+        rt._reader = asyncio.create_task(rt._read())
         rt.full = agents.full_tools(session.mode)
         rt.started = (agents.mode_of(session.mode) == "auto", agents.effort_of(getattr(session, "effort", "")))
         rt.told_mode = session.mode if told_mode is None else told_mode
@@ -242,7 +260,6 @@ def ran(text: str, *, commands: set[str] = frozenset(), told_mode: str | None = 
         await rt.run(text, lambda e: None, "auto", images)
         if then is not None:
             await rt.run(then, lambda e: None, "auto")
-        rt.client = None
         await session.close()
         return rt
 

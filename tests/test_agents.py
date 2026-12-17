@@ -515,6 +515,7 @@ class StandIn:
 
     def __init__(self, options=None, transport=None):
         self.options = options
+        self.prompts: asyncio.Queue = asyncio.Queue()
         OPTIONS.append(options)
 
     async def connect(self, prompt=None) -> None:
@@ -524,10 +525,18 @@ class StandIn:
         SERVED.append((str(served), json.loads(served.read_text(encoding="utf-8"))))
 
     async def query(self, prompt, session_id="default") -> None:
-        self.prompt = prompt
         PROMPTS.append(prompt)
+        self.prompts.put_nowait(prompt)
 
-    async def receive_response(self):
+    async def receive_messages(self):
+        """Stays open until disconnect: each query is replayed (--replay-user-messages), then answered."""
+        while (prompt := await self.prompts.get()) is not None:
+            self.prompt = prompt
+            yield UserMessage(content=prompt)
+            async for message in self.answer():
+                yield message
+
+    async def answer(self):
         def delta(text):
             return StreamEvent(uuid="u", session_id="s", event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}})
 
@@ -549,7 +558,7 @@ class StandIn:
         pass
 
     async def disconnect(self) -> None:
-        pass
+        self.prompts.put_nowait(None)
 
 
 real_client = claude_agent_sdk.ClaudeSDKClient

@@ -1,0 +1,396 @@
+"""Tests for a Claude Code chat whose output is read by one reader all the time (agents.ClaudeRuntime._read): the
+tab's own turns, and turns sent from another device (Remote Control), which stream to the chat's watchers
+(agents.Session.watch).
+
+Run:  litwik's Python:  python tests/test_chat_remote.py   (or through tests/run_portable.py)
+
+Everything happens in a temp folder: the home folder (HOME), litwik's own folder (LITWIK_HOME), one small wiki `a`
+with its knowledge base, and the documents folder. The SDK client is a stand-in whose receive_messages() stays open
+and yields what the test feeds it: no Claude Code program is started and no model is loaded. Exit code 0 when every
+check passes.
+"""
+from __future__ import annotations
+
+import asyncio
+import atexit
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+T = Path(os.path.realpath(tempfile.mkdtemp(prefix="litwik_chat_remote_test_")))
+atexit.register(shutil.rmtree, T, ignore_errors=True)
+os.environ["HOME"] = str(T / "user")
+os.environ["USERPROFILE"] = str(T / "user")
+os.environ["LITWIK_HOME"] = str(T / "home")
+os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+for var in ("LITWIK_KB_DIR", "LITWIK_DB", "CLAUDE_CONFIG_DIR"):
+    os.environ.pop(var, None)
+
+ROOT = T / "wikis" / "a"
+ROOT.mkdir(parents=True)
+KB = T / "kb" / "a"
+(ROOT / "wiki.toml").write_text(f'name = "a"\ntitle = "A"\n\n[kb]\ndir = "{KB.as_posix()}"\n', encoding="utf-8")
+os.environ["LITWIK_WIKI"] = str(ROOT / "wiki.toml")  # common.py reads the active wiki when it is imported
+
+import claude_agent_sdk  # noqa: E402
+from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage, TextBlock, UserMessage  # noqa: E402
+
+from litwik import agents, build, common, config  # noqa: E402
+
+WIKI = config.load(ROOT / "wiki.toml")
+WIKI.kb_dir.mkdir(parents=True, exist_ok=True)
+conn = common.connect(WIKI.db_path)
+conn.executescript(build.SCHEMA)
+conn.commit()
+conn.close()
+
+RESULTS: list[tuple[bool, str]] = []
+GONE = "RuntimeError: Claude Code stopped answering; the next message starts it again."
+
+
+def check(cond, msg: str) -> None:
+    RESULTS.append((bool(cond), msg))
+    print(("  ok    " if cond else "  FAIL  ") + msg, flush=True)
+
+
+def said(text: str) -> AssistantMessage:
+    return AssistantMessage(content=[TextBlock(text=text)], model="stand-in")
+
+
+def result() -> ResultMessage:
+    return ResultMessage(subtype="success", duration_ms=5, duration_api_ms=4, is_error=False, num_turns=1, session_id="s",
+                         total_cost_usd=0.0, usage={"input_tokens": 3, "output_tokens": 2})
+
+
+class Feed:
+    """The SDK client: receive_messages() stays open and yields what is put on its queue (None ends it). A query is
+    replayed as Claude Code does with --replay-user-messages, then answered with `answers` (the next canned list, or
+    "answer" and a ResultMessage); "die" in a query ends receive_messages() after the replay."""
+    made = 0
+
+    def __init__(self, options=None, transport=None):
+        Feed.made += 1
+        self.options = options
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self.queries: list = []
+        self.answers: list[list] = []
+
+    async def connect(self, prompt=None) -> None:
+        pass
+
+    async def query(self, prompt, session_id="default") -> None:
+        self.queries.append(prompt)
+        self.queue.put_nowait(UserMessage(content=prompt) if isinstance(prompt, str) else UserMessage(content=[TextBlock(text="(pictures)")]))
+        if isinstance(prompt, str) and "die" in prompt:
+            self.queue.put_nowait(None)
+            return
+        for message in self.answers.pop(0) if self.answers else [said("answer"), result()]:
+            self.queue.put_nowait(message)
+
+    async def receive_messages(self):
+        while True:
+            message = await self.queue.get()
+            if message is None:
+                return
+            yield message
+
+    def feed(self, *messages) -> None:
+        for message in messages:
+            self.queue.put_nowait(message)
+
+    async def interrupt(self) -> None:
+        pass
+
+    async def disconnect(self) -> None:
+        self.queue.put_nowait(None)
+
+
+def opened(mode: str = "read") -> tuple[agents.Session, Feed]:
+    """A Claude chat on wiki a whose client is a Feed, its reader running (call from a running event loop)."""
+    session = agents.Session("a", WIKI, "claude", agents.BUILT_IN["claude"], "", mode, "http://127.0.0.1:9", {"a": WIKI})
+    rt, feed = session._runtime, Feed()
+    rt.client, rt.billed = feed, False
+    rt.full = agents.full_tools(session.mode)
+    rt.started = (agents.mode_of(session.mode) == "auto", agents.effort_of(getattr(session, "effort", "")))
+    rt._reader = asyncio.create_task(rt._read())
+    return session, feed
+
+
+def watching(session: agents.Session) -> tuple[list[dict], asyncio.Task]:
+    got: list[dict] = []
+
+    async def read():
+        async for event in session.watch():
+            got.append(event)
+
+    return got, asyncio.create_task(read())
+
+
+async def settle(rounds: int = 40) -> None:
+    """Let the reader catch up: the ledger of a turn's end is written in a worker thread."""
+    for _ in range(rounds):
+        await asyncio.sleep(0.01)
+
+
+async def until(cond, timeout: float = 10) -> None:
+    """Wait for `cond()` (a turn's end: its ledger is written in a worker thread), then settle."""
+    for _ in range(int(timeout / 0.01)):
+        if cond():
+            break
+        await asyncio.sleep(0.01)
+    await settle(5)
+
+
+async def tab(session: agents.Session, text: str, **kwargs) -> list[dict]:
+    return [event async for event in session.turn(text, **kwargs)]
+
+
+def texts(events: list[dict]) -> str:
+    return "".join(e.get("delta", "") for e in events if e.get("type") == "text")
+
+
+def test_options_replay() -> None:
+    print("test_options_replay")
+    seen: list = []
+
+    async def go():
+        session = agents.Session("a", WIKI, "claude", agents.BUILT_IN["claude"], "", "read", "http://127.0.0.1:9", {"a": WIKI})
+        session._runtime.emit = lambda e: None
+        real = claude_agent_sdk.ClaudeSDKClient
+        claude_agent_sdk.ClaudeSDKClient = Feed
+        try:
+            await session._runtime._connect()
+        finally:
+            claude_agent_sdk.ClaudeSDKClient = real
+        seen.append(session._runtime.client.options)
+        await session.close()
+
+    asyncio.run(go())
+    extra = seen[-1].extra_args if seen else {}
+    check("replay-user-messages" in extra and extra["replay-user-messages"] is None,
+          f"Claude Code is started with --replay-user-messages, a flag with no value ({extra})")
+
+
+def test_remote_turn_mirrored() -> None:
+    print("test_remote_turn_mirrored")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        feed.feed(SystemMessage(subtype="init", data={"apiKeySource": "none"}), UserMessage(content="hi from phone"), said("answer"), result())
+        await until(lambda: any(e["type"] == "done" for e in got))
+        kinds = [e["type"] for e in got]
+        check(kinds == ["state", "start", "user", "text", "done"], f"the watcher gets the other device's turn in order ({kinds})")
+        check(len(got) == 5 and got[1].get("remote") is True and got[1].get("knowledge") == "auto", f"its start says it came from another device ({got[1:2]})")
+        check(len(got) > 2 and got[2] == {"type": "user", "text": "hi from phone"}, f"then the message sent there ({got[2:3]})")
+        check(texts(got) == "answer", f"then the answer ({texts(got)!r})")
+        check(session.busy is False, "the chat is free once the turn has ended")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_idle_system_not_a_turn() -> None:
+    print("test_idle_system_not_a_turn")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        feed.feed(SystemMessage(subtype="bridge_state", data={"state": "connected"}), SystemMessage(subtype="post_turn_summary", data={}))
+        await settle()
+        check([e["type"] for e in got] == ["state"], f"system messages with no turn start none ({got})")
+        check(session.busy is False, "the chat stays free")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_local_turn_after_remote() -> None:
+    print("test_local_turn_after_remote")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        feed.feed(UserMessage(content="first"), said("remote answer"), result())
+        await until(lambda: any(e["type"] == "done" for e in got))
+        feed.answers.append([said("local answer"), result(), UserMessage(content="again"), said("remote two"), result()])
+        events = await tab(session, "local")
+        await until(lambda: sum(e["type"] == "done" for e in got) == 2)
+        check(texts(events) == "local answer", f"the tab turn gets its own answer only ({texts(events)!r})")
+        check(texts(got) == "remote answerremote two", f"the watcher gets both other-device answers ({texts(got)!r})")
+        check(events[-1]["type"] == "done", f"the tab turn ends with its own done ({events[-1:]})")
+        check(session.busy is False, "the chat is free afterwards")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_replayed_local_message_dropped() -> None:
+    print("test_replayed_local_message_dropped")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        events = await tab(session, "local")
+        await settle()
+        check(not [e for e in events if e["type"] == "user"], f"the tab's own message is not shown again ({events})")
+        check(texts(events) == "answer" and events[-1]["type"] == "done", f"the turn is answered ({events})")
+        check([e["type"] for e in got] == ["state"], f"the watcher gets nothing of a tab turn ({got})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_phone_message_inside_tab_turn() -> None:
+    print("test_phone_message_inside_tab_turn")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        feed.answers.append([said("one"), UserMessage(content="from phone"), said("two"), result()])
+        events = await tab(session, "local")
+        await settle()
+        check({"type": "user", "text": "from phone", "remote": True} in events, f"the phone's message shows inside the tab turn ({events})")
+        check(not [e for e in got if e["type"] == "start"], f"the watcher gets no start ({got})")
+        check(texts(events) == "onetwo", f"the whole answer goes to the tab ({texts(events)!r})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_remote_turn_busy() -> None:
+    print("test_remote_turn_busy")
+
+    async def go():
+        session, feed = opened()
+        feed.feed(UserMessage(content="from phone"), said("working"))
+        await settle()
+        check(session.busy, "a chat answering another device is busy")
+        events = await tab(session, "x")
+        check(events[:1] == [{"type": "error", "message": "This chat is still answering the last message."}],
+              f"a tab message meanwhile is refused ({events[:1]})")
+        check(feed.queries == [], f"and not sent ({feed.queries})")
+        feed.feed(result())
+        await until(lambda: not session.busy)
+        check(not session.busy, "free once the other turn ends")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_remote_turn_approvals() -> None:
+    print("test_remote_turn_approvals")
+    from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+
+    async def go():
+        session, feed = opened("full")
+        got, task = watching(session)
+        await settle()
+        rt = session._runtime
+        shown: list[dict] = []
+        rt.emit = shown.append
+        rt.owner = "other"
+        allowed = await asyncio.wait_for(rt._ask("Write", {"file_path": "notes.md", "content": "x"}, None), 5)
+        check(isinstance(allowed, PermissionResultAllow), f"full mode: a change is allowed without asking ({allowed})")
+        session.mode = "read"
+        denied = await asyncio.wait_for(rt._ask("Write", {"file_path": "notes.md", "content": "x"}, None), 5)
+        check(isinstance(denied, PermissionResultDeny) and denied.message.startswith("This chat is read-only at the moment"),
+              f"read mode: still refused ({denied})")
+        asked = await asyncio.wait_for(rt._ask("AskUserQuestion", {"questions": [{"question": "Which?", "options": [{"label": "a"}]}]}, None), 5)
+        check(isinstance(asked, PermissionResultDeny) and asked.message == agents.REMOTE_NO_QUESTIONS
+              and asked.message == "The person is on another device and cannot answer questions here: ask in your reply instead.",
+              f"a question is turned down: the person cannot answer it here ({asked})")
+        await settle()
+        check(not [e for e in shown + got if e.get("type") in ("permission", "question")] and not session.pending,
+              f"nothing is put to the tab or the watchers ({shown}, {got})")
+        rt.owner = ""
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_remote_turn_knowledge_auto() -> None:
+    print("test_remote_turn_knowledge_auto")
+
+    async def go():
+        session, feed = opened()
+        rt = session._runtime
+        await tab(session, "local", knowledge="wiki")
+        check(rt.knowledge == "wiki", f"the tab turn put its question to the wiki ({rt.knowledge})")
+        feed.feed(UserMessage(content="from phone"), said("working"))
+        await settle()
+        check(rt.owner == "other" and rt.knowledge == "auto", f"the other device's turn runs with knowledge auto ({rt.owner}, {rt.knowledge})")
+        feed.feed(result())
+        await until(lambda: not session.busy)
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_reader_gone() -> None:
+    print("test_reader_gone")
+
+    async def go():
+        session, feed = opened()
+        events = await asyncio.wait_for(tab(session, "die now"), 10)
+        check(events and events[-1] == {"type": "error", "message": GONE}, f"the tab turn ends with the error ({events[-1:]})")
+        made = Feed.made
+        real = claude_agent_sdk.ClaudeSDKClient
+        claude_agent_sdk.ClaudeSDKClient = Feed
+        try:
+            again = await asyncio.wait_for(tab(session, "hello"), 10)
+        finally:
+            claude_agent_sdk.ClaudeSDKClient = real
+        check(Feed.made == made + 1 and session._runtime.client is not feed, f"the next message starts Claude Code again ({Feed.made - made})")
+        check(texts(again) == "answer" and again[-1]["type"] == "done", f"and is answered ({again})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_watch_closed() -> None:
+    print("test_watch_closed")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        await session.close()
+        await asyncio.wait_for(task, 5)
+        check(got and got[-1] == {"type": "closed"}, f"a watcher's last event is closed ({got})")
+        check(task.done() and not session._watchers, "and its iterator ends")
+
+    asyncio.run(go())
+
+
+if __name__ == "__main__":
+    test_options_replay()
+    test_remote_turn_mirrored()
+    test_idle_system_not_a_turn()
+    test_local_turn_after_remote()
+    test_replayed_local_message_dropped()
+    test_phone_message_inside_tab_turn()
+    test_remote_turn_busy()
+    test_remote_turn_approvals()
+    test_remote_turn_knowledge_auto()
+    test_reader_gone()
+    test_watch_closed()
+    failed = [msg for ok, msg in RESULTS if not ok]
+    print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
+    sys.exit(1 if failed else 0)

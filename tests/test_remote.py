@@ -849,13 +849,18 @@ def test_remote_chat_mcp_config() -> None:
 
     class Stub:
         def __init__(self, options):
+            self.queue: asyncio.Queue = asyncio.Queue()
             given.append(options)
 
         async def connect(self):
             return None
 
+        async def receive_messages(self):  # stays open until disconnect
+            while (message := await self.queue.get()) is not None:
+                yield message
+
         async def disconnect(self):
-            return None
+            self.queue.put_nowait(None)
 
     async def run() -> None:
         chats = agents.Sessions({"loc": config.load(local_root / "wiki.toml")}, f"http://127.0.0.1:{MEMBER_PORT}")

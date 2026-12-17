@@ -444,6 +444,9 @@ SETUP_NO_QUESTIONS = ("Not in this run: nothing is asked while a wiki is drafted
                       "into the rules as its default.")
 SETUP_RUN_ONLY = ("This run only fills in the wiki's setup (save_scope, save_questions, start_summary, and the tools that read): that "
                   "tool is not available in it.")
+REMOTE_NO_QUESTIONS = "The person is on another device and cannot answer questions here: ask in your reply instead."
+READER_GONE = object()  # put on a tab turn's queue when Claude Code's output stops (ClaudeRuntime._read)
+GONE = "Claude Code stopped answering; the next message starts it again."
 SETUP_ROUNDS = 90  # tool rounds a setup run may take with an openai-compatible agent: it tries dozens of searches
 # What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run; or,
 # for Claude Code only and by the person's own choice in the pane, work with Claude Code's full tools ("full": commands,
@@ -1539,6 +1542,13 @@ class ClaudeRuntime:
         self.totals = [0, 0, 0.0]  # the session's running totals when last logged: tokens in, tokens out, dollars
         self.wiki_note = ""  # told at the head of the next message: the chat changed wiki since the last one
         self.commands: set[str] = set()  # the skills and commands a message starting "/name" runs (command_names)
+        # One reader takes every message Claude Code writes (_read) and gives it to one turn: the tab's own ("tab"),
+        # one sent from another device ("other"), or none yet ("")
+        self.owner = ""
+        self._sent: str | None = None  # the text of a tab message not yet replayed ("": the next replayed list, a message with pictures)
+        self._out: asyncio.Queue = asyncio.Queue()  # the tab turn's messages, from the reader
+        self._reader: asyncio.Task | None = None
+        self.broken = False  # the reader ended: the next tab message starts Claude Code again
 
     @property
     def _remote(self):
@@ -1958,6 +1968,10 @@ class ClaudeRuntime:
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
         mode, short = mode_of(self.session.mode), tool_name.rsplit("__", 1)[-1]
+        # a turn sent from another device: nobody is at the tab to answer, so nothing is asked there (D9)
+        other = self.owner == "other"
+        if tool_name == "AskUserQuestion" and other:
+            return PermissionResultDeny(message=REMOTE_NO_QUESTIONS)
         if tool_name == "AskUserQuestion":  # not a change: the person answers it in the pane, whatever the chat may do
             if mode == "setup":  # except in a setup run, which asks nothing: what stays open goes on the start page
                 return PermissionResultDeny(message=SETUP_NO_QUESTIONS)
@@ -1974,6 +1988,8 @@ class ClaudeRuntime:
             return PermissionResultDeny(message="This chat is read-only at the moment, so that tool is not available. Tell the "
                                                 "user that they can let this chat make changes with the switch in the chat "
                                                 "pane, and that nothing was changed.")
+        if other:  # what a tab turn would put to the person is allowed: the chat's mode already lets it change things
+            return PermissionResultAllow()
         request_id = uuid.uuid4().hex[:12]
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.session.pending[request_id] = future
@@ -2022,7 +2038,9 @@ class ClaudeRuntime:
             **({"effort": effort} if effort else {}),
             system_prompt={"type": "preset", "preset": "claude_code"},
             # the wiki's own tools come from this service, so the chat shares the loaded models (`served`, below)
-            extra_args={"append-system-prompt-file": str(instructions), "mcp-config": str(served)},
+            # replay-user-messages: Claude Code writes back each message it takes, the tab's and another device's,
+            # so the reader can tell whose turn follows
+            extra_args={"append-system-prompt-file": str(instructions), "mcp-config": str(served), "replay-user-messages": None},
             # (a chat on a lab server wiki: the member's documents' outline and edit_document only; the server's tools
             # come by --mcp-config)
             mcp_servers={DOCS_SERVER: self._document_tools(), BUILD_SERVER: await self._setup_tools()} if remote is None
@@ -2078,6 +2096,7 @@ class ClaudeRuntime:
         self.commands = command_names(info)
         self.emit({"type": "note", "text": note})
         self.client = client  # only once it has started: a start that failed is tried again with the next message
+        self._reader = asyncio.create_task(self._read())
         self.full = full
         self.started = (mode == "auto", effort)
         if mode == "auto":  # an account or a model without auto mode: Claude Code starts in its default mode instead
@@ -2088,8 +2107,107 @@ class ClaudeRuntime:
                                                            "it asks before each action, as with full tools."})
         self.totals = [0, 0, 0.0]  # a program that has just started counts its session from nothing
 
+    async def _translate(self, message: Any, emit: Emit) -> None:
+        """One message of Claude Code made into the chat's events, for the turn it belongs to (`emit`)."""
+        from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
+
+        if isinstance(message, StreamEvent):
+            event = message.event
+            if message.parent_tool_use_id is None and event.get("type") == "content_block_delta" \
+                    and event.get("delta", {}).get("type") == "text_delta":
+                self.streamed = True
+                emit({"type": "text", "delta": event["delta"].get("text", "")})
+        elif isinstance(message, AssistantMessage):
+            if message.parent_tool_use_id is not None:
+                return  # a subagent's own chatter
+            for block in message.content:
+                if isinstance(block, ToolUseBlock):
+                    emit({"type": "tool", "id": block.id, "name": block.name, "input": block.input})
+                elif isinstance(block, TextBlock) and not self.streamed:
+                    emit({"type": "text", "delta": block.text})
+            self.streamed = False
+        elif isinstance(message, UserMessage) and isinstance(message.content, list):
+            for block in message.content:
+                if isinstance(block, ToolResultBlock):
+                    content = block.content if isinstance(block.content, str) else json.dumps(block.content, default=str)
+                    emit({"type": "tool_result", "id": block.tool_use_id, "ok": not block.is_error, "summary": (content or "")[:300]})
+        elif isinstance(message, ResultMessage):
+            self.conversation = message.session_id or self.conversation
+            await self._ledger(message)
+            if message.subtype == "error_max_turns":  # the session goes on: the next message starts afresh
+                emit({"type": "error", "message": "Stopped after the most rounds of tool use one message may take. Ask "
+                                                  "the chat to go on, or narrow the question."})
+            elif message.is_error:
+                emit({"type": "error", "message": message.result or "; ".join(message.errors or []) or message.subtype})
+            emit({"type": "done", "duration_ms": message.duration_ms, "usage": message.usage or {},
+                  "cost_usd": message.total_cost_usd, "turns": message.num_turns, "stopped": False})
+
+    def _start_other(self, text: str) -> None:
+        """A turn sent from another device begins: its events go to the chat's watchers."""
+        self.owner = "other"
+        self.knowledge = "auto"  # the guard reads it: the other device chose no knowledge system (D11)
+        session = self.session
+        session.broadcast({"type": "start", "session": session.id, "agent": session.agent, "model": session.model,
+                           "mode": session.mode, "knowledge": "auto", "remote": True})
+        if text:
+            session.broadcast({"type": "user", "text": text})
+
+    def _end_other(self) -> None:
+        """A turn sent from another device has ended. A wiki the person chose meanwhile is taken first, so that its
+        event still reaches the watchers."""
+        self.session.take_pending_wiki()
+        self.owner = ""
+
+    async def _read(self) -> None:
+        """Every message Claude Code writes, all the time, given to exactly one turn: the tab's own (by `_out`), or one
+        sent from another device (made into events for the watchers here)."""
+        from claude_agent_sdk import ResultMessage, SystemMessage, TextBlock, UserMessage
+
+        client = self.client
+        try:
+            async for message in client.receive_messages():
+                if isinstance(message, SystemMessage):  # never starts or ends a turn
+                    source = (message.data or {}).get("apiKeySource") if message.subtype == "init" else None
+                    if source is not None:  # the program itself says whether it runs on a key ("none": the plan's sign-in)
+                        self.billed = source not in ("", "none")
+                    continue
+                if self.owner == "":
+                    if isinstance(message, UserMessage) and ((isinstance(message.content, str) and message.content == self._sent)
+                                                             or (isinstance(message.content, list) and self._sent == "")):
+                        self.owner = "tab"  # the tab's own message, replayed: the tab already shows it
+                        continue
+                    if isinstance(message, UserMessage) and (isinstance(message.content, str) or all(
+                            isinstance(block, TextBlock) for block in message.content)):
+                        content = message.content
+                        self._start_other(content if isinstance(content, str) else "".join(block.text for block in content))
+                        continue
+                    self._start_other("")  # a turn whose text did not come back (A3)
+                if self.owner == "tab":
+                    if isinstance(message, UserMessage) and isinstance(message.content, str):  # a phone message taken into this turn (N3)
+                        self._out.put_nowait({"type": "user", "text": message.content, "remote": True})
+                    else:
+                        self._out.put_nowait(message)
+                    if isinstance(message, ResultMessage):
+                        self.owner = ""
+                    continue
+                try:  # "other"
+                    await self._translate(message, self.session.broadcast)
+                except Exception as exc:  # noqa: BLE001 - the watchers are told; the reader goes on
+                    self.session.broadcast({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
+                if isinstance(message, ResultMessage):
+                    self._end_other()
+        except Exception:  # noqa: BLE001 - whatever ended it, the same end below
+            pass
+        # (asyncio.CancelledError is not caught: close() ended the reader on purpose)
+        if self.owner == "other":
+            self.session.broadcast({"type": "error", "message": GONE})
+            self.session.broadcast({"type": "done", "duration_ms": 0, "usage": {}, "stopped": True})
+            self._end_other()
+        self._out.put_nowait(READER_GONE)
+        self.broken = True
+
     async def run(self, text: str, emit: Emit, knowledge: str = "auto", images: list[dict] | None = None) -> None:
-        from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, SystemMessage, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
+        from claude_agent_sdk import ResultMessage
 
         self.emit = emit
         self.knowledge = knowledge
@@ -2098,6 +2216,8 @@ class ClaudeRuntime:
             emit({"type": "error", "message": f"Not sent: {spend.reached_text()}."})
             emit({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
             return
+        if self.broken:  # Claude Code's output stopped (_read): it is started again below
+            await self.close()
         # Claude Code's tools are fixed when it starts: a switch to or from its full tools starts it again, and it goes
         # on with the same conversation
         # (and so does a switch to or from auto mode, or another effort)
@@ -2106,64 +2226,48 @@ class ClaudeRuntime:
             await self.close()
         if self.client is None:
             await self._connect()
-        # "/name" of a skill or command Claude Code listed (not one of its built-in commands) runs it: it goes as typed,
-        # with no note, and the notes wait for the next plain message (D12). A message with pictures is never a command.
-        command = not images and is_command(text, self.commands)
-        if command:
-            await self.client.query(unmentioned(text, command=True))
-        else:
-            note = CLAUDE_TURN_NOTE.get(knowledge, "")
-            if self.session.mode != self.told_mode:  # the user flipped the switch since the last message
-                remote_edit = self._remote is not None and self.session.mode == "edit"
-                note += CLAUDE_REMOTE_EDIT_NOTE if remote_edit else CLAUDE_MODE_NOTE[self.session.mode]
-                self.told_mode = self.session.mode
-            if self.wiki_note:  # the chat changed wiki since the last message
-                note, self.wiki_note = self.wiki_note + note, ""
-            if images:  # the pictures go as one message of the SDK's stream, with the text
-                message = claude_user_message(unmentioned(note + text), images)
-
-                async def one():
-                    yield message
-
-                await self.client.query(one())
+        while not self._out.empty():  # what an earlier turn left (a reader that stopped before this start)
+            self._out.get_nowait()
+        try:
+            # "/name" of a skill or command Claude Code listed (not one of its built-in commands) runs it: it goes as typed,
+            # with no note, and the notes wait for the next plain message (D12). A message with pictures is never a command.
+            # The reader knows this turn by the text Claude Code replays (_sent).
+            command = not images and is_command(text, self.commands)
+            if command:
+                self._sent = unmentioned(text, command=True)
+                await self.client.query(self._sent)
             else:
-                await self.client.query(unmentioned(note + text))
-        self.streamed = False
-        async for message in self.client.receive_response():
-            if isinstance(message, StreamEvent):
-                event = message.event
-                if message.parent_tool_use_id is None and event.get("type") == "content_block_delta" \
-                        and event.get("delta", {}).get("type") == "text_delta":
-                    self.streamed = True
-                    emit({"type": "text", "delta": event["delta"].get("text", "")})
-            elif isinstance(message, AssistantMessage):
-                if message.parent_tool_use_id is not None:
-                    continue  # a subagent's own chatter
-                for block in message.content:
-                    if isinstance(block, ToolUseBlock):
-                        emit({"type": "tool", "id": block.id, "name": block.name, "input": block.input})
-                    elif isinstance(block, TextBlock) and not self.streamed:
-                        emit({"type": "text", "delta": block.text})
-                self.streamed = False
-            elif isinstance(message, UserMessage) and isinstance(message.content, list):
-                for block in message.content:
-                    if isinstance(block, ToolResultBlock):
-                        content = block.content if isinstance(block.content, str) else json.dumps(block.content, default=str)
-                        emit({"type": "tool_result", "id": block.tool_use_id, "ok": not block.is_error, "summary": (content or "")[:300]})
-            elif isinstance(message, SystemMessage):
-                source = (message.data or {}).get("apiKeySource") if message.subtype == "init" else None
-                if source is not None:  # the program itself says whether it runs on a key ("none": the plan's sign-in)
-                    self.billed = source not in ("", "none")
-            elif isinstance(message, ResultMessage):
-                self.conversation = message.session_id or self.conversation
-                await self._ledger(message)
-                if message.subtype == "error_max_turns":  # the session goes on: the next message starts afresh
-                    emit({"type": "error", "message": "Stopped after the most rounds of tool use one message may take. Ask "
-                                                      "the chat to go on, or narrow the question."})
-                elif message.is_error:
-                    emit({"type": "error", "message": message.result or "; ".join(message.errors or []) or message.subtype})
-                emit({"type": "done", "duration_ms": message.duration_ms, "usage": message.usage or {},
-                      "cost_usd": message.total_cost_usd, "turns": message.num_turns, "stopped": False})
+                note = CLAUDE_TURN_NOTE.get(knowledge, "")
+                if self.session.mode != self.told_mode:  # the user flipped the switch since the last message
+                    remote_edit = self._remote is not None and self.session.mode == "edit"
+                    note += CLAUDE_REMOTE_EDIT_NOTE if remote_edit else CLAUDE_MODE_NOTE[self.session.mode]
+                    self.told_mode = self.session.mode
+                if self.wiki_note:  # the chat changed wiki since the last message
+                    note, self.wiki_note = self.wiki_note + note, ""
+                if images:  # the pictures go as one message of the SDK's stream, with the text
+                    message = claude_user_message(unmentioned(note + text), images)
+
+                    async def one():
+                        yield message
+
+                    self._sent = ""  # the next replayed message whose content is a list
+                    await self.client.query(one())
+                else:
+                    self._sent = unmentioned(note + text)
+                    await self.client.query(self._sent)
+            self.streamed = False
+            while True:
+                message = await self._out.get()
+                if message is READER_GONE:
+                    raise RuntimeError(GONE)
+                if isinstance(message, dict):  # an event the reader made (a phone message inside this turn)
+                    emit(message)
+                    continue
+                await self._translate(message, emit)
+                if isinstance(message, ResultMessage):
+                    break
+        finally:
+            self._sent = None
 
     async def interrupt(self) -> None:
         if self.client is not None:
@@ -2171,10 +2275,17 @@ class ClaudeRuntime:
                 await self.client.interrupt()
 
     async def close(self) -> None:
+        reader, self._reader = self._reader, None
+        if reader is not None:
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await reader
         if self.client is not None:
             with contextlib.suppress(Exception):
                 await self.client.disconnect()
             self.client = None
+        self.owner = ""
+        self.broken = False
 
 
 # ---------------------------------------------------------------------------------------------- sessions
@@ -2199,7 +2310,8 @@ class Session:
         self.model, self.service_url = model, service_url
         self.effort = ""  # Claude Code's effort level (EFFORTS), "" for the model's default: it may change between messages
         self.pending: dict[str, asyncio.Future] = {}
-        self.busy = False
+        self._turning = False  # a tab turn runs (turn)
+        self._watchers: set[asyncio.Queue] = set()  # the queues of watch(): each gets every broadcast event
         self.created = time.time()
         self._loop = asyncio.get_running_loop()
         self._inbox: asyncio.Queue = asyncio.Queue()
@@ -2219,6 +2331,11 @@ class Session:
         if self.remote is not None and value not in ("read", "edit"):
             raise ValueError("a chat on a lab server wiki may read, or edit documents only")
         self._mode = value
+
+    @property
+    def busy(self) -> bool:
+        """A turn runs: the tab's own, or one sent from another device."""
+        return self._turning or getattr(self._runtime, "owner", "") == "other"
 
     def info(self) -> dict:
         return {"id": self.id, "wiki": self.wiki_name, "agent": self.agent, "model": self.model, "mode": self.mode,
@@ -2249,8 +2366,41 @@ class Session:
 
     def _put(self, event: dict | None) -> None:
         """Queue an event for the reader of this turn. Safe from a worker thread (the openai-compatible loop streams in
-        one), and every event goes the same way so that they keep their order. None ends the turn."""
-        self._loop.call_soon_threadsafe(self._events.put_nowait, event)
+        one), and every event goes the same way so that they keep their order. None ends the turn. In a turn sent from
+        another device (and no tab turn running) the event goes to the watchers instead (a switch_wiki call there)."""
+        if getattr(self._runtime, "owner", "") == "other" and not self._turning:
+            self._loop.call_soon_threadsafe(self.broadcast, event)
+        else:
+            self._loop.call_soon_threadsafe(self._events.put_nowait, event)
+
+    def broadcast(self, event: dict) -> None:
+        """Give an event to every watcher of this chat (watch)."""
+        for queue in list(self._watchers):
+            queue.put_nowait(event)
+
+    async def watch(self) -> AsyncIterator[dict]:
+        """The chat's events outside the tab's own turns, for as long as the chat is open: first its state, then each
+        event of a turn sent from another device. It ends when the chat closes."""
+        queue: asyncio.Queue = asyncio.Queue()
+        self._watchers.add(queue)
+        try:
+            yield {"type": "state", "busy": self.busy, "remote_url": getattr(self, "remote_url", "")}
+            while True:
+                event = await queue.get()
+                if event is None:
+                    return
+                yield event
+        finally:
+            self._watchers.discard(queue)
+
+    def take_pending_wiki(self) -> None:
+        """Take a wiki the person chose during a turn, now that it ends."""
+        name, self.pending_wiki = self.pending_wiki, None
+        if name is not None and name != self.wiki_name:
+            try:
+                self._apply_wiki(name)
+            except Exception as exc:  # noqa: BLE001 - a wiki that went away: say so; the chat stays where it is
+                self._put({"type": "error", "message": f"could not change to wiki '{name}': {type(exc).__name__}: {exc}"[:600]})
 
     async def _serve(self) -> None:
         while True:
@@ -2266,12 +2416,7 @@ class Session:
                 self._put({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
             finally:
                 # a wiki the person chose during the turn is taken now, before the turn's end, so its event reaches them
-                name, self.pending_wiki = self.pending_wiki, None
-                if name is not None and name != self.wiki_name:
-                    try:
-                        self._apply_wiki(name)
-                    except Exception as exc:  # noqa: BLE001 - a wiki that went away: say so; the chat stays where it is
-                        self._put({"type": "error", "message": f"could not change to wiki '{name}': {type(exc).__name__}: {exc}"[:600]})
+                self.take_pending_wiki()
                 self._put(None)
 
     async def turn(self, text: str, knowledge: str = "auto", mode: str | None = None, effort: str | None = None,
@@ -2292,7 +2437,7 @@ class Session:
                 return
         if effort is not None:
             self.effort = effort_of(effort)
-        self.busy = True
+        self._turning = True
         while not self._events.empty():
             self._events.get_nowait()
         yield {"type": "start", "session": self.id, "agent": self.agent, "model": self.model, "mode": self.mode, "knowledge": knowledge}
@@ -2304,7 +2449,7 @@ class Session:
                     break
                 yield event
         finally:
-            self.busy = False
+            self._turning = False
 
     def answer(self, request_id: str, given: Any) -> bool:
         """Hand the person's answer to whatever is waiting for it: yes or no to a change, or their answers to the
@@ -2323,6 +2468,9 @@ class Session:
 
     async def close(self) -> None:
         try:
+            for queue in list(self._watchers):  # the watchers are told, and their streams end
+                queue.put_nowait({"type": "closed"})
+                queue.put_nowait(None)
             await self.stop()
             await self._inbox.put(None)
             with contextlib.suppress(asyncio.TimeoutError, Exception):

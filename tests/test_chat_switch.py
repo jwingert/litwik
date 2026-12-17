@@ -151,11 +151,11 @@ def test_busy_switch_waits() -> None:
             await release.wait()
 
         session._runtime.run = run
-        session.busy = True
+        session._turning = True
         got = session.switch("b")
         check(got == {"wiki": "b", "title": "B", "pending": True}, f"a switch during a turn waits ({got})")
         check(session.wiki_name == "a" and session.pending_wiki == "b", "the chat is still on wiki a, with b pending")
-        session.busy = False  # a turn now runs: the change waits for its end
+        session._turning = False  # a turn now runs: the change waits for its end
         events: list[dict] = []
 
         async def read():
@@ -318,13 +318,18 @@ def test_claude_cwd_stays() -> None:
 
     class StandIn:  # the SDK client, as far as _connect uses it: nothing is started
         def __init__(self, options=None, transport=None):
+            self.queue: asyncio.Queue = asyncio.Queue()
             seen.append(options)
 
         async def connect(self, prompt=None) -> None:
             pass
 
+        async def receive_messages(self):  # stays open until disconnect
+            while (message := await self.queue.get()) is not None:
+                yield message
+
         async def disconnect(self) -> None:
-            pass
+            self.queue.put_nowait(None)
 
     async def go():
         wikis = served()
@@ -369,7 +374,7 @@ def test_tool_switch_while_busy() -> None:
 
     async def go():
         session = open_session()
-        session.busy = True
+        session._turning = True
         got = session._runtime.tools.switch_wiki("b")
         check(session.wiki_name == "b" and session.pending_wiki is None, f"an agent's switch is taken at once ({session.wiki_name}, {got})")
         await session.close()
