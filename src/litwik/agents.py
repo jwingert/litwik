@@ -1964,7 +1964,9 @@ class ClaudeRuntime:
         return PermissionResultAllow(updated_input={"questions": input_data.get("questions", []), "answers": answers})
 
     async def _ask(self, tool_name: str, input_data: dict, context) -> Any:
-        """Claude Code wants to use a tool that is not allowed outright: refuse it in a read-only chat, else ask the user."""
+        """Claude Code wants to use a tool that is not allowed outright: refuse it in a read-only chat, else ask the user.
+        In a turn sent from another device (owner "other") nobody is at the tab to answer: a question is turned down
+        (REMOTE_NO_QUESTIONS), the same refusals run, and what a tab turn would ask about is allowed without asking (D9)."""
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
         mode, short = mode_of(self.session.mode), tool_name.rsplit("__", 1)[-1]
@@ -2153,10 +2155,10 @@ class ClaudeRuntime:
             session.broadcast({"type": "user", "text": text})
 
     def _end_other(self) -> None:
-        """A turn sent from another device has ended. A wiki the person chose meanwhile is taken first, so that its
-        event still reaches the watchers."""
-        self.session.take_pending_wiki()
+        """A turn sent from another device has ended. A wiki the person chose meanwhile is taken then; its event goes
+        to the watchers, the turn's own destination."""
         self.owner = ""
+        self.session.take_pending_wiki(self.session.broadcast)
 
     async def _read(self) -> None:
         """Every message Claude Code writes, all the time, given to exactly one turn: the tab's own (by `_out`), or one
@@ -2175,6 +2177,7 @@ class ClaudeRuntime:
                     if isinstance(message, UserMessage) and ((isinstance(message.content, str) and message.content == self._sent)
                                                              or (isinstance(message.content, list) and self._sent == "")):
                         self.owner = "tab"  # the tab's own message, replayed: the tab already shows it
+                        self._sent = None  # taken: a later message with the same text is not this turn's
                         continue
                     if isinstance(message, UserMessage) and (isinstance(message.content, str) or all(
                             isinstance(block, TextBlock) for block in message.content)):
@@ -2209,6 +2212,8 @@ class ClaudeRuntime:
     async def run(self, text: str, emit: Emit, knowledge: str = "auto", images: list[dict] | None = None) -> None:
         from claude_agent_sdk import ResultMessage
 
+        if getattr(self, "broken", False):  # Claude Code's output stopped (_read): closed now, started again below
+            await self.close()
         self.emit = emit
         self.knowledge = knowledge
         # a chat billed by use is held to the month's limit, as the other agents' chats are
@@ -2216,8 +2221,6 @@ class ClaudeRuntime:
             emit({"type": "error", "message": f"Not sent: {spend.reached_text()}."})
             emit({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
             return
-        if self.broken:  # Claude Code's output stopped (_read): it is started again below
-            await self.close()
         # Claude Code's tools are fixed when it starts: a switch to or from its full tools starts it again, and it goes
         # on with the same conversation
         # (and so does a switch to or from auto mode, or another effort)
@@ -2357,21 +2360,27 @@ class Session:
             return {"wiki": wiki_name, "title": title, "pending": True}
         return self._apply_wiki(wiki_name)
 
-    def _apply_wiki(self, wiki_name: str) -> dict:
+    def _apply_wiki(self, wiki_name: str, put: Emit | None = None) -> dict:
         self.wiki = dataclasses.replace(self.served[wiki_name], documents_dir=self.documents_dir)  # D27
         self.wiki_name = wiki_name
         self._runtime.rebind()
-        self._put({"type": "wiki", "wiki": wiki_name, "title": self.wiki.title})
+        (put or self._put)({"type": "wiki", "wiki": wiki_name, "title": self.wiki.title})
         return {"wiki": wiki_name, "title": self.wiki.title, "pending": False}
 
     def _put(self, event: dict | None) -> None:
-        """Queue an event for the reader of this turn. Safe from a worker thread (the openai-compatible loop streams in
-        one), and every event goes the same way so that they keep their order. None ends the turn. In a turn sent from
-        another device (and no tab turn running) the event goes to the watchers instead (a switch_wiki call there)."""
-        if getattr(self._runtime, "owner", "") == "other" and not self._turning:
+        """Queue an event for the turn that runs now. Safe from a worker thread (the openai-compatible loop streams in
+        one). In a turn sent from another device the event goes to the watchers (a switch_wiki call there); else to the
+        tab's turn (_put_tab)."""
+        if getattr(self._runtime, "owner", "") == "other":
             self._loop.call_soon_threadsafe(self.broadcast, event)
         else:
-            self._loop.call_soon_threadsafe(self._events.put_nowait, event)
+            self._put_tab(event)
+
+    def _put_tab(self, event: dict | None) -> None:
+        """Queue an event for the tab's own turn, whatever turn the reader is in: the tab's run, its failure and its
+        end (None) go only this way, so a turn from another device that starts as the tab's turn ends takes none of
+        them. Safe from a worker thread, and every event goes the same way so that they keep their order."""
+        self._loop.call_soon_threadsafe(self._events.put_nowait, event)
 
     def broadcast(self, event: dict) -> None:
         """Give an event to every watcher of this chat (watch)."""
@@ -2393,14 +2402,16 @@ class Session:
         finally:
             self._watchers.discard(queue)
 
-    def take_pending_wiki(self) -> None:
-        """Take a wiki the person chose during a turn, now that it ends."""
+    def take_pending_wiki(self, put: Emit | None = None) -> None:
+        """Take a wiki the person chose during a turn, now that it ends; its events go to `put`, the ending turn's
+        destination (by default _put)."""
+        put = put or self._put
         name, self.pending_wiki = self.pending_wiki, None
         if name is not None and name != self.wiki_name:
             try:
-                self._apply_wiki(name)
+                self._apply_wiki(name, put)
             except Exception as exc:  # noqa: BLE001 - a wiki that went away: say so; the chat stays where it is
-                self._put({"type": "error", "message": f"could not change to wiki '{name}': {type(exc).__name__}: {exc}"[:600]})
+                put({"type": "error", "message": f"could not change to wiki '{name}': {type(exc).__name__}: {exc}"[:600]})
 
     async def _serve(self) -> None:
         while True:
@@ -2411,13 +2422,13 @@ class Session:
             text, knowledge, images = item
             try:
                 # (no images: the call a runtime takes without them)
-                await self._runtime.run(text, self._put, knowledge, **({"images": images} if images else {}))
+                await self._runtime.run(text, self._put_tab, knowledge, **({"images": images} if images else {}))
             except Exception as exc:  # noqa: BLE001 - the chat reports the failure and stays usable
-                self._put({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
+                self._put_tab({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
             finally:
                 # a wiki the person chose during the turn is taken now, before the turn's end, so its event reaches them
-                self.take_pending_wiki()
-                self._put(None)
+                self.take_pending_wiki(self._put_tab)
+                self._put_tab(None)
 
     async def turn(self, text: str, knowledge: str = "auto", mode: str | None = None, effort: str | None = None,
                    images: list[dict] | None = None) -> AsyncIterator[dict]:

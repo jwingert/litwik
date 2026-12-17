@@ -42,12 +42,17 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage, Tex
 
 from litwik import agents, build, common, config  # noqa: E402
 
+ROOT_B = T / "wikis" / "b"
+ROOT_B.mkdir(parents=True)
+(ROOT_B / "wiki.toml").write_text(f'name = "b"\ntitle = "B"\n\n[kb]\ndir = "{(T / "kb" / "b").as_posix()}"\n', encoding="utf-8")
 WIKI = config.load(ROOT / "wiki.toml")
-WIKI.kb_dir.mkdir(parents=True, exist_ok=True)
-conn = common.connect(WIKI.db_path)
-conn.executescript(build.SCHEMA)
-conn.commit()
-conn.close()
+WIKI_B = config.load(ROOT_B / "wiki.toml")
+for wiki in (WIKI, WIKI_B):
+    wiki.kb_dir.mkdir(parents=True, exist_ok=True)
+    conn = common.connect(wiki.db_path)
+    conn.executescript(build.SCHEMA)
+    conn.commit()
+    conn.close()
 
 RESULTS: list[tuple[bool, str]] = []
 GONE = "RuntimeError: Claude Code stopped answering; the next message starts it again."
@@ -110,9 +115,9 @@ class Feed:
         self.queue.put_nowait(None)
 
 
-def opened(mode: str = "read") -> tuple[agents.Session, Feed]:
+def opened(mode: str = "read", served: dict | None = None) -> tuple[agents.Session, Feed]:
     """A Claude chat on wiki a whose client is a Feed, its reader running (call from a running event loop)."""
-    session = agents.Session("a", WIKI, "claude", agents.BUILT_IN["claude"], "", mode, "http://127.0.0.1:9", {"a": WIKI})
+    session = agents.Session("a", WIKI, "claude", agents.BUILT_IN["claude"], "", mode, "http://127.0.0.1:9", served or {"a": WIKI})
     rt, feed = session._runtime, Feed()
     rt.client, rt.billed = feed, False
     rt.full = agents.full_tools(session.mode)
@@ -364,6 +369,97 @@ def test_reader_gone() -> None:
     asyncio.run(go())
 
 
+def test_same_text_after_tab_turn() -> None:
+    print("test_same_text_after_tab_turn")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        # right after the tab turn's end, a phone message with the very text the tab sent
+        feed.answers.append([said("local answer"), result(), UserMessage(content="local"), said("remote answer"), result()])
+        events = await tab(session, "local")
+        await until(lambda: any(e["type"] == "done" for e in got))
+        check(texts(events) == "local answer", f"the tab turn gets its own answer ({texts(events)!r})")
+        kinds = [e["type"] for e in got]
+        check(kinds == ["state", "start", "user", "text", "done"] and texts(got) == "remote answer",
+              f"the phone message with the tab's text is a turn of its own, for the watchers ({got})")
+        check(session.busy is False, "the chat is free afterwards")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_broken_closed_before_spend_check() -> None:
+    print("test_broken_closed_before_spend_check")
+
+    async def go():
+        session, feed = opened()
+        rt = session._runtime
+        rt.broken, rt.billed = True, True
+        real = agents.spend.left
+        agents.spend.left = lambda *a, **k: 0
+        try:
+            events = await asyncio.wait_for(tab(session, "hello"), 10)
+        finally:
+            agents.spend.left = real
+        check(events and events[1]["type"] == "error" and events[1]["message"].startswith("Not sent:"),
+              f"the month's limit refuses the message ({events[1:2]})")
+        check(rt.client is None and rt._reader is None and rt.broken is False and feed.queries == [],
+              f"the broken Claude Code is closed first ({rt.client}, {rt.broken})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_remote_events_while_tab_drains() -> None:
+    print("test_remote_events_while_tab_drains")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        rt = session._runtime
+        session._turning, rt.owner = True, "other"  # a tab turn still turning its last messages, a remote turn begun
+        session._put({"type": "wiki", "wiki": "a", "title": "A"})
+        await settle(3)
+        check({"type": "wiki", "wiki": "a", "title": "A"} in got and session._events.empty(),
+              f"an event of the other device's turn goes to the watchers, not the tab ({got})")
+        session._put_tab({"type": "done"})
+        await settle(3)
+        check(session._events.qsize() == 1 and {"type": "done"} not in got, "the tab's own events still go to the tab")
+        session._turning, rt.owner = False, ""
+        while not session._events.empty():
+            session._events.get_nowait()
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_pending_wiki_after_remote_turn() -> None:
+    print("test_pending_wiki_after_remote_turn")
+
+    async def go():
+        session, feed = opened(served={"a": WIKI, "b": WIKI_B})
+        got, task = watching(session)
+        await settle()
+        feed.feed(UserMessage(content="from phone"), said("working"))
+        await settle()
+        chosen = session.switch("b")
+        check(chosen.get("pending") is True, f"a wiki chosen during the other device's turn waits ({chosen})")
+        feed.feed(result())
+        await until(lambda: any(e["type"] == "wiki" for e in got))
+        check(session.wiki_name == "b" and session._runtime.owner == "", f"taken once the turn ends ({session.wiki_name})")
+        kinds = [e["type"] for e in got]
+        check(kinds[-2:] == ["done", "wiki"] and session._events.empty(), f"its event goes to the watchers, after done ({kinds})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
 def test_watch_closed() -> None:
     print("test_watch_closed")
 
@@ -391,6 +487,10 @@ if __name__ == "__main__":
     test_remote_turn_knowledge_auto()
     test_reader_gone()
     test_watch_closed()
+    test_same_text_after_tab_turn()
+    test_broken_closed_before_spend_check()
+    test_remote_events_while_tab_drains()
+    test_pending_wiki_after_remote_turn()
     failed = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
