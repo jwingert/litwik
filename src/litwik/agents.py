@@ -1546,7 +1546,7 @@ class ClaudeRuntime:
         # one sent from another device ("other"), or none yet ("")
         self.owner = ""
         self._sent: str | None = None  # the text of a tab message not yet replayed ("": the next replayed list, a message with pictures)
-        self._out: asyncio.Queue = asyncio.Queue()  # the tab turn's messages, from the reader
+        self._out: asyncio.Queue = asyncio.Queue()  # the tab turn's events, translated by the reader
         self._reader: asyncio.Task | None = None
         self.broken = False  # the reader ended: the next tab message starts Claude Code again
 
@@ -2147,6 +2147,7 @@ class ClaudeRuntime:
     def _start_other(self, text: str) -> None:
         """A turn sent from another device begins: its events go to the chat's watchers."""
         self.owner = "other"
+        self.streamed = False
         self.knowledge = "auto"  # the guard reads it: the other device chose no knowledge system (D11)
         session = self.session
         session.broadcast({"type": "start", "session": session.id, "agent": session.agent, "model": session.model,
@@ -2155,15 +2156,16 @@ class ClaudeRuntime:
             session.broadcast({"type": "user", "text": text})
 
     def _end_other(self) -> None:
-        """A turn sent from another device has ended. A wiki the person chose meanwhile is taken then; its event goes
-        to the watchers, the turn's own destination."""
-        self.owner = ""
+        """A turn sent from another device has ended. A wiki the person chose meanwhile is taken first, while the turn
+        is still the other device's, so its event goes to the watchers."""
         self.session.take_pending_wiki(self.session.broadcast)
+        self.owner = ""
 
     async def _read(self) -> None:
-        """Every message Claude Code writes, all the time, given to exactly one turn: the tab's own (by `_out`), or one
-        sent from another device (made into events for the watchers here)."""
-        from claude_agent_sdk import ResultMessage, SystemMessage, TextBlock, UserMessage
+        """Every message Claude Code writes, all the time, given to exactly one turn: the tab's own (its events by
+        `_out`), or one sent from another device (its events to the watchers). This is the one place messages are made
+        into events (_translate), in the order Claude Code wrote them, so the ledger and `streamed` see turns in order (D19)."""
+        from claude_agent_sdk import ConversationResetMessage, RateLimitEvent, ResultMessage, SystemMessage, TextBlock, UserMessage
 
         def said_text(message) -> str | None:
             """The text of a message a person sent (plain text, or text blocks only); None for any other message."""
@@ -2183,11 +2185,14 @@ class ClaudeRuntime:
                     if source is not None:  # the program itself says whether it runs on a key ("none": the plan's sign-in)
                         self.billed = source not in ("", "none")
                     continue
+                if self.owner == "" and isinstance(message, (RateLimitEvent, ConversationResetMessage)):
+                    continue  # no turn runs: these start none (D21)
                 if self.owner == "":
                     if isinstance(message, UserMessage) and ((isinstance(message.content, str) and message.content == self._sent)
                                                              or (isinstance(message.content, list) and self._sent == "")):
                         self.owner = "tab"  # the tab's own message, replayed: the tab already shows it
                         self._sent = None  # taken: a later message with the same text is not this turn's
+                        self.streamed = False
                         continue
                     text = said_text(message)
                     if text is not None:
@@ -2195,10 +2200,16 @@ class ClaudeRuntime:
                         continue
                     self._start_other("")  # a turn whose text did not come back (A3)
                 if self.owner == "tab":
-                    if isinstance(message, UserMessage) and isinstance(message.content, str):  # a phone message taken into this turn (N3)
-                        self._out.put_nowait({"type": "user", "text": message.content, "remote": True})
-                    else:
-                        self._out.put_nowait(message)
+                    text = said_text(message)
+                    if text is not None:  # a phone message Claude Code took into this turn (N3)
+                        self._out.put_nowait({"type": "user", "text": text, "remote": True})
+                        continue
+                    try:
+                        await self._translate(message, self._out.put_nowait)
+                    except Exception as exc:  # noqa: BLE001 - the tab's turn is told; the reader goes on
+                        self._out.put_nowait({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
+                        if isinstance(message, ResultMessage):  # its done was not made: the tab's turn still ends
+                            self._out.put_nowait({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
                     if isinstance(message, ResultMessage):
                         self.owner = ""
                     continue
@@ -2211,6 +2222,8 @@ class ClaudeRuntime:
                     await self._translate(message, self.session.broadcast)
                 except Exception as exc:  # noqa: BLE001 - the watchers are told; the reader goes on
                     self.session.broadcast({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
+                    if isinstance(message, ResultMessage):  # its done was not made: the watchers still see the end
+                        self.session.broadcast({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
                 if isinstance(message, ResultMessage):
                     self._end_other()
         except Exception:  # noqa: BLE001 - whatever ended it, the same end below
@@ -2224,8 +2237,6 @@ class ClaudeRuntime:
         self.broken = True
 
     async def run(self, text: str, emit: Emit, knowledge: str = "auto", images: list[dict] | None = None) -> None:
-        from claude_agent_sdk import ResultMessage
-
         if getattr(self, "broken", False):  # Claude Code's output stopped (_read): closed now, started again below
             await self.close()
         self.emit = emit
@@ -2245,6 +2256,13 @@ class ClaudeRuntime:
             await self._connect()
         while not self._out.empty():  # what an earlier turn left (a reader that stopped before this start)
             self._out.get_nowait()
+        # from here to query, no await: the reader cannot end, or a turn from another device start, unseen
+        if self.broken:  # the reader ended during the spend check or the start: nothing is sent (D18)
+            raise RuntimeError(GONE)
+        if self.owner == "other":  # a turn from another device began after Session.turn's busy check (D20)
+            emit({"type": "error", "message": "This chat is still answering the last message."})
+            emit({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
+            return
         try:
             # "/name" of a skill or command Claude Code listed (not one of its built-in commands) runs it: it goes as typed,
             # with no note, and the notes wait for the next plain message (D12). A message with pictures is never a command.
@@ -2272,16 +2290,12 @@ class ClaudeRuntime:
                 else:
                     self._sent = unmentioned(note + text)
                     await self.client.query(self._sent)
-            self.streamed = False
-            while True:
-                message = await self._out.get()
-                if message is READER_GONE:
+            while True:  # the events the reader made of this turn's messages, until its done
+                event = await self._out.get()
+                if event is READER_GONE:
                     raise RuntimeError(GONE)
-                if isinstance(message, dict):  # an event the reader made (a phone message inside this turn)
-                    emit(message)
-                    continue
-                await self._translate(message, emit)
-                if isinstance(message, ResultMessage):
+                emit(event)
+                if event.get("type") == "done":
                     break
         finally:
             self._sent = None

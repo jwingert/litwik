@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
 import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -67,9 +69,10 @@ def said(text: str) -> AssistantMessage:
     return AssistantMessage(content=[TextBlock(text=text)], model="stand-in")
 
 
-def result() -> ResultMessage:
+def result(cost: float = 0.0) -> ResultMessage:
+    """A turn's end; `cost` is the session's running total in dollars, as Claude Code reports it."""
     return ResultMessage(subtype="success", duration_ms=5, duration_api_ms=4, is_error=False, num_turns=1, session_id="s",
-                         total_cost_usd=0.0, usage={"input_tokens": 3, "output_tokens": 2})
+                         total_cost_usd=cost, usage={"input_tokens": 3, "output_tokens": 2})
 
 
 class Feed:
@@ -474,6 +477,7 @@ def test_watch_closed() -> None:
 
     asyncio.run(go())
 
+
 def test_second_phone_message_in_remote_turn() -> None:
     print("test_second_phone_message_in_remote_turn")
 
@@ -488,6 +492,122 @@ def test_second_phone_message_in_remote_turn() -> None:
         check(users == [{"type": "user", "text": "first"}, {"type": "user", "text": "second"}, {"type": "user", "text": "third"}],
               f"every message sent there during the turn reaches the watchers ({users})")
         check([e["type"] for e in got].count("start") == 1, "in the one turn")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_ledger_in_order() -> None:
+    print("test_ledger_in_order")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        rt = session._runtime
+        logged: list = []
+        real = rt._ledger
+
+        async def ledger(message):
+            logged.append(message.total_cost_usd)
+            await real(message)
+
+        rt._ledger = ledger
+        # the tab turn's end (running total 1), then at once a turn from another device (running total 2)
+        feed.answers.append([said("local answer"), result(1.0), UserMessage(content="phone"), said("remote answer"), result(2.0)])
+        events = await tab(session, "local")
+        await until(lambda: any(e["type"] == "done" for e in got))
+        check(logged == [1.0, 2.0], f"the ledger records the tab's cost first ({logged})")
+        check(rt.totals[2] == 2.0, f"the chat's total is 2 ({rt.totals})")
+        check(texts(events) == "local answer" and texts(got) == "remote answer", f"each turn its own answer ({texts(events)!r}, {texts(got)!r})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_remote_starts_before_query() -> None:
+    print("test_remote_starts_before_query")
+
+    async def go():
+        session, feed = opened()
+        rt = session._runtime
+        turn = session.turn("x")
+        first = await turn.__anext__()  # Session.turn's busy check has passed: its start is out
+        rt.owner = "other"  # a turn from another device starts before the tab's message is sent
+        events = []
+
+        async def rest():
+            async for event in turn:
+                events.append(event)
+
+        with contextlib.suppress(asyncio.TimeoutError):  # (a tab turn that waits for an answer never ends)
+            await asyncio.wait_for(rest(), 10)
+        check(first["type"] == "start", f"the tab turn started ({first})")
+        check(events == [{"type": "error", "message": "This chat is still answering the last message."},
+                         {"type": "done", "duration_ms": 0, "usage": {}, "stopped": False}],
+              f"the tab's events are the refusal and done ({events})")
+        check(feed.queries == [], f"nothing is sent ({feed.queries})")
+        rt.owner = ""
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_reader_gone_before_query() -> None:
+    print("test_reader_gone_before_query")
+
+    async def go():
+        session, feed = opened()
+        rt = session._runtime
+        rt.billed = True
+        loop = asyncio.get_running_loop()
+
+        def left(*a, **k):  # the reader ends while the month's limit is read
+            loop.call_soon_threadsafe(feed.queue.put_nowait, None)
+            for _ in range(200):
+                if rt.broken:
+                    break
+                time.sleep(0.01)
+            return 100.0
+
+        real = agents.spend.left
+        agents.spend.left = left
+        try:
+            events = await asyncio.wait_for(tab(session, "hello"), 10)
+        finally:
+            agents.spend.left = real
+        check(events and events[-1] == {"type": "error", "message": GONE}, f"the tab turn ends with the error ({events[-1:]})")
+        check(feed.queries == [], f"nothing is sent ({feed.queries})")
+        rt.billed = False
+        made = Feed.made
+        real_client = claude_agent_sdk.ClaudeSDKClient
+        claude_agent_sdk.ClaudeSDKClient = Feed
+        try:
+            again = await asyncio.wait_for(tab(session, "hello"), 10)
+        finally:
+            claude_agent_sdk.ClaudeSDKClient = real_client
+        check(Feed.made == made + 1 and rt.client is not feed, f"the next message starts Claude Code again ({Feed.made - made})")
+        check(texts(again) == "answer" and again[-1]["type"] == "done", f"and is answered ({again})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_rate_limit_not_a_turn() -> None:
+    print("test_rate_limit_not_a_turn")
+    from claude_agent_sdk import RateLimitEvent
+    from claude_agent_sdk.types import RateLimitInfo
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        feed.feed(RateLimitEvent(rate_limit_info=RateLimitInfo(status="allowed_warning"), uuid="u", session_id="s"))
+        await settle()
+        check([e["type"] for e in got] == ["state"], f"a rate-limit event with no turn starts none ({got})")
+        check(session.busy is False, "the chat stays free")
         await session.close()
         await asyncio.wait_for(task, 5)
 
@@ -511,6 +631,10 @@ if __name__ == "__main__":
     test_remote_events_while_tab_drains()
     test_pending_wiki_after_remote_turn()
     test_second_phone_message_in_remote_turn()
+    test_ledger_in_order()
+    test_remote_starts_before_query()
+    test_reader_gone_before_query()
+    test_rate_limit_not_a_turn()
     failed = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
