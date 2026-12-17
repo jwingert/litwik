@@ -2165,6 +2165,16 @@ class ClaudeRuntime:
         sent from another device (made into events for the watchers here)."""
         from claude_agent_sdk import ResultMessage, SystemMessage, TextBlock, UserMessage
 
+        def said_text(message) -> str | None:
+            """The text of a message a person sent (plain text, or text blocks only); None for any other message."""
+            if not isinstance(message, UserMessage):
+                return None
+            if isinstance(message.content, str):
+                return message.content
+            if all(isinstance(block, TextBlock) for block in message.content):
+                return "".join(block.text for block in message.content)
+            return None
+
         client = self.client
         try:
             async for message in client.receive_messages():
@@ -2179,10 +2189,9 @@ class ClaudeRuntime:
                         self.owner = "tab"  # the tab's own message, replayed: the tab already shows it
                         self._sent = None  # taken: a later message with the same text is not this turn's
                         continue
-                    if isinstance(message, UserMessage) and (isinstance(message.content, str) or all(
-                            isinstance(block, TextBlock) for block in message.content)):
-                        content = message.content
-                        self._start_other(content if isinstance(content, str) else "".join(block.text for block in content))
+                    text = said_text(message)
+                    if text is not None:
+                        self._start_other(text)
                         continue
                     self._start_other("")  # a turn whose text did not come back (A3)
                 if self.owner == "tab":
@@ -2192,6 +2201,11 @@ class ClaudeRuntime:
                         self._out.put_nowait(message)
                     if isinstance(message, ResultMessage):
                         self.owner = ""
+                    continue
+                text = said_text(message)
+                if text is not None:  # another message sent there, taken into this turn: _translate shows no user text
+                    if text:
+                        self.session.broadcast({"type": "user", "text": text})
                     continue
                 try:  # "other"
                     await self._translate(message, self.session.broadcast)

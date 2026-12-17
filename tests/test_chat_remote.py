@@ -474,6 +474,25 @@ def test_watch_closed() -> None:
 
     asyncio.run(go())
 
+def test_second_phone_message_in_remote_turn() -> None:
+    print("test_second_phone_message_in_remote_turn")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        feed.feed(UserMessage(content="first"), UserMessage(content="second"),
+                  UserMessage(content=[TextBlock("third")]), said("answer"), result())
+        await until(lambda: any(e["type"] == "done" for e in got))
+        users = [e for e in got if e["type"] == "user"]
+        check(users == [{"type": "user", "text": "first"}, {"type": "user", "text": "second"}, {"type": "user", "text": "third"}],
+              f"every message sent there during the turn reaches the watchers ({users})")
+        check([e["type"] for e in got].count("start") == 1, "in the one turn")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
 
 if __name__ == "__main__":
     test_options_replay()
@@ -491,6 +510,7 @@ if __name__ == "__main__":
     test_broken_closed_before_spend_check()
     test_remote_events_while_tab_drains()
     test_pending_wiki_after_remote_turn()
+    test_second_phone_message_in_remote_turn()
     failed = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
