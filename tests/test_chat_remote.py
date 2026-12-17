@@ -30,7 +30,7 @@ os.environ["USERPROFILE"] = str(T / "user")
 os.environ["LITWIK_HOME"] = str(T / "home")
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
-for var in ("LITWIK_KB_DIR", "LITWIK_DB", "CLAUDE_CONFIG_DIR"):
+for var in ("LITWIK_KB_DIR", "LITWIK_DB", "CLAUDE_CONFIG_DIR", "LITWIK_SPEND_DIR"):  # the ledger file stays in the temp LITWIK_HOME
     os.environ.pop(var, None)
 
 ROOT = T / "wikis" / "a"
@@ -514,13 +514,22 @@ def test_ledger_in_order() -> None:
             await real(message)
 
         rt._ledger = ledger
-        recorded: list = []  # what the ledger writes: (dollars since the last entry, wiki, tool)
+        recorded: list = []  # what the ledger writes, in order: (dollars since the last entry, wiki, tool)
+        real_record, real_unbilled = agents.spend.record, agents.spend.record_unbilled
+
+        def chat_total() -> float:  # what the ledger file holds for wiki a: billed dollars and the estimate on a plan
+            return agents.spend.spent()["by_wiki"].get("a", 0.0) + agents.spend.unbilled(wiki="a")["estimated_usd"]
 
         def record(wiki, tool, model, input_tokens, output_tokens=0, usd=None, **kwargs):
             recorded.append((usd, wiki, tool))
+            real_record(wiki, tool, model, input_tokens, output_tokens, usd, **kwargs)
 
-        real_record, real_unbilled = agents.spend.record, agents.spend.record_unbilled
-        agents.spend.record = agents.spend.record_unbilled = record
+        def record_unbilled(wiki, tool, model, input_tokens, output_tokens=0, usd=None, **kwargs):
+            recorded.append((usd, wiki, tool))
+            real_unbilled(wiki, tool, model, input_tokens, output_tokens, usd, **kwargs)
+
+        before = chat_total()
+        agents.spend.record, agents.spend.record_unbilled = record, record_unbilled
         try:
             # the tab turn's end (running total 1), then at once a turn from another device (running total 2)
             feed.answers.append([said("local answer"), result(1.0), UserMessage(content="phone"), said("remote answer"), result(2.0)])
@@ -530,7 +539,8 @@ def test_ledger_in_order() -> None:
             agents.spend.record, agents.spend.record_unbilled = real_record, real_unbilled
         check(logged == [1.0, 2.0], f"the ledger takes the tab's end first ({logged})")
         check(recorded == [(1.0, "a", "chat"), (1.0, "a", "chat")], f"each turn's cost is recorded once, in order ({recorded})")
-        check(sum(usd for usd, _, _ in recorded) == 2.0, f"the chat's recorded total is 2 ({recorded})")
+        after = chat_total()
+        check(abs(after - before - 2.0) < 1e-9, f"the ledger file's total for the chat grows by 2 ({before} -> {after})")
         check(texts(events) == "local answer" and texts(got) == "remote answer", f"each turn its own answer ({texts(events)!r}, {texts(got)!r})")
         await session.close()
         await asyncio.wait_for(task, 5)
