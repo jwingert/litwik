@@ -514,12 +514,23 @@ def test_ledger_in_order() -> None:
             await real(message)
 
         rt._ledger = ledger
-        # the tab turn's end (running total 1), then at once a turn from another device (running total 2)
-        feed.answers.append([said("local answer"), result(1.0), UserMessage(content="phone"), said("remote answer"), result(2.0)])
-        events = await tab(session, "local")
-        await until(lambda: any(e["type"] == "done" for e in got))
-        check(logged == [1.0, 2.0], f"the ledger records the tab's cost first ({logged})")
-        check(rt.totals[2] == 2.0, f"the chat's total is 2 ({rt.totals})")
+        recorded: list = []  # what the ledger writes: (dollars since the last entry, wiki, tool)
+
+        def record(wiki, tool, model, input_tokens, output_tokens=0, usd=None, **kwargs):
+            recorded.append((usd, wiki, tool))
+
+        real_record, real_unbilled = agents.spend.record, agents.spend.record_unbilled
+        agents.spend.record = agents.spend.record_unbilled = record
+        try:
+            # the tab turn's end (running total 1), then at once a turn from another device (running total 2)
+            feed.answers.append([said("local answer"), result(1.0), UserMessage(content="phone"), said("remote answer"), result(2.0)])
+            events = await tab(session, "local")
+            await until(lambda: any(e["type"] == "done" for e in got) and len(recorded) >= 2)
+        finally:
+            agents.spend.record, agents.spend.record_unbilled = real_record, real_unbilled
+        check(logged == [1.0, 2.0], f"the ledger takes the tab's end first ({logged})")
+        check(recorded == [(1.0, "a", "chat"), (1.0, "a", "chat")], f"each turn's cost is recorded once, in order ({recorded})")
+        check(sum(usd for usd, _, _ in recorded) == 2.0, f"the chat's recorded total is 2 ({recorded})")
         check(texts(events) == "local answer" and texts(got) == "remote answer", f"each turn its own answer ({texts(events)!r}, {texts(got)!r})")
         await session.close()
         await asyncio.wait_for(task, 5)
@@ -530,12 +541,15 @@ def test_ledger_in_order() -> None:
 def test_remote_starts_before_query() -> None:
     print("test_remote_starts_before_query")
 
-    async def go():
+    async def go(restart: bool):
         session, feed = opened()
         rt = session._runtime
-        turn = session.turn("x")
+        reader = rt._reader
+        if restart:  # the tab's turn would start Claude Code again (its tools changed): the restart must not end the other turn
+            rt.full = not rt.full
+        turn = session.turn("x", knowledge="papers")
         first = await turn.__anext__()  # Session.turn's busy check has passed: its start is out
-        rt.owner = "other"  # a turn from another device starts before the tab's message is sent
+        rt.owner, rt.knowledge = "other", "auto"  # a turn from another device starts before the tab's message is sent (Do 6)
         events = []
 
         async def rest():
@@ -547,12 +561,21 @@ def test_remote_starts_before_query() -> None:
         check(first["type"] == "start", f"the tab turn started ({first})")
         check(events == [{"type": "error", "message": "This chat is still answering the last message."},
                          {"type": "done", "duration_ms": 0, "usage": {}, "stopped": False}],
-              f"the tab's events are the refusal and done ({events})")
+              f"the tab's events are the refusal and done (restart {restart}: {events})")
         check(feed.queries == [], f"nothing is sent ({feed.queries})")
+        check(rt.knowledge == "auto", f"the other device's turn keeps its knowledge (restart {restart}: {rt.knowledge})")
+        check(rt.client is feed and rt._reader is reader and not reader.done() and rt.owner == "other",
+              f"Claude Code and its reader go on with the other device's turn (restart {restart})")
         rt.owner = ""
         await session.close()
 
-    asyncio.run(go())
+    real = claude_agent_sdk.ClaudeSDKClient
+    claude_agent_sdk.ClaudeSDKClient = Feed  # (a restart that went ahead would start a stand-in, never Claude Code)
+    try:
+        asyncio.run(go(False))
+        asyncio.run(go(True))
+    finally:
+        claude_agent_sdk.ClaudeSDKClient = real
 
 
 def test_reader_gone_before_query() -> None:

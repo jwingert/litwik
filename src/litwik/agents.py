@@ -447,6 +447,7 @@ SETUP_RUN_ONLY = ("This run only fills in the wiki's setup (save_scope, save_que
 REMOTE_NO_QUESTIONS = "The person is on another device and cannot answer questions here: ask in your reply instead."
 READER_GONE = object()  # put on a tab turn's queue when Claude Code's output stops (ClaudeRuntime._read)
 GONE = "Claude Code stopped answering; the next message starts it again."
+BUSY = "This chat is still answering the last message."
 SETUP_ROUNDS = 90  # tool rounds a setup run may take with an openai-compatible agent: it tries dozens of searches
 # What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run; or,
 # for Claude Code only and by the person's own choice in the pane, work with Claude Code's full tools ("full": commands,
@@ -2239,8 +2240,7 @@ class ClaudeRuntime:
     async def run(self, text: str, emit: Emit, knowledge: str = "auto", images: list[dict] | None = None) -> None:
         if getattr(self, "broken", False):  # Claude Code's output stopped (_read): closed now, started again below
             await self.close()
-        self.emit = emit
-        self.knowledge = knowledge
+        self.emit = emit  # (_connect's notes go to this turn)
         # a chat billed by use is held to the month's limit, as the other agents' chats are
         if self.billed and await asyncio.to_thread(spend.left) <= 0:
             emit({"type": "error", "message": f"Not sent: {spend.reached_text()}."})
@@ -2251,6 +2251,10 @@ class ClaudeRuntime:
         # (and so does a switch to or from auto mode, or another effort)
         if self.client is not None and (full_tools(self.session.mode) != self.full or self.started != (
                 mode_of(self.session.mode) == "auto", effort_of(getattr(self.session, "effort", "")))):
+            if self.owner == "other":  # a restart would end a turn from another device that began after the busy check (D20)
+                emit({"type": "error", "message": BUSY})
+                emit({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
+                return
             await self.close()
         if self.client is None:
             await self._connect()
@@ -2260,9 +2264,11 @@ class ClaudeRuntime:
         if self.broken:  # the reader ended during the spend check or the start: nothing is sent (D18)
             raise RuntimeError(GONE)
         if self.owner == "other":  # a turn from another device began after Session.turn's busy check (D20)
-            emit({"type": "error", "message": "This chat is still answering the last message."})
+            emit({"type": "error", "message": BUSY})
             emit({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
             return
+        # the tab's turn is admitted: only now its knowledge choice (the guard of a running turn from another device reads it)
+        self.knowledge = knowledge
         try:
             # "/name" of a skill or command Claude Code listed (not one of its built-in commands) runs it: it goes as typed,
             # with no note, and the notes wait for the next plain message (D12). A message with pictures is never a command.
