@@ -562,6 +562,8 @@ check(Path(o.cwd) == AC.root and o.model == "sonnet" and o.setting_sources == ["
       and o.include_partial_messages and o.max_turns == agents.CLAUDE_TURNS,
       "Claude Code runs in the wiki's folder with the chosen model, loads the user's and the folder's own shared and local settings (the wiki's "
       "CLAUDE.md among them, so it is not copied into the instructions), and has a cap on turns")
+check(o.max_buffer_size == agents.MESSAGE_BYTES == 64 * 1024 * 1024,
+      f"a chat reads a message up to 64 MB from Claude Code, so a linked figure it looks at does not end it ({o.max_buffer_size})")
 told_file = Path(o.extra_args["append-system-prompt-file"])
 check("append" not in o.system_prompt and "\r\n" not in TOLD[-1] and not told_file.exists() and not told_file.parent.exists(),
       "the instructions reach it in a file (as written: no \\r\\n), not on the command line, and the file is gone once it has started")

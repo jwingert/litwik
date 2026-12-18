@@ -130,6 +130,8 @@ def _project_slug(folder: Path | str) -> str:
     return f"{slug[:200]}-{out}"
 
 
+MESSAGE_BYTES = 64 * 1024 * 1024  # the largest message read from Claude Code: a figure image comes back whole (the SDK's 1 MB once
+                                  # ended a writer that read one, 2026-11-27, and a chat that looked at a linked figure, 2026-12-17)
 NOWHERE = Path("/litwik-refused-path")  # what a path the chat may not even look up stands for: inside no folder
 # An "@" that starts a word in a message makes Claude Code (before 2.1.248) read the file or folder it names into the
 # message, outside its tools, this chat's guard and the folders it may read (an @-mention); and a message that starts
@@ -2029,6 +2031,8 @@ class ClaudeRuntime:
             else {DOCS_SERVER: self._remote_document_tools()},
             # (MCP servers still come only from litwik's own config: strict_mcp_config)
             strict_mcp_config=True, setting_sources=["user", "project", "local"] if remote is None else ["user"], include_partial_messages=True,
+            # a picture the chat looks at (view_linked_image) comes back in one message, often past the SDK's 1 MB
+            max_buffer_size=MESSAGE_BYTES,
             max_turns=CLAUDE_SETUP_TURNS if mode == "setup" else CLAUDE_FULL_TURNS if full else CLAUDE_TURNS,
             # the environment as it was before litwik set PYTHONSAFEPATH for its own tools: a script the chat runs
             # keeps its own folder on its import path (empty is unset, for Python)
