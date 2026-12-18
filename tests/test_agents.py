@@ -308,6 +308,8 @@ class _Chat:  # the little a runtime reads from its chat
 
 
 guard = agents.ClaudeRuntime(_Chat())
+guard.owner = "tab"  # the guard is called as in a turn from the tab, which the reader has told apart (D24)
+guard._classified.set()
 
 
 def held(choice: str, name: str, args: dict) -> tuple[str, dict | None]:

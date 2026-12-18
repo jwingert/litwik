@@ -313,6 +313,7 @@ def test_remote_turn_approvals() -> None:
         shown: list[dict] = []
         rt.emit = shown.append
         rt.owner = "other"
+        rt._classified.set()  # (the reader would set it as it starts the other device's turn)
         allowed = await asyncio.wait_for(rt._ask("Write", {"file_path": "notes.md", "content": "x"}, None), 5)
         check(isinstance(allowed, PermissionResultAllow), f"full mode: a change is allowed without asking ({allowed})")
         session.mode = "read"
@@ -326,7 +327,7 @@ def test_remote_turn_approvals() -> None:
         await settle()
         check(not [e for e in shown + got if e.get("type") in ("permission", "question")] and not session.pending,
               f"nothing is put to the tab or the watchers ({shown}, {got})")
-        rt.owner = ""
+        rt._unclassify()
         await session.close()
         await asyncio.wait_for(task, 5)
 
@@ -647,6 +648,162 @@ def test_rate_limit_not_a_turn() -> None:
     asyncio.run(go())
 
 
+def test_tab_wiki_switch_before_remote_turn() -> None:
+    print("test_tab_wiki_switch_before_remote_turn")
+
+    async def go():
+        session, feed = opened(served={"a": WIKI, "b": WIKI_B})
+        got, task = watching(session)
+        await settle()
+        rt = session._runtime
+        at_start: list = []
+        real_start = rt._start_other
+
+        def start_other(text):  # the wiki the chat is on as the other device's turn starts
+            at_start.append(session.wiki_name)
+            real_start(text)
+
+        rt._start_other = start_other
+        # the tab's answer; the person switches to wiki b while it runs (the switch waits: pending); its ResultMessage,
+        # then at once a turn from another device
+        feed.answers.append([said("local answer")])
+        running = asyncio.create_task(tab(session, "local"))
+        await until(lambda: rt.owner == "tab")
+        chosen = session.switch("b")
+        feed.feed(result(), UserMessage(content="phone"), said("remote answer"), result())
+        events = await asyncio.wait_for(running, 5)
+        await until(lambda: any(e["type"] == "done" for e in got))
+        kinds = [e["type"] for e in events]
+        check(chosen.get("pending") is True, f"the switch waits for the tab turn's end ({chosen})")
+        check("wiki" in kinds and kinds.index("wiki") < kinds.index("done") and kinds[-1] == "done",
+              f"the switch's event is on the tab's stream before its done ({kinds})")
+        check(at_start == ["b"], f"the wiki is switched before the other device's turn starts ({at_start})")
+        check(not [e for e in got if e["type"] == "wiki"], f"the watcher gets no switch event ({got})")
+        check(texts(got) == "remote answer", f"the other device's turn is answered ({texts(got)!r})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_callback_waits_for_turn() -> None:
+    print("test_callback_waits_for_turn")
+    from claude_agent_sdk import PermissionResultAllow
+
+    async def go():
+        session, feed = opened("full")
+        got, task = watching(session)
+        await settle()
+        rt = session._runtime
+        shown: list[dict] = []
+        rt.emit = shown.append
+        asking = asyncio.create_task(rt._ask("Write", {"file_path": "notes.md", "content": "x"}, None))
+        await settle()
+        check(not asking.done() and rt.owner == "", "the check waits while no turn is known")
+        feed.feed(UserMessage(content="from phone"))
+        allowed = await asyncio.wait_for(asking, 5)
+        check(isinstance(allowed, PermissionResultAllow), f"once the reader reads the other device's message, the change is allowed ({allowed})")
+        check(not [e for e in shown if e.get("type") == "permission"] and not session.pending,
+              f"no permission event on the tab's stream ({shown})")
+        feed.feed(result())
+        await until(lambda: rt.owner == "")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_callback_unclassified_denies() -> None:
+    print("test_callback_unclassified_denies")
+    from claude_agent_sdk import PermissionResultDeny
+
+    async def go():
+        session, feed = opened("full")
+        rt = session._runtime
+        real = agents.CLASSIFY_WAIT_S
+        agents.CLASSIFY_WAIT_S = 0.2  # (10 s in the service)
+        try:
+            denied = await asyncio.wait_for(rt._ask("Write", {"file_path": "notes.md", "content": "x"}, None), 5)
+            guarded = await asyncio.wait_for(rt._guard({"tool_name": "Read", "tool_input": {"file_path": "x"}}, None, None), 5)
+        finally:
+            agents.CLASSIFY_WAIT_S = real
+        check(isinstance(denied, PermissionResultDeny) and denied.message == agents.UNCLASSIFIED
+              and denied.message == "litwik could not tell which device this turn came from; send the message again.",
+              f"a check while no turn is known is denied with the retry note ({denied})")
+        out = guarded.get("hookSpecificOutput", {})
+        check(out.get("permissionDecision") == "deny" and out.get("permissionDecisionReason") == agents.UNCLASSIFIED,
+              f"the guard denies the same way ({guarded})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_ledger_not_awaited_by_reader() -> None:
+    print("test_ledger_not_awaited_by_reader")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        rt = session._runtime
+        release = asyncio.Event()
+        logged: list = []
+
+        async def ledger(message):  # a ledger write that blocks until released
+            await release.wait()
+            logged.append(message.total_cost_usd)
+
+        rt._ledger = ledger
+        feed.answers.append([said("local answer"), result(1.0), UserMessage(content="phone"), said("remote answer"), result(2.0)])
+        events = await asyncio.wait_for(tab(session, "local"), 5)
+        await until(lambda: any(e["type"] == "done" for e in got))
+        check(any(e["type"] == "start" for e in got) and logged == [],
+              f"the other device's turn started while the ledger was still blocked ({[e['type'] for e in got]}, {logged})")
+        check(texts(events) == "local answer" and texts(got) == "remote answer", "each turn got its answer meanwhile")
+        release.set()
+        await until(lambda: len(logged) == 2)
+        check(logged == [1.0, 2.0], f"after release the ledger holds both costs, the tab's first ({logged})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_tab_message_taken_into_remote_turn() -> None:
+    print("test_tab_message_taken_into_remote_turn")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        rt = session._runtime
+        real_query = feed.query
+
+        async def query(prompt, session_id="default"):
+            # a message from another device reached Claude Code just before the tab's: it starts its turn first, and
+            # the tab's message is taken into that turn
+            feed.queries.append(prompt)
+            feed.feed(UserMessage(content="from phone"), UserMessage(content=prompt), said("remote answer"), result())
+
+        feed.query = query
+        events = await asyncio.wait_for(tab(session, "local"), 5)
+        await until(lambda: any(e["type"] == "done" for e in got))
+        feed.query = real_query
+        check(events[-2:] == [{"type": "error", "message": "This message went into the turn sent from another device; its answer shows there."},
+                              {"type": "done", "duration_ms": 0, "usage": {}, "stopped": False}],
+              f"the tab's turn ends with the note and done ({events[-2:]})")
+        check(agents.TAKEN_IN == events[-2]["message"], "the note is TAKEN_IN")
+        users = [e for e in got if e["type"] == "user"]
+        check(users == [{"type": "user", "text": "from phone"}, {"type": "user", "text": "local"}],
+              f"the watcher gets the tab's text as a user message ({users})")
+        check(texts(got) == "remote answer" and not texts(events), f"the answer shows in the other device's turn ({texts(got)!r})")
+        check(rt._sent is None and rt.owner == "" and not session.busy, "the replay is used once; the chat is free afterwards")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
 if __name__ == "__main__":
     test_options_replay()
     test_remote_turn_mirrored()
@@ -668,6 +825,11 @@ if __name__ == "__main__":
     test_remote_starts_before_query()
     test_reader_gone_before_query()
     test_rate_limit_not_a_turn()
+    test_tab_wiki_switch_before_remote_turn()
+    test_callback_waits_for_turn()
+    test_callback_unclassified_denies()
+    test_ledger_not_awaited_by_reader()
+    test_tab_message_taken_into_remote_turn()
     failed = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)

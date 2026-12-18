@@ -448,6 +448,11 @@ REMOTE_NO_QUESTIONS = "The person is on another device and cannot answer questio
 READER_GONE = object()  # put on a tab turn's queue when Claude Code's output stops (ClaudeRuntime._read)
 GONE = "Claude Code stopped answering; the next message starts it again."
 BUSY = "This chat is still answering the last message."
+# a tab message Claude Code took into a running turn from another device (D25)
+TAKEN_IN = "This message went into the turn sent from another device; its answer shows there."
+# a permission or guard check whose turn the reader had not yet told apart (tab or another device) in CLASSIFY_WAIT_S (D24)
+UNCLASSIFIED = "litwik could not tell which device this turn came from; send the message again."
+CLASSIFY_WAIT_S = 10
 SETUP_ROUNDS = 90  # tool rounds a setup run may take with an openai-compatible agent: it tries dozens of searches
 # What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run; or,
 # for Claude Code only and by the person's own choice in the pane, work with Claude Code's full tools ("full": commands,
@@ -1550,6 +1555,12 @@ class ClaudeRuntime:
         self._out: asyncio.Queue = asyncio.Queue()  # the tab turn's events, translated by the reader
         self._reader: asyncio.Task | None = None
         self.broken = False  # the reader ended: the next tab message starts Claude Code again
+        # set while the reader knows whose turn runs (owner "tab" or "other"): permission and guard checks wait for it (D24)
+        self._classified = asyncio.Event()
+        # each turn's ResultMessage, written to the ledger in order by one task, so the reader never waits on disk (D23)
+        self._ledger_q: asyncio.Queue = asyncio.Queue()
+        self._ledger_task: asyncio.Task | None = None
+        self.result_ended = False  # the tab's turn was ended by its ResultMessage (its pending wiki taken by the reader, D22)
 
     @property
     def _remote(self):
@@ -1600,10 +1611,34 @@ class ClaudeRuntime:
                 await asyncio.to_thread(spend.record_unbilled, self.session.wiki_name, "chat", model or self.session.model, new_in, new_out, usd,
                                         basis="estimate", provider=self.session.agent)
 
+    async def _write_ledger(self) -> None:
+        """The one task that writes the ledger: each turn's ResultMessage (put on _ledger_q by _translate), in the order
+        Claude Code wrote them (D23). None ends it (close)."""
+        while True:
+            message = await self._ledger_q.get()
+            if message is None:
+                return
+            with contextlib.suppress(Exception):  # a ledger that cannot be written must not end the chat
+                await self._ledger(message)
+
+    async def _turn_known(self) -> bool:
+        """Wait until the reader knows whose turn runs (D24): a permission or guard check reads `owner` and `knowledge`
+        only then. False when CLASSIFY_WAIT_S passed first. A stand-in runtime with no reader has nothing to wait for."""
+        classified = getattr(self, "_classified", None)
+        if classified is None:
+            return True
+        try:
+            await asyncio.wait_for(classified.wait(), CLASSIFY_WAIT_S)
+        except asyncio.TimeoutError:
+            return False
+        return True
+
     async def _guard(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
         """Before each tool Claude Code runs (`_judge`, in a thread: it looks at files, and the service's other work
         goes on meanwhile). A guard that fails, or takes longer than JUDGE_S, refuses: Claude Code takes a hook that
         fails for no decision, and Read, Grep and Glob would then be allowed outright, anywhere."""
+        if not await ClaudeRuntime._turn_known(self):  # (the guard reads `knowledge`: the turn's, once it is known)
+            return _denied(UNCLASSIFIED)
         try:
             return await asyncio.wait_for(asyncio.to_thread(self._judge, input_data), JUDGE_S)
         except Exception as exc:  # noqa: BLE001 - whatever went wrong (a check that took too long too), the call is refused
@@ -1970,6 +2005,8 @@ class ClaudeRuntime:
         (REMOTE_NO_QUESTIONS), the same refusals run, and what a tab turn would ask about is allowed without asking (D9)."""
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
+        if not await self._turn_known():  # whose turn this is decides whether anyone is at the tab to ask (D24)
+            return PermissionResultDeny(message=UNCLASSIFIED)
         mode, short = mode_of(self.session.mode), tool_name.rsplit("__", 1)[-1]
         # a turn sent from another device: nobody is at the tab to answer, so nothing is asked there (D9)
         other = self.owner == "other"
@@ -2136,7 +2173,7 @@ class ClaudeRuntime:
                     emit({"type": "tool_result", "id": block.tool_use_id, "ok": not block.is_error, "summary": (content or "")[:300]})
         elif isinstance(message, ResultMessage):
             self.conversation = message.session_id or self.conversation
-            await self._ledger(message)
+            self._ledger_q.put_nowait(message)  # written by _write_ledger, in order; the reader does not wait (D23)
             if message.subtype == "error_max_turns":  # the session goes on: the next message starts afresh
                 emit({"type": "error", "message": "Stopped after the most rounds of tool use one message may take. Ask "
                                                   "the chat to go on, or narrow the question."})
@@ -2150,6 +2187,7 @@ class ClaudeRuntime:
         self.owner = "other"
         self.streamed = False
         self.knowledge = "auto"  # the guard reads it: the other device chose no knowledge system (D11)
+        self._classified.set()  # (set after knowledge: a waiting check reads both)
         session = self.session
         session.broadcast({"type": "start", "session": session.id, "agent": session.agent, "model": session.model,
                            "mode": session.mode, "knowledge": "auto", "remote": True})
@@ -2160,7 +2198,12 @@ class ClaudeRuntime:
         """A turn sent from another device has ended. A wiki the person chose meanwhile is taken first, while the turn
         is still the other device's, so its event goes to the watchers."""
         self.session.take_pending_wiki(self.session.broadcast)
+        self._unclassify()
+
+    def _unclassify(self) -> None:
+        """No turn runs: the next message Claude Code writes tells whose turn follows (D24)."""
         self.owner = ""
+        self._classified.clear()
 
     async def _read(self) -> None:
         """Every message Claude Code writes, all the time, given to exactly one turn: the tab's own (its events by
@@ -2178,6 +2221,14 @@ class ClaudeRuntime:
                 return "".join(block.text for block in message.content)
             return None
 
+        def tab_replay(message) -> bool:
+            """Whether `message` is the tab's own message, replayed: its text as sent, or a list while _sent is ""."""
+            return isinstance(message, UserMessage) and (
+                (isinstance(message.content, str) and self._sent is not None and message.content == self._sent)
+                or (isinstance(message.content, list) and self._sent == ""))
+
+        if self._ledger_task is None or self._ledger_task.done():  # the ledger's writer, beside the reader (D23)
+            self._ledger_task = asyncio.create_task(self._write_ledger())
         client = self.client
         try:
             async for message in client.receive_messages():
@@ -2189,11 +2240,11 @@ class ClaudeRuntime:
                 if self.owner == "" and isinstance(message, (RateLimitEvent, ConversationResetMessage)):
                     continue  # no turn runs: these start none (D21)
                 if self.owner == "":
-                    if isinstance(message, UserMessage) and ((isinstance(message.content, str) and message.content == self._sent)
-                                                             or (isinstance(message.content, list) and self._sent == "")):
+                    if tab_replay(message):
                         self.owner = "tab"  # the tab's own message, replayed: the tab already shows it
                         self._sent = None  # taken: a later message with the same text is not this turn's
                         self.streamed = False
+                        self._classified.set()
                         continue
                     text = said_text(message)
                     if text is not None:
@@ -2205,6 +2256,11 @@ class ClaudeRuntime:
                     if text is not None:  # a phone message Claude Code took into this turn (N3)
                         self._out.put_nowait({"type": "user", "text": text, "remote": True})
                         continue
+                    if isinstance(message, ResultMessage):
+                        # the tab's wiki switch is taken at its turn's end, before any other turn starts; its event
+                        # goes ahead of the turn's done (D22)
+                        self.result_ended = True
+                        self.session.take_pending_wiki(self._out.put_nowait)
                     try:
                         await self._translate(message, self._out.put_nowait)
                     except Exception as exc:  # noqa: BLE001 - the tab's turn is told; the reader goes on
@@ -2212,7 +2268,15 @@ class ClaudeRuntime:
                         if isinstance(message, ResultMessage):  # its done was not made: the tab's turn still ends
                             self._out.put_nowait({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
                     if isinstance(message, ResultMessage):
-                        self.owner = ""
+                        self._unclassify()
+                    continue
+                if tab_replay(message):  # the tab sent while a message from another device was on its way (D25)
+                    self._sent = None
+                    text = said_text(message)
+                    if text:
+                        self.session.broadcast({"type": "user", "text": text})
+                    self._out.put_nowait({"type": "error", "message": TAKEN_IN})
+                    self._out.put_nowait({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
                     continue
                 text = said_text(message)
                 if text is not None:  # another message sent there, taken into this turn: _translate shows no user text
@@ -2240,6 +2304,7 @@ class ClaudeRuntime:
     async def run(self, text: str, emit: Emit, knowledge: str = "auto", images: list[dict] | None = None) -> None:
         if getattr(self, "broken", False):  # Claude Code's output stopped (_read): closed now, started again below
             await self.close()
+        self.result_ended = False  # (set by the reader when this turn's ResultMessage ends it)
         self.emit = emit  # (_connect's notes go to this turn)
         # a chat billed by use is held to the month's limit, as the other agents' chats are
         if self.billed and await asyncio.to_thread(spend.left) <= 0:
@@ -2321,7 +2386,13 @@ class ClaudeRuntime:
             with contextlib.suppress(Exception):
                 await self.client.disconnect()
             self.client = None
-        self.owner = ""
+        # the costs read so far are written before Claude Code starts again (_connect counts its session from nothing)
+        writer, self._ledger_task = self._ledger_task, None
+        if writer is not None:
+            self._ledger_q.put_nowait(None)
+            with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                await asyncio.wait_for(writer, 10)
+        self._unclassify()
         self.broken = False
 
 
@@ -2460,8 +2531,11 @@ class Session:
             except Exception as exc:  # noqa: BLE001 - the chat reports the failure and stays usable
                 self._put_tab({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
             finally:
-                # a wiki the person chose during the turn is taken now, before the turn's end, so its event reaches them
-                self.take_pending_wiki(self._put_tab)
+                # a wiki the person chose during a turn that no ResultMessage ended (an error, a stop) is taken now,
+                # before the turn's end, so its event reaches them; a turn its ResultMessage ended had it taken by the
+                # reader (D22). While a turn from another device runs, it waits for that turn's end (_end_other).
+                if not getattr(self._runtime, "result_ended", False) and getattr(self._runtime, "owner", "") != "other":
+                    self.take_pending_wiki(self._put_tab)
                 self._put_tab(None)
 
     async def turn(self, text: str, knowledge: str = "auto", mode: str | None = None, effort: str | None = None,
