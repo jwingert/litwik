@@ -1299,6 +1299,38 @@ def test_session_close_waits_for_drain() -> None:
     asyncio.run(go())
 
 
+def test_close_bounds_end_input() -> None:
+    print("test_close_bounds_end_input")
+
+    class Stuck(Transport):
+        """end_input waits for the SDK's write lock, held by a write that never ends."""
+
+        async def end_input(self) -> None:
+            self.control.calls.append("end_input")
+            await asyncio.Event().wait()
+
+    async def go():
+        session, feed = opened()
+        rt = session._runtime
+        feed._query.transport = Stuck(feed._query)
+        await settle()
+        real_drain = agents.DRAIN_S
+        agents.DRAIN_S = 0.5
+        try:
+            await asyncio.wait_for(rt.close(), 5)
+            closed = True
+        except asyncio.TimeoutError:
+            closed = False
+        finally:
+            agents.DRAIN_S = real_drain
+        check(closed, "close does not wait past DRAIN_S for end_input")
+        check(feed._query.calls[:1] == ["end_input"], f"Claude Code's input was asked to end ({feed._query.calls})")
+        check(feed.disconnected and rt.client is None and rt._reader is None, "Claude Code is disconnected and the reader ended")
+        await session.close()
+
+    asyncio.run(go())
+
+
 def test_reenable_failure_closes() -> None:
     print("test_reenable_failure_closes")
     control = Control()
@@ -1426,6 +1458,7 @@ if __name__ == "__main__":
     test_remote_failure_reads_buffered()
     test_close_keeps_written_result()
     test_session_close_waits_for_drain()
+    test_close_bounds_end_input()
     test_reenable_failure_closes()
     test_close_during_remote_request()
     test_signatures()

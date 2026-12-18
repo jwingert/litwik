@@ -2443,12 +2443,15 @@ class ClaudeRuntime:
             # own reading and drops that output. On the timeout, or when end_input fails, the reader is cancelled below.
             self._closing = True
             try:
+                # one deadline for both: end_input waits for the SDK's write lock, which a write blocked on a full pipe
+                # can hold for ever, so it counts toward DRAIN_S and the close still reaches disconnect
+                deadline = asyncio.get_running_loop().time() + DRAIN_S
                 ended = False
                 with contextlib.suppress(Exception):
-                    await self.client._query.transport.end_input()
+                    await asyncio.wait_for(self.client._query.transport.end_input(), DRAIN_S)
                     ended = True
                 if ended:
-                    await asyncio.wait({reader}, timeout=DRAIN_S)
+                    await asyncio.wait({reader}, timeout=max(0.0, deadline - asyncio.get_running_loop().time()))
             finally:
                 self._closing = False
                 if not reader.done():  # (also when this close is cancelled: a later close finds no reader to end)
