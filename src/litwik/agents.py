@@ -454,6 +454,7 @@ TAKEN_IN = "This message went into the turn sent from another device; its answer
 UNCLASSIFIED = "litwik could not tell which device this turn came from; send the message again."
 CLASSIFY_WAIT_S = 10
 DRAIN_S = 30  # how long ClaudeRuntime.close waits for the reader to read what Claude Code wrote before it exits (D26)
+CLOSE_WAIT_S = 10  # how long Session.close waits for its chat to close before it cancels it (more while a drain runs)
 SETUP_ROUNDS = 90  # tool rounds a setup run may take with an openai-compatible agent: it tries dozens of searches
 # What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run; or,
 # for Claude Code only and by the person's own choice in the pane, work with Claude Code's full tools ("full": commands,
@@ -2452,6 +2453,9 @@ class ClaudeRuntime:
                 self._closing = False
                 if not reader.done():  # (also when this close is cancelled: a later close finds no reader to end)
                     reader.cancel()
+                # the reader has ended before anything goes on, so no later close disconnects while it still unwinds
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await reader
         if reader is not None:
             reader.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -2724,8 +2728,15 @@ class Session:
                 if item is not None and len(item) == 4 and item[0] == "remote" and not item[3].done():
                     item[3].set_exception(RuntimeError("the chat closed"))
             await self._inbox.put(None)
-            with contextlib.suppress(asyncio.TimeoutError, Exception):
-                await asyncio.wait_for(self._task, 10)
+            done, _ = await asyncio.wait({self._task}, timeout=CLOSE_WAIT_S)
+            if not done and getattr(self._runtime, "_closing", False):
+                # Claude Code is draining what it wrote (D26): it is not cut short; the drain ends by DRAIN_S, the
+                # ledger write after it by 10 s
+                await asyncio.wait({self._task}, timeout=DRAIN_S + 10 + CLOSE_WAIT_S)
+            if not self._task.done():
+                self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):  # (its end is taken, an exception included)
+                await self._task
         finally:
             if self.remote is not None:  # its mirror folder may go at a later mirror
                 from . import remote as remote_mod

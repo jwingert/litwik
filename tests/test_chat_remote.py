@@ -1210,6 +1210,10 @@ def test_close_keeps_written_result() -> None:
             recorded.append((usd, wiki, tool))
             real_unbilled(wiki, tool, model, input_tokens, output_tokens, usd, **kwargs)
 
+        def chat_total() -> float:  # what the ledger file holds for wiki a: billed dollars and the estimate on a plan
+            return agents.spend.spent()["by_wiki"].get("a", 0.0) + agents.spend.unbilled(wiki="a")["estimated_usd"]
+
+        before = chat_total()
         agents.spend.record, agents.spend.record_unbilled = record, record_unbilled
         try:
             # its answer and its end are written but not yet read when the off request fails at once
@@ -1229,12 +1233,68 @@ def test_close_keeps_written_result() -> None:
         check(done[:1] and done[0].get("stopped") is False, f"and its done ({done})")
         check(not any(e.get("message") == agents.GONE for e in got), "no error is put in place of the turn's end")
         check(recorded == [(1.0, "a", "chat")], f"its cost is recorded ({recorded})")
+        after = chat_total()
+        check(abs(after - before - 1.0) < 1e-9, f"the ledger file's total for the chat grows by 1 ({before} -> {after})")
         calls = feed._query.calls
         check("end_input" in calls and ("close" not in calls or calls.index("close") > calls.index("end_input")),
               f"Query.close is not called before end_input ({calls})")
         check(feed.disconnected and rt.client is None, "Claude Code is closed")
         await session.close()
         await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_session_close_waits_for_drain() -> None:
+    print("test_session_close_waits_for_drain")
+
+    class Slow(Transport):
+        """Claude Code writes the phone turn's end only some time after its input ends, then exits."""
+
+        async def end_input(self) -> None:
+            self.control.calls.append("end_input")
+            queue = self.control.queue
+
+            async def later():
+                await asyncio.sleep(0.6)
+                queue.put_nowait(said("phone answer"))
+                queue.put_nowait(result(1.0))
+                queue.put_nowait(None)
+
+            asyncio.get_running_loop().create_task(later())
+
+    async def go():
+        session, feed = opened()
+        rt = session._runtime
+        feed._query.transport = Slow(feed._query)
+        await settle()
+        feed.feed(UserMessage(content="hi from phone"))  # a turn from another device has begun
+        await until(lambda: rt.owner == "other")
+        reader = rt._reader
+        seen: list = []
+        real_disconnect = feed.disconnect
+
+        async def disconnect() -> None:  # the reader has ended by the time Claude Code is disconnected
+            seen.append(reader.done())
+            await real_disconnect()
+
+        feed.disconnect = disconnect
+
+        def chat_total() -> float:
+            return agents.spend.spent()["by_wiki"].get("a", 0.0) + agents.spend.unbilled(wiki="a")["estimated_usd"]
+
+        before = chat_total()
+        real_wait = agents.CLOSE_WAIT_S
+        agents.CLOSE_WAIT_S = 0.2  # the chat's close gives up on its task well before the drain ends
+        try:
+            await asyncio.wait_for(session.close(), 20)
+        finally:
+            agents.CLOSE_WAIT_S = real_wait
+        after = chat_total()
+        check(abs(after - before - 1.0) < 1e-9, f"the phone turn's cost is in the ledger file ({before} -> {after})")
+        check(feed._query.calls[:1] == ["end_input"] and "close" not in feed._query.calls, f"Claude Code's input ended, no Query.close ({feed._query.calls})")
+        check(seen == [True], f"disconnect comes after the reader ended ({seen})")
+        check(feed.disconnected and rt.client is None, "Claude Code is closed")
 
     asyncio.run(go())
 
@@ -1365,6 +1425,7 @@ if __name__ == "__main__":
     test_remote_failure_ends_other_turn()
     test_remote_failure_reads_buffered()
     test_close_keeps_written_result()
+    test_session_close_waits_for_drain()
     test_reenable_failure_closes()
     test_close_during_remote_request()
     test_signatures()
