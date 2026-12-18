@@ -2433,6 +2433,10 @@ class ClaudeRuntime:
             reader.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await reader
+        if self.owner == "other":  # a turn from another device was running: it ends with an error, as when the reader ends
+            self.session.broadcast({"type": "error", "message": GONE})
+            self.session.broadcast({"type": "done", "duration_ms": 0, "usage": {}, "stopped": True})
+            self._end_other()
         if self.client is not None:
             with contextlib.suppress(Exception):
                 await self.client.disconnect()
@@ -2478,6 +2482,7 @@ class Session:
         # session link while it is on ("" when off). Set by ClaudeRuntime (remote_control, _connect, close).
         self.remote_name = ""
         self.remote_url = ""
+        self._asking: asyncio.Future | None = None  # the Remote Control request _serve is answering
         self.created = time.time()
         self._loop = asyncio.get_running_loop()
         self._inbox: asyncio.Queue = asyncio.Queue()
@@ -2577,6 +2582,17 @@ class Session:
                 put({"type": "error", "message": f"could not change to wiki '{name}': {type(exc).__name__}: {exc}"[:600]})
 
     async def _serve(self) -> None:
+        try:
+            await self._serve_items()
+        except asyncio.CancelledError:
+            # close() gave up waiting (a request still waits for Claude Code): the caller is answered and Claude Code is
+            # closed here, by the task that opened it, so Remote Control is never left on with no chat to turn it off (D15)
+            if self._asking is not None and not self._asking.done():
+                self._asking.set_exception(RuntimeError("the chat closed"))
+            await self._runtime.close()
+            raise
+
+    async def _serve_items(self) -> None:
         while True:
             item = await self._inbox.get()
             if item is None:
@@ -2586,6 +2602,7 @@ class Session:
                 _, on, name, future = item
                 if future.done():  # settled already (the chat closed): nothing is asked
                     continue
+                self._asking = future
                 try:
                     answer = await self._runtime.remote_control(on, name)
                 except Exception as exc:  # noqa: BLE001 - the caller is given it
@@ -2594,6 +2611,7 @@ class Session:
                 else:
                     if not future.done():
                         future.set_result(answer)
+                self._asking = None  # (kept when cancelled: _serve answers it)
                 continue
             text, knowledge, images = item
             try:

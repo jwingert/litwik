@@ -80,7 +80,8 @@ def result(cost: float = 0.0) -> ResultMessage:
 
 class Control:
     """The SDK's control channel (client._query): records each control request and answers it with the next of
-    `answers` (a dict, or an exception it raises); with none left, an on request gets a session link and an off one {}."""
+    `answers` (a dict, an exception it raises, or an asyncio.Event it waits for first, then answers as with none left);
+    with none left, an on request gets a session link and an off one {}."""
 
     def __init__(self):
         self.requests: list[dict] = []
@@ -92,6 +93,9 @@ class Control:
             {"session_url": "https://claude.ai/code/session_x"} if request.get("enabled") else {})
         if isinstance(answer, BaseException):
             raise answer
+        if isinstance(answer, asyncio.Event):  # no answer until it is set
+            await answer.wait()
+            answer = {"session_url": "https://claude.ai/code/session_x"} if request.get("enabled") else {}
         return answer
 
 
@@ -1097,6 +1101,56 @@ def test_events_route() -> None:
     asyncio.run(go())
 
 
+def test_remote_failure_ends_other_turn() -> None:
+    print("test_remote_failure_ends_other_turn")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        feed.feed(UserMessage(content="hi from phone"), said("partial"))  # a turn from another device, still running
+        await until(lambda: any(e["type"] == "text" for e in got))
+        feed._query.answers.append(ConnectionError("no answer"))
+        try:
+            await asyncio.wait_for(session.remote_control(False), 10)
+            failed = ""
+        except RuntimeError as exc:
+            failed = str(exc)
+        await settle(3)
+        check(failed.startswith("Remote Control could not be turned off"), f"the off fails ({failed!r})")
+        ends = [e for e in got if e["type"] in ("error", "done")]
+        check(ends[:1] == [{"type": "error", "message": agents.GONE}] and ends[1:2] and ends[1].get("stopped") is True,
+              f"the other device's turn ends with an error and a stopped done ({ends})")
+        check(session.busy is False and session._runtime.client is None, "the chat is free and Claude Code is closed")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_close_during_remote_request() -> None:
+    print("test_close_during_remote_request (waits the 10 s close allows)")
+
+    async def go():
+        session, feed = opened()
+        feed._query.answers.append(asyncio.Event())  # never set: the on request gets no answer
+        asking = asyncio.create_task(session.remote_control(True, NAME))
+        await until(lambda: feed._query.requests)
+        await session.close()
+        try:
+            await asyncio.wait_for(asking, 5)
+            given = "an answer"
+        except RuntimeError as exc:
+            given = str(exc)
+        except asyncio.TimeoutError:
+            given = "no answer"
+        check(given == "the chat closed", f"the caller is told the chat closed ({given!r})")
+        check(feed.disconnected and session._runtime.client is None, "Claude Code is closed with the chat")
+        check(session._runtime._reader is None, "its reader is ended")
+
+    asyncio.run(go())
+
+
 def test_signatures() -> None:
     print("test_signatures")
 
@@ -1152,6 +1206,8 @@ if __name__ == "__main__":
     test_remote_refused_openai()
     test_remote_refused_api_key()
     test_events_route()
+    test_remote_failure_ends_other_turn()
+    test_close_during_remote_request()
     test_signatures()
     failed = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
