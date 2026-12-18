@@ -2291,8 +2291,10 @@ class ClaudeRuntime:
                         self.session.broadcast({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
                 if isinstance(message, ResultMessage):
                     self._end_other()
-        except Exception:  # noqa: BLE001 - whatever ended it, the same end below
-            pass
+        except Exception as exc:  # noqa: BLE001 - whatever ended it, the same end below
+            print(f"litwik: Claude Code's output stopped: {type(exc).__name__}: {exc}"[:300], file=sys.stderr, flush=True)
+        else:
+            print("litwik: Claude Code's output stopped: the stream ended", file=sys.stderr, flush=True)
         # (asyncio.CancelledError is not caught: close() ended the reader on purpose)
         if self.owner == "other":
             self.session.broadcast({"type": "error", "message": GONE})

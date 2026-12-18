@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import io
 import os
 import shutil
 import sys
@@ -105,6 +106,8 @@ class Feed:
             message = await self.queue.get()
             if message is None:
                 return
+            if isinstance(message, BaseException):  # the stream fails
+                raise message
             yield message
 
     def feed(self, *messages) -> None:
@@ -368,6 +371,30 @@ def test_reader_gone() -> None:
             claude_agent_sdk.ClaudeSDKClient = real
         check(Feed.made == made + 1 and session._runtime.client is not feed, f"the next message starts Claude Code again ({Feed.made - made})")
         check(texts(again) == "answer" and again[-1]["type"] == "done", f"and is answered ({again})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_reader_end_logged() -> None:
+    print("test_reader_end_logged")
+
+    async def go():
+        session, feed = opened()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            await asyncio.wait_for(tab(session, "die now"), 10)
+        check("litwik: Claude Code's output stopped: the stream ended" in err.getvalue(), f"the end is on stderr ({err.getvalue()!r})")
+        await session.close()
+        session, feed = opened()
+        rt = session._runtime
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            feed.feed(ValueError("bad json " + "x" * 400))
+            await until(lambda: rt.broken)
+        line = err.getvalue()
+        check(line.startswith("litwik: Claude Code's output stopped: ValueError: bad json") and len(line.strip()) == 300,
+              f"the failure's type and message are on stderr, capped ({line!r})")
         await session.close()
 
     asyncio.run(go())
@@ -815,6 +842,7 @@ if __name__ == "__main__":
     test_remote_turn_approvals()
     test_remote_turn_knowledge_auto()
     test_reader_gone()
+    test_reader_end_logged()
     test_watch_closed()
     test_same_text_after_tab_turn()
     test_broken_closed_before_spend_check()
