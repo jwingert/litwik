@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { createContext, type JSX, type MutableRefObject, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
-import { type AgentInfo, agentApi, type Answers } from '../agentApi';
+import { AgentError, type AgentEvent, type AgentInfo, agentApi, type Answers } from '../agentApi';
 import { api, type WikiInfo } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
@@ -95,6 +95,12 @@ export interface Chat {
   /** counts the times something elsewhere in the app asked for the chat; the pane takes the cursor when it rises */
   attention: number;
   attended: MutableRefObject<number>;
+  /** the tab has a chat open with the service (it has sent a message) */
+  ready: boolean;
+  /** Remote Control's link to the chat in the Claude apps; '' when it is off */
+  remoteUrl: string;
+  /** turn Remote Control on or off for this tab's chat, named `litwik · <wiki title> · <tab title>` */
+  setRemote: (on: boolean) => Promise<void>;
 }
 
 /** A tab of the chat pane, as its strip shows it. */
@@ -151,7 +157,11 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   });
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [session, setSession] = useState<string | null>(null);
+  const opened = useRef<string | null>(null); // the session as last rendered, for an answer that ends after a change
+  opened.current = session;
   const [busy, setBusy] = useState(false);
+  const [remoteUrl, setRemoteUrl] = useState(''); // Remote Control's link ('' when off)
+  const own = useRef(false); // the tab's own turn is running: the chat's state, read meanwhile, does not end `busy`
   const [draft, setDraft] = useState('');
   const [images, setImages] = useState<Picked[]>([]);
   const held = useRef<Picked[]>([]); // the pictures in the box as last set, for an add that ends after a later change
@@ -164,6 +174,9 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   const attended = useRef(0);
   const turn = useRef(0); // which conversation is current: an answer still streaming into one that was reset is dropped
   const sender = useRef<(given?: string) => Promise<void>>(async () => undefined); // the latest `send`, for the listener below
+  const handler = useRef<(event: AgentEvent, tools: Map<string, string>) => void>(() => undefined); // the latest `handle`, for the watch below
+  const renewer = useRef<() => void>(() => undefined); // the latest `renew`, for the watch below
+  const released = useRef<() => void>(() => undefined); // takes the other-device events held while the tab's own turn ran
   const accepter = useRef<() => boolean>(() => false); // and the latest `accept`
   const waiting = useRef<string | null>(null); // a one-click request made before the list of agents had arrived
   const onWiki = useRef<string | null>(null); // the wiki the open chat is on, as the service last said; null with no chat
@@ -215,6 +228,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     () => () => {
       turn.current += 1;
       adds.current += 1;
+      setRemoteUrl('');
       store?.drop(id);
     },
     [id, store],
@@ -230,9 +244,13 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     onWiki.current = null;
     moveAsked.current = null;
     setBusy(false);
+    own.current = false;
+    setRemoteUrl('');
     setTaken(-1);
     setBlocks((b) => [...b, { kind: 'line', text: `New chat on ${infoOf(wiki)?.title ?? wiki}`, wiki: from }]);
   };
+
+  renewer.current = renew;
 
   const reset = (): void => {
     turn.current += 1;
@@ -243,6 +261,8 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     moveAsked.current = null;
     setBlocks([]);
     setBusy(false);
+    own.current = false;
+    setRemoteUrl('');
     setTaken(-1);
   };
 
@@ -297,6 +317,23 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     setImages((now) => now.filter((_, i) => i !== index));
   };
 
+  /** One event of a turn, the tab's own or one sent from another device, into the chat; `tools`: that turn's tool calls by id. */
+  const handle = (event: AgentEvent, tools: Map<string, string>): void => {
+    if (event.type === 'tool') tools.set(event.id, event.name);
+    if ((event.type === 'tool_result' && changesDocuments(tools.get(event.id) ?? '')) || event.type === 'done') bridge.changed();
+    // the agent filled in part of the wiki's setup: an open Build tab shows it
+    if (event.type === 'tool_result' && event.ok && changesSetup(tools.get(event.id) ?? '')) window.dispatchEvent(new CustomEvent('litwik:setup-changed'));
+    if (event.type === 'wiki') {
+      onWiki.current = event.wiki;
+      moveAsked.current = null;
+      // the agent moved the chat: the app goes with it, keeping the open document (only from the shown tab)
+      if (showing.current && event.wiki !== address.current.wiki) navigate(switchPath(address.current.path, event.wiki));
+    }
+    const made = onWiki.current ?? wiki; // the wiki of this event, taken now: the update below may run after a later one
+    setBlocks((b) => stamped(applyEvent(b, event), made));
+  };
+  handler.current = handle;
+
   const send = async (given?: string, run?: { setup: true; fresh?: boolean; agent?: string; model?: string }): Promise<void> => {
     const text = (given ?? draft).trim();
     const pictures = given === undefined ? images : []; // the box's pictures go with the box's message only
@@ -341,6 +378,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
       if (session) void agentApi.close(session).catch(() => undefined);
       setSession(null);
       onWiki.current = null;
+      setRemoteUrl(''); // (the chat it was on is closed, Remote Control with it)
       setTaken(-1);
     }
     const mine = turn.current;
@@ -353,6 +391,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
       }
     }
     setBusy(true);
+    own.current = true;
     const knowledge = choice.knowledge;
     // (full tools are Claude Code's own: another agent, chosen while the switch was on, may make changes and no more)
     // (a chat on a lab server wiki is read-only: the service opens it read and refuses any other mode for its turns)
@@ -383,19 +422,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
         id,
         [text, seen ? `[${seen}]` : ''].filter(Boolean).join('\n\n'),
         (event) => {
-          if (!current()) return;
-          if (event.type === 'tool') tools.set(event.id, event.name);
-          if ((event.type === 'tool_result' && changesDocuments(tools.get(event.id) ?? '')) || event.type === 'done') bridge.changed();
-          // the agent filled in part of the wiki's setup: an open Build tab shows it
-          if (event.type === 'tool_result' && event.ok && changesSetup(tools.get(event.id) ?? '')) window.dispatchEvent(new CustomEvent('litwik:setup-changed'));
-          if (event.type === 'wiki') {
-            onWiki.current = event.wiki;
-            moveAsked.current = null;
-            // the agent moved the chat: the app goes with it, keeping the open document (only from the shown tab)
-            if (showing.current && event.wiki !== address.current.wiki) navigate(switchPath(address.current.path, event.wiki));
-          }
-          const made = onWiki.current ?? wiki; // the wiki of this event, taken now: the update below may run after a later one
-          setBlocks((b) => stamped(applyEvent(b, event), made));
+          if (current()) handle(event, tools);
         },
         undefined,
         run ? 'auto' : knowledge,
@@ -408,12 +435,117 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     } finally {
       if (current()) {
         moveAsked.current = null;
+        own.current = false;
         setBusy(false);
+        released.current(); // a turn from another device that began while this answer still came in follows it
       }
     }
   };
 
   sender.current = send;
+
+  // A Claude Code chat's events outside the tab's own turns: its state, Remote Control's link, and each turn sent from
+  // another device, live. A stream that ends without `closed` (the connection dropped) opens again after 2 s.
+  const watched = agent?.kind === 'claude-code';
+  useEffect(() => {
+    if (!session || !watched) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let tools = new Map<string, string>(); // the running other-device turn's tool calls
+    let other = false; // a turn sent from another device is running: its done ends `busy`
+    let held: AgentEvent[] = []; // its events while the tab's own answer still comes in: they follow that answer
+    let failed = false; // the last open failed (and said so); the next state says it is read again
+    const take = (event: AgentEvent): void => {
+      if (event.type === 'start' && event.remote) {
+        other = true;
+        tools = new Map();
+        setBusy(true);
+      } else if (event.type === 'done' && other) {
+        other = false;
+        setBusy(false);
+      }
+      handler.current(event, tools);
+    };
+    released.current = () => {
+      const now = held;
+      held = [];
+      now.forEach(take);
+    };
+    const open = (): void => {
+      let closed = false;
+      agentApi
+        .watch(
+          session,
+          (event) => {
+            if (controller.signal.aborted) return;
+            if (event.type === 'closed') {
+              // the service closed the chat (it stops, or closed it): no Remote Control, no link; the next message opens a new chat
+              closed = true;
+              handler.current(event, tools);
+              setBlocks((b) => [...b, { kind: 'error', message: 'The chat ended in the service', wiki: onWiki.current ?? wiki }]);
+              renewer.current();
+            } else if (event.type === 'state') {
+              failed = false;
+              // (busy on a stream opened again may be a turn from another device that began meanwhile: its done ends it;
+              // the tab's own turn sends no done here, and its end clears busy itself)
+              other = event.busy;
+              setBusy(event.busy || own.current);
+              setRemoteUrl(event.remote_url);
+              handler.current(event, tools);
+            } else if (event.type === 'remote') {
+              setRemoteUrl(event.url);
+              handler.current(event, tools);
+            } else if (own.current || held.length) held.push(event); // (each turn's events stay together, in order)
+            else take(event);
+          },
+          controller.signal,
+        )
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          const message = error instanceof Error ? error.message : String(error);
+          if (error instanceof AgentError && error.status === 404) {
+            // the service no longer has the chat (it was restarted): no Remote Control, no link; the next message opens a new chat
+            closed = true;
+            setBlocks((b) => [...b, { kind: 'error', message: `The chat ended in the service (${message})`, wiki: onWiki.current ?? wiki }]);
+            renewer.current();
+          } else if (!failed) {
+            failed = true;
+            setBlocks((b) => [
+              ...b,
+              { kind: 'error', message: `Lost the chat's live view (${message}); trying again. Turns sent from another device meanwhile may not show here.`, wiki: onWiki.current ?? wiki },
+            ]);
+          }
+        })
+        .finally(() => {
+          if (!closed && !controller.signal.aborted) timer = window.setTimeout(open, 2000);
+        });
+    };
+    open();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      released.current = () => undefined;
+    };
+  }, [session, watched]);
+
+  const setRemote = async (on: boolean): Promise<void> => {
+    if (!session) return;
+    const mine = turn.current;
+    const asked = session;
+    const unchanged = (): boolean => turn.current === mine && opened.current === asked;
+    const name = `litwik · ${infoOf(wiki)?.title || wiki} · ${titleOf(blocks)}`;
+    try {
+      const answer = await agentApi.remote(asked, on, name);
+      if (unchanged()) setRemoteUrl(answer.url);
+    } catch (error) {
+      if (!unchanged()) return;
+      setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error), wiki: onWiki.current ?? wiki }]);
+      setRemoteUrl('');
+      // no answer from the service (the request did not reach it, or its answer was lost): Remote Control may still be on,
+      // so the chat is closed, as the service closes Claude Code when it answers with a failure (D15)
+      if (!(error instanceof AgentError)) renew();
+    }
+  };
   // another wiki was chosen while the chat answers: the move is asked for now, and the chat takes it when the answer ends
   useEffect(() => {
     if (!busy || !session || !onWiki.current || (moveAsked.current ?? onWiki.current) === wiki) return;
@@ -494,6 +626,9 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     taken,
     attention,
     attended,
+    ready: session !== null,
+    remoteUrl,
+    setRemote,
   };
   // published on every render: the store hands each tab's latest chat to the views
   useLayoutEffect(() => {
@@ -545,6 +680,9 @@ const PLACEHOLDER: Chat = {
   taken: -1,
   attention: 0,
   attended: { current: 0 },
+  ready: false,
+  remoteUrl: '',
+  setRemote: async () => undefined,
 };
 
 interface Info {

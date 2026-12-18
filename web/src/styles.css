@@ -3903,6 +3903,44 @@ mark {
   margin-right: 6px;
 }
 
+/* The chat pane: a message sent from another device (Remote Control) */
+.msg__remote {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+/* The chat pane's Remote Control switch, as the knowledge choice's buttons, and its link */
+.agent__remote {
+  flex: none;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.agent__remote.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.agent__remote:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.agent__remotelink {
+  flex: none;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
 /* The chat as a tab of the writer's side panel, and what it shows about the open document */
 .write__side .sidehead {
   padding: 8px 10px 0;

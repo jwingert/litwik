@@ -426,6 +426,8 @@ call(f"/api/agent/sessions/{session}", method="DELETE")
 print("\n== 8. Claude Code: the same tools, and the same question before a change")
 stand_in = types.SimpleNamespace(wiki=wiki, wiki_name="auditory-thalamus", mode="read", pending={}, model="", service_url=BASE)
 runtime = agents.ClaudeRuntime(stand_in)
+runtime.owner = "tab"  # _ask is called as in a turn from the tab
+runtime._classified.set()  # (which the reader has told apart: D24)
 config_made = asyncio.run(runtime._setup_tools())
 check(isinstance(config_made, dict) and config_made.get("name") == agents.BUILD_SERVER, "the setup tools are made into a server of their own for Claude Code")
 shown: list[dict] = []

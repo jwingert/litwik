@@ -111,7 +111,7 @@ def test_refused_while_answering_then_stopped() -> None:
     check(status == 401, f"without the token: 401 ({status})")
     status, opened = call(port, "POST", "/api/wikis/a/agent/sessions", {"agent": "ollama", "model": "m"})
     check(status == 200 and OPENED, f"a chat opens ({status}, {opened})")
-    OPENED[-1].busy = True
+    OPENED[-1]._turning = True  # a tab turn runs (Session.busy)
     status, got = call(port, "POST", "/api/service/stop", {})
     check(status == 409 and got.get("busy") == ["a chat answering in 'a'"], f"while a chat answers: 409 naming it ({status}, {got})")
     status, got = call(port, "POST", "/api/service/stop", {"force": "yes"})
@@ -120,7 +120,7 @@ def test_refused_while_answering_then_stopped() -> None:
     check(code == 1 and "not stopped" in message and "a chat answering in 'a'" in message and "--force" in message,
           f"`litwik stop` refuses and names the chat and --force ({code}, {message!r})")
     check(servicetoken.probe(port, servicetoken.read()) == "ok", "the service still answers after a refusal")
-    OPENED[-1].busy = False
+    OPENED[-1]._turning = False
     code, message = stop.stop(port)
     check(code == 0 and message == "litwik stopped", f"`litwik stop` with nothing running: 0, 'litwik stopped' ({code}, {message!r})")
     check(ended(thread, port), "the server thread ended and nothing answers on the port")
@@ -130,7 +130,7 @@ def test_force_stops_while_answering() -> None:
     print("test_force_stops_while_answering")
     port, thread = start()
     call(port, "POST", "/api/wikis/a/agent/sessions", {"agent": "ollama", "model": "m"})
-    OPENED[-1].busy = True
+    OPENED[-1]._turning = True  # a tab turn runs (Session.busy)
     code, message = stop.stop(port, force=True)
     check(code == 0 and "stopped: a chat answering in 'a'" in message, f"--force stops it and says what it cut off ({code}, {message!r})")
     check(ended(thread, port), "the server thread ended")

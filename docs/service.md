@@ -212,11 +212,42 @@ text) is best for exact findings, numbers, methods and anything to cite.
 
 Either kind can change the documents you write, in a chat you let make changes: `document_outline` gives a draft
 block by block with ids, and `edit_document` inserts, rewrites or deletes blocks, adds a citation after given
-words, or places a picture with its caption, width and text wrapping. Every change is put to you in words first
-(Allow or Refuse), the draft as it stood is kept in the document's history, and the editor shows the result at
-once. A read-only chat is not offered the tool. The switch holds per message, not per chat: a turn's request may
-carry `"mode": "read"` or `"edit"`, the conversation goes on, and Claude Code is told once at the head of its next
-message that it may now make changes, or no longer may.
+words, or places a picture with its caption, width and text wrapping. In a turn sent from the tab, every change is
+put to you in words first (Allow or Refuse; a turn sent from another device does not ask: **Remote Control**,
+below), the draft as it stood is kept in the document's history, and the editor shows the result at once. A
+read-only chat is not offered the tool. The switch holds per message, not per chat: a turn's request may carry
+`"mode": "read"` or `"edit"`, the conversation goes on, and Claude Code is told once at the head of its next message
+that it may now make changes, or no longer may.
+
+<a id="remote-control"></a>
+**Remote Control.** A Claude Code chat can be put in the Claude apps (the phone app, claude.ai) with Claude Code's
+own Remote Control, so that you can go on with it from another device.
+- `POST /api/agent/sessions/<id>/remote` with `{"on": true, "name": "..."}` turns it on and answers
+  `{"url": "https://..."}`, the session's link in the Claude apps; `{"on": false}` turns it off (`{"url": ""}`). The
+  name is how the chat is listed there, 1 to 120 characters; the tab names it `litwik · <wiki title> · <tab title>`.
+  A body that is not a JSON object, or a request the chat cannot take, is a `400` with the reason; an unknown chat
+  is a `404`.
+- `GET /api/agent/sessions/<id>/events` streams the chat's events outside the tab's own turns, one `data: <json>`
+  frame each, for as long as the chat is open: first its state (`busy`, `remote_url`), then each change of the link
+  (`{"type": "remote", "url": ...}`, `""` when off) and each turn sent from another device (its `start` carries
+  `"remote": true`, then its message, its answer and its `done`); `closed` when the chat ends.
+- Who can use it: a Claude Code chat on your own Claude sign-in, a chat on a lab server wiki included. A chat on
+  an API key (`claude-api`) is refused, so that its spend stays held to the month's limit; so are the other
+  agents and a setup run.
+- A turn sent from another device runs in the same chat and conversation, with the knowledge choice *Auto*. It
+  makes the changes the chat's mode allows without asking, since no one at the tab is there to answer: in a
+  read-only chat a change is still refused, and in an editing or full chat it is made. The agent's own questions
+  are turned down with a note to ask in its reply. A built-in command typed there runs as Claude Code runs it.
+  litwik's key guard holds every turn, from the tab or from another device.
+- If turning it on or off fails or gets no answer within 60 seconds, litwik closes Claude Code, so that it is
+  never left on where you cannot see it; the request is a `502` with the reason, and the next message starts
+  Claude Code again with Remote Control off. Before Claude Code is closed, what it had already written is read to
+  the end (up to 30 seconds), so a turn from another device that had finished keeps its answer and its cost.
+- When Claude Code starts again for a mode, effort or tools change, or after its output stopped, Remote Control is
+  turned on again under the same name and the link may change. If that fails, litwik closes Claude Code in the
+  same way: the turn that started it ends with the error and its message is not sent, and the next message starts
+  Claude Code with Remote Control off.
+- It ends with the tab (the chat is closed) or with the service: chats live in memory only.
 
 Agents are listed in `~/.litwik/agents.toml` on top of the built-in ones (`claude`, `openrouter`, `ollama`,
 `llama-server`); see the top of `agents.py`. A key lives in a file under `~/.litwik/keys/` or in an environment
