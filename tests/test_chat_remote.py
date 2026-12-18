@@ -86,6 +86,12 @@ class Control:
     def __init__(self):
         self.requests: list[dict] = []
         self.answers: list = []
+        self.queue: asyncio.Queue | None = None  # the stream of the Feed it belongs to (the last one made)
+
+    async def close(self) -> None:
+        """Claude Code exits: what it had written is still read, then the stream ends (the SDK's Query.close)."""
+        if self.queue is not None:
+            self.queue.put_nowait(None)
 
     async def _send_control_request(self, request: dict, timeout: float = 60.0) -> dict:
         self.requests.append(dict(request))
@@ -114,6 +120,7 @@ class Feed:
         self.queries: list = []
         self.answers: list[list] = []
         self._query = Feed.control or Control()
+        self._query.queue = self.queue
         self.disconnected = False
 
     async def connect(self, prompt=None) -> None:
@@ -1128,6 +1135,41 @@ def test_remote_failure_ends_other_turn() -> None:
     asyncio.run(go())
 
 
+def test_remote_failure_reads_buffered() -> None:
+    print("test_remote_failure_reads_buffered")
+
+    async def go():
+        session, feed = opened()
+        rt = session._runtime
+        got, task = watching(session)
+        await settle()
+        # a whole turn from another device, written but not yet read, when the off request fails at once
+        feed.feed(UserMessage(content="hi from phone"), said("phone answer"), result())
+        feed._query.answers.append(ConnectionError("no answer"))
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                await asyncio.wait_for(rt.remote_control(False, ""), 10)
+            failed = ""
+        except RuntimeError as exc:
+            failed = str(exc)
+        await settle(3)
+        check(failed.startswith("Remote Control could not be turned off"), f"the off fails ({failed!r})")
+        kinds = [e["type"] for e in got if e["type"] != "remote"]
+        check(kinds == ["state", "start", "user", "text", "done"], f"the turn Claude Code had written is read to its end ({kinds})")
+        check(texts(got) == "phone answer", f"with its answer ({texts(got)!r})")
+        done = [e for e in got if e["type"] == "done"]
+        check(done[:1] and done[0].get("stopped") is False and done[0].get("usage"), f"its done carries the usage ({done})")
+        check(not any(e.get("message") == agents.GONE for e in got), "no error is put in place of the turn's end")
+        check(rt.conversation == "s", f"the conversation's id is kept to go on with it ({rt.conversation!r})")
+        check(feed.disconnected and rt.client is None and rt._reader is None, "Claude Code is closed")
+        check("output stopped" not in err.getvalue(), f"a close is not logged as output that stopped ({err.getvalue()!r})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
 def test_close_during_remote_request() -> None:
     print("test_close_during_remote_request (waits the 10 s close allows)")
 
@@ -1207,6 +1249,7 @@ if __name__ == "__main__":
     test_remote_refused_api_key()
     test_events_route()
     test_remote_failure_ends_other_turn()
+    test_remote_failure_reads_buffered()
     test_close_during_remote_request()
     test_signatures()
     failed = [msg for ok, msg in RESULTS if not ok]

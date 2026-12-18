@@ -1555,6 +1555,7 @@ class ClaudeRuntime:
         self._out: asyncio.Queue = asyncio.Queue()  # the tab turn's events, translated by the reader
         self._reader: asyncio.Task | None = None
         self.broken = False  # the reader ended: the next tab message starts Claude Code again
+        self._closing = False  # close() has ended Claude Code's output on purpose: the reader's end is not logged
         # set while the reader knows whose turn runs (owner "tab" or "other"): permission and guard checks wait for it (D24)
         self._classified = asyncio.Event()
         # each turn's ResultMessage, written to the ledger in order by one task, so the reader never waits on disk (D23)
@@ -2341,9 +2342,11 @@ class ClaudeRuntime:
                 if isinstance(message, ResultMessage):
                     self._end_other()
         except Exception as exc:  # noqa: BLE001 - whatever ended it, the same end below
-            print(f"litwik: Claude Code's output stopped: {type(exc).__name__}: {exc}"[:300], file=sys.stderr, flush=True)
+            if not getattr(self, "_closing", False):
+                print(f"litwik: Claude Code's output stopped: {type(exc).__name__}: {exc}"[:300], file=sys.stderr, flush=True)
         else:
-            print("litwik: Claude Code's output stopped: the stream ended", file=sys.stderr, flush=True)
+            if not getattr(self, "_closing", False):  # (close() ended the stream on purpose)
+                print("litwik: Claude Code's output stopped: the stream ended", file=sys.stderr, flush=True)
         # (asyncio.CancelledError is not caught: close() ended the reader on purpose)
         if self.owner == "other":
             self.session.broadcast({"type": "error", "message": GONE})
@@ -2429,6 +2432,19 @@ class ClaudeRuntime:
 
     async def close(self) -> None:
         reader, self._reader = self._reader, None
+        if reader is not None and not reader.done() and self.client is not None:
+            # Claude Code is closed first, and the reader reads to the end what it had already written: each message
+            # still goes to its turn (a turn that ended has its own done and usage; one cut off gets the error below)
+            self._closing = True
+            try:
+                ended = False
+                with contextlib.suppress(Exception):
+                    await self.client._query.close()  # (the SDK's Query.close: the stream ends once it is read)
+                    ended = True
+                if ended:  # (a client with no such close: its reader is cancelled below, as before)
+                    await asyncio.wait({reader}, timeout=10)
+            finally:
+                self._closing = False
         if reader is not None:
             reader.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
