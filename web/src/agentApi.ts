@@ -64,7 +64,8 @@ export interface AskedQuestion {
 export type Answers = Record<string, string | string[]>;
 
 export type AgentEvent =
-  | { type: 'start'; session: string; agent: string; model: string; mode: string; knowledge?: Knowledge }
+  /** a turn begins; `remote`: it was sent from another device (Remote Control) */
+  | { type: 'start'; session: string; agent: string; model: string; mode: string; knowledge?: Knowledge; remote?: boolean }
   | { type: 'text'; delta: string }
   | { type: 'tool'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'tool_result'; id: string; ok: boolean; summary: string }
@@ -75,7 +76,15 @@ export type AgentEvent =
   /** the chat moved to another wiki (the person's choice or the agent's switch_wiki) */
   | { type: 'wiki'; wiki: string; title: string }
   /** a line of the chat's own, such as the Claude Code settings it loaded */
-  | { type: 'note'; text: string };
+  | { type: 'note'; text: string }
+  /** a message sent from another device (Remote Control) */
+  | { type: 'user'; text: string; remote?: boolean }
+  /** Remote Control's link changed ('' when it is off) */
+  | { type: 'remote'; url: string }
+  /** the chat's state, first on its events stream */
+  | { type: 'state'; busy: boolean; remote_url: string }
+  /** the chat ended: its events stream ends with it */
+  | { type: 'closed' };
 
 async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -123,6 +132,19 @@ export const agentApi = {
     send<{ wiki: string; title: string; pending: boolean }>(`/api/agent/sessions/${chat}/wiki`, 'POST', { wiki }),
   stop: (chat: string) => send<{ ok: boolean }>(`/api/agent/sessions/${chat}/stop`, 'POST', {}),
   close: (chat: string) => send<{ ok: boolean }>(`/api/agent/sessions/${chat}`, 'DELETE'),
+  /** turn Remote Control on under `name`, or off: the chat then shows in the Claude apps; `url` is its link there ('' when off) */
+  remote: (chat: string, on: boolean, name: string) => send<{ url: string }>(`/api/agent/sessions/${chat}/remote`, 'POST', { on, name }),
+
+  /** Call `onEvent` for each of the chat's events outside the tab's own turns (its state, Remote Control's link, the
+      turns sent from another device) until the stream ends (the chat closed) or `signal` aborts. */
+  async watch(chat: string, onEvent: (event: AgentEvent) => void, signal: AbortSignal): Promise<void> {
+    const response = await fetch(`/api/agent/sessions/${chat}/events`, {
+      method: 'GET',
+      headers: headersFor(undefined, { Accept: 'text/event-stream' }),
+      signal,
+    });
+    await readEvents(response, onEvent);
+  },
 
   /** Send one message and call `onEvent` for each event of the answer, in order, until the turn ends. */
   async turn(
@@ -144,21 +166,26 @@ export const agentApi = {
       body: JSON.stringify({ text, knowledge, ...(mode ? { mode } : {}), ...(effort !== undefined ? { effort } : {}), ...(images?.length ? { images } : {}) }),
       signal: signal ?? null,
     });
-    if (!response.ok || !response.body) {
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
-      throw new Error(data.error ?? `${response.status} ${response.statusText}`);
-    }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const { events, rest } = drainEvents(buffer);
-      buffer = rest;
-      events.forEach(onEvent);
-    }
-    drainEvents(`${buffer}\n\n`).events.forEach(onEvent);
+    await readEvents(response, onEvent);
   },
 };
+
+/** Read a server-sent events answer to its end, calling `onEvent` for each event in order; an error answer throws its reason. */
+async function readEvents(response: Response, onEvent: (event: AgentEvent) => void): Promise<void> {
+  if (!response.ok || !response.body) {
+    const data = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error ?? `${response.status} ${response.statusText}`);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const { events, rest } = drainEvents(buffer);
+    buffer = rest;
+    events.forEach(onEvent);
+  }
+  drainEvents(`${buffer}\n\n`).events.forEach(onEvent);
+}

@@ -100,6 +100,9 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
   const keyed = useMemo(() => lastAnswer(blocks), [blocks]); // the answer Alt+Enter puts into the page
   const told = chat.writing; // the agent is told which document is open and what is selected in it
   const selected = told ? (place?.selected ?? '') : '';
+  // Remote Control: a Claude Code chat on any tab but the setup run's can be put in the Claude apps
+  const remotable = agent?.kind === 'claude-code' && !tabs.tabs.find((t) => t.id === tabs.shown)?.setup;
+  const remoteOn = Boolean(chat.remoteUrl);
 
   return (
     <aside className={`agent${embedded ? ' agent--embedded' : ''}`} aria-label="Chat with an agent">
@@ -173,6 +176,23 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
               ))}
             </datalist>
           </>
+        ) : null}
+        {remotable ? (
+          <button
+            type="button"
+            className={`agent__remote${remoteOn ? ' on' : ''}`}
+            aria-pressed={remoteOn}
+            disabled={!chat.ready || busy}
+            title={!chat.ready ? 'Send a message first' : remoteOn ? 'Remote Control is on: turn it off' : 'Go on with this chat from another device (the Claude apps)'}
+            onClick={() => void chat.setRemote(!remoteOn)}
+          >
+            Remote
+          </button>
+        ) : null}
+        {remotable && remoteOn ? (
+          <a className="agent__remotelink" href={chat.remoteUrl} target="_blank" rel="noreferrer">
+            Open in Claude
+          </a>
         ) : null}
         <button type="button" className="btn small" title="Open a new chat tab" onClick={() => tabs.open()}>
           <Plus size={13} /> New
@@ -353,6 +373,7 @@ function BlockView({
   if (block.kind === 'user')
     return (
       <div className="msg msg--user">
+        {block.remote ? <span className="msg__remote">from another device</span> : null}
         {block.asked ? <span className="badge accent msg__asked">{block.asked === 'wiki' ? 'asked the wiki' : 'asked the papers'}</span> : null}
         {block.text}
         {block.images?.length ? (

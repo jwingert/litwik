@@ -5,7 +5,7 @@ import { changesDocuments } from './bridge';
 
 /** One block of the chat. `wiki`: the wiki the chat was on when the block was made, so its links keep pointing there. */
 export type Block = (
-  | { kind: 'user'; text: string; asked?: 'wiki' | 'papers'; /** the pictures sent with it, as data URLs */ images?: string[] }
+  | { kind: 'user'; text: string; asked?: 'wiki' | 'papers'; /** the pictures sent with it, as data URLs */ images?: string[]; /** sent from another device (Remote Control) */ remote?: boolean }
   | { kind: 'text'; text: string }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown>; ok?: boolean; summary?: string }
   | { kind: 'permission'; requestId: string; tool: string; input: Record<string, unknown>; title?: string; description?: string; answer?: 'allow' | 'deny' }
@@ -40,6 +40,9 @@ export function applyEvent(blocks: Block[], event: AgentEvent): Block[] {
       return [...blocks, { kind: 'line', text: `Now on ${event.title}` }];
     case 'note':
       return [...blocks, { kind: 'line', text: event.text }];
+    case 'user': // a message sent from another device: the tab's own are added when they are sent
+      return [...blocks, { kind: 'user', text: event.text, remote: true }];
+    // (state, remote and closed are about the chat, not its conversation: they leave the blocks as they are)
     default:
       return blocks;
   }

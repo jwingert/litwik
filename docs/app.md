@@ -109,6 +109,12 @@ What it has so far:
   wiki first (during an answer, the chat says it moves after that answer). The chat's agent can switch wiki too; the
   chat then says "Now on" and the wiki's name, and the app goes to that wiki with it. Earlier answers keep their
   links into the wiki they were given in.
+- **Work from another device**: in a Claude Code chat, the **Remote** switch in the pane's header puts the tab's
+  chat in the Claude apps (the phone app, claude.ai) under the name `litwik · <wiki title> · <tab title>`. It can be
+  used once the tab has sent a message, and not while it answers. While it is on, **Open in Claude** beside it opens
+  the chat there. A message sent from another device runs in the same chat: the tab shows it live, marked "from
+  another device", with its answer. Who can use it and what such turns may do: [Remote
+  Control](service.md#remote-control).
 - **The frame**: the top bar holds, at its left, the switch that puts the rail (the logo, the wiki and the
   navigation) away and brings it back, so a page can have the whole width; and at its right the lamp, the logo's
   flame. Lit, the app is on its light ground; a click puts the flame out and the lights with it (the dark ground).
