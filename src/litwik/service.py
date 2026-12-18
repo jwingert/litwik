@@ -161,8 +161,9 @@ async def _body_of(request) -> dict:
 
 def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{wiki}") -> list:
     """The chat agents' routes on `chats` (agents.Sessions): the agents, and a chat's open, turn, permission, stop, wiki
-    and close. A chat is on a wiki of `wikis` or on a lab server wiki (config.remotes()), whose pages are mirrored
-    first; so the first-run service, with no wiki of this computer, has them too."""
+    and close, and a Claude Code chat's Remote Control and events. A chat is on a wiki of `wikis` or on a lab server
+    wiki (config.remotes()), whose pages are mirrored first; so the first-run service, with no wiki of this computer,
+    has them too."""
     from starlette.responses import JSONResponse, StreamingResponse
     from starlette.routing import Route
 
@@ -260,6 +261,38 @@ def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{w
         except ValueError as exc:  # a chat on a lab server wiki stays on it
             return fail(409, str(exc))
 
+    async def agent_remote(request):
+        """Turn Remote Control on for a Claude Code chat, under a name ({"on": true, "name": ...}), or off
+        ({"on": false}): the chat then shows in the Claude apps, and turns sent there run in it ({"url": its link})."""
+        try:
+            data = await request.json()
+        except Exception:  # noqa: BLE001 - an unreadable body is the caller's error
+            data = None
+        if not isinstance(data, dict):
+            return fail(400, "send a JSON object with on and name")
+        session = chat_of(request)
+        if session is None:
+            return fail(404, "no such chat (chats end when the service restarts)")
+        try:
+            return JSONResponse(await session.remote_control(data.get("on"), data.get("name", "")))
+        except ValueError as exc:
+            return fail(400, str(exc))
+        except Exception as exc:  # noqa: BLE001 - Claude Code did not do it (it was closed: agents.ClaudeRuntime.remote_control)
+            return fail(502, f"{type(exc).__name__}: {exc}"[:300])
+
+    async def agent_events(request):
+        """The chat's events outside the tab's own turns, as server-sent events while the chat is open: its state, then
+        Remote Control's link and each turn sent from another device (agents.Session.watch)."""
+        session = chat_of(request)
+        if session is None:
+            return fail(404, "no such chat (chats end when the service restarts)")
+
+        async def stream():
+            async for event in session.watch():
+                yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
     async def agent_close(request):
         return JSONResponse({"ok": True}) if await chats.close(request.path_params["session"]) else fail(404, "no such chat")
 
@@ -270,6 +303,8 @@ def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{w
         Route("/api/agent/sessions/{session}/permission", agent_permission, methods=["POST"]),
         Route("/api/agent/sessions/{session}/stop", agent_stop, methods=["POST"]),
         Route("/api/agent/sessions/{session}/wiki", agent_wiki, methods=["POST"]),
+        Route("/api/agent/sessions/{session}/remote", agent_remote, methods=["POST"]),
+        Route("/api/agent/sessions/{session}/events", agent_events),
         Route("/api/agent/sessions/{session}", agent_close, methods=["DELETE"]),
     ]
 

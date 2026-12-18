@@ -2146,6 +2146,55 @@ class ClaudeRuntime:
                     self.emit({"type": "error", "message": f"Claude Code did not start in auto mode (it is in '{now}' mode): "
                                                            "it asks before each action, as with full tools."})
         self.totals = [0, 0, 0.0]  # a program that has just started counts its session from nothing
+        # Remote Control was on when Claude Code closed (a restart for a mode, effort or tools change, or after its output
+        # stopped): it is turned on again under the same name. When that fails it stays off, and the turn says so.
+        if getattr(self.session, "remote_name", ""):
+            try:
+                url = await self._remote_on(self.session.remote_name)
+            except Exception as exc:  # noqa: BLE001 - the turn is told; Claude Code stays open (Remote Control is off)
+                self._set_remote("", "")
+                self.emit({"type": "error", "message": f"Remote Control could not be turned on again: {self._why(exc)}"})
+            else:
+                self._set_remote(self.session.remote_name, url)
+
+    def _set_remote(self, name: str, url: str) -> None:
+        """Remote Control's name and link (both "" when off), kept on the session; the watchers are told the link."""
+        session = self.session
+        session.remote_name, session.remote_url = name, url
+        session.broadcast({"type": "remote", "url": url})
+
+    @staticmethod
+    def _why(exc: BaseException) -> str:
+        return (f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__)[:300]
+
+    async def _remote_on(self, name: str) -> str:
+        """Ask Claude Code to turn Remote Control on under `name`; its session link (https://), or ValueError."""
+        reply = await self.client._query._send_control_request({"subtype": "remote_control", "enabled": True, "name": name}, timeout=60)
+        url = reply.get("session_url") if isinstance(reply, dict) else None
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise ValueError("Claude Code gave no session link")
+        return url
+
+    async def remote_control(self, on: bool, name: str) -> dict:
+        """Turn Remote Control on under `name`, or off. A failure of either closes Claude Code, so it is never left on
+        unseen (D15); the next message starts it again."""
+        if getattr(self, "broken", False):  # Claude Code's output stopped (_read): closed now, started again below
+            await self.close()
+        try:
+            if self.client is None:
+                await self._connect()
+            if on:
+                url = await self._remote_on(name)
+            else:
+                await self.client._query._send_control_request({"subtype": "remote_control", "enabled": False}, timeout=60)
+                name, url = "", ""
+        except Exception as exc:  # noqa: BLE001 - an exception, a timeout or a bad reply: the same end
+            self._set_remote("", "")
+            await self.close()
+            raise RuntimeError(f"Remote Control could not be turned {'on' if on else 'off'}: {self._why(exc)}; "
+                               "Claude Code was closed and starts again with the next message.") from exc
+        self._set_remote(name, url)
+        return {"url": self.session.remote_url}
 
     async def _translate(self, message: Any, emit: Emit) -> None:
         """One message of Claude Code made into the chat's events, for the turn it belongs to (`emit`)."""
@@ -2396,6 +2445,9 @@ class ClaudeRuntime:
                 await asyncio.wait_for(writer, 10)
         self._unclassify()
         self.broken = False
+        # Remote Control ends with Claude Code; its name stays, so the next start turns it on again (_connect)
+        if getattr(self.session, "remote_url", ""):
+            self._set_remote(self.session.remote_name, "")
 
 
 # ---------------------------------------------------------------------------------------------- sessions
@@ -2422,6 +2474,10 @@ class Session:
         self.pending: dict[str, asyncio.Future] = {}
         self._turning = False  # a tab turn runs (turn)
         self._watchers: set[asyncio.Queue] = set()  # the queues of watch(): each gets every broadcast event
+        # Remote Control (a Claude Code chat): the name it was turned on under, kept while Claude Code restarts, and its
+        # session link while it is on ("" when off). Set by ClaudeRuntime (remote_control, _connect, close).
+        self.remote_name = ""
+        self.remote_url = ""
         self.created = time.time()
         self._loop = asyncio.get_running_loop()
         self._inbox: asyncio.Queue = asyncio.Queue()
@@ -2449,7 +2505,7 @@ class Session:
 
     def info(self) -> dict:
         return {"id": self.id, "wiki": self.wiki_name, "agent": self.agent, "model": self.model, "mode": self.mode,
-                "effort": self.effort, "busy": self.busy}
+                "effort": self.effort, "busy": self.busy, "remote_url": self.remote_url}
 
     def switch(self, wiki_name: object, by: str = "person") -> dict:
         """Change the wiki this chat reads and cites from; the conversation and the documents folder stay. A change the
@@ -2500,7 +2556,7 @@ class Session:
         queue: asyncio.Queue = asyncio.Queue()
         self._watchers.add(queue)
         try:
-            yield {"type": "state", "busy": self.busy, "remote_url": getattr(self, "remote_url", "")}
+            yield {"type": "state", "busy": self.busy, "remote_url": self.remote_url}
             while True:
                 event = await queue.get()
                 if event is None:
@@ -2526,6 +2582,19 @@ class Session:
             if item is None:
                 await self._runtime.close()
                 return
+            if len(item) == 4 and item[0] == "remote":  # Remote Control on or off (remote_control)
+                _, on, name, future = item
+                if future.done():  # settled already (the chat closed): nothing is asked
+                    continue
+                try:
+                    answer = await self._runtime.remote_control(on, name)
+                except Exception as exc:  # noqa: BLE001 - the caller is given it
+                    if not future.done():
+                        future.set_exception(exc)
+                else:
+                    if not future.done():
+                        future.set_result(answer)
+                continue
             text, knowledge, images = item
             try:
                 # (no images: the call a runtime takes without them)
@@ -2572,6 +2641,23 @@ class Session:
         finally:
             self._turning = False
 
+    async def remote_control(self, on: bool, name: str = "") -> dict:
+        """Turn Remote Control on under `name` (it is shown in the Claude apps by it), or off: {"url": the session link,
+        "" when off}. A request that cannot be met is refused here, before anything is queued (ValueError)."""
+        if not isinstance(on, bool):
+            raise ValueError("on must be true or false")
+        if on and (not isinstance(name, str) or not name.strip() or len(name.strip()) > 120):
+            raise ValueError("name the session in 1 to 120 characters")
+        if self.spec.get("kind") != "claude-code":
+            raise ValueError("Remote Control is for Claude Code chats")
+        if mode_of(self.mode) == "setup":
+            raise ValueError("a setup run has no Remote Control")
+        if on and (on_key(self.spec) or getattr(self._runtime, "billed", False)):  # D13
+            raise ValueError("Remote Control is for chats on your Claude sign-in: a chat on an API key keeps its spend limit")
+        future: asyncio.Future = self._loop.create_future()
+        await self._inbox.put(("remote", on, name.strip() if isinstance(name, str) else "", future))
+        return await future
+
     def answer(self, request_id: str, given: Any) -> bool:
         """Hand the person's answer to whatever is waiting for it: yes or no to a change, or their answers to the
         agent's questions ({question: the option chosen, a list of them, or their own words})."""
@@ -2593,6 +2679,9 @@ class Session:
                 queue.put_nowait({"type": "closed"})
                 queue.put_nowait(None)
             await self.stop()
+            for item in list(self._inbox._queue):  # a Remote Control request still queued is answered: the chat closed
+                if item is not None and len(item) == 4 and item[0] == "remote" and not item[3].done():
+                    item[3].set_exception(RuntimeError("the chat closed"))
             await self._inbox.put(None)
             with contextlib.suppress(asyncio.TimeoutError, Exception):
                 await asyncio.wait_for(self._task, 10)

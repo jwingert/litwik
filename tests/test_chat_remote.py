@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import inspect
 import io
+import json
 import os
 import shutil
 import sys
@@ -76,11 +78,30 @@ def result(cost: float = 0.0) -> ResultMessage:
                          total_cost_usd=cost, usage={"input_tokens": 3, "output_tokens": 2})
 
 
+class Control:
+    """The SDK's control channel (client._query): records each control request and answers it with the next of
+    `answers` (a dict, or an exception it raises); with none left, an on request gets a session link and an off one {}."""
+
+    def __init__(self):
+        self.requests: list[dict] = []
+        self.answers: list = []
+
+    async def _send_control_request(self, request: dict, timeout: float = 60.0) -> dict:
+        self.requests.append(dict(request))
+        answer = self.answers.pop(0) if self.answers else (
+            {"session_url": "https://claude.ai/code/session_x"} if request.get("enabled") else {})
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
 class Feed:
     """The SDK client: receive_messages() stays open and yields what is put on its queue (None ends it). A query is
     replayed as Claude Code does with --replay-user-messages, then answered with `answers` (the next canned list, or
-    "answer" and a ResultMessage); "die" in a query ends receive_messages() after the replay."""
+    "answer" and a ResultMessage); "die" in a query ends receive_messages() after the replay. Its control channel is
+    `_query` (Control): `Feed.control`, when set, is the one every new Feed gets."""
     made = 0
+    control: "Control | None" = None
 
     def __init__(self, options=None, transport=None):
         Feed.made += 1
@@ -88,6 +109,8 @@ class Feed:
         self.queue: asyncio.Queue = asyncio.Queue()
         self.queries: list = []
         self.answers: list[list] = []
+        self._query = Feed.control or Control()
+        self.disconnected = False
 
     async def connect(self, prompt=None) -> None:
         pass
@@ -118,6 +141,7 @@ class Feed:
         pass
 
     async def disconnect(self) -> None:
+        self.disconnected = True
         self.queue.put_nowait(None)
 
 
@@ -831,6 +855,267 @@ def test_tab_message_taken_into_remote_turn() -> None:
     asyncio.run(go())
 
 
+# ---------------------------------------------------------------------------------------------- Remote Control (Task 2)
+NAME = "litwik · A · New chat"
+LINK = "https://claude.ai/code/session_x"
+KEY_REFUSED = "Remote Control is for chats on your Claude sign-in: a chat on an API key keeps its spend limit"
+
+
+def routes_app(*sessions: agents.Session):
+    """The local service's chat routes (service.chat_routes) on these chats."""
+    import types
+
+    from starlette.applications import Starlette
+
+    from litwik import service
+
+    chats = types.SimpleNamespace(sessions={session.id: session for session in sessions})
+    return Starlette(routes=service.chat_routes(chats, {"a": WIKI}))
+
+
+async def asgi(app, method: str, path: str, body=None, frames: list | None = None, gone: asyncio.Event | None = None):
+    """One request to `app` in this event loop (no HTTP client): (status, JSON body or the text). `body` is sent as
+    JSON (bytes as they are). A streamed answer's chunks go to `frames` as they come; the request is let go when
+    `gone` is set."""
+    raw = body if isinstance(body, bytes) else (b"" if body is None else json.dumps(body).encode())
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "headers": [(b"content-type", b"application/json"), (b"host", b"127.0.0.1")],
+             "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80)}
+    given = False
+    gone = gone or asyncio.Event()
+    status, chunks = [0], []
+
+    async def receive():
+        nonlocal given
+        if not given:
+            given = True
+            return {"type": "http.request", "body": raw, "more_body": False}
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            status[0] = message["status"]
+        elif message["type"] == "http.response.body":
+            chunk = message.get("body", b"").decode()
+            chunks.append(chunk)
+            if frames is not None and chunk:
+                frames.append(chunk)
+
+    await app(scope, receive, send)
+    text = "".join(chunks)
+    try:
+        return status[0], json.loads(text)
+    except ValueError:
+        return status[0], text
+
+
+def test_remote_control_request() -> None:
+    print("test_remote_control_request")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        status, answer = await asgi(routes_app(session), "POST", f"/api/agent/sessions/{session.id}/remote", {"on": True, "name": NAME})
+        check(feed._query.requests == [{"subtype": "remote_control", "enabled": True, "name": NAME}],
+              f"Claude Code is asked to turn Remote Control on under the name ({feed._query.requests})")
+        check(status == 200 and answer == {"url": LINK}, f"the route answers with the link ({status}, {answer})")
+        check(session.info()["remote_url"] == LINK, f"info() carries the link ({session.info()})")
+        await settle(3)
+        check({"type": "remote", "url": LINK} in got, f"a watcher gets the link ({got})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_remote_control_off() -> None:
+    print("test_remote_control_off")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        app = routes_app(session)
+        await asgi(app, "POST", f"/api/agent/sessions/{session.id}/remote", {"on": True, "name": NAME})
+        status, answer = await asgi(app, "POST", f"/api/agent/sessions/{session.id}/remote", {"on": False})
+        check(feed._query.requests[-1:] == [{"subtype": "remote_control", "enabled": False}],
+              f"Claude Code is asked to turn it off ({feed._query.requests})")
+        check(status == 200 and answer == {"url": ""}, f"the route answers with no link ({status}, {answer})")
+        check(session.info()["remote_url"] == "" and session.remote_name == "", f"info() has no link ({session.info()})")
+        await settle(3)
+        check(got[-1:] == [{"type": "remote", "url": ""}], f"a watcher is told it is off ({got})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_remote_bad_body() -> None:
+    print("test_remote_bad_body")
+
+    async def go():
+        session, feed = opened()
+        app = routes_app(session)
+        path = f"/api/agent/sessions/{session.id}/remote"
+        got = [await asgi(app, "POST", path, {"on": "yes", "name": "x"}), await asgi(app, "POST", path, {"on": True, "name": 5}),
+               await asgi(app, "POST", path, [1])]
+        check(got[0] == (400, {"error": "on must be true or false"}), f"on that is not true or false ({got[0]})")
+        check(got[1] == (400, {"error": "name the session in 1 to 120 characters"}), f"a name that is not text ({got[1]})")
+        check(got[2] == (400, {"error": "send a JSON object with on and name"}), f"a body that is not an object ({got[2]})")
+        check(feed._query.requests == [], f"Claude Code is asked nothing ({feed._query.requests})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_remote_off_failure_closes() -> None:
+    print("test_remote_off_failure_closes")
+
+    async def go():
+        session, feed = opened()
+        app = routes_app(session)
+        path = f"/api/agent/sessions/{session.id}/remote"
+        await asgi(app, "POST", path, {"on": True, "name": NAME})
+        feed._query.answers.append(ConnectionError("no answer"))
+        status, answer = await asgi(app, "POST", path, {"on": False})
+        message = answer.get("error", "") if isinstance(answer, dict) else ""
+        check(status == 502 and message.startswith("RuntimeError: Remote Control could not be turned off"),
+              f"a failed off is a 502 that says so ({status}, {answer})")
+        check(feed.disconnected and session._runtime.client is None, "Claude Code is closed (D15)")
+        check(session.info()["remote_url"] == "" and session.remote_name == "", f"no link is left ({session.info()})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_remote_bad_reply() -> None:
+    print("test_remote_bad_reply")
+
+    async def go():
+        session, feed = opened()
+        feed._query.answers.append({})
+        status, answer = await asgi(routes_app(session), "POST", f"/api/agent/sessions/{session.id}/remote", {"on": True, "name": NAME})
+        message = answer.get("error", "") if isinstance(answer, dict) else ""
+        check(status == 502 and message.startswith("RuntimeError: Remote Control could not be turned on"),
+              f"a reply with no link is a failure ({status}, {answer})")
+        check(feed.disconnected and session._runtime.client is None, "Claude Code is closed")
+        check(session.info()["remote_url"] == "" and session.remote_name == "", f"no link is left ({session.info()})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_remote_restart_reenables() -> None:
+    print("test_remote_restart_reenables")
+    control = Control()
+    second = "https://claude.ai/code/session_y"
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        control.answers.append({"session_url": LINK})
+        feed._query = control
+        await session.remote_control(True, NAME)
+        control.answers.append({"session_url": second})
+        events = await asyncio.wait_for(tab(session, "hello", mode="full"), 10)
+        await settle(3)
+        check(session._runtime.client is not feed, "Claude Code was started again for the mode change")
+        check(control.requests == [{"subtype": "remote_control", "enabled": True, "name": NAME}] * 2,
+              f"Remote Control is turned on again under the same name ({control.requests})")
+        check(got[-1:] == [{"type": "remote", "url": second}] and session.info()["remote_url"] == second,
+              f"a watcher gets the new link ({got})")
+        check(texts(events) == "answer" and not [e for e in events if e["type"] == "error"], f"the turn is answered ({events})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    real = claude_agent_sdk.ClaudeSDKClient
+    claude_agent_sdk.ClaudeSDKClient, Feed.control = Feed, control
+    try:
+        asyncio.run(go())
+    finally:
+        claude_agent_sdk.ClaudeSDKClient, Feed.control = real, None
+
+
+def test_remote_refused_openai() -> None:
+    print("test_remote_refused_openai")
+
+    async def go():
+        session = agents.Session("a", WIKI, "ollama", agents.BUILT_IN["ollama"], "m", "read", "http://127.0.0.1:9", {"a": WIKI})
+        status, answer = await asgi(routes_app(session), "POST", f"/api/agent/sessions/{session.id}/remote", {"on": True, "name": NAME})
+        check((status, answer) == (400, {"error": "Remote Control is for Claude Code chats"}), f"refused ({status}, {answer})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_remote_refused_api_key() -> None:
+    print("test_remote_refused_api_key")
+
+    async def go():
+        session = agents.Session("a", WIKI, "claude-api", agents.BUILT_IN["claude-api"], "", "read", "http://127.0.0.1:9", {"a": WIKI})
+        rt, feed = session._runtime, Feed()
+        rt.client = feed
+        status, answer = await asgi(routes_app(session), "POST", f"/api/agent/sessions/{session.id}/remote", {"on": True, "name": NAME})
+        check((status, answer) == (400, {"error": KEY_REFUSED}), f"a chat on a key is refused ({status}, {answer})")
+        check(feed._query.requests == [], "Claude Code is asked nothing")
+        rt.client = None
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_events_route() -> None:
+    print("test_events_route")
+
+    async def go():
+        session, feed = opened()
+        frames: list[str] = []
+        gone = asyncio.Event()
+        reading = asyncio.create_task(asgi(routes_app(session), "GET", f"/api/agent/sessions/{session.id}/events", frames=frames, gone=gone))
+        await until(lambda: frames)
+        feed.feed(UserMessage(content="hi from phone"), said("answer"), result())
+
+        def events() -> list[dict]:
+            return [json.loads(f[len("data: "):]) for f in "".join(frames).split("\n\n") if f.startswith("data: ")]
+
+        await until(lambda: any(e["type"] == "done" for e in events()))
+        got = events()
+        kinds = [e["type"] for e in got]
+        check(kinds[:1] == ["state"] and "start" in kinds and kinds[-1:] == ["done"], f"the frames carry state, start and done ({kinds})")
+        check(all(f.startswith("data: ") and f.endswith("\n\n") for f in frames), "one data frame per event")
+        check([e.get("remote") for e in got if e["type"] == "start"] == [True], f"the start says it came from another device ({got})")
+        gone.set()
+        status, _ = await asyncio.wait_for(reading, 5)
+        missing = await asgi(routes_app(session), "GET", "/api/agent/sessions/nope/events")
+        check(status == 200 and missing[0] == 404, f"200 for the chat, 404 for an unknown one ({status}, {missing})")
+        await session.close()
+
+    asyncio.run(go())
+
+
+def test_signatures() -> None:
+    print("test_signatures")
+
+    def shown(function) -> str:
+        sig = inspect.signature(function)
+
+        def part(p) -> str:
+            text = p.name + (f": {p.annotation}" if p.annotation is not inspect.Parameter.empty else "")
+            return text + (f" = {p.default!r}" if p.default is not inspect.Parameter.empty else "")
+
+        return f"({', '.join(part(p) for p in sig.parameters.values())}) -> {sig.return_annotation}"
+
+    check(shown(agents.Session.remote_control) == "(self, on: bool, name: str = '') -> dict", shown(agents.Session.remote_control))
+    check(shown(agents.Session.watch) == "(self) -> AsyncIterator[dict]", shown(agents.Session.watch))
+    check(shown(agents.Session.broadcast) == "(self, event: dict) -> None", shown(agents.Session.broadcast))
+    check(inspect.iscoroutinefunction(agents.Session.remote_control) and inspect.isasyncgenfunction(agents.Session.watch),
+          "remote_control is a coroutine, watch an async iterator")
+
+
 if __name__ == "__main__":
     test_options_replay()
     test_remote_turn_mirrored()
@@ -858,6 +1143,16 @@ if __name__ == "__main__":
     test_callback_unclassified_denies()
     test_ledger_not_awaited_by_reader()
     test_tab_message_taken_into_remote_turn()
+    test_remote_control_request()
+    test_remote_control_off()
+    test_remote_bad_body()
+    test_remote_off_failure_closes()
+    test_remote_bad_reply()
+    test_remote_restart_reenables()
+    test_remote_refused_openai()
+    test_remote_refused_api_key()
+    test_events_route()
+    test_signatures()
     failed = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed else 0)
