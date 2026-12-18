@@ -219,6 +219,7 @@ read-only chat is not offered the tool. The switch holds per message, not per ch
 `"mode": "read"` or `"edit"`, the conversation goes on, and Claude Code is told once at the head of its next message
 that it may now make changes, or no longer may.
 
+<a id="remote-control"></a>
 **Remote Control.** A Claude Code chat can be put in the Claude apps (the phone app, claude.ai) with Claude Code's
 own Remote Control, so that you can go on with it from another device.
 - `POST /api/agent/sessions/<id>/remote` with `{"on": true, "name": "..."}` turns it on and answers

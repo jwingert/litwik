@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { createContext, type JSX, type MutableRefObject, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
-import { type AgentEvent, type AgentInfo, agentApi, type Answers } from '../agentApi';
+import { AgentError, type AgentEvent, type AgentInfo, agentApi, type Answers } from '../agentApi';
 import { api, type WikiInfo } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
@@ -175,6 +175,8 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   const turn = useRef(0); // which conversation is current: an answer still streaming into one that was reset is dropped
   const sender = useRef<(given?: string) => Promise<void>>(async () => undefined); // the latest `send`, for the listener below
   const handler = useRef<(event: AgentEvent, tools: Map<string, string>) => void>(() => undefined); // the latest `handle`, for the watch below
+  const renewer = useRef<() => void>(() => undefined); // the latest `renew`, for the watch below
+  const released = useRef<() => void>(() => undefined); // takes the other-device events held while the tab's own turn ran
   const accepter = useRef<() => boolean>(() => false); // and the latest `accept`
   const waiting = useRef<string | null>(null); // a one-click request made before the list of agents had arrived
   const onWiki = useRef<string | null>(null); // the wiki the open chat is on, as the service last said; null with no chat
@@ -247,6 +249,8 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     setTaken(-1);
     setBlocks((b) => [...b, { kind: 'line', text: `New chat on ${infoOf(wiki)?.title ?? wiki}`, wiki: from }]);
   };
+
+  renewer.current = renew;
 
   const reset = (): void => {
     turn.current += 1;
@@ -433,6 +437,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
         moveAsked.current = null;
         own.current = false;
         setBusy(false);
+        released.current(); // a turn from another device that began while this answer still came in follows it
       }
     }
   };
@@ -448,6 +453,24 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     let timer: number | undefined;
     let tools = new Map<string, string>(); // the running other-device turn's tool calls
     let other = false; // a turn sent from another device is running: its done ends `busy`
+    let held: AgentEvent[] = []; // its events while the tab's own answer still comes in: they follow that answer
+    let failed = false; // the last open failed (and said so); the next state says it is read again
+    const take = (event: AgentEvent): void => {
+      if (event.type === 'start' && event.remote) {
+        other = true;
+        tools = new Map();
+        setBusy(true);
+      } else if (event.type === 'done' && other) {
+        other = false;
+        setBusy(false);
+      }
+      handler.current(event, tools);
+    };
+    released.current = () => {
+      const now = held;
+      held = [];
+      now.forEach(take);
+    };
     const open = (): void => {
       let closed = false;
       agentApi
@@ -457,25 +480,34 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
             if (controller.signal.aborted) return;
             if (event.type === 'closed') closed = true;
             else if (event.type === 'state') {
+              failed = false;
               // (busy on a stream opened again may be a turn from another device that began meanwhile: its done ends it;
               // the tab's own turn sends no done here, and its end clears busy itself)
               other = event.busy;
               setBusy(event.busy || own.current);
               setRemoteUrl(event.remote_url);
             } else if (event.type === 'remote') setRemoteUrl(event.url);
-            else if (event.type === 'start' && event.remote) {
-              other = true;
-              tools = new Map();
-              setBusy(true);
-            } else if (event.type === 'done' && other) {
-              other = false;
-              setBusy(false);
-            }
-            handler.current(event, tools);
+            else if (own.current || held.length) held.push(event); // (each turn's events stay together, in order)
+            else take(event);
           },
           controller.signal,
         )
-        .catch(() => undefined)
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          const message = error instanceof Error ? error.message : String(error);
+          if (error instanceof AgentError && error.status === 404) {
+            // the service no longer has the chat (it was restarted): no Remote Control, no link; the next message opens a new chat
+            closed = true;
+            setBlocks((b) => [...b, { kind: 'error', message: `The chat ended in the service (${message})`, wiki: onWiki.current ?? wiki }]);
+            renewer.current();
+          } else if (!failed) {
+            failed = true;
+            setBlocks((b) => [
+              ...b,
+              { kind: 'error', message: `Lost the chat's live view (${message}); trying again. Turns sent from another device meanwhile may not show here.`, wiki: onWiki.current ?? wiki },
+            ]);
+          }
+        })
         .finally(() => {
           if (!closed && !controller.signal.aborted) timer = window.setTimeout(open, 2000);
         });
@@ -484,6 +516,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     return () => {
       controller.abort();
       window.clearTimeout(timer);
+      released.current = () => undefined;
     };
   }, [session, watched]);
 

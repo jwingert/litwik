@@ -170,11 +170,20 @@ export const agentApi = {
   },
 };
 
+/** An error answer from the service: its reason, and its HTTP status (404: the service does not know the chat). */
+export class AgentError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /** Read a server-sent events answer to its end, calling `onEvent` for each event in order; an error answer throws its reason. */
 async function readEvents(response: Response, onEvent: (event: AgentEvent) => void): Promise<void> {
   if (!response.ok || !response.body) {
     const data = (await response.json().catch(() => ({}))) as { error?: string };
-    throw new Error(data.error ?? `${response.status} ${response.statusText}`);
+    throw new AgentError(data.error ?? `${response.status} ${response.statusText}`, response.status);
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
