@@ -453,6 +453,7 @@ TAKEN_IN = "This message went into the turn sent from another device; its answer
 # a permission or guard check whose turn the reader had not yet told apart (tab or another device) in CLASSIFY_WAIT_S (D24)
 UNCLASSIFIED = "litwik could not tell which device this turn came from; send the message again."
 CLASSIFY_WAIT_S = 10
+DRAIN_S = 30  # how long ClaudeRuntime.close waits for the reader to read what Claude Code wrote before it exits (D26)
 SETUP_ROUNDS = 90  # tool rounds a setup run may take with an openai-compatible agent: it tries dozens of searches
 # What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run; or,
 # for Claude Code only and by the person's own choice in the pane, work with Claude Code's full tools ("full": commands,
@@ -2148,15 +2149,17 @@ class ClaudeRuntime:
                                                            "it asks before each action, as with full tools."})
         self.totals = [0, 0, 0.0]  # a program that has just started counts its session from nothing
         # Remote Control was on when Claude Code closed (a restart for a mode, effort or tools change, or after its output
-        # stopped): it is turned on again under the same name. When that fails it stays off, and the turn says so.
+        # stopped): it is turned on again under the same name. A failure may still have turned it on, so Claude Code is
+        # closed (D27): the turn that started it ends with the error, and the next message starts it with the name cleared.
         if getattr(self.session, "remote_name", ""):
             try:
                 url = await self._remote_on(self.session.remote_name)
-            except Exception as exc:  # noqa: BLE001 - the turn is told; Claude Code stays open (Remote Control is off)
+            except Exception as exc:  # noqa: BLE001 - an exception, a timeout or a bad reply: the same end
                 self._set_remote("", "")
-                self.emit({"type": "error", "message": f"Remote Control could not be turned on again: {self._why(exc)}"})
-            else:
-                self._set_remote(self.session.remote_name, url)
+                await self.close()
+                raise RuntimeError(f"Remote Control could not be turned on again: {self._why(exc)}; "
+                                   "Claude Code was closed and starts again with the next message.") from exc
+            self._set_remote(self.session.remote_name, url)
 
     def _set_remote(self, name: str, url: str) -> None:
         """Remote Control's name and link (both "" when off), kept on the session; the watchers are told the link."""
@@ -2433,18 +2436,22 @@ class ClaudeRuntime:
     async def close(self) -> None:
         reader, self._reader = self._reader, None
         if reader is not None and not reader.done() and self.client is not None:
-            # Claude Code is closed first, and the reader reads to the end what it had already written: each message
-            # still goes to its turn (a turn that ended has its own done and usage; one cut off gets the error below)
+            # Claude Code's input is ended first (it writes what it has and exits), and the reader reads to the end what
+            # it had written: each message still goes to its turn, a phone turn's ResultMessage, cost record and
+            # conversation id included (D26). Query.close() is not called while the reader runs: it cancels the SDK's
+            # own reading and drops that output. On the timeout, or when end_input fails, the reader is cancelled below.
             self._closing = True
             try:
                 ended = False
                 with contextlib.suppress(Exception):
-                    await self.client._query.close()  # (the SDK's Query.close: the stream ends once it is read)
+                    await self.client._query.transport.end_input()
                     ended = True
-                if ended:  # (a client with no such close: its reader is cancelled below, as before)
-                    await asyncio.wait({reader}, timeout=10)
+                if ended:
+                    await asyncio.wait({reader}, timeout=DRAIN_S)
             finally:
                 self._closing = False
+                if not reader.done():  # (also when this close is cancelled: a later close finds no reader to end)
+                    reader.cancel()
         if reader is not None:
             reader.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

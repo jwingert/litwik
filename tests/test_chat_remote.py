@@ -78,19 +78,38 @@ def result(cost: float = 0.0) -> ResultMessage:
                          total_cost_usd=cost, usage={"input_tokens": 3, "output_tokens": 2})
 
 
+class Transport:
+    """The SDK's transport (client._query.transport): end_input() closes Claude Code's input; it writes what it has
+    and exits, so what was fed is still read, then the stream ends."""
+
+    def __init__(self, control: "Control"):
+        self.control = control
+
+    async def end_input(self) -> None:
+        self.control.calls.append("end_input")
+        if self.control.queue is not None:
+            self.control.queue.put_nowait(None)
+
+
 class Control:
     """The SDK's control channel (client._query): records each control request and answers it with the next of
     `answers` (a dict, an exception it raises, or an asyncio.Event it waits for first, then answers as with none left);
-    with none left, an on request gets a session link and an off one {}."""
+    with none left, an on request gets a session link and an off one {}. `calls` holds close and end_input in order."""
 
     def __init__(self):
         self.requests: list[dict] = []
         self.answers: list = []
+        self.calls: list[str] = []
         self.queue: asyncio.Queue | None = None  # the stream of the Feed it belongs to (the last one made)
+        self.cut: set[int] = set()  # the streams close() stopped
+        self.transport = Transport(self)
 
     async def close(self) -> None:
-        """Claude Code exits: what it had written is still read, then the stream ends (the SDK's Query.close)."""
+        """The SDK's Query.close: its own reading is cancelled, so the stream stops at once and what was not yet read
+        is lost."""
+        self.calls.append("close")
         if self.queue is not None:
+            self.cut.add(id(self.queue))
             self.queue.put_nowait(None)
 
     async def _send_control_request(self, request: dict, timeout: float = 60.0) -> dict:
@@ -138,7 +157,7 @@ class Feed:
     async def receive_messages(self):
         while True:
             message = await self.queue.get()
-            if message is None:
+            if message is None or id(self.queue) in self._query.cut:
                 return
             if isinstance(message, BaseException):  # the stream fails
                 raise message
@@ -1170,6 +1189,101 @@ def test_remote_failure_reads_buffered() -> None:
     asyncio.run(go())
 
 
+def test_close_keeps_written_result() -> None:
+    print("test_close_keeps_written_result")
+
+    async def go():
+        session, feed = opened()
+        rt = session._runtime
+        got, task = watching(session)
+        await settle()
+        feed.feed(UserMessage(content="hi from phone"))  # a turn from another device has begun
+        await until(lambda: any(e["type"] == "start" for e in got))
+        recorded: list = []
+        real_record, real_unbilled = agents.spend.record, agents.spend.record_unbilled
+
+        def record(wiki, tool, model, input_tokens, output_tokens=0, usd=None, **kwargs):
+            recorded.append((usd, wiki, tool))
+            real_record(wiki, tool, model, input_tokens, output_tokens, usd, **kwargs)
+
+        def record_unbilled(wiki, tool, model, input_tokens, output_tokens=0, usd=None, **kwargs):
+            recorded.append((usd, wiki, tool))
+            real_unbilled(wiki, tool, model, input_tokens, output_tokens, usd, **kwargs)
+
+        agents.spend.record, agents.spend.record_unbilled = record, record_unbilled
+        try:
+            # its answer and its end are written but not yet read when the off request fails at once
+            feed.feed(said("phone answer"), result(1.0))
+            feed._query.answers.append(ConnectionError("no answer"))
+            try:
+                await asyncio.wait_for(rt.remote_control(False, ""), 40)
+                failed = ""
+            except RuntimeError as exc:
+                failed = str(exc)
+            await until(lambda: recorded)
+        finally:
+            agents.spend.record, agents.spend.record_unbilled = real_record, real_unbilled
+        check(failed.startswith("Remote Control could not be turned off"), f"the off fails ({failed!r})")
+        check(texts(got) == "phone answer", f"a watcher gets the turn's text ({texts(got)!r})")
+        done = [e for e in got if e["type"] == "done"]
+        check(done[:1] and done[0].get("stopped") is False, f"and its done ({done})")
+        check(not any(e.get("message") == agents.GONE for e in got), "no error is put in place of the turn's end")
+        check(recorded == [(1.0, "a", "chat")], f"its cost is recorded ({recorded})")
+        calls = feed._query.calls
+        check("end_input" in calls and ("close" not in calls or calls.index("close") > calls.index("end_input")),
+              f"Query.close is not called before end_input ({calls})")
+        check(feed.disconnected and rt.client is None, "Claude Code is closed")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_reenable_failure_closes() -> None:
+    print("test_reenable_failure_closes")
+    control = Control()
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session)
+        await settle()
+        feed._query = control
+        await session.remote_control(True, NAME)
+        control.answers.append(ConnectionError("no answer"))  # the second on request, after the restart, fails
+        events = await asyncio.wait_for(tab(session, "hello", mode="full"), 40)
+        await settle(3)
+        restarted = session._runtime.client
+        errors = [e["message"] for e in events if e["type"] == "error"]
+        check(len(errors) == 1 and events[-1]["type"] == "error"
+              and errors[0].removeprefix("RuntimeError: ").startswith("Remote Control could not be turned on again"),
+              f"the turn's events end with the error ({events})")
+        check(control.requests == [{"subtype": "remote_control", "enabled": True, "name": NAME}] * 2,
+              f"Remote Control was asked to turn on again ({control.requests})")
+        check(made[-1:] and made[-1].queries == [], f"no query is sent for its message ({[f.queries for f in made]})")
+        check(made[-1:] and made[-1].disconnected and restarted is None, "Claude Code is closed (D27)")
+        check(session.info()["remote_url"] == "" and session.remote_name == "", f"no link and no name are left ({session.info()})")
+        check(got[-1:] == [{"type": "remote", "url": ""}], f"a watcher is told it is off ({got})")
+        events = await asyncio.wait_for(tab(session, "again"), 40)
+        check(len(control.requests) == 2, f"the next message starts Claude Code with no remote_control request ({control.requests})")
+        check(texts(events) == "answer", f"and is answered ({events})")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    made: list = []
+
+    class Made(Feed):
+        def __init__(self, options=None, transport=None):
+            super().__init__(options, transport)
+            made.append(self)
+
+    real = claude_agent_sdk.ClaudeSDKClient
+    claude_agent_sdk.ClaudeSDKClient, Feed.control = Made, control
+    try:
+        asyncio.run(go())
+    finally:
+        claude_agent_sdk.ClaudeSDKClient, Feed.control = real, None
+
+
 def test_close_during_remote_request() -> None:
     print("test_close_during_remote_request (waits the 10 s close allows)")
 
@@ -1250,6 +1364,8 @@ if __name__ == "__main__":
     test_events_route()
     test_remote_failure_ends_other_turn()
     test_remote_failure_reads_buffered()
+    test_close_keeps_written_result()
+    test_reenable_failure_closes()
     test_close_during_remote_request()
     test_signatures()
     failed = [msg for ok, msg in RESULTS if not ok]

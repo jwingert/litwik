@@ -240,9 +240,12 @@ own Remote Control, so that you can go on with it from another device.
   litwik's key guard holds every turn, from the tab or from another device.
 - If turning it on or off fails or gets no answer within 60 seconds, litwik closes Claude Code, so that it is
   never left on where you cannot see it; the request is a `502` with the reason, and the next message starts
-  Claude Code again with Remote Control off. When Claude Code starts again for a mode, effort or tools change, or
-  after its output stopped, Remote Control is turned on again under the same name and the link may change; if that
-  fails, the turn says so and Remote Control stays off.
+  Claude Code again with Remote Control off. Before Claude Code is closed, what it had already written is read to
+  the end (up to 30 seconds), so a turn from another device that had finished keeps its answer and its cost.
+- When Claude Code starts again for a mode, effort or tools change, or after its output stopped, Remote Control is
+  turned on again under the same name and the link may change. If that fails, litwik closes Claude Code in the
+  same way: the turn that started it ends with the error and its message is not sent, and the next message starts
+  Claude Code with Remote Control off.
 - It ends with the tab (the chat is closed) or with the service: chats live in memory only.
 
 Agents are listed in `~/.litwik/agents.toml` on top of the built-in ones (`claude`, `openrouter`, `ollama`,
