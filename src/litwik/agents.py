@@ -454,6 +454,8 @@ TAKEN_IN = "This message went into the turn sent from another device; its answer
 UNCLASSIFIED = "litwik could not tell which device this turn came from; send the message again."
 CLASSIFY_WAIT_S = 10
 DRAIN_S = 30  # how long ClaudeRuntime.close waits for the reader to read what Claude Code wrote before it exits (D26)
+REMOTE_S = 65  # a whole Remote Control request, its write included: the SDK's own 60 s starts only after the write (D15)
+INTERRUPT_S = 10  # an interrupt on close; a write Claude Code no longer reads would block it for ever
 CLOSE_WAIT_S = 10  # how long Session.close waits for its chat to close before it cancels it (more while a drain runs)
 SETUP_ROUNDS = 90  # tool rounds a setup run may take with an openai-compatible agent: it tries dozens of searches
 # What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run; or,
@@ -2174,7 +2176,8 @@ class ClaudeRuntime:
 
     async def _remote_on(self, name: str) -> str:
         """Ask Claude Code to turn Remote Control on under `name`; its session link (https://), or ValueError."""
-        reply = await self.client._query._send_control_request({"subtype": "remote_control", "enabled": True, "name": name}, timeout=60)
+        reply = await asyncio.wait_for(
+            self.client._query._send_control_request({"subtype": "remote_control", "enabled": True, "name": name}, timeout=60), REMOTE_S)
         url = reply.get("session_url") if isinstance(reply, dict) else None
         if not isinstance(url, str) or not url.startswith("https://"):
             raise ValueError("Claude Code gave no session link")
@@ -2191,7 +2194,8 @@ class ClaudeRuntime:
             if on:
                 url = await self._remote_on(name)
             else:
-                await self.client._query._send_control_request({"subtype": "remote_control", "enabled": False}, timeout=60)
+                await asyncio.wait_for(
+                    self.client._query._send_control_request({"subtype": "remote_control", "enabled": False}, timeout=60), REMOTE_S)
                 name, url = "", ""
         except Exception as exc:  # noqa: BLE001 - an exception, a timeout or a bad reply: the same end
             self._set_remote("", "")
@@ -2432,7 +2436,7 @@ class ClaudeRuntime:
     async def interrupt(self) -> None:
         if self.client is not None:
             with contextlib.suppress(Exception):
-                await self.client.interrupt()
+                await asyncio.wait_for(self.client.interrupt(), INTERRUPT_S)
 
     async def close(self) -> None:
         reader, self._reader = self._reader, None

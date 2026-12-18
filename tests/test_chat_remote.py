@@ -1021,6 +1021,27 @@ def test_remote_off_failure_closes() -> None:
     asyncio.run(go())
 
 
+def test_remote_request_bounded() -> None:
+    print("test_remote_request_bounded")
+
+    async def go():
+        real = agents.REMOTE_S
+        agents.REMOTE_S = 0.2  # (65 s in the service)
+        try:
+            session, feed = opened()
+            feed._query.answers.append(asyncio.Event())  # never set: a write Claude Code no longer reads
+            status, answer = await asgi(routes_app(session), "POST", f"/api/agent/sessions/{session.id}/remote", {"on": True, "name": NAME})
+            message = answer.get("error", "") if isinstance(answer, dict) else ""
+            check(status == 502 and message.startswith("RuntimeError: Remote Control could not be turned on"),
+                  f"a request with no answer at all is a failure ({status}, {answer})")
+            check(feed.disconnected and session._runtime.client is None, "Claude Code is closed (D15)")
+            await session.close()
+        finally:
+            agents.REMOTE_S = real
+
+    asyncio.run(go())
+
+
 def test_remote_bad_reply() -> None:
     print("test_remote_bad_reply")
 
@@ -1449,6 +1470,7 @@ if __name__ == "__main__":
     test_remote_control_off()
     test_remote_bad_body()
     test_remote_off_failure_closes()
+    test_remote_request_bounded()
     test_remote_bad_reply()
     test_remote_restart_reenables()
     test_remote_refused_openai()
