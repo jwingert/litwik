@@ -2273,6 +2273,10 @@ class ClaudeRuntime:
             """The text of a message a person sent (plain text, or text blocks only); None for any other message."""
             if not isinstance(message, UserMessage):
                 return None
+            # [AGENT EDIT START | agent: claude | user: wingertj | reason: final review: a subagent's prompt is not a person's message | date: 2026-12-17]
+            if getattr(message, "parent_tool_use_id", None) is not None:
+                return None  # a subagent's own prompt: _translate passes over it like the subagent's other chatter
+            # [AGENT EDIT END]
             if isinstance(message.content, str):
                 return message.content
             if all(isinstance(block, TextBlock) for block in message.content):

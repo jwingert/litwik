@@ -326,10 +326,15 @@ def test_phone_message_inside_tab_turn() -> None:
         session, feed = opened()
         got, task = watching(session)
         await settle()
-        feed.answers.append([said("one"), UserMessage(content="from phone"), said("two"), result()])
+        # [AGENT EDIT START | agent: claude | user: wingertj | reason: final review: a subagent's prompt is not a person's message | date: 2026-12-17]
+        feed.answers.append([said("one"), UserMessage(content="from phone"),
+                             UserMessage(content="subagent prompt", parent_tool_use_id="toolu_1"), said("two"), result()])
         events = await tab(session, "local")
         await settle()
         check({"type": "user", "text": "from phone", "remote": True} in events, f"the phone's message shows inside the tab turn ({events})")
+        check([e for e in events if e["type"] == "user"] == [{"type": "user", "text": "from phone", "remote": True}],
+              f"a subagent's prompt is not shown as a message from another device ({events})")
+        # [AGENT EDIT END]
         check(not [e for e in got if e["type"] == "start"], f"the watcher gets no start ({got})")
         check(texts(events) == "onetwo", f"the whole answer goes to the tab ({texts(events)!r})")
         await session.close()
@@ -567,8 +572,11 @@ def test_second_phone_message_in_remote_turn() -> None:
         session, feed = opened()
         got, task = watching(session)
         await settle()
+        # [AGENT EDIT START | agent: claude | user: wingertj | reason: final review: a subagent's prompt is not a person's message | date: 2026-12-17]
         feed.feed(UserMessage(content="first"), UserMessage(content="second"),
-                  UserMessage(content=[TextBlock("third")]), said("answer"), result())
+                  UserMessage(content=[TextBlock("third")]),
+                  UserMessage(content=[TextBlock("subagent prompt")], parent_tool_use_id="toolu_1"), said("answer"), result())
+        # [AGENT EDIT END]
         await until(lambda: any(e["type"] == "done" for e in got))
         users = [e for e in got if e["type"] == "user"]
         check(users == [{"type": "user", "text": "first"}, {"type": "user", "text": "second"}, {"type": "user", "text": "third"}],
