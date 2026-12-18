@@ -33,6 +33,8 @@ MAX_DEPTH = 8
 READ_BYTES = 6_000_000    # the most read from one text file
 CHUNK = 9000              # characters of a file given to a model at a time
 SEARCH_FILE_BYTES = 2_000_000
+LOOK_SIDE = 2576          # a picture's longer side as a model is shown it: Claude 4.7 and later read up to 2576 px (vision docs, 2026-12-17)
+LOOK_BYTES = 7_000_000    # a picture sent to a model, at most: base64 adds a third, and the API takes 10 MB per image
 SKIP = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".ipynb_checkpoints", ".venv", "venv", ".mypy_cache",
         ".pytest_cache", ".idea", ".vscode", "$RECYCLE.BIN", "System Volume Information", ".tmp.driveupload", ".tmp.drivedownload"}
 PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".tif", ".tiff", ".bmp")
@@ -448,6 +450,16 @@ def small(path: Path, cache: Path, side: int, fmt: str = "JPEG") -> tuple[bytes,
         raise
     except Exception as exc:  # noqa: BLE001
         raise LinkError(f"{path.name} could not be opened as a picture: {exc}")
+
+
+def for_model(path: Path, cache: Path) -> tuple[bytes, str]:
+    """The picture for a model to look at: a PNG up to LOOK_SIDE pixels; a JPEG, smaller if need be, when that is over LOOK_BYTES."""
+    data, media = small(path, cache, LOOK_SIDE, "PNG")
+    for side in (LOOK_SIDE, 2048, 1568, 1024, 768):
+        if len(data) <= LOOK_BYTES:
+            break
+        data, media = small(path, cache, side, "JPEG")
+    return data, media
 
 
 def size_of(path: Path, cache: Path) -> tuple[int, int] | None:

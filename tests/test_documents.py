@@ -595,6 +595,17 @@ check(status == 200 and whole == (WORK / "Figures" / "fig1.png").read_bytes(), "
 look = tools_docs.linked_look(doc_name, "Figures/fig1.png")
 check(look["width"] == 640 and look["height"] == 320 and look["media"] == "image/png" and look["data"][:8] == b"\x89PNG\r\n\x1a\n",
       "a picture a model asks to see comes with its size")
+big = T / "look" / "wide.png"
+big.parent.mkdir(exist_ok=True)
+Image.new("RGB", (4000, 1000), "white").save(big)
+data, media = linked.for_model(big, T / "look-cache")
+check(media == "image/png" and Image.open(__import__("io").BytesIO(data)).size == (2576, 644) and linked.LOOK_SIDE == 2576,
+      "a model is shown a picture up to 2576 px on its longer side, as Claude 4.7 and later read it")
+noisy = T / "look" / "noise.png"
+Image.frombytes("RGB", (2600, 2600), os.urandom(2600 * 2600 * 3)).save(noisy)
+data, media = linked.for_model(noisy, T / "look-cache")
+check(media == "image/jpeg" and len(data) <= linked.LOOK_BYTES == 7_000_000,
+      f"a picture too large as a PNG is sent as a JPEG under the API's 10 MB per image ({len(data):,} bytes)")
 status, added, _ = call(f"{D}/figures", {"linked": "Figures/fig 2/panel-a.tif"})
 copied = folder / added.get("file", "none")
 check(status == 200 and added["file"] == "figures/panel-a.png" and copied.is_file() and Image.open(copied).size == (300, 200) and added["from"] == "Figures/fig 2/panel-a.tif",

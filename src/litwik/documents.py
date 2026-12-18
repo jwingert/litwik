@@ -551,7 +551,7 @@ class Documents:
         """What a model is told about a linked picture it asks to see, with the picture itself, small enough to send."""
         path = self._linked(linked.resolve, self.folders(doc), file)
         cache = self.wiki.kb_dir / "linked-cache"
-        data, media = self._linked(linked.small, path, cache, 1568, "PNG")
+        data, media = self._linked(linked.for_model, path, cache)
         size = linked.size_of(path, cache)
         return {"file": file, "bytes": path.stat().st_size, "width": size[0] if size else None, "height": size[1] if size else None,
                 "data": data, "media": media}
