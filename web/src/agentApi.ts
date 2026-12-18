@@ -93,7 +93,7 @@ async function send<T>(path: string, method: string, body?: unknown): Promise<T>
     body: body === undefined ? null : JSON.stringify(body),
   });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) throw new Error(data.error ?? `${response.status} ${response.statusText}`);
+  if (!response.ok) throw new AgentError(data.error ?? `${response.status} ${response.statusText}`, response.status); // (the service answered)
   return data;
 }
 

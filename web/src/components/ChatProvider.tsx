@@ -478,16 +478,24 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
           session,
           (event) => {
             if (controller.signal.aborted) return;
-            if (event.type === 'closed') closed = true;
-            else if (event.type === 'state') {
+            if (event.type === 'closed') {
+              // the service closed the chat (it stops, or closed it): no Remote Control, no link; the next message opens a new chat
+              closed = true;
+              handler.current(event, tools);
+              setBlocks((b) => [...b, { kind: 'error', message: 'The chat ended in the service', wiki: onWiki.current ?? wiki }]);
+              renewer.current();
+            } else if (event.type === 'state') {
               failed = false;
               // (busy on a stream opened again may be a turn from another device that began meanwhile: its done ends it;
               // the tab's own turn sends no done here, and its end clears busy itself)
               other = event.busy;
               setBusy(event.busy || own.current);
               setRemoteUrl(event.remote_url);
-            } else if (event.type === 'remote') setRemoteUrl(event.url);
-            else if (own.current || held.length) held.push(event); // (each turn's events stay together, in order)
+              handler.current(event, tools);
+            } else if (event.type === 'remote') {
+              setRemoteUrl(event.url);
+              handler.current(event, tools);
+            } else if (own.current || held.length) held.push(event); // (each turn's events stay together, in order)
             else take(event);
           },
           controller.signal,
@@ -533,6 +541,9 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
       if (!unchanged()) return;
       setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error), wiki: onWiki.current ?? wiki }]);
       setRemoteUrl('');
+      // no answer from the service (the request did not reach it, or its answer was lost): Remote Control may still be on,
+      // so the chat is closed, as the service closes Claude Code when it answers with a failure (D15)
+      if (!(error instanceof AgentError)) renew();
     }
   };
   // another wiki was chosen while the chat answers: the move is asked for now, and the chat takes it when the answer ends
