@@ -43,7 +43,8 @@ declare module '@tiptap/core' {
     };
     citation: { insertCitation: (cites: string) => ReturnType };
     figure: {
-      insertFigure: (src: string, caption: string) => ReturnType;
+      /** `width`: percent of the text width (the picture's own size within the page, from the service); 100 when not given */
+      insertFigure: (src: string, caption: string, width?: number) => ReturnType;
       /** `crop`: what is cut from each side, as lib/crop.ts writes it; null takes the crop back */
       setFigure: (attrs: { width?: number; wrap?: FigureWrap; align?: FigureAlign; crop?: string | null }) => ReturnType;
     };
@@ -498,10 +499,10 @@ export const Figure = Node.create({
   addCommands() {
     return {
       insertFigure:
-        (src, caption) =>
+        (src, caption, width) =>
         ({ commands }) =>
           commands.insertContent([
-            { type: 'figure', attrs: { src }, content: caption ? [{ type: 'text', text: caption }] : [] },
+            { type: 'figure', attrs: width ? { src, width } : { src }, content: caption ? [{ type: 'text', text: caption }] : [] },
             { type: 'paragraph' },
           ]),
       setFigure:

@@ -59,7 +59,7 @@ import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import docxcopy, docxread, docxwrite, linked, remote, review, richdoc, writerkb
+from . import docxcopy, docxread, docxwrite, figsize, linked, remote, review, richdoc, writerkb
 from .dbio import connect, figure_path
 from . import config
 from .config import Wiki, home
@@ -697,7 +697,7 @@ class Documents:
                 target = folder / "figures" / f"{Path(clean).stem}-{n}{Path(clean).suffix}"
             if not target.exists():
                 target.write_bytes(data)
-            return {"file": f"figures/{target.name}", "caption": "", "from": linked_file}
+            return {"file": f"figures/{target.name}", "caption": "", "from": linked_file, "width": self._true_share(folder, target)}
         if figure_id:
             data, file_name, caption = self._figure(figure_id)
             # another wiki's figure of the same file name may be there already: it is used only when it is this one
@@ -708,7 +708,7 @@ class Documents:
                 target = folder / "figures" / f"{stem}-{n}{suffix}"
             if not target.exists():
                 target.write_bytes(data)
-            return {"file": f"figures/{target.name}", "caption": caption, "from": figure_id}
+            return {"file": f"figures/{target.name}", "caption": caption, "from": figure_id, "width": self._true_share(folder, target)}
         clean = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(name).name).strip("-.")
         if not clean or Path(clean).suffix.lower() not in IMAGE_EXT:
             raise DocumentError("an uploaded figure needs an image file name (.png, .jpg, .svg, .tif, .gif, .webp)")
@@ -719,7 +719,14 @@ class Documents:
             n += 1
             target = folder / "figures" / f"{Path(clean).stem}-{n}{Path(clean).suffix}"
         target.write_bytes(data)
-        return {"file": f"figures/{target.name}", "caption": "", "from": "upload"}
+        return {"file": f"figures/{target.name}", "caption": "", "from": "upload", "width": self._true_share(folder, target)}
+
+    def _true_share(self, folder: Path, picture: Path) -> int:
+        """The share of the text width a new figure of this picture takes: its own size, within the page (figsize.py)."""
+        page = self._meta(folder)["page"]
+        width, height = PAPER[page["size"]] if page["orientation"] != "landscape" else PAPER[page["size"]][::-1]
+        m = page["margins"]
+        return figsize.true_share(picture, width - m["left"] - m["right"], height - m["top"] - m["bottom"])
 
     # -- checking the draft against the corpus
     def _own_source(self) -> dict | None:
@@ -1369,10 +1376,10 @@ class Documents:
                 added = self.add_figure(doc, linked_file=str(op["linked"]))
             else:
                 src = str(op.get("file", ""))
-                self.file(doc, src)
-                added = {"file": src, "caption": ""}
+                added = {"file": src, "caption": "", "width": self._true_share(self.folder(doc), self.file(doc, src))}
             caption = self._content(str(op.get("caption") or added["caption"] or "Figure."))[0].children
-            attrs = {"data-id": richdoc.new_id(), "data-width": str(int(min(100, max(10, float(op.get("width") or 100)))))}
+            # a width the operation gives, else the picture's own size within the page
+            attrs = {"data-id": richdoc.new_id(), "data-width": str(int(min(100, max(10, float(op.get("width") or added.get("width") or 100)))))}
             if op.get("wrap") in ("left", "right", "both"):  # both: text on both sides, which Word lays out
                 attrs["data-wrap"] = str(op["wrap"])
             place(op.get("after"), [richdoc.Node("figure", attrs, [richdoc.Node("img", {"src": added["file"]}), richdoc.Node("figcaption", {}, caption)])])

@@ -31,7 +31,7 @@ import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from . import richdoc
+from . import figsize, richdoc
 from .richdoc import Node
 
 W_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
@@ -90,6 +90,7 @@ class _Writer:
         self.paper = size if page.get("orientation") != "landscape" else size[::-1]
         m = page.get("margins", {})
         self.text_width = self.paper[0] - float(m.get("left", 72)) - float(m.get("right", 72))
+        self.text_height = self.paper[1] - float(m.get("top", 72)) - float(m.get("bottom", 72))
 
     # -- relationships
     def rel(self, kind: str, target: str, external: bool = False) -> str:
@@ -260,7 +261,8 @@ class _Writer:
         runs = "".join(self.inline(c, dict(f or {}), pre) for c in node.children)
         return f"<w:p>{self.ppr(node, 'SourceCode' if pre else named, lst)}{self.anchor(anchor_from or node)}{runs}</w:p>"
 
-    def picture(self, src: str, width_percent: float, inline_in: str | None = None, crop: tuple[float, float, float, float] | None = None) -> str:
+    def picture(self, src: str, width_percent: float, inline_in: str | None = None, crop: tuple[float, float, float, float] | None = None,
+                room: float | None = None) -> str:
         """A picture as a drawing. `crop` (percent cut from the left, top, right and bottom) is written as the
         picture's source rectangle, which is how Word itself crops: the file is embedded whole, and Word can change
         the crop or take it back."""
@@ -273,11 +275,10 @@ class _Writer:
 
             with Image.open(path) as im:
                 px_w, px_h = im.size
-                dpi = float((im.info.get("dpi") or (96, 96))[0] or 96)
+                dpi = figsize.dpi_of(im.info)
         except Exception:  # noqa: BLE001 - an unreadable image is left out, with a note
             self.warnings.append(f"the picture {src} could not be read and was left out")
             return self.run(f"[picture: {src}]", {"italic": True})
-        dpi = dpi if 50 <= dpi <= 1200 else 96.0
         # the part of the picture that shows: all of it, or what the crop leaves
         kept_w, kept_h = (1 - (crop[0] + crop[2]) / 100, 1 - (crop[1] + crop[3]) / 100) if crop else (1.0, 1.0)
         cut = (f'<a:srcRect l="{round(crop[0] * 1000)}" t="{round(crop[1] * 1000)}" r="{round(crop[2] * 1000)}" b="{round(crop[3] * 1000)}"/>'
@@ -286,6 +287,8 @@ class _Writer:
         # a figure takes the share of the text width the editor shows it at; a picture in a line of text keeps its own size
         width = min(self.text_width, self.text_width * max(5.0, min(100.0, width_percent)) / 100 if inline_in is None else natural)
         height = width * (px_h * kept_h) / (px_w * kept_w)
+        if room is not None:  # a figure: no taller than its page holds with its caption, as in the editor (figsize.py)
+            width, height = figsize.fit(width, height, self.text_width, room)
         self.pictures += 1
         name = f"image{self.pictures}{path.suffix.lower()}"
         self.media[name] = path.read_bytes()
@@ -366,10 +369,13 @@ class _Writer:
             left = 0.0 if align == "left" else spare if align == "right" else spare / 2
             ind = f'<w:ind w:left="{twips(left)}" w:right="{twips(spare - left)}"/>'
             jc = align if align in ("left", "right") else "center"
+        # the room the caption and the space around it keep on the page under the picture
+        said = richdoc.inline_text(caption) if caption is not None else ""
+        room = self.text_height - figsize.caption_room(said, wide, float(self.page.get("font_size", 12)), float(self.page.get("space_after", 8)))
         out = []
         if img is not None:
             out.append(f'<w:p><w:pPr><w:keepNext/>{frame}<w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="{jc}"/></w:pPr>'
-                       f'{self.picture(img.attrs.get("src", ""), share, crop=richdoc.crop_of(node.attrs.get("data-crop")))}</w:p>')
+                       f'{self.picture(img.attrs.get("src", ""), share, crop=richdoc.crop_of(node.attrs.get("data-crop")), room=room)}</w:p>')
         if caption is not None and (richdoc.inline_text(caption).strip() or self.anchors):
             runs = "".join(self.inline(c, {}) for c in caption.children)
             out.append(f'<w:p><w:pPr><w:pStyle w:val="Caption"/>{frame}{ind}</w:pPr>{self.anchor(node)}{runs}</w:p>')

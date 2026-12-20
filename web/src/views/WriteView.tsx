@@ -497,7 +497,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     [wiki.name, doc, save, adopt],
   );
 
-  const addPicture = async (file: File): Promise<string | null> => {
+  const addPicture = async (file: File): Promise<{ file: string; width?: number } | null> => {
     setProblem(null);
     try {
       const data = await new Promise<string>((resolve, reject) => {
@@ -508,7 +508,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
       });
       const made = await documentsApi.addFigure(wiki.name, doc, { name: file.name || 'picture.png', data });
       void refresh();
-      return made.file;
+      return { file: made.file, width: made.width };
     } catch (e) {
       setProblem(e);
       return null;
@@ -708,7 +708,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
                 doc={doc}
                 loaded={loaded}
                 cited={[...new Set(cited.map((c) => c.key))].filter((k) => corpus.has(k))}
-                onInsert={(src, caption) => editor.current?.insertFigure(src, caption)}
+                onInsert={(src, caption, width) => editor.current?.insertFigure(src, caption, width)}
                 onChanged={() => void refresh()}
               />
             ) : panel === 'files' ? (
@@ -716,7 +716,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
                 wiki={wiki.name}
                 doc={doc}
                 folders={loaded.folders}
-                onInsert={(src, caption) => editor.current?.insertFigure(src, caption)}
+                onInsert={(src, caption, width) => editor.current?.insertFigure(src, caption, width)}
                 onChanged={() => void refresh()}
               />
             ) : panel === 'check' ? (
@@ -949,7 +949,7 @@ function fileSize(bytes: number): string {
  * notes. They are read where they are and never changed. From here a picture goes into the draft, and the chat is
  * asked about a file; the chat's agent can list, read and look at the same files itself.
  */
-function FilesPanel({ wiki, doc, folders, onInsert, onChanged }: { wiki: string; doc: string; folders: LinkedFolder[]; onInsert: (src: string, caption: string) => void; onChanged: () => void }): JSX.Element {
+function FilesPanel({ wiki, doc, folders, onInsert, onChanged }: { wiki: string; doc: string; folders: LinkedFolder[]; onInsert: (src: string, caption: string, width?: number) => void; onChanged: () => void }): JSX.Element {
   const [error, setError] = useState<unknown>(null);
   const [path, setPath] = useState('');
   const [busy, setBusy] = useState(false);
@@ -987,7 +987,7 @@ function FilesPanel({ wiki, doc, folders, onInsert, onChanged }: { wiki: string;
     setError(null);
     try {
       const made = await documentsApi.addFigure(wiki, doc, { linked: file });
-      onInsert(made.file, made.caption || 'Figure caption');
+      onInsert(made.file, made.caption || 'Figure caption', made.width);
       onChanged();
     } catch (e) {
       setError(e);
@@ -1084,7 +1084,7 @@ function FilesPanel({ wiki, doc, folders, onInsert, onChanged }: { wiki: string;
   );
 }
 
-function FigurePanel({ wiki, doc, loaded, cited, onInsert, onChanged }: { wiki: string; doc: string; loaded: DocumentFull; cited: string[]; onInsert: (src: string, caption: string) => void; onChanged: () => void }): JSX.Element {
+function FigurePanel({ wiki, doc, loaded, cited, onInsert, onChanged }: { wiki: string; doc: string; loaded: DocumentFull; cited: string[]; onInsert: (src: string, caption: string, width?: number) => void; onChanged: () => void }): JSX.Element {
   const [error, setError] = useState<unknown>(null);
   const [paper, setPaper] = useState('');
   const chosen = paper || cited[0] || '';
@@ -1094,7 +1094,7 @@ function FigurePanel({ wiki, doc, loaded, cited, onInsert, onChanged }: { wiki: 
     setError(null);
     try {
       const made = await documentsApi.addFigure(wiki, doc, source);
-      onInsert(made.file, made.caption || 'Figure caption');
+      onInsert(made.file, made.caption || 'Figure caption', made.width);
       onChanged();
     } catch (e) {
       setError(e);

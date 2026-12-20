@@ -36,7 +36,7 @@ export interface RichEditorHandle {
   cite: (cites: string) => void;
   /** put a citation at the end of this sentence of the text, before its full stop; at the cursor when the sentence is not found */
   citeAfter: (sentence: string, cites: string) => void;
-  insertFigure: (src: string, caption: string) => void;
+  insertFigure: (src: string, caption: string, width?: number) => void;
   /** select this text and bring it into view, or go to the footnote that holds it; false when it is not in the document */
   reveal: (text: string) => boolean;
   /** the selected text, or '' */
@@ -59,8 +59,9 @@ interface Props {
   /** the user asked what could be cited for this text */
   onFindCitation: (claim: string) => void;
   onWantFigure: () => void;
-  /** an image file was chosen, pasted or dropped: store it and give back its place in the document's folder */
-  onPicture: (file: File) => Promise<string | null>;
+  /** an image file was chosen, pasted or dropped: store it and give back its place in the document's folder, and the
+      share of the text width it takes at its own size */
+  onPicture: (file: File) => Promise<{ file: string; width?: number } | null>;
   /** the selection or the cursor moved: where the user now is */
   onPlace?: (place: DocumentPlace) => void;
   /** the user asked for a check of what is selected, or of the paragraph the cursor is in */
@@ -174,10 +175,11 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
 
   /** `at`: where the picture was dropped; without it the picture goes to the cursor */
   const addPicture = async (file: File, at?: number | null): Promise<void> => {
-    const src = await picture.current(file);
-    if (!src || !editor) return;
-    if (typeof at === 'number') editor.chain().focus().insertContentAt(figurePlace(editor.view, at), { type: 'figure', attrs: { src } }).run();
-    else editor.chain().focus().insertFigure(src, '').run();
+    const stored = await picture.current(file);
+    if (!stored || !editor) return;
+    const attrs = stored.width ? { src: stored.file, width: stored.width } : { src: stored.file };
+    if (typeof at === 'number') editor.chain().focus().insertContentAt(figurePlace(editor.view, at), { type: 'figure', attrs }).run();
+    else editor.chain().focus().insertFigure(stored.file, '', stored.width).run();
   };
   function takeImages(files: FileList | null | undefined, at?: number | null): boolean {
     const images = [...(files ?? [])].filter((f) => f.type.startsWith('image/'));
@@ -387,8 +389,8 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
           .scrollIntoView()
           .run();
       },
-      insertFigure: (src, caption) => {
-        editor?.chain().focus().insertFigure(src, caption).run();
+      insertFigure: (src, caption, width) => {
+        editor?.chain().focus().insertFigure(src, caption, width).run();
       },
       reveal: (text) => {
         if (!editor) return false;

@@ -286,7 +286,8 @@ export const documentsApi = {
   cite: (wiki: string, doc: string, source: { citekey?: string; work?: string; doi?: string }) =>
     send<Omit<RefEntry, 'wiki' | 'citekey'>>(`${one(wiki, doc)}/cite`, 'POST', source),
   addFigure: (wiki: string, doc: string, source: { figure?: string; name?: string; data?: string; linked?: string }) =>
-    send<{ file: string; caption: string }>(`${one(wiki, doc)}/figures`, 'POST', source),
+    /** `width`: the share of the text width the picture takes at its own size, within the page (figsize.py) */
+    send<{ file: string; caption: string; width?: number }>(`${one(wiki, doc)}/figures`, 'POST', source),
   /** Check the draft's sentences against the corpus: all of them, or those of `part` (blocks by id, and the selected text). */
   check: (wiki: string, doc: string, part?: { blocks: string[]; text: string }) => send<CheckReport>(`${one(wiki, doc)}/check`, 'POST', part ?? {}),
   export: (wiki: string, doc: string, format: 'docx' | 'pdf') => send<ExportResult>(`${one(wiki, doc)}/export`, 'POST', { format }),
