@@ -70,6 +70,15 @@ describe('how many pages', () => {
     const drawn = layout(ends(1), [block(0, 'text', 0, 500)]);
     expect(revise(plan, drawn, GEO)).toBe(plan);
   });
+
+  it('adds no page for a picture taller than a page that starts the last one: the next page would carry it down again', () => {
+    const plan = ends(1); // page 2's text is 120-220
+    const tall = [block(0, 'text', 0, 90), block(10, 'figure', 120, 250), block(20, 'text', 250, 280)];
+    expect(revise(plan, layout(plan, tall), GEO)).toBe(plan);
+    // one that fits still has its page, and one lower down still asks for the page after
+    expect(pageCount(revise(plan, layout(plan, [block(0, 'text', 0, 90), block(10, 'figure', 120, 200), block(20, 'text', 200, 280)]), GEO))).toBe(3);
+    expect(pageCount(revise(plan, layout(plan, [block(0, 'text', 0, 90), block(10, 'text', 120, 160), block(20, 'figure', 160, 260)]), GEO))).toBe(3);
+  });
 });
 
 describe('a forced page break', () => {

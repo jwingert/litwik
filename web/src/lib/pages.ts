@@ -524,7 +524,12 @@ export function revise(plan: Plan, m: Measure, geo: Geometry): Plan {
   // space after it above them, as on any other page: when it does not, a page more takes its last lines.
   const over = m.bottom - lastFull;
   const cramped = plan.tail > 0 && spaceStop(m.closing(null, Infinity), lastStart, lastStart + (geo.text - plan.tail) * (geo.snap ?? 1)) !== null;
-  if (over > EPS || cramped) {
+  // A picture taller than a page that starts the last page: the browser carries it below the gap of any page added
+  // after it, whole, so another page would only move it down and ask for one more, without end. It stays where it
+  // is, running past the foot of the page, with what follows it. (styles.css keeps a picture and its caption within
+  // a page; this is for a caption taller than the page itself.)
+  const tooTall = flow.some((b) => b.kind === 'figure' && b.top >= lastStart - EPS && b.top <= lastStart + SPARE && b.bottom > lastFull + EPS);
+  if ((over > EPS || cramped) && !tooTall) {
     const more = Math.min(50, Math.max(1, Math.ceil(over / geo.text) || 1)); // (a page at a time is enough; never a runaway number)
     const anchor = plan.ends[pages - 2]?.anchor ?? 0;
     return { ...plan, tail: 0, ends: [...plan.ends, ...Array.from({ length: more }, () => ({ ...NEW_END, anchor }))] };

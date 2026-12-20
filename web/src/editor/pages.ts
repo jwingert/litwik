@@ -707,10 +707,15 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
           void document.fonts?.ready.then(schedule);
           schedule();
           return {
-            update: () => {
+            update: (_view, previous) => {
               if (!busy) {
-                passes = 0;
-                tried.clear();
+                // A new run starts only when the text changed. Other updates (the editor's options set again when
+                // the page count reaches the app, a selection) go on with this run, so that a layout that does not
+                // settle still meets MAX_PASSES and the circle check, and stops.
+                if (view.state.doc !== previous.doc) {
+                  passes = 0;
+                  tried.clear();
+                }
                 schedule();
               }
             },

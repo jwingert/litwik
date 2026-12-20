@@ -3045,10 +3045,19 @@ mark {
   margin: 3pt 0 6pt 12pt;
 }
 
+/* What stands on the page beside the picture: its caption (--cap, measured by the figure's view in extensions.ts),
+   the space above the figure and above its caption, and the space after it. A figure taller than a page would never
+   settle: the layout carries it below each page end it adds (editor/pages.ts). The picture keeps a quarter of the
+   page whatever its caption: one whose caption alone fills the page runs past its foot (lib/pages.ts adds no page
+   for it) rather than shrinking to nothing. */
+.sheet figure {
+  --beside: min(var(--page-text, 648pt) * 0.75, max(6em, var(--cap, 0px) + 16pt + var(--after, 8pt)));
+}
+
 .sheet figure img {
   display: block;
   width: 100%;
-  max-height: calc(var(--page-text, 648pt) - 6em); /* with its caption, a picture fits on one page */
+  max-height: calc(var(--page-text, 648pt) - var(--beside)); /* with its caption, a picture fits on one page */
   object-fit: contain;
 }
 

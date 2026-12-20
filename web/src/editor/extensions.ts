@@ -411,7 +411,7 @@ export const Figure = Node.create({
           const lay = cropLayout(crop, img.naturalWidth, img.naturalHeight);
           clip.classList.add('figure__clip--on');
           clip.style.aspectRatio = String(lay.ratio);
-          clip.style.maxWidth = `calc((var(--page-text, 648pt) - 6em) * ${lay.ratio})`; // with its caption, it fits on one page
+          clip.style.maxWidth = `calc((var(--page-text, 648pt) - var(--beside, 6em)) * ${lay.ratio})`; // with its caption, it fits on one page (--beside: styles.css)
           Object.assign(img.style, { position: 'absolute', ...lay.picture });
         } else {
           clip.classList.remove('figure__clip--on');
@@ -446,6 +446,16 @@ export const Figure = Node.create({
         cut();
       };
       img.addEventListener('load', cut);
+      // The picture and its caption fit on one page together: a figure taller than a page would be carried below
+      // every page end the layout puts before it (editor/pages.ts), and the pages would never settle. The caption's
+      // height is kept on the figure (--cap), and styles.css takes it from the room the picture may fill.
+      const captionHeight = (): void => {
+        const zoom = Number(getComputedStyle(dom.closest('.sheet') ?? dom).zoom) || 1; // (the zoom scales what is measured, not the lengths set)
+        const tall = `${Math.round((caption.getBoundingClientRect().height / zoom) * 4) / 4}px`;
+        if (dom.style.getPropertyValue('--cap') !== tall) dom.style.setProperty('--cap', tall);
+      };
+      const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(captionHeight);
+      watch?.observe(caption);
       draw(node);
       grip.addEventListener('mousedown', (event) => {
         event.preventDefault();
@@ -481,6 +491,7 @@ export const Figure = Node.create({
         },
         stopEvent: (event) => event.target === grip,
         ignoreMutation: (mutation) => !caption.contains(mutation.target),
+        destroy: () => watch?.disconnect(),
       };
     };
   },
