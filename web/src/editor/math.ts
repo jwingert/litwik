@@ -150,7 +150,12 @@ export class MathView implements NodeView {
     const pos = this.getPos();
     const here = typeof pos === 'number' && this.view.state.doc.nodeAt(pos) === this.node;
     if (here && value === '') {
-      this.view.dispatch(this.view.state.tr.delete(pos, pos + this.node.nodeSize));
+      // the cursor stands where the equation was, in text: a selection mapped onto the next equation would open it
+      const tr = this.view.state.tr.delete(pos, pos + this.node.nodeSize);
+      const at = tr.doc.resolve(Math.min(pos, tr.doc.content.size));
+      const selection = TextSelection.findFrom(at, -1, true) ?? TextSelection.findFrom(at, 1, true);
+      if (selection) tr.setSelection(selection);
+      this.view.dispatch(tr);
       if (back) this.view.focus();
       return;
     }
@@ -179,6 +184,8 @@ export class MathView implements NodeView {
 
   deselectNode(): void {
     this.dom.classList.remove('math--selected');
+    // a field opened by a selection that has moved on, and that never had the cursor, is closed
+    if (this.field && !this.field.contains(document.activeElement) && document.activeElement !== this.field) this.close(false);
   }
 
   /** what happens in the open field is the field's own */
