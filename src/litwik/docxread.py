@@ -25,7 +25,7 @@ What is carried over, because the writer has a place for it:
                   a simple header and footer, and the page number
   text boxes      framed text (paragraphs in a w:framePr, as the writer's own export sets a box) and Word's text boxes
                   become the writer's text boxes, with their width, side, wrapping and border; what a box cannot hold
-                  (a list, a table, a picture) follows it, and the notes say so
+                  (a list, a table, a picture) follows it; a box inside a table becomes its paragraphs; the notes say both
 
 What is not, and is said in `notes` so that nothing changes without a word:
 
@@ -796,7 +796,7 @@ class _Reader:
     def render(self, blocks: list[tuple], top: bool = True) -> str:
         """Blocks as HTML: list items gathered into lists by level, a caption joined to the figure before it, quotes
         gathered, framed paragraphs with the same frame gathered into a text box. A text box stands at the top level
-        only: below it (`top` False, in a table's cell) a box's blocks are written as they are."""
+        only: below it (`top` False, in a table's cell) a box's blocks are written as they are, and counted for the notes."""
         out: list[str] = []
         i = 0
         while i < len(blocks):
@@ -807,6 +807,7 @@ class _Reader:
                     run.append(blocks[i][2])
                     i += 1
                 if not top:
+                    self.counts["text boxes in tables"] += 1
                     out.append(self.render(run, top))
                     continue
                 w, x, wrap, bordered = b[1]
@@ -823,6 +824,7 @@ class _Reader:
                     self.counts["text boxes with more"] += more
                     out.append(text)
                 else:
+                    self.counts["text boxes in tables"] += 1
                     out.append(self.render(b[2], top))
                 i += 1
                 continue
@@ -1042,6 +1044,7 @@ def read(data: bytes, name: str = "") -> dict:
         (c["equations kept"], f"{c['equations kept']} equations were kept as equations."),
         (c["text boxes"], f"{c['text boxes']} text boxes kept as text boxes."),
         (c["text boxes with more"], f"{c['text boxes with more']} text boxes held lists, tables or pictures; those follow their box."),
+        (c["text boxes in tables"], f"{c['text boxes in tables']} text boxes inside tables became ordinary paragraphs."),
         (c["contents"], "The table of contents was left out."),
         (c["endnotes"], f"{c['endnotes']} endnotes became footnotes."),
         (c["tables in tables"], f"{c['tables in tables']} tables inside tables became lines of text."),

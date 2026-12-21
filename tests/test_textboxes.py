@@ -419,6 +419,21 @@ def test_import_framed_picture_note() -> None:
           f"the notes say the framed box's picture paragraph follows it ({got['notes']})")
 
 
+def test_import_box_in_table_cell_noted() -> None:
+    from litwik import docxread
+
+    # a Word text box and a framed paragraph in one table cell: a box stands at the top level only, so both become
+    # paragraphs of the cell, and the notes say so
+    drawing = word_drawing(1371600, "left", False, '<a:ln w="6350"><a:solidFill/></a:ln>', "Boxed.")
+    cell = (f'{word_p("Cell.")}<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps">{drawing}</mc:Choice><mc:Fallback/></mc:AlternateContent></w:r></w:p>'
+            '<w:p><w:pPr><w:framePr w:w="4680" w:wrap="around" w:xAlign="right"/></w:pPr><w:r><w:t>Framed in cell.</w:t></w:r></w:p>')
+    got = docxread.read(word_docx(f'<w:tbl><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>'), "cell.docx")
+    root = richdoc.parse(got["html"])
+    check(not any(richdoc.is_text_box(n) for n in root.walk()) and all(t in got["html"] for t in ("Cell.", "Boxed.", "Framed in cell.")),
+          f"no box in the cell, its text kept ({got['html']!r})")
+    check("2 text boxes inside tables became ordinary paragraphs." in got["notes"], f"the notes count the boxes in the cell ({got['notes']})")
+
+
 def test_docxread_unchanged() -> None:
     import subprocess
 
@@ -432,7 +447,8 @@ if PANDOC:
                  test_unknown_wrap_keeps_align, test_delete_keeps_loose_box_text, test_markdown_box_html_refused,
                  test_export_box_frame, test_export_box_no_border_wrap, test_review_box_paragraph,
                  test_import_box_round_trip, test_import_word_text_box, test_import_two_shapes_own_settings,
-                 test_import_empty_frame_page_break, test_import_framed_picture_note, test_docxread_unchanged):
+                 test_import_empty_frame_page_break, test_import_framed_picture_note, test_import_box_in_table_cell_noted,
+                 test_docxread_unchanged):
         print(f"== {test.__name__}")
         try:
             test()

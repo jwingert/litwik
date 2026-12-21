@@ -369,7 +369,8 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   italic, underline, strike-through, superscript, subscript, font, size, colour and highlight; bulleted and numbered
   lists, nested; tables with merged cells and column widths; pictures, as figures with the caption that follows
   them; footnotes and endnotes; links; framed text and Word's text boxes, as text boxes with their width, side,
-  wrapping and border (a list, table or picture in a box follows it, and the notes say so); Word's equations, as editable equations through Pandoc (one alone on its
+  wrapping and border (a list, table or picture in a box follows it, and a box inside a table becomes its
+  paragraphs; the notes say both); Word's equations, as editable equations through Pandoc (one alone on its
   line, with its number, becomes a numbered display equation); and the page: paper, orientation, margins, body font,
   line spacing, a simple header and footer and the page number. A style the writer does not have is read for the formatting it gives,
   through the styles it is based on. The Word file is kept in the document's folder under `imported/`.
