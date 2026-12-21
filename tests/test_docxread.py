@@ -265,9 +265,12 @@ check([richdoc.inline_text(li.children[0]).strip() for li in ol.children if isin
       and richdoc.inline_text(next(n for n in ol.walk() if n.tag == "ol" and n is not ol)).strip() == "one a" and richdoc.inline_text(ul).strip() == "a bullet by its style",
       "numbered and bulleted lists are told apart by the numbering part, nested by level, and found when the list is the style's")
 order = [richdoc.inline_text(n).strip() for n in tops if n.tag == "p"]
-check("Inside a content control." in order and order.index("Beside the box.") + 1 == order.index("In a text box.") and order.count("In a text box.") == 1
+boxes = [n for n in tops if richdoc.is_text_box(n)]
+beside = next(i for i, n in enumerate(tops) if n.tag == "p" and richdoc.inline_text(n).strip() == "Beside the box.")
+check("Inside a content control." in order and len(boxes) == 1 and tops[beside + 1] is boxes[0] and "In a text box." not in order
+      and [richdoc.inline_text(n).strip() for n in boxes[0].children if isinstance(n, richdoc.Node)] == ["In a text box."]
       and not any("Introduction ....." in o for o in order),
-      "a content control's text is read, a text box becomes a paragraph after the one it was anchored in (once), a table of contents is left out")
+      "a content control's text is read, a text box becomes a data-text-box div after the paragraph it was anchored in (once), a table of contents is left out")
 table = next(n for n in tops if n.tag == "table")
 cells = [(c.tag, c.attrs.get("rowspan"), c.attrs.get("colwidth"), [richdoc.inline_text(p).strip() for p in c.find("p")]) for c in table.walk() if c.tag in ("td", "th")]
 check(cells == [("th", "2", "192", ["Tall"]), ("th", None, "96", ["a"]), ("td", None, "96", ["b", "in | side"])]
@@ -279,7 +282,7 @@ check(got["page"]["font"] == "Calibri" and got["page"]["font_size"] == 11.0 and 
       "the body font comes from the theme, the size and spacing from the document's defaults, the page number from the footer's fields")
 said = " ".join(got["notes"])
 check(all(x in said for x in ("1 insertions kept, 1 deletions dropped", "1 comments were left out", "1 citations from a reference manager", "1 equations became plain text",
-                              "1 text boxes became ordinary paragraphs", "table of contents was left out", "1 endnotes became footnotes",
+                              "1 text boxes kept as text boxes.", "table of contents was left out", "1 endnotes became footnotes",
                               "1 tables inside tables", "columns")),
       f"everything that was not carried over as it was is said: {len(got['notes'])} notes")
 

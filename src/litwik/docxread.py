@@ -23,12 +23,14 @@ What is carried over, because the writer has a place for it:
                   cannot convert, an equation becomes its plain text, and the notes say how many
   page            paper size, orientation, margins, the body font and its size, line spacing, space after a paragraph,
                   a simple header and footer, and the page number
+  text boxes      framed text (paragraphs in a w:framePr, as the writer's own export sets a box) and Word's text boxes
+                  become the writer's text boxes, with their width, side, wrapping and border; what a box cannot hold
+                  (a list, a table, a picture) follows it, and the notes say so
 
 What is not, and is said in `notes` so that nothing changes without a word:
 
   tracked changes are taken as accepted (insertions kept, deletions dropped), comments are left out
   citations a reference manager put in (Zotero, Mendeley, EndNote, Word's own) stay as the text Word showed
-  text boxes become ordinary paragraphs where they were anchored
   a table of contents is left out (the writer has none to keep up to date)
   columns, section-by-section page setups, drawn shapes, charts and embedded objects
 """
@@ -127,7 +129,7 @@ class _Reader:
         self._filed: dict[str, str] = {}   # a picture's part in the zip -> its file under figures/ ('' when it cannot be shown)
         self.fields: list[dict] = []       # the fields that are open (a field can run across runs and paragraphs)
         self.in_note = False
-        self._after: list[tuple] = []      # blocks to put after the paragraph being read (a text box's paragraphs)
+        self._after: list[tuple] = []      # blocks to put after the paragraph being read (Word's text boxes in it)
         self._hidden = False               # the paragraph being read had text that is left out (a table of contents' lines)
         self._styles()
         self._numbering()
@@ -533,9 +535,14 @@ class _Reader:
                 use = use if use is not None else el.find(f"{MC}Fallback")
                 boxes = list(use.iter(f"{W}txbxContent")) if use is not None else []
                 if boxes:
-                    self.counts["text boxes"] += 1
-                    for box in boxes:
-                        self._after += self.blocks(box, part)
+                    attrs = self.shape_box(use)
+                    for box in boxes:  # each box's paragraphs are read apart, so two boxes in one paragraph stay two
+                        saved, self._after = self._after, []
+                        try:
+                            held = self.blocks(box, part)
+                        finally:
+                            self._after = saved
+                        self._after.append(("box", attrs, held))
                 elif use is not None:
                     for drawing in use.iter(f"{W}drawing"):
                         found = self.picture(drawing, part)
@@ -548,6 +555,29 @@ class _Reader:
                 if note is not None and not self.in_note:
                     out.append(("note", self.note(note, "footnotes" if tag == f"{W}footnoteReference" else "endnotes")))
         return out
+
+    def shape_box(self, use) -> tuple[int, str, str, bool]:
+        """(width share, align, wrap, border) of a Word text box, from the wp:anchor or wp:inline of its drawing: the
+        share of the text width its extent takes; at a side (wp:positionH/wp:align) with square or tight wrapping, it is
+        wrapped on that side, without, aligned to it; a border unless its line (a:ln) has no fill. What is not said is
+        the new box's: 50, centred, a border."""
+        anchor = next((el for el in use.iter() if el.tag in (f"{WP}anchor", f"{WP}inline")), None)
+        share, align, wrap = 50, "", ""
+        if anchor is not None:
+            extent = anchor.find(f"{WP}extent")
+            try:
+                cx = int(extent.get("cx", "")) if extent is not None else 0
+            except ValueError:
+                cx = 0
+            if cx > 0:
+                share = max(10, min(100, round(100 * (cx / 12700) / self.text_width)))
+            side = anchor.findtext(f"{WP}positionH/{WP}align") or ""
+            wrapped = anchor.find(f"{WP}wrapSquare") is not None or anchor.find(f"{WP}wrapTight") is not None
+            if side in ("left", "right"):
+                wrap, align = (side, "") if wrapped else ("", side)
+        line = use.find(f".//{A}ln")
+        border = not (line is not None and line.find(f"{A}noFill") is not None)
+        return share, align, wrap, border
 
     def note(self, note, part: str) -> str:
         """A footnote's words as inline HTML: its paragraphs, a line break between them."""
@@ -598,7 +628,8 @@ class _Reader:
     # -- blocks
     def paragraph(self, p, part: str) -> list[tuple]:
         """One paragraph as blocks: ("html", text), ("li", kind, level, text), ("figure", picture), ("caption", text),
-        ("quote", text), ("break",)."""
+        ("quote", text), ("break",); a framed one (not a heading, a caption or a picture alone) as ("boxed", key, block)
+        with key (w:w, w:xAlign, w:wrap, bordered); then a ("box", attrs, blocks) for each of Word's text boxes in it."""
         ppr = p.find(f"{W}pPr")
         sid = _val(ppr.find(f"{W}pStyle")) if ppr is not None and ppr.find(f"{W}pStyle") is not None else ""
         kind = self.kind(sid)
@@ -625,6 +656,9 @@ class _Reader:
         words = "".join(item[1] for item in items if item[0] == "text").strip()
         css = self.para_css([*(s["ppr"] for s in styles), ppr])
         align = re.search(r"text-align: (\w+)", css)
+        framepr = ppr.find(f"{W}framePr") if ppr is not None else None
+        framed = framepr is not None and kind not in ("h1", "h2", "h3", "caption")  # text in a frame: a text box
+        pictured = False
         if display and kind not in ("h1", "h2", "h3", "title", "subtitle", "caption"):
             latex, numbered = display
             attrs = f'data-math-display="{html.escape(latex)}"' + ("" if numbered else ' data-number="none"')
@@ -635,6 +669,7 @@ class _Reader:
                 out.append(("quote" if kind == "quote" else "html", f"<div {attrs}></div>"))
         elif pictures and not words and not any(item[0] in ("note", "math") for item in items):
             # a picture in a frame the text flows around (as the writer's own export sets a wrapped picture)
+            pictured = True
             frame = ppr.find(f"{W}framePr") if ppr is not None else None
             framed = ""
             if frame is not None and _val(frame, "wrap") == "around":
@@ -642,7 +677,7 @@ class _Reader:
             out += [("figure", pic | {"align": align.group(1) if align else "left", "wrap": pic.get("wrap") or framed}) for pic in pictures]
         elif not words and not items:
             border = ppr.find(f"{W}pBdr/{W}bottom") if ppr is not None else None
-            if border is not None and _val(border) not in ("", "nil", "none"):
+            if border is not None and _val(border) not in ("", "nil", "none") and not framed:  # (a box's border is not a rule)
                 out.append(("html", "<hr>"))
             elif not out and not trailing:
                 out.append(("html", "<p></p>"))  # an empty line is part of how the page was laid out
@@ -667,6 +702,13 @@ class _Reader:
                 out.append(("quote", f"<p{attr}>{inner}</p>"))
             else:
                 out.append(("html", f"<p{attr}>{inner}</p>"))
+        if framed and not pictured:
+            # consecutive paragraphs with the same frame and border are one box (render() gathers them)
+            sides = ppr.find(f"{W}pBdr")
+            bordered = sides is not None and any(
+                sides.find(f"{W}{side}") is not None and _val(sides.find(f"{W}{side}")) not in ("", "nil", "none") for side in ("left", "top"))
+            key = (_val(framepr, "w"), _val(framepr, "xAlign"), _val(framepr, "wrap"), bordered)
+            out = [b if b[0] in ("break", "li") else ("boxed", key, b) for b in out]
         out += [("break",)] * trailing
         return out + after
 
@@ -720,7 +762,7 @@ class _Reader:
             for cell in cells:
                 if cell["merge"] == "more":
                     continue
-                inner = self.render(self.blocks(cell["tc"], part, nested=True)) or "<p></p>"
+                inner = self.render(self.blocks(cell["tc"], part, nested=True), top=False) or "<p></p>"
                 tag = "th" if cell["header"] else "td"
                 attrs = (f' colspan="{cell["span"]}"' if cell["span"] > 1 else "") + (f' rowspan="{cell["down"]}"' if cell["down"] > 1 else "")
                 widths = [round(w / 0.75) for w in grid[cell["col"]:cell["col"] + cell["span"]] if w]
@@ -745,13 +787,37 @@ class _Reader:
                 out += self.blocks(child, part, nested)
         return out
 
-    def render(self, blocks: list[tuple]) -> str:
+    def render(self, blocks: list[tuple], top: bool = True) -> str:
         """Blocks as HTML: list items gathered into lists by level, a caption joined to the figure before it, quotes
-        gathered."""
+        gathered, framed paragraphs with the same frame gathered into a text box. A text box stands at the top level
+        only: below it (`top` False, in a table's cell) a box's blocks are written as they are."""
         out: list[str] = []
         i = 0
         while i < len(blocks):
             b = blocks[i]
+            if b[0] == "boxed":
+                run = []
+                while i < len(blocks) and blocks[i][0] == "boxed" and blocks[i][1] == b[1]:
+                    run.append(blocks[i][2])
+                    i += 1
+                if not top:
+                    out.append(self.render(run, top))
+                    continue
+                w, x, wrap, bordered = b[1]
+                width = _pt(w) if w else None
+                share = 100 if not w else 50 if width is None else max(10, min(100, round(100 * width / self.text_width)))
+                side = {"left": "left", "right": "right", "center": "both"}.get(x, "") if wrap == "around" else ""
+                out.append(self._box((share, x if not side and x in ("left", "right") else "", side, bordered), run)[0])
+                continue
+            if b[0] == "box":
+                if top:
+                    text, more = self._box(b[1], b[2])
+                    self.counts["text boxes with more"] += more
+                    out.append(text)
+                else:
+                    out.append(self.render(b[2], top))
+                i += 1
+                continue
             if b[0] == "li":
                 run = []
                 while i < len(blocks) and blocks[i][0] == "li":
@@ -793,6 +859,32 @@ class _Reader:
                 out.append(b[1])
             i += 1
         return "\n".join(out)
+
+    @staticmethod
+    def _held(block: tuple) -> bool:
+        """Whether a block can stand in a text box: a paragraph without a picture, or an equation on its own line."""
+        if block[0] != "html":
+            return False
+        text = block[1]
+        return (text.startswith("<p") and not text.startswith("<pre") and "<img" not in text) or text.startswith("<div data-math-display")
+
+    def _box(self, attrs: tuple[int, str, str, bool], blocks: list[tuple]) -> tuple[str, bool]:
+        """A text box of `attrs` (width share, align, wrap, border) holding the paragraphs and equations of `blocks`
+        (one empty paragraph when there are none); the other blocks are written after it. Returns the HTML and whether
+        there were other blocks."""
+        share, align, wrap, bordered = attrs
+        held = [b[1] for b in blocks if self._held(b)]
+        rest = [b for b in blocks if not self._held(b)]
+        tag = f'<div data-text-box="true" data-width="{share}"'
+        if wrap:  # a wrapped box is not aligned
+            tag += f' data-wrap="{wrap}"'
+        elif align in ("left", "right"):
+            tag += f' data-align="{align}"'
+        if not bordered:
+            tag += ' data-border="none"'
+        self.counts["text boxes"] += 1
+        text = f"{tag}>{''.join(held) or '<p></p>'}</div>"
+        return (text + "\n" + self.render(rest) if rest else text), bool(rest)
 
     def _list(self, items: list[tuple], level: int) -> str:
         """A run of list items at `level` and deeper as one list; deeper items go inside the item before them."""
@@ -940,7 +1032,8 @@ def read(data: bytes, name: str = "") -> dict:
         (c["reference lists"], "The reference list a reference manager made was kept as text."),
         (c["equations"], f"{c['equations']} equations became plain text."),
         (c["equations kept"], f"{c['equations kept']} equations were kept as equations."),
-        (c["text boxes"], f"{c['text boxes']} text boxes became ordinary paragraphs where they were anchored."),
+        (c["text boxes"], f"{c['text boxes']} text boxes kept as text boxes."),
+        (c["text boxes with more"], f"{c['text boxes with more']} text boxes held lists, tables or pictures; those follow their box."),
         (c["contents"], "The table of contents was left out."),
         (c["endnotes"], f"{c['endnotes']} endnotes became footnotes."),
         (c["tables in tables"], f"{c['tables in tables']} tables inside tables became lines of text."),

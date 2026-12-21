@@ -1,4 +1,4 @@
-"""Tests for text boxes in the document model (richdoc.py), in an agent's edits and outline (documents.py), and in Word (docxwrite.py).
+"""Tests for text boxes in the document model (richdoc.py), in an agent's edits and outline (documents.py), and in Word (docxwrite.py, docxread.py).
 Run:  litwik's Python:  python tests/test_textboxes.py
 Needs Pandoc (programs.pandoc(): on PATH, or litwik's own) for Markdown that gives a list; a missing Pandoc fails the
 script. The documents are made in a temp wiki with no knowledge base. Exit code 0 when every check passes.
@@ -268,10 +268,97 @@ def test_review_box_paragraph() -> None:
           f"accepting leaves p1 in the box, text The dog sat. ({got.get('outcome')}, {richdoc.serialize(root)!r})")
 
 
+# ------------------------------------------------------------------------------------------ boxes from Word (docxread.py)
+def held_texts(box: richdoc.Node) -> list[str]:
+    return [richdoc.inline_text(n) for n in box.children if isinstance(n, richdoc.Node)]
+
+
+def box_attrs(box: richdoc.Node) -> dict:
+    return {k: v for k, v in box.attrs.items() if k != "data-id"}
+
+
+def test_import_box_round_trip() -> None:
+    from litwik import docxread
+
+    doc = docs().create("Box round trip")["id"]
+    docs().save(doc, '<div data-text-box="true" data-width="40" data-wrap="right"><p>One.</p><p>Two.</p></div>\n<p>Between.</p>\n'
+                     '<div data-text-box="true" data-width="60" data-align="left" data-border="none"><p>Three.</p></div>\n'
+                     '<div data-text-box="true" data-width="50"><p></p></div>\n', None)
+    with open(docs().export(doc)["file"], "rb") as f:
+        got = docxread.read(f.read(), "box.docx")
+    root = richdoc.parse(got["html"])
+    boxes = [n for n in tops(root) if richdoc.is_text_box(n)]
+    check(len(boxes) == 3 and len([n for n in root.walk() if richdoc.is_text_box(n)]) == 3, f"three boxes, all at the top level ({got['html']!r})")
+    if len(boxes) != 3:
+        return
+    check(box_attrs(boxes[0]) == {"data-text-box": "true", "data-width": "40", "data-wrap": "right"} and held_texts(boxes[0]) == ["One.", "Two."],
+          f"the first box is 40 wide, wrapped right, holding One. and Two. ({box_attrs(boxes[0])}, {held_texts(boxes[0])})")
+    check(box_attrs(boxes[1]) == {"data-text-box": "true", "data-width": "60", "data-align": "left", "data-border": "none"}
+          and held_texts(boxes[1]) == ["Three."], f"the second box is 60 wide, at the left, without a border, holding Three. ({box_attrs(boxes[1])}, {held_texts(boxes[1])})")
+    third = [n for n in boxes[2].children if isinstance(n, richdoc.Node)]
+    check(box_attrs(boxes[2]) == {"data-text-box": "true", "data-width": "50"} and [n.tag for n in third] == ["p"] and richdoc.inline_text(third[0]) == ""
+          and "<hr" not in got["html"], f"the third box holds one empty paragraph, and there is no rule ({richdoc.serialize(boxes[2])!r})")
+    between = [n for n in tops(root) if n.tag == "p" and richdoc.inline_text(n) == "Between."]
+    check(len(between) == 1, "Between. is a paragraph at the top level")
+    check("3 text boxes kept as text boxes." in got["notes"], f"the notes say 3 text boxes kept as text boxes. ({got['notes']})")
+
+
+WORD_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+           'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+           'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"')
+
+
+def word_p(text: str) -> str:
+    return f'<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+
+
+def test_import_word_text_box() -> None:
+    import io
+    import zipfile
+
+    from litwik import docxread
+
+    shape = ('<wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">'
+             '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:align>right</wp:align></wp:positionH>'
+             '<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="2743200" cy="914400"/>'
+             '<wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="Text Box 1"/><a:graphic>'
+             '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:ln w="6350"><a:solidFill/></a:ln></wps:spPr>'
+             f'<wps:txbx><w:txbxContent>{word_p("Box one.")}{word_p("Box two.")}<w:tbl><w:tr><w:tc>{word_p("Cell.")}</w:tc></w:tr></w:tbl></w:txbxContent></wps:txbx>'
+             '</wps:wsp></a:graphicData></a:graphic></wp:anchor>')
+    body = (f'<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>{shape}</w:drawing></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>'
+            '<w:r><w:t>Anchored here.</w:t></w:r></w:p>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", f'<?xml version="1.0"?><w:document {WORD_NS}><w:body>{body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>'
+                                        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>')
+    got = docxread.read(buf.getvalue(), "box.docx")
+    root = richdoc.parse(got["html"])
+    top = tops(root)
+    boxes = [n for n in top if richdoc.is_text_box(n)]
+    width = round(100 * 216 / 468.0)  # 2743200 EMU = 216 pt of a 468 pt text width (Letter, 72 pt margins)
+    check(len(boxes) == 1 and boxes[0].attrs.get("data-wrap") == "right" and boxes[0].attrs.get("data-width") == str(width)
+          and "data-align" not in boxes[0].attrs and held_texts(boxes[0]) == ["Box one.", "Box two."],
+          f"one box, wrapped right, {width} wide, holding the two paragraphs ({got['html']!r})")
+    if len(boxes) == 1:
+        at = top.index(boxes[0])
+        check(at + 1 < len(top) and top[at + 1].tag == "table" and "Cell." in richdoc.inline_text(top[at + 1]),
+              f"the table follows the box ({[n.tag for n in top]})")
+    check("1 text boxes held lists, tables or pictures; those follow their box." in got["notes"], f"the notes say the table follows its box ({got['notes']})")
+
+
+def test_docxread_unchanged() -> None:
+    import subprocess
+
+    done = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "test_docxread.py")], capture_output=True, text=True, timeout=900)
+    tail = (done.stdout + done.stderr).strip().splitlines()[-3:]
+    check(done.returncode == 0, f"tests/test_docxread.py exits 0 ({done.returncode}: {tail})")
+
+
 if PANDOC:
     for test in (test_box_storage_roundtrip, test_agent_box_ops, test_agent_box_from_blocks, test_agent_box_refusals, test_unbox_keeps_text,
                  test_unknown_wrap_keeps_align, test_delete_keeps_loose_box_text, test_markdown_box_html_refused,
-                 test_export_box_frame, test_export_box_no_border_wrap, test_review_box_paragraph):
+                 test_export_box_frame, test_export_box_no_border_wrap, test_review_box_paragraph,
+                 test_import_box_round_trip, test_import_word_text_box, test_docxread_unchanged):
         print(f"== {test.__name__}")
         try:
             test()
