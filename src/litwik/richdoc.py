@@ -13,7 +13,8 @@ The editor is what-you-see-is-what-you-get, so the file holds formatting as well
       data-wrap="left" or "right" lets the text flow past it on its other side, "both" on both sides (which Word
       lays out; the editor's page shows such a picture with text above and below); data-crop="10 0 12.5 5" shows a
       part of the picture: what is cut
-      from its left, top, right and bottom, in percent of its width and height (the file itself stays whole)
+      from its left, top, right and bottom, in percent of its width and height (the file itself stays whole); data-caption-width="100"
+      gives the caption its own share of the text width (without it, the caption is as wide as the picture)
   <ul> <ol> <li>, <table> <tr> <th> <td>, <blockquote>, <pre>, <hr>, <div data-page-break="true"></div>
 
 Every block, and every footnote, carries a `data-id` that stays with it while it is edited, which is what lets a

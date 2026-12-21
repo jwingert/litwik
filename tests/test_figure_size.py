@@ -1,5 +1,5 @@
 """Tests for the size a picture takes in a document (figsize.py): its own size within the page, in the writer and the
-Word file.
+Word file; and its caption's width, locked to the picture's or its own.
 Run:  litwik's Python:  python tests/test_figure_size.py
 Everything happens in a temp folder: a temp wiki with no knowledge base, a document written there, pictures made
 here. Exit code 0 when every check passes.
@@ -38,7 +38,7 @@ for sub in ("raw/papers", "wiki/sources", "kb"):
 
 from PIL import Image  # noqa: E402
 
-from litwik import config, docxwrite, figsize, richdoc  # noqa: E402
+from litwik import config, docxread, docxwrite, figsize, richdoc  # noqa: E402
 from litwik.documents import PAGE, Documents  # noqa: E402
 
 # Letter paper with one-inch margins: the text is 468 pt wide and 648 pt high.
@@ -114,6 +114,35 @@ room = TEXT_H - figsize.caption_room(long_caption.strip(), TEXT_W, PAGE["font_si
 square = picture("square.png", (1000, 1000), 100)  # 720 pt square: at the text width 468 x 468, too tall with a long caption
 with_caption = extents(fig.format(long_caption.strip()), square)[0]
 check(abs(with_caption[1] - room) < 0.1 and with_caption[1] < TEXT_W, f"a long caption takes its room from the picture ({with_caption[1]:.0f} pt tall)")
+
+print("\n== 5. A caption locked to its picture's width, or with a width of its own")
+
+
+def caption_width(html: str, pic: Path) -> tuple[float, dict]:
+    """The caption's width in the Word file (points), and the figure's attributes read back from that file."""
+    out = T / "caption.docx"
+    docxwrite.write(out, richdoc.parse(html), PAGE, "Captions", files=lambda src: pic)
+    xml = zipfile.ZipFile(out).read("word/document.xml").decode("utf-8")
+    para = re.search(r'<w:p><w:pPr><w:pStyle w:val="Caption"/>(.*?)</w:pPr>', xml).group(1)
+    frame = re.search(r'<w:framePr w:w="(\d+)"', para)
+    ind = re.search(r'<w:ind w:left="(\d+)" w:right="(\d+)"/>', para)
+    within = int(frame.group(1)) / 20 if frame else TEXT_W
+    back = next(n.attrs for n in richdoc.parse(docxread.read(out.read_bytes(), "caption.docx")["html"]).walk() if n.tag == "figure")
+    return within - (sum(int(x) for x in ind.groups()) / 20 if ind else 0), back
+
+
+cap = '<figure data-id="f1" data-width="40"{}><img src="figures/p.png"><figcaption>A caption.</figcaption></figure>\n'
+locked, back = caption_width(cap.format(""), wide)
+check(abs(locked - TEXT_W * 0.4) < 0.5 and "data-caption-width" not in back, f"a locked caption is as wide as its picture, and comes back locked ({locked:.0f} pt)")
+own, back = caption_width(cap.format(' data-caption-width="100"'), wide)
+check(abs(own - TEXT_W) < 0.5 and back.get("data-caption-width") == "100", f"an unlocked caption runs the text width under a narrower picture, and comes back so ({own:.0f} pt)")
+own, back = caption_width(cap.format(' data-caption-width="70"'), wide)
+check(abs(own - TEXT_W * 0.7) < 0.5 and back.get("data-caption-width") == "70" and back.get("data-width") == "40", f"a caption keeps a width of its own, the picture its own ({own:.0f} pt)")
+framed, back = caption_width(cap.format(' data-caption-width="70" data-wrap="left"'), wide)
+check(abs(framed - TEXT_W * 0.7) < 0.5 and back.get("data-caption-width") == "70", f"a wrapped figure's frame is as wide as its caption ({framed:.0f} pt)")
+docs.edit(doc, [{"op": "figure", "after": "end", "file": added["file"], "caption": "With its own width.", "caption_width": 90}])
+draft = (docs.folder(doc) / "draft.html").read_text(encoding="utf-8")
+check(re.search(r'data-width="46" data-caption-width="90"><img src="figures/small\.png"><figcaption>With its own width\.', draft), "an agent can give a caption its own width")
 
 passed = sum(ok for ok, _ in RESULTS)
 print(f"\n{passed}/{len(RESULTS)} checks passed")

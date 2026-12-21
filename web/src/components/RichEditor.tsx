@@ -515,7 +515,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     };
   }, [menu]);
   // (asked of the editor when it is needed: this component is not drawn again for every move of the cursor)
-  const figureAttrs = (): { src?: string; wrap?: string; crop?: string | null; width?: number } | null => (editor?.isActive('figure') ? editor.getAttributes('figure') : null);
+  const figureAttrs = (): { src?: string; wrap?: string; crop?: string | null; width?: number; captionWidth?: number | null } | null => (editor?.isActive('figure') ? editor.getAttributes('figure') : null);
   const figureNow = menu ? figureAttrs() : null;
   const openCrop = (): void => {
     const figure = figureAttrs();
@@ -669,6 +669,23 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
               Whole picture
             </button>
           ) : null}
+          <hr />
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={figureNow.captionWidth == null}
+            title="Locked: the caption is as wide as the picture. Unlocked: the caption has its own width, set with its own grip."
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={menuDo(() =>
+              editor
+                .chain()
+                .focus()
+                .setFigure({ captionWidth: figureNow.captionWidth == null ? Number(figureNow.width) || 100 : null })
+                .run(),
+            )}
+          >
+            Caption width locked to picture
+          </button>
           <hr />
           <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={menuDo(() => editor.chain().focus().moveBlock('up').run())}>
             Move up

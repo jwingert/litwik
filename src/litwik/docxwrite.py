@@ -348,30 +348,45 @@ class _Writer:
         return "".join(out)
 
     def figure(self, node: Node) -> str:
-        """A picture and its caption. It takes its share of the text width and sits left, centred or right; with
-        wrapping, both paragraphs go in one frame, which Word lets the text flow around: past its other side for a
-        frame at the left or the right, on both sides for a frame in the middle (each line goes on beyond the
-        picture; seen in Word's own PDF at 30, 50 and 70 percent of the text width, 2026-11-26)."""
+        """A picture and its caption. The picture takes its share of the text width; the caption is as wide as the
+        picture, or has a width of its own (data-caption-width), as a figure locked or unlocked in the editor. The
+        figure, as wide as the wider of the two, sits left, centred or right, and the narrower one lines up with the
+        other the same way. With wrapping, both paragraphs go in one frame, which Word lets the text flow around: past
+        its other side for a frame at the left or the right, on both sides for a frame in the middle (each line goes on
+        beyond the picture; seen in Word's own PDF at 30, 50 and 70 percent of the text width, 2026-11-26)."""
         img = next(iter(node.find("img")), None)
         caption = next(iter(node.find("figcaption")), None)
-        try:
-            share = max(5.0, min(100.0, float(node.attrs.get("data-width") or 100)))
-        except ValueError:
-            share = 100.0
+
+        def share_of(name: str, default: float | None) -> float | None:
+            try:
+                return max(5.0, min(100.0, float(node.attrs[name]))) if node.attrs.get(name) else default
+            except ValueError:
+                return default
+
+        share = share_of("data-width", 100.0)
+        words = share_of("data-caption-width", None) or share
         wrap, align = node.attrs.get("data-wrap", "none"), node.attrs.get("data-align", "center")
-        wide = self.text_width * share / 100
-        frame, ind, jc = "", "", "center"
+        wide, said_wide = self.text_width * share / 100, self.text_width * words / 100
+        box = max(wide, said_wide)
+        jc = align if align in ("left", "right") and wrap == "none" else "center"
+
+        def indent(width: float, within: float) -> str:  # a paragraph `width` wide in `within`, lined up as the figure
+            spare = within - width
+            if spare < 0.5:
+                return ""
+            left = 0.0 if jc == "left" else spare if jc == "right" else spare / 2
+            return f'<w:ind w:left="{twips(left)}" w:right="{twips(spare - left)}"/>'
+
+        frame = ""
         if wrap in ("left", "right", "both"):  # both: in the middle, and Word flows the text past it on either side
-            frame = (f'<w:framePr w:w="{twips(wide)}" w:hSpace="180" w:vSpace="60" w:wrap="around" w:vAnchor="text" w:hAnchor="margin" '
+            frame = (f'<w:framePr w:w="{twips(box)}" w:hSpace="180" w:vSpace="60" w:wrap="around" w:vAnchor="text" w:hAnchor="margin" '
                      f'w:xAlign="{"center" if wrap == "both" else wrap}" w:y="1"/>')
-        elif share < 100:  # the caption sits under the picture, not across the page
-            spare = self.text_width - wide
-            left = 0.0 if align == "left" else spare if align == "right" else spare / 2
-            ind = f'<w:ind w:left="{twips(left)}" w:right="{twips(spare - left)}"/>'
-            jc = align if align in ("left", "right") else "center"
+            ind = indent(said_wide, box)
+        else:  # the caption sits under the picture at its own width, not across the page
+            ind = indent(said_wide, self.text_width)
         # the room the caption and the space around it keep on the page under the picture
         said = richdoc.inline_text(caption) if caption is not None else ""
-        room = self.text_height - figsize.caption_room(said, wide, float(self.page.get("font_size", 12)), float(self.page.get("space_after", 8)))
+        room = self.text_height - figsize.caption_room(said, said_wide, float(self.page.get("font_size", 12)), float(self.page.get("space_after", 8)))
         out = []
         if img is not None:
             out.append(f'<w:p><w:pPr><w:keepNext/>{frame}<w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="{jc}"/></w:pPr>'

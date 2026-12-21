@@ -613,7 +613,10 @@ class _Reader:
             elif kind in ("h1", "h2", "h3"):
                 out.append(("html", f"<{kind}{attr}>{inner}</{kind}>"))
             elif kind == "caption":
-                out.append(("caption", inner))
+                # how wide the caption is: its frame's width (or the text's) less its indents
+                frame = ppr.find(f"{W}framePr") if ppr is not None else None
+                margins = [float(m) for m in re.findall(r"margin-(?:left|right): (-?[\d.]+)pt", css)]
+                out.append(("caption", inner, {"frame": _pt(_val(frame, "w")) if frame is not None else None, "margins": sum(margins)}))
             elif kind in ("title", "subtitle"):
                 out.append(("html", f'<p data-style="{kind}"{attr}>{inner}</p>'))
             elif kind == "quote":
@@ -699,11 +702,16 @@ class _Reader:
                 continue
             if b[0] == "figure":
                 pic, caption = b[1], ""
+                said = None
                 if i + 1 < len(blocks) and blocks[i + 1][0] == "caption":
-                    caption = blocks[i + 1][1]
+                    caption, said = blocks[i + 1][1], blocks[i + 1][2]
                     i += 1
                 share = max(5, min(100, round(100 * pic["width"] / self.text_width))) if pic["width"] else 100
                 attrs = f' data-width="{share}"'
+                if said is not None:  # a caption wider or narrower than its picture keeps its own width
+                    words = max(10, min(100, round(100 * ((said["frame"] or self.text_width) - said["margins"]) / self.text_width)))
+                    if abs(words - share) > 1:
+                        attrs += f' data-caption-width="{words}"'
                 if pic["wrap"]:
                     attrs += f' data-wrap="{pic["wrap"]}"'
                 elif pic["align"] in ("left", "right") and share < 100:

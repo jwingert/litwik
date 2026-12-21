@@ -46,7 +46,7 @@ declare module '@tiptap/core' {
       /** `width`: percent of the text width (the picture's own size within the page, from the service); 100 when not given */
       insertFigure: (src: string, caption: string, width?: number) => ReturnType;
       /** `crop`: what is cut from each side, as lib/crop.ts writes it; null takes the crop back */
-      setFigure: (attrs: { width?: number; wrap?: FigureWrap; align?: FigureAlign; crop?: string | null }) => ReturnType;
+      setFigure: (attrs: { width?: number; captionWidth?: number | null; wrap?: FigureWrap; align?: FigureAlign; crop?: string | null }) => ReturnType;
     };
     moveBlock: { moveBlock: (direction: 'up' | 'down') => ReturnType };
     pageBreak: { insertPageBreak: () => ReturnType };
@@ -336,7 +336,8 @@ export type FigureWrap = 'none' | 'left' | 'right' | 'both';
 export type FigureAlign = 'left' | 'center' | 'right';
 
 /** A picture with its caption. It takes a share of the text width, sits left, centred or right, and text can wrap
-    around it on one side, as with Word's "Square" wrapping. */
+    around it on one side, as with Word's "Square" wrapping. The caption is as wide as the picture (locked) or has a
+    width of its own (captionWidth, unlocked); the figure is as wide as the wider of the two. */
 export const Figure = Node.create({
   name: 'figure',
   group: 'block',
@@ -355,6 +356,12 @@ export const Figure = Node.create({
         default: 100,
         parseHTML: (element: HTMLElement) => Number(element.getAttribute('data-width')) || 100,
         renderHTML: (attrs: Record<string, unknown>) => ({ 'data-width': String(attrs.width ?? 100) }),
+      },
+      /** the caption's own share of the text width, in percent; null: as wide as the picture */
+      captionWidth: {
+        default: null,
+        parseHTML: (element: HTMLElement) => Number(element.getAttribute('data-caption-width')) || null,
+        renderHTML: (attrs: Record<string, unknown>) => (attrs.captionWidth ? { 'data-caption-width': String(attrs.captionWidth) } : {}),
       },
       /** text flows past the picture on its other side */
       wrap: {
@@ -394,6 +401,8 @@ export const Figure = Node.create({
       const clip = document.createElement('div');
       const img = document.createElement('img');
       const grip = document.createElement('span');
+      const capbox = document.createElement('div');
+      const capgrip = document.createElement('span');
       const caption = document.createElement('figcaption');
       frame.className = 'figure__frame';
       frame.contentEditable = 'false';
@@ -401,9 +410,14 @@ export const Figure = Node.create({
       img.draggable = false;
       grip.className = 'figure__grip';
       grip.title = 'Drag to resize';
+      capbox.className = 'figure__capbox';
+      capgrip.className = 'figure__grip figure__grip--caption';
+      capgrip.contentEditable = 'false';
+      capgrip.title = 'Drag to resize the caption';
       clip.append(img);
       frame.append(clip, grip);
-      dom.append(frame, caption);
+      capbox.append(caption, capgrip);
+      dom.append(frame, capbox);
       let current = node;
       // a cropped picture shows through a box of the kept part's shape; the shape is known once the picture has loaded
       const cut = (): void => {
@@ -420,6 +434,14 @@ export const Figure = Node.create({
           img.removeAttribute('style');
         }
       };
+      // The figure is as wide as the wider of picture and caption; each takes its share of that.
+      const size = (picture: number, words: number | null): void => {
+        const wide = words === null ? picture : Math.max(picture, words);
+        dom.style.width = `${wide}%`;
+        frame.style.width = `${(picture / wide) * 100}%`;
+        capbox.style.width = `${((words ?? picture) / wide) * 100}%`;
+        dom.dataset.caption = words === null ? 'locked' : 'own';
+      };
       const draw = (n: ProseNode): void => {
         current = n;
         const src = editor.storage.figure.resolve(String(n.attrs.src));
@@ -432,7 +454,7 @@ export const Figure = Node.create({
           delete frame.dataset.away;
           if (img.getAttribute('src') !== src) img.src = src;
         }
-        dom.style.width = `${Number(n.attrs.width) || 100}%`;
+        size(Number(n.attrs.width) || 100, n.attrs.captionWidth == null ? null : Number(n.attrs.captionWidth) || null);
         // text on both sides is Word's to lay out: on the page the picture stands in the middle, text above and below
         const both = n.attrs.wrap === 'both';
         dom.dataset.wrap = both ? 'none' : String(n.attrs.wrap ?? 'none');
@@ -458,30 +480,37 @@ export const Figure = Node.create({
       const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(captionHeight);
       watch?.observe(caption);
       draw(node);
-      grip.addEventListener('mousedown', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const text = dom.closest('.sheet__text');
-        const box = dom.getBoundingClientRect();
-        const full = text ? text.getBoundingClientRect().width : box.width; // both measured on screen, so zoom cancels out
-        const middle = current.attrs.wrap === 'both' || (current.attrs.wrap === 'none' && current.attrs.align === 'center');
-        const grows = current.attrs.wrap === 'right' || (current.attrs.wrap === 'none' && current.attrs.align === 'right') ? -1 : 1;
-        const twice = middle ? 2 : 1; // a centred picture grows on both sides
-        let width = Number(current.attrs.width) || 100;
-        const move = (e: MouseEvent): void => {
-          const wide = box.width + (e.clientX - event.clientX) * grows * twice;
-          width = Math.round(Math.min(100, Math.max(10, (wide / full) * 100)));
-          dom.style.width = `${width}%`;
-        };
-        const up = (): void => {
-          document.removeEventListener('mousemove', move);
-          document.removeEventListener('mouseup', up);
-          const pos = getPos();
-          if (typeof pos === 'number' && width !== current.attrs.width) editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...current.attrs, width }));
-        };
-        document.addEventListener('mousemove', move);
-        document.addEventListener('mouseup', up);
-      });
+      // Drag a grip to resize the picture or, when it has a width of its own, the caption.
+      const drag = (handle: HTMLElement, part: 'width' | 'captionWidth'): void =>
+        handle.addEventListener('mousedown', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const text = dom.closest('.sheet__text');
+          const box = (part === 'width' ? frame : capbox).getBoundingClientRect();
+          const full = text ? text.getBoundingClientRect().width : dom.getBoundingClientRect().width; // both measured on screen, so zoom cancels out
+          const middle = current.attrs.wrap === 'both' || (current.attrs.wrap === 'none' && current.attrs.align === 'center');
+          const grows = current.attrs.wrap === 'right' || (current.attrs.wrap === 'none' && current.attrs.align === 'right') ? -1 : 1;
+          const twice = middle ? 2 : 1; // a centred picture grows on both sides
+          const picture = Number(current.attrs.width) || 100;
+          const words = current.attrs.captionWidth == null ? null : Number(current.attrs.captionWidth) || picture;
+          let width = part === 'width' ? picture : (words ?? picture);
+          const move = (e: MouseEvent): void => {
+            const wide = box.width + (e.clientX - event.clientX) * grows * twice;
+            width = Math.round(Math.min(100, Math.max(10, (wide / full) * 100)));
+            if (part === 'width') size(width, words);
+            else size(picture, width);
+          };
+          const up = (): void => {
+            document.removeEventListener('mousemove', move);
+            document.removeEventListener('mouseup', up);
+            const pos = getPos();
+            if (typeof pos === 'number' && width !== current.attrs[part]) editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...current.attrs, [part]: width }));
+          };
+          document.addEventListener('mousemove', move);
+          document.addEventListener('mouseup', up);
+        });
+      drag(grip, 'width');
+      drag(capgrip, 'captionWidth');
       return {
         dom,
         contentDOM: caption,
@@ -490,7 +519,7 @@ export const Figure = Node.create({
           draw(next);
           return true;
         },
-        stopEvent: (event) => event.target === grip,
+        stopEvent: (event) => event.target === grip || event.target === capgrip,
         ignoreMutation: (mutation) => !caption.contains(mutation.target),
         destroy: () => watch?.disconnect(),
       };

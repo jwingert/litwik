@@ -3063,8 +3063,34 @@ mark {
 
 .figure__frame {
   position: relative;
+  margin: 0 auto;
   line-height: 0;
   cursor: grab;
+}
+
+/* The caption is as wide as the picture, or has a width of its own (data-caption="own"); the narrower of the two
+   lines up with the other as the figure is aligned. */
+.figure__capbox {
+  position: relative;
+  margin: 0 auto;
+}
+
+.sheet figure[data-align='left'] :is(.figure__frame, .figure__capbox) {
+  margin-left: 0;
+}
+
+.sheet figure[data-align='right'] :is(.figure__frame, .figure__capbox) {
+  margin-right: 0;
+}
+
+.sheet figure[data-caption='own'] .figure__capbox {
+  outline: 1px dashed transparent;
+}
+
+.sheet figure[data-caption='own'].ProseMirror-selectednode .figure__capbox,
+.sheet figure[data-caption='own']:hover .figure__capbox,
+.sheet figure[data-caption='own']:focus-within .figure__capbox {
+  outline-color: #c2410c80;
 }
 
 /* A cropped picture shows through a box of the kept part's shape; the whole picture lies in it, larger than the box
@@ -3120,6 +3146,11 @@ mark {
 .sheet figure:hover .figure__grip,
 .sheet figure:focus-within .figure__grip {
   display: block;
+}
+
+/* the caption's grip shows only when the caption has a width of its own */
+.sheet figure[data-caption='locked'] .figure__grip--caption {
+  display: none;
 }
 
 .sheet figure.ProseMirror-selectednode .figure__frame {

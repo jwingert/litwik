@@ -1005,7 +1005,8 @@ class WikiTools:
         "figure", "after": id or "start" or "end", "figure": "citekey#fig2" (a figure of the corpus) or "linked":
         "Folder/path/name.png" (a picture of a linked folder, as list_linked_files names it) or "file":
         "figures/name.png", "caption": "...", "width": 60, "wrap": "none", "left" or "right"} inserts a picture with its
-        caption. A footnote has its own id in the outline: "replace" with that id rewrites the note, "delete" removes
+        caption; "caption_width": 100 gives the caption its own width (percent of the text), else it is as wide as the
+        picture. A footnote has its own id in the outline: "replace" with that id rewrites the note, "delete" removes
         it, "cite" adds a citation inside it. Markdown is plain: **bold**, *italic*, # headings, - lists, citations as
         [@citekey#p12] from passages you have read, and a footnote in place as ^[the note's text]; a block you
         rewrite without its ^[...] loses that note. Block ids come from document_outline. The draft as it stood is
