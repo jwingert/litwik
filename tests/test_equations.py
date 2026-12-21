@@ -26,7 +26,7 @@ for sub in ("raw/papers", "wiki/sources", "kb"):
     (ROOT / sub).mkdir(parents=True)
 (ROOT / "wiki.toml").write_text(f'name = "eq"\ntitle = "Equations test"\n[kb]\ndir = "{(ROOT / "kb").as_posix()}"\n', encoding="utf-8")
 
-from litwik import config, documents, equations, programs, review, richdoc  # noqa: E402
+from litwik import config, docxread, documents, equations, programs, review, richdoc  # noqa: E402
 
 PALETTE = Path(__file__).resolve().parents[1] / "web" / "src" / "lib" / "equationPalette.json"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
@@ -271,11 +271,47 @@ def test_export_without_pandoc() -> None:
     check(said == ["Pandoc was not found, so 2 equations are written as LaTeX (litwik get-pandoc installs it)"], f"one warning ({said})")
 
 
+# ------------------------------------------------------------------------------------------ a Word file read back
+def test_import_round_trip() -> None:
+    doc = docs().create("Read back")["id"]
+    docs().save(doc, '<p data-id="p1">Let <span data-math="x^2"></span> be.</p>\n'
+                     '<div data-id="d1" data-math-display="a+b"></div>\n'
+                     '<div data-id="d2" data-number="none" data-math-display="\\sum_i x_i"></div>\n', None)
+    got = docxread.read(Path(docs().export(doc)["file"]).read_bytes(), "read_back.docx")
+    root = richdoc.parse(got["html"])
+    spans = [n.attrs["data-math"] for n in root.walk() if richdoc.is_math(n)]
+    divs = [n.attrs for n in root.walk() if richdoc.is_display_math(n)]
+    check(spans == ["x^{2}"], f"one in-line equation, x^{{2}} ({spans})")
+    check(len(divs) == 2 and "data-number" not in divs[0] and divs[1].get("data-number") == "none",
+          f"two display equations, the second unnumbered ({divs})")
+    check(len(divs) == 2 and not divs[0]["data-math-display"].startswith("\\displaystyle"),
+          f"the numbered one's LaTeX does not start with \\displaystyle ({divs[:1]})")
+    check(not any(n.tag == "p" and richdoc.inline_text(n).strip() in ("(1)", "") for n in root.walk()), "no number or empty line is left as a paragraph")
+    check("3 equations were kept as equations." in got["notes"] and not any("plain text" in n for n in got["notes"]), f"the notes ({got['notes']})")
+
+
+def test_import_without_pandoc() -> None:
+    doc = docs().create("Read back without Pandoc")["id"]
+    docs().save(doc, '<p data-id="p1">Let <span data-math="y"></span> be.</p>\n', None)
+    data = Path(docs().export(doc)["file"]).read_bytes()
+    found = programs.pandoc
+    programs.pandoc = lambda: None
+    try:
+        got = docxread.read(data, "no_pandoc.docx")
+    finally:
+        programs.pandoc = found
+    root = richdoc.parse(got["html"])
+    check(not any(richdoc.is_math(n) or richdoc.is_display_math(n) for n in root.walk()) and "Let y be." in richdoc.inline_text(root),
+          f"without Pandoc the equation is plain text ({got['html'][:200]})")
+    check("1 equations became plain text." in got["notes"], f"the note says so ({got['notes']})")
+
+
 if PANDOC:
     for test in (test_to_omml_inline_and_display, test_bad_latex_alone, test_from_omml_round_trip, test_from_omml_refuses, test_no_pandoc,
                  test_palette_converts, test_latex_attribute_roundtrip, test_review_merge_keeps_equation, test_agent_markdown_equations,
                  test_agent_refusals, test_replace_keeps_equation_identity, test_equations_in_order, test_export_native_equations,
-                 test_display_numbering, test_bad_latex_warns, test_export_without_pandoc):
+                 test_display_numbering, test_bad_latex_warns, test_export_without_pandoc, test_import_round_trip,
+                 test_import_without_pandoc):
         print(f"== {test.__name__}")
         try:
             test()

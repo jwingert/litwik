@@ -17,6 +17,10 @@ What is carried over, because the writer has a place for it:
                   paragraph after it as its caption; a picture in a line of text stays in the line
   footnotes       and endnotes, which become footnotes
   links           to web addresses
+  equations       Word's own (in document.xml and footnotes.xml) become the writer's, through Pandoc (equations.py): a
+                  paragraph holding one equation alone (and perhaps its number "(n)") becomes an equation on its own
+                  line, numbered when the number is there; any other stays in its sentence. Without Pandoc, or one it
+                  cannot convert, an equation becomes its plain text, and the notes say how many
   page            paper size, orientation, margins, the body font and its size, line spacing, space after a paragraph,
                   a simple header and footer, and the page number
 
@@ -24,7 +28,7 @@ What is not, and is said in `notes` so that nothing changes without a word:
 
   tracked changes are taken as accepted (insertions kept, deletions dropped), comments are left out
   citations a reference manager put in (Zotero, Mendeley, EndNote, Word's own) stay as the text Word showed
-  equations become their plain text; text boxes become ordinary paragraphs where they were anchored
+  text boxes become ordinary paragraphs where they were anchored
   a table of contents is left out (the writer has none to keep up to date)
   columns, section-by-section page setups, drawn shapes, charts and embedded objects
 """
@@ -39,7 +43,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import PurePosixPath
 
-from . import richdoc
+from . import equations, programs, richdoc
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -50,6 +54,10 @@ MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 V = "{urn:schemas-microsoft-com:vml}"
 REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 DC = "{http://purl.org/dc/elements/1.1/}"
+
+ET.register_namespace("w", W[1:-1])  # an equation's XML is written with Word's own prefixes (m:, w:) for Pandoc
+ET.register_namespace("m", M[1:-1])
+NUMBER = re.compile(r"^\(\d+\)$")  # a numbered equation's number, as Word and docxwrite.py set it
 
 PAPER = {"letter": (612.0, 792.0), "a4": (595.3, 841.9), "legal": (612.0, 1008.0)}  # points, as docxwrite.py
 SHOWN = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")  # pictures a browser shows as they are
@@ -128,6 +136,26 @@ class _Reader:
         self.end = self._notes("endnotes", "endnote")
         self.page: dict = {}
         self.text_width = 468.0
+        self.converted: dict = {}  # an equation element -> (latex, display), or None where it was not converted
+
+    def convert_equations(self, body) -> None:
+        """Every equation of the body and the footnotes (an m:oMathPara, or an m:oMath not inside one), in document
+        order, converted to LaTeX in one Pandoc run."""
+        found: list = []
+
+        def collect(node) -> None:
+            for child in node:
+                if child.tag in (f"{M}oMathPara", f"{M}oMath"):
+                    found.append(child)
+                else:
+                    collect(child)
+
+        collect(body)
+        for note in self.foot.values():
+            collect(note)
+        if found:
+            done = equations.from_omml([ET.tostring(el, encoding="unicode") for el in found], programs.pandoc())
+            self.converted = dict(zip(found, done))
 
     # -- the parts of the file
     def xml(self, name: str):
@@ -417,7 +445,7 @@ class _Reader:
 
     def inline(self, node, layers: list, part: str, heading: bool = False, href: str = "") -> list[tuple]:
         """The inline content under `node` as items: ("text", text, format), ("br",), ("img", picture), ("note", html),
-        ("pagebreak",)."""
+        ("pagebreak",), ("math", latex, display)."""
         out: list[tuple] = []
         for child in node:
             tag = child.tag
@@ -442,6 +470,11 @@ class _Reader:
                 if not field.get("skip"):
                     out += self.inline(child, layers, part, heading, field.get("href", href))
             elif tag in (f"{M}oMath", f"{M}oMathPara"):
+                done = self.converted.get(child)
+                if done is not None and not href:
+                    self.counts["equations kept"] += 1
+                    out.append(("math", done[0], done[1]))
+                    continue
                 self.counts["equations"] += 1
                 text = "".join(t.text or "" for t in child.iter(f"{M}t"))
                 if text:
@@ -542,6 +575,8 @@ class _Reader:
                 out.append(f'<img src="{html.escape(item[1]["src"])}">')
             elif item[0] == "note":
                 out.append(f'<span data-footnote="true" data-id="{richdoc.new_id()}">{item[1]}</span>')
+            elif item[0] == "math":  # in a sentence: one Word set on its own line keeps that look
+                out.append(f'<span data-math="{html.escape(("\\displaystyle " if item[2] else "") + item[1])}"></span>')
             elif item[0] == "text":
                 f, text = item[2], html.escape(item[1], quote=False)
                 if f.get("vert"):
@@ -586,10 +621,19 @@ class _Reader:
             items = items[:-1]
         items = [("br",) if item[0] == "pagebreak" else item for item in items]
         pictures = [item[1] for item in items if item[0] == "img"]
+        display = self.display(items)
         words = "".join(item[1] for item in items if item[0] == "text").strip()
         css = self.para_css([*(s["ppr"] for s in styles), ppr])
         align = re.search(r"text-align: (\w+)", css)
-        if pictures and not words and not any(item[0] == "note" for item in items):
+        if display and kind not in ("h1", "h2", "h3", "title", "subtitle", "caption"):
+            latex, numbered = display
+            attrs = f'data-math-display="{html.escape(latex)}"' + ("" if numbered else ' data-number="none"')
+            listed = None if known or kind == "quote" else self.listed(ppr, sid)
+            if listed:
+                out.append(("li", listed[0], listed[1], f"<div {attrs}></div>"))
+            else:
+                out.append(("quote" if kind == "quote" else "html", f"<div {attrs}></div>"))
+        elif pictures and not words and not any(item[0] in ("note", "math") for item in items):
             # a picture in a frame the text flows around (as the writer's own export sets a wrapped picture)
             frame = ppr.find(f"{W}framePr") if ppr is not None else None
             framed = ""
@@ -625,6 +669,21 @@ class _Reader:
                 out.append(("html", f"<p{attr}>{inner}</p>"))
         out += [("break",)] * trailing
         return out + after
+
+    @staticmethod
+    def display(items: list[tuple]) -> tuple[str, bool] | None:
+        """(latex, numbered) when a paragraph's items, text of only spaces and tabs aside, are one equation, or one
+        equation and then its number "(n)": the paragraph is an equation on its own line. Else None."""
+        kept = [item for item in items if not (item[0] == "text" and not item[1].strip(" \t"))]
+        if not kept or kept[0][0] != "math":
+            return None
+        if len(kept) == 1:
+            return kept[0][1], False
+        rest = kept[1:]  # the number, perhaps over several runs
+        if all(item[0] == "text" for item in rest) and NUMBER.match("".join(item[1] for item in rest).strip()):
+            latex = kept[0][1]
+            return (latex[len("\\displaystyle "):] if latex.startswith("\\displaystyle ") else latex), True
+        return None
 
     def table(self, tbl, part: str, nested: bool) -> list[tuple]:
         if nested:  # the writer's tables do not hold tables: its rows become lines
@@ -860,6 +919,7 @@ def read(data: bytes, name: str = "") -> dict:
         if body is None:
             raise NotWord("This Word document has no body.")
         r.setup(body)
+        r.convert_equations(body)
         blocks = r.blocks(body, "document")
         text = r.render(blocks)
         core = r.xml("docProps/core.xml")
@@ -879,6 +939,7 @@ def read(data: bytes, name: str = "") -> dict:
         (c["citations"], f"{c['citations']} citations from a reference manager were kept as the text Word showed; they are not linked to this wiki's papers."),
         (c["reference lists"], "The reference list a reference manager made was kept as text."),
         (c["equations"], f"{c['equations']} equations became plain text."),
+        (c["equations kept"], f"{c['equations kept']} equations were kept as equations."),
         (c["text boxes"], f"{c['text boxes']} text boxes became ordinary paragraphs where they were anchored."),
         (c["contents"], "The table of contents was left out."),
         (c["endnotes"], f"{c['endnotes']} endnotes became footnotes."),

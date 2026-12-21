@@ -40,7 +40,7 @@ for sub in ("raw/papers", "wiki/sources", "kb"):
 
 from PIL import Image  # noqa: E402
 
-from litwik import config, docxread, docxwrite, richdoc  # noqa: E402
+from litwik import config, docxread, docxwrite, programs, richdoc  # noqa: E402
 from litwik.documents import PAGE, DocumentError, Documents  # noqa: E402
 
 W = config.load(config.find(str(ROOT)))
@@ -233,7 +233,12 @@ PARTS = {"word/styles.xml": STYLES, "word/theme/theme1.xml": THEME, "word/number
          "word/endnotes.xml": f'<w:endnotes {NS}><w:endnote w:type="separator" w:id="-1"><w:p/></w:endnote><w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r>{run(" An endnote.")}</w:p></w:endnote></w:endnotes>',
          "word/footer1.xml": f'<w:ftr {NS}><w:p><w:pPr><w:jc w:val="right"/></w:pPr>{run("Page ")}{field("PAGE", run("2"))}{run(" of ")}{field("NUMPAGES", run("9"))}</w:p></w:ftr>',
          "docProps/core.xml": '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>From the properties</dc:title></cp:coreProperties>'}
-got = docxread.read(docx(BODY, PARTS, '<w:footerReference w:type="default" r:id="rId10"/><w:cols w:num="2"/>'), "a_draft.docx")
+found_pandoc = programs.pandoc
+programs.pandoc = lambda: None  # without Pandoc Word's equations stay their plain text (test_equations.py reads them as equations)
+try:
+    got = docxread.read(docx(BODY, PARTS, '<w:footerReference w:type="default" r:id="rId10"/><w:cols w:num="2"/>'), "a_draft.docx")
+finally:
+    programs.pandoc = found_pandoc
 root = richdoc.parse(got["html"])
 tops = [n for n in root.children if isinstance(n, richdoc.Node)]
 check([n.tag for n in tops[:2]] == ["h2", "h3"] and not any(c.tag == "strong" for c in tops[0].walk()) and any(c.tag == "em" for c in tops[0].walk())
