@@ -174,9 +174,29 @@ def test_unknown_wrap_keeps_align() -> None:
           f"an unknown wrap value is no wrap: a border edit keeps the align ({box.attrs})")
 
 
+def test_delete_keeps_loose_box_text() -> None:
+    doc = docs().create("Delete loose text")["id"]
+    docs().save(doc, '<div data-text-box="true" data-id="t"><p data-id="a">A</p>Important words.</div>\n', None)
+    docs().edit(doc, [{"op": "delete", "block": "a"}])
+    html = docs().get(doc)["html"]
+    check("Important words." in html, f"deleting the last paragraph keeps text held directly in the box ({html!r})")
+
+
+def test_markdown_box_html_refused() -> None:
+    doc = docs().create("Raw box")["id"]
+    docs().save(doc, '<ul><li><p data-id="a">A</p></li></ul>\n', None)
+    try:
+        docs().edit(doc, [{"op": "replace", "block": "a", "markdown": '<div data-text-box="true"><p>x</p></div>'}])
+        said = ""
+    except documents.DocumentError as exc:
+        said = str(exc)
+    check("box operation" in said and "data-text-box" not in docs().get(doc)["html"],
+          f"a raw box div in Markdown is refused and the list is unchanged ({said})")
+
+
 if PANDOC:
     for test in (test_box_storage_roundtrip, test_agent_box_ops, test_agent_box_from_blocks, test_agent_box_refusals, test_unbox_keeps_text,
-                 test_unknown_wrap_keeps_align):
+                 test_unknown_wrap_keeps_align, test_delete_keeps_loose_box_text, test_markdown_box_html_refused):
         print(f"== {test.__name__}")
         try:
             test()

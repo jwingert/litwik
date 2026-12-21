@@ -1249,6 +1249,12 @@ class Documents:
         nodes = [n for n in richdoc.parse(converted).children if isinstance(n, richdoc.Node)]
         if not nodes:
             raise DocumentError("that operation has no content")
+
+        def boxes(node: richdoc.Node) -> bool:
+            return richdoc.is_text_box(node) or any(isinstance(c, richdoc.Node) and boxes(c) for c in node.children)
+
+        if any(boxes(n) for n in nodes):  # a raw box div in Markdown could land inside a list or another box
+            raise DocumentError("make a text box with the box operation, not with HTML in Markdown")
         return nodes
 
     def describe_edit(self, doc: str, operations: list) -> str:

@@ -559,7 +559,7 @@ def remove(path: list[Node]) -> None:
     for depth in range(len(path) - 1, 0, -1):
         node, parent = path[depth], path[depth - 1]
         parent.children.remove(node)
-        if (parent.tag not in ("li", "ul", "ol") and not is_text_box(parent)) or any(isinstance(c, Node) for c in parent.children):
+        if (parent.tag not in ("li", "ul", "ol") and not is_text_box(parent)) or any(isinstance(c, Node) or c.strip() for c in parent.children):
             break
 
 
