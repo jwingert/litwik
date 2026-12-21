@@ -535,7 +535,6 @@ class _Reader:
                 use = use if use is not None else el.find(f"{MC}Fallback")
                 boxes = list(use.iter(f"{W}txbxContent")) if use is not None else []
                 if boxes:
-                    # [AGENT EDIT START | agent: claude | user: wingertj | reason: plan task 3 fix round 1 - each box its own drawing's settings | date: 2026-12-21]
                     # each box takes the settings of the drawing it is in (the nearest wp:anchor or wp:inline)
                     shape_of = {}
                     for anchor in use.iter():
@@ -543,7 +542,6 @@ class _Reader:
                             attrs = self.shape_box(anchor)
                             for inner in anchor.iter(f"{W}txbxContent"):
                                 shape_of[id(inner)] = attrs
-                    # [AGENT EDIT END]
                     for box in boxes:  # each box's paragraphs are read apart, so two boxes in one paragraph stay two
                         attrs = shape_of.get(id(box)) or self.shape_box(None)
                         saved, self._after = self._after, []

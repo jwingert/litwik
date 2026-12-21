@@ -346,7 +346,6 @@ def test_import_word_text_box() -> None:
     check("1 text boxes held lists, tables or pictures; those follow their box." in got["notes"], f"the notes say the table follows its box ({got['notes']})")
 
 
-# [AGENT EDIT START | agent: claude | user: wingertj | reason: plan task 3 fix round 1 - per-shape box settings, empty framed box with a page break, note for a framed box's moved blocks | date: 2026-12-21]
 def word_docx(body: str, files: dict[str, bytes] | None = None) -> bytes:
     """A hand-made .docx with this body on a Letter page with 72 pt margins (468 pt of text width)."""
     import io
@@ -418,7 +417,6 @@ def test_import_framed_picture_note() -> None:
     check("<img" in got["html"], f"the picture is kept ({got['html']!r})")
     check("1 text boxes held lists, tables or pictures; those follow their box." in got["notes"],
           f"the notes say the framed box's picture paragraph follows it ({got['notes']})")
-# [AGENT EDIT END]
 
 
 def test_docxread_unchanged() -> None:
