@@ -1446,7 +1446,8 @@ class Documents:
                 box.attrs.pop("data-border", None)
                 if not border:
                     box.attrs["data-border"] = "none"
-            if "data-wrap" in box.attrs:  # a wrapped box is not aligned (the Word export ignores align when wrapped)
+            if box.attrs.get("data-wrap") in ("left", "right", "both"):  # a wrapped box is not aligned (the Word export
+                # ignores align when wrapped); an unknown wrap value is no wrap, so it keeps the align
                 box.attrs.pop("data-align", None)
 
         def note_text(markdown) -> list:

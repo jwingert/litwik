@@ -165,8 +165,18 @@ def test_unbox_keeps_text() -> None:
           f"unbox keeps text held directly in the box, and the paragraph ({html!r})")
 
 
+def test_unknown_wrap_keeps_align() -> None:
+    doc = docs().create("Unknown wrap")["id"]
+    docs().save(doc, '<div data-text-box="true" data-id="t" data-wrap="unknown" data-align="right"><p data-id="a">A</p></div>\n', None)
+    docs().edit(doc, [{"op": "box", "box": "t", "border": False}])
+    box = next(n for n in root_of(doc).walk() if richdoc.is_text_box(n))
+    check(box.attrs.get("data-align") == "right" and box.attrs.get("data-border") == "none",
+          f"an unknown wrap value is no wrap: a border edit keeps the align ({box.attrs})")
+
+
 if PANDOC:
-    for test in (test_box_storage_roundtrip, test_agent_box_ops, test_agent_box_from_blocks, test_agent_box_refusals, test_unbox_keeps_text):
+    for test in (test_box_storage_roundtrip, test_agent_box_ops, test_agent_box_from_blocks, test_agent_box_refusals, test_unbox_keeps_text,
+                 test_unknown_wrap_keeps_align):
         print(f"== {test.__name__}")
         try:
             test()
