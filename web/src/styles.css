@@ -3268,7 +3268,9 @@ mark {
 }
 
 @media print {
-  .sheet .textbox[data-border='none'] {
+  /* as specific as the screen rule, so a box that holds the cursor or the mouse prints no dashed edge */
+  .sheet .textbox[data-border='none'],
+  .sheet .textbox[data-border='none']:is(:hover, .textbox--active) {
     outline: none;
   }
 
