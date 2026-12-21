@@ -872,8 +872,9 @@ class _Reader:
 
     @staticmethod
     def _held(block: tuple) -> bool:
-        """Whether a block can stand in a text box: a paragraph without a picture, or an equation on its own line."""
-        if block[0] != "html":
+        """Whether a block can stand in a text box: a paragraph (a quotation's too) without a picture, or an equation
+        on its own line."""
+        if block[0] not in ("html", "quote"):
             return False
         text = block[1]
         return (text.startswith("<p") and not text.startswith("<pre") and "<img" not in text) or text.startswith("<div data-math-display")

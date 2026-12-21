@@ -434,6 +434,18 @@ def test_import_box_in_table_cell_noted() -> None:
     check("2 text boxes inside tables became ordinary paragraphs." in got["notes"], f"the notes count the boxes in the cell ({got['notes']})")
 
 
+def test_import_framed_quote_boxed() -> None:
+    from litwik import docxread
+
+    body = ('<w:p><w:pPr><w:pStyle w:val="Quote"/><w:framePr w:w="4680" w:wrap="notBeside" w:xAlign="right"/></w:pPr>'
+            '<w:r><w:t>Quoted in frame.</w:t></w:r></w:p>')
+    got = docxread.read(word_docx(body + word_p("After.")), "quote.docx")
+    boxes = [n for n in richdoc.parse(got["html"]).walk() if richdoc.is_text_box(n)]
+    check(len(boxes) == 1 and held_texts(boxes[0]) == ["Quoted in frame."] and "<blockquote" not in got["html"],
+          f"a framed Quote paragraph is one box that holds it ({got['html']!r})")
+    check(not any("held lists" in n for n in got["notes"]), f"no note of content put after the box ({got['notes']})")
+
+
 def test_docxread_unchanged() -> None:
     import subprocess
 
@@ -448,7 +460,7 @@ if PANDOC:
                  test_export_box_frame, test_export_box_no_border_wrap, test_review_box_paragraph,
                  test_import_box_round_trip, test_import_word_text_box, test_import_two_shapes_own_settings,
                  test_import_empty_frame_page_break, test_import_framed_picture_note, test_import_box_in_table_cell_noted,
-                 test_docxread_unchanged):
+                 test_import_framed_quote_boxed, test_docxread_unchanged):
         print(f"== {test.__name__}")
         try:
             test()
