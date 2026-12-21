@@ -95,6 +95,8 @@ class _Writer:
         self.note_rels: list[tuple[str, str, str, bool]] = []  # links and pictures inside footnotes: that part has its own
         self.in_note = False
         self.warnings: list[str] = []
+        self.frame = ""  # the w:pPr children that put a paragraph in the text box being written; "" outside a box
+        self.frame_width: float | None = None  # that box's width in points
         size = PAPER.get(page.get("size", "letter"), PAPER["letter"])
         self.paper = size if page.get("orientation") != "landscape" else size[::-1]
         m = page.get("margins", {})
@@ -229,6 +231,7 @@ class _Writer:
         css = node.style() if node is not None else {}
         out = [f'<w:pStyle w:val="{style}"/>'] if style else []
         out.append(extra)
+        out.append(self.frame)
         if lst:
             out.append(f'<w:numPr><w:ilvl w:val="{lst[1]}"/><w:numId w:val="{lst[0]}"/></w:numPr>')
         spacing = []
@@ -347,6 +350,8 @@ class _Writer:
                 first_in_item = False
             elif tag == "blockquote":
                 out.append(self.blocks(node, lst, f, True))
+            elif richdoc.is_text_box(node):
+                out.append(self.text_box(node))
             elif tag == "figure":
                 out.append(self.figure(node))
             elif tag == "table":
@@ -368,12 +373,37 @@ class _Writer:
         latex = node.attrs["data-math-display"]
         if node.attrs.get("data-number") == "none":
             body = self.math(latex, True) or self.run(f"$${latex}$$", {})
-            return f'<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{self.anchor(node)}{body}</w:p>'
+            return f'<w:p><w:pPr>{self.frame}<w:jc w:val="center"/></w:pPr>{self.anchor(node)}{body}</w:p>'
         self.equation_number += 1
         body = self.math("\\displaystyle " + latex, False) or self.run(f"$${latex}$$", {})
-        tabs = f'<w:tabs><w:tab w:val="center" w:pos="{twips(self.text_width / 2)}"/><w:tab w:val="right" w:pos="{twips(self.text_width)}"/></w:tabs>'
+        width = self.text_width if self.frame_width is None else self.frame_width  # in a box, the box's width
+        tabs = f'<w:tabs><w:tab w:val="center" w:pos="{twips(width / 2)}"/><w:tab w:val="right" w:pos="{twips(width)}"/></w:tabs>'
         tab = "<w:r><w:tab/></w:r>"
-        return f'<w:p><w:pPr>{tabs}</w:pPr>{self.anchor(node)}{tab}{body}{tab}{self.run(f"({self.equation_number})", {})}</w:p>'
+        return f'<w:p><w:pPr>{self.frame}{tabs}</w:pPr>{self.anchor(node)}{tab}{body}{tab}{self.run(f"({self.equation_number})", {})}</w:p>'
+
+    def text_box(self, node: Node) -> str:
+        """A text box: each of its paragraphs and equations carries the same frame (w:framePr), which Word draws as one
+        box, with a border on all four sides unless the box has none. The frame is its share of the text width wide,
+        placed at the margin by its wrap side, or by its align when it is not wrapped. Boxes stand at the top level."""
+        try:
+            share = min(100, max(10, int(node.attrs.get("data-width", "50"))))
+        except ValueError:  # an unreadable width is the new box's 50
+            share = 50
+        wrap = node.attrs.get("data-wrap", "")
+        wrapped = wrap in ("left", "right", "both")  # an unknown wrap is no wrap
+        x = ({"left": "left", "right": "right", "both": "center"}[wrap] if wrapped
+             else {"left": "left", "right": "right"}.get(node.attrs.get("data-align", ""), "center"))
+        width = share / 100 * self.text_width
+        frame = (f'<w:framePr w:w="{twips(width)}" w:hSpace="180" w:vSpace="60" w:wrap="{"around" if wrapped else "notBeside"}" '
+                 f'w:vAnchor="text" w:hAnchor="margin" w:xAlign="{x}" w:y="1"/>')
+        if node.attrs.get("data-border") != "none":
+            side = 'w:val="single" w:sz="4" w:space="4" w:color="auto"'
+            frame += f"<w:pBdr><w:top {side}/><w:left {side}/><w:bottom {side}/><w:right {side}/></w:pBdr>"
+        self.frame, self.frame_width = frame, width
+        try:
+            return self.blocks(node)
+        finally:
+            self.frame, self.frame_width = "", None
 
     def figure(self, node: Node) -> str:
         """A picture and its caption. The picture takes its share of the text width; the caption is as wide as the

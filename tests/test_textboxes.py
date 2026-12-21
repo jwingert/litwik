@@ -1,4 +1,4 @@
-"""Tests for text boxes in the document model (richdoc.py) and in an agent's edits and outline (documents.py).
+"""Tests for text boxes in the document model (richdoc.py), in an agent's edits and outline (documents.py), and in Word (docxwrite.py).
 Run:  litwik's Python:  python tests/test_textboxes.py
 Needs Pandoc (programs.pandoc(): on PATH, or litwik's own) for Markdown that gives a list; a missing Pandoc fails the
 script. The documents are made in a temp wiki with no knowledge base. Exit code 0 when every check passes.
@@ -194,9 +194,84 @@ def test_markdown_box_html_refused() -> None:
           f"a raw box div in Markdown is refused and the list is unchanged ({said})")
 
 
+# ------------------------------------------------------------------------------------------ boxes in Word (docxwrite.py)
+# The draft's page is the writer's default, Letter with 72 pt side margins: the text is 468 pt (9360 twips) wide.
+def document_xml(path) -> str:
+    import zipfile
+
+    with zipfile.ZipFile(path) as z:
+        return z.read("word/document.xml").decode("utf-8")
+
+
+def paragraphs_of(xml: str) -> list[str]:
+    import re
+
+    return re.findall(r"<w:p>.*?</w:p>", xml, re.S)
+
+
+def exported(title: str, html_text: str) -> list[str]:
+    """The paragraphs of the Word file a draft with this HTML exports to."""
+    doc = docs().create(title)["id"]
+    docs().save(doc, html_text, None)
+    return paragraphs_of(document_xml(docs().export(doc)["file"]))
+
+
+def test_export_box_frame() -> None:
+    import re
+
+    paras = exported("Box frame", '<p>Before.</p>\n<div data-text-box="true" data-width="50" data-align="right"><p>One.</p><p>Two.</p></div>\n'
+                                  '<p>After.</p>\n')
+    framed = [p for p in paras if "<w:framePr" in p]
+    frames = [re.search(r"<w:framePr [^>]*/>", p).group(0) for p in framed]
+    check(len(framed) == 2, f"exactly 2 paragraphs have a w:framePr ({len(framed)})")
+    check(len(frames) == 2 and frames[0] == frames[1] and 'w:w="4680"' in frames[0] and 'w:xAlign="right"' in frames[0]
+          and 'w:wrap="notBeside"' in frames[0], f"the two w:framePr are the same, w:w 4680, xAlign right, wrap notBeside ({frames})")
+    check(len(framed) == 2 and all("<w:pBdr>" in p for p in framed), "both framed paragraphs hold a w:pBdr")
+    outside = [p for p in paras if "Before." in p or "After." in p]
+    check(len(outside) == 2 and not any("<w:framePr" in p for p in outside), "Before. and After. have no w:framePr")
+
+
+def test_export_box_no_border_wrap() -> None:
+    paras = exported("Box wrap", '<div data-text-box="true" data-width="50" data-wrap="left" data-border="none"><p>Words.</p>'
+                                 '<div data-math-display="x"></div></div>\n')
+    framed = [p for p in paras if "<w:framePr" in p]
+    check(len(framed) == 2 and all('w:wrap="around"' in p and 'w:xAlign="left"' in p and 'w:w="4680"' in p for p in framed),
+          f"both paragraphs carry w:wrap around, w:xAlign left, w:w 4680 ({framed})")
+    check(not any("<w:pBdr>" in p for p in framed), "no w:pBdr")
+    eq = [p for p in framed if "(1)" in p]
+    check(len(eq) == 1 and '<w:tab w:val="center" w:pos="2340"/>' in eq[0] and '<w:tab w:val="right" w:pos="4680"/>' in eq[0],
+          f"the numbered equation's tab stops are at 2340 and 4680 ({eq})")
+
+
+def test_review_box_paragraph() -> None:
+    import io
+    import zipfile
+
+    doc = docs().create("Review a box")["id"]
+    docs().save(doc, '<div data-text-box="true" data-id="t1" data-width="50"><p data-id="p1">The cat sat.</p></div>\n', None)
+    sent = docs().send(doc)["path"]
+    xml = document_xml(sent)
+    source = docs().folder(doc) / "reviews" / "round-1" / "sent.docx"
+    out = io.BytesIO()
+    with zipfile.ZipFile(source) as z, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as w:
+        for name in z.namelist():
+            w.writestr(name, xml.replace("cat", "dog").encode("utf-8") if name == "word/document.xml" else z.read(name))
+    items = docs().receive(doc, 1, "back.docx", out.getvalue())["returned"][-1]["items"]
+    check(len(items) == 1 and items[0].get("unit") == "p1", f"one item, for block p1 ({items})")
+    if len(items) != 1:
+        return
+    got = docs().decide(doc, 1, 0, items[0]["id"], "accept")
+    root = root_of(doc)
+    box = next((n for n in root.walk() if richdoc.is_text_box(n)), None)
+    held = [n for n in box.children if isinstance(n, richdoc.Node)] if box is not None else []
+    check(got.get("outcome") == "accepted" and len(held) == 1 and held[0].attrs.get("data-id") == "p1" and richdoc.inline_text(held[0]) == "The dog sat.",
+          f"accepting leaves p1 in the box, text The dog sat. ({got.get('outcome')}, {richdoc.serialize(root)!r})")
+
+
 if PANDOC:
     for test in (test_box_storage_roundtrip, test_agent_box_ops, test_agent_box_from_blocks, test_agent_box_refusals, test_unbox_keeps_text,
-                 test_unknown_wrap_keeps_align, test_delete_keeps_loose_box_text, test_markdown_box_html_refused):
+                 test_unknown_wrap_keeps_align, test_delete_keeps_loose_box_text, test_markdown_box_html_refused,
+                 test_export_box_frame, test_export_box_no_border_wrap, test_review_box_paragraph):
         print(f"== {test.__name__}")
         try:
             test()
