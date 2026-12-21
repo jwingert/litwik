@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parent / "src"
 # Scripts that build their own small wiki in a temp folder (or need none) and load no model.
 PORTABLE = [
-    "test_authors.py", "test_batch.py", "test_card_full.py", "test_claude_models.py", "test_builder.py", "test_chat_images.py", "test_chat_remote.py", "test_chat_skills.py", "test_chat_switch.py", "test_desktop.py", "test_docx_copy.py", "test_docxread.py", "test_fetch_store.py", "test_figure_size.py", "test_figures_link.py", "test_flows.py", "test_get_xpdf.py", "test_get_pandoc.py",
+    "test_authors.py", "test_batch.py", "test_card_full.py", "test_claude_models.py", "test_builder.py", "test_chat_images.py", "test_chat_remote.py", "test_chat_skills.py", "test_chat_switch.py", "test_desktop.py", "test_docx_copy.py", "test_docxread.py", "test_equations.py", "test_fetch_store.py", "test_figure_size.py", "test_figures_link.py", "test_flows.py", "test_get_xpdf.py", "test_get_pandoc.py",
     "test_harness.py", "test_install.py", "test_key_refused.py",
     "test_kb_keys_links.py", "test_linux_installer.py", "test_lookup.py", "test_models_folder.py", "test_portable_paths.py", "test_owntext.py", "test_pdfs.py", "test_pick_build.py", "test_pdftext.py", "test_published.py", "test_release.py", "test_remote.py", "test_removal.py", "test_removal_set.py",
     "test_removal_tool.py", "test_retrieval.py", "test_review_share.py", "test_runs.py", "test_screen.py", "test_security.py", "test_setup.py", "test_shared_documents.py", "test_status.py", "test_stop_service.py",
@@ -41,6 +41,9 @@ KNOWN = {
     "linux": {
         "test_topics.py": "`topics compile` rewrites a page with the system's line endings, so a CRLF page comes out LF on Linux",
         "test_removal_tool.py": "15 of 198 checks failed on Ubuntu; which ones was not printed then (they are now)",
+    },
+    "win32": {
+        "test_equations.py": "the Windows CI runner has no Pandoc (ci.yml installs it on Linux only), so the conversions there return None",
     },
 }
 
@@ -76,6 +79,10 @@ def run(script: str, timeout: float) -> tuple[str, int, float, str]:
                / ("pdftotext.exe" if os.name == "nt" else "pdftotext"))
         if not env.get("LITWIK_XPDF") and own.is_file():
             env["LITWIK_XPDF"] = str(own)
+        # the Pandoc `litwik get-pandoc` installed there, which programs.pandoc() would no longer find: put on PATH
+        pandoc_bin = Path(os.environ.get("LITWIK_HOME") or Path.home() / ".litwik") / "programs" / "pandoc" / "bin"
+        if pandoc_bin.is_dir():
+            env["PATH"] = os.pathsep.join(filter(None, [env.get("PATH", ""), str(pandoc_bin)]))
         env |= {"LITWIK_HOME": str(home), "HF_HUB_OFFLINE": "1", "LITWIK_NO_DOWNLOADS": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
                 "TMP": temp, "TEMP": temp, "TMPDIR": temp,
                 "PYTHONPATH": os.pathsep.join(filter(None, [str(SRC), env.get("PYTHONPATH", "")]))}

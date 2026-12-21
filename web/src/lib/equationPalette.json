@@ -1,0 +1,294 @@
+[
+  {
+    "group": "Fractions",
+    "items": [
+      {
+        "label": "Fraction",
+        "latex": "\\frac{\\placeholder{}}{\\placeholder{}}"
+      },
+      {
+        "label": "Display fraction",
+        "latex": "\\dfrac{\\placeholder{}}{\\placeholder{}}"
+      }
+    ]
+  },
+  {
+    "group": "Scripts",
+    "items": [
+      {
+        "label": "Superscript",
+        "latex": "x^{\\placeholder{}}"
+      },
+      {
+        "label": "Subscript",
+        "latex": "x_{\\placeholder{}}"
+      },
+      {
+        "label": "Subscript and superscript",
+        "latex": "x_{\\placeholder{}}^{\\placeholder{}}"
+      }
+    ]
+  },
+  {
+    "group": "Radicals",
+    "items": [
+      {
+        "label": "Square root",
+        "latex": "\\sqrt{\\placeholder{}}"
+      },
+      {
+        "label": "Root",
+        "latex": "\\sqrt[\\placeholder{}]{\\placeholder{}}"
+      }
+    ]
+  },
+  {
+    "group": "Integrals",
+    "items": [
+      {
+        "label": "Integral",
+        "latex": "\\int_{\\placeholder{}}^{\\placeholder{}}"
+      },
+      {
+        "label": "Double integral",
+        "latex": "\\iint"
+      },
+      {
+        "label": "Contour integral",
+        "latex": "\\oint"
+      }
+    ]
+  },
+  {
+    "group": "Large operators",
+    "items": [
+      {
+        "label": "Sum",
+        "latex": "\\sum_{\\placeholder{}}^{\\placeholder{}}"
+      },
+      {
+        "label": "Product",
+        "latex": "\\prod_{\\placeholder{}}^{\\placeholder{}}"
+      },
+      {
+        "label": "Limit",
+        "latex": "\\lim_{\\placeholder{}}"
+      }
+    ]
+  },
+  {
+    "group": "Brackets",
+    "items": [
+      {
+        "label": "( )",
+        "latex": "\\left(\\placeholder{}\\right)"
+      },
+      {
+        "label": "[ ]",
+        "latex": "\\left[\\placeholder{}\\right]"
+      },
+      {
+        "label": "{ }",
+        "latex": "\\left\\{\\placeholder{}\\right\\}"
+      },
+      {
+        "label": "| |",
+        "latex": "\\left|\\placeholder{}\\right|"
+      }
+    ]
+  },
+  {
+    "group": "Functions",
+    "items": [
+      {
+        "label": "sin",
+        "latex": "\\sin"
+      },
+      {
+        "label": "cos",
+        "latex": "\\cos"
+      },
+      {
+        "label": "exp",
+        "latex": "\\exp"
+      },
+      {
+        "label": "log",
+        "latex": "\\log"
+      }
+    ]
+  },
+  {
+    "group": "Accents",
+    "items": [
+      {
+        "label": "Hat",
+        "latex": "\\hat{\\placeholder{}}"
+      },
+      {
+        "label": "Bar",
+        "latex": "\\bar{\\placeholder{}}"
+      },
+      {
+        "label": "Vector",
+        "latex": "\\vec{\\placeholder{}}"
+      },
+      {
+        "label": "Dot",
+        "latex": "\\dot{\\placeholder{}}"
+      },
+      {
+        "label": "Tilde",
+        "latex": "\\tilde{\\placeholder{}}"
+      }
+    ]
+  },
+  {
+    "group": "Matrices",
+    "items": [
+      {
+        "label": "( ) matrix",
+        "latex": "\\begin{pmatrix}\\placeholder{}&\\placeholder{}\\\\\\placeholder{}&\\placeholder{}\\end{pmatrix}"
+      },
+      {
+        "label": "[ ] matrix",
+        "latex": "\\begin{bmatrix}\\placeholder{}&\\placeholder{}\\\\\\placeholder{}&\\placeholder{}\\end{bmatrix}"
+      }
+    ]
+  },
+  {
+    "group": "Greek",
+    "items": [
+      {
+        "label": "α",
+        "latex": "\\alpha"
+      },
+      {
+        "label": "β",
+        "latex": "\\beta"
+      },
+      {
+        "label": "γ",
+        "latex": "\\gamma"
+      },
+      {
+        "label": "δ",
+        "latex": "\\delta"
+      },
+      {
+        "label": "ε",
+        "latex": "\\epsilon"
+      },
+      {
+        "label": "θ",
+        "latex": "\\theta"
+      },
+      {
+        "label": "λ",
+        "latex": "\\lambda"
+      },
+      {
+        "label": "μ",
+        "latex": "\\mu"
+      },
+      {
+        "label": "σ",
+        "latex": "\\sigma"
+      },
+      {
+        "label": "τ",
+        "latex": "\\tau"
+      },
+      {
+        "label": "φ",
+        "latex": "\\phi"
+      },
+      {
+        "label": "ω",
+        "latex": "\\omega"
+      },
+      {
+        "label": "Δ",
+        "latex": "\\Delta"
+      },
+      {
+        "label": "Σ",
+        "latex": "\\Sigma"
+      },
+      {
+        "label": "Ω",
+        "latex": "\\Omega"
+      }
+    ]
+  },
+  {
+    "group": "Operators",
+    "items": [
+      {
+        "label": "±",
+        "latex": "\\pm"
+      },
+      {
+        "label": "×",
+        "latex": "\\times"
+      },
+      {
+        "label": "·",
+        "latex": "\\cdot"
+      },
+      {
+        "label": "≤",
+        "latex": "\\leq"
+      },
+      {
+        "label": "≥",
+        "latex": "\\geq"
+      },
+      {
+        "label": "≠",
+        "latex": "\\neq"
+      },
+      {
+        "label": "≈",
+        "latex": "\\approx"
+      },
+      {
+        "label": "∝",
+        "latex": "\\propto"
+      },
+      {
+        "label": "∞",
+        "latex": "\\infty"
+      },
+      {
+        "label": "∂",
+        "latex": "\\partial"
+      },
+      {
+        "label": "∇",
+        "latex": "\\nabla"
+      }
+    ]
+  },
+  {
+    "group": "Arrows",
+    "items": [
+      {
+        "label": "→",
+        "latex": "\\to"
+      },
+      {
+        "label": "←",
+        "latex": "\\leftarrow"
+      },
+      {
+        "label": "⇒",
+        "latex": "\\Rightarrow"
+      },
+      {
+        "label": "↔",
+        "latex": "\\leftrightarrow"
+      }
+    ]
+  }
+]
