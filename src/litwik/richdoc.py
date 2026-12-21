@@ -18,6 +18,10 @@ The editor is what-you-see-is-what-you-get, so the file holds formatting as well
   <span data-math="E=mc^2"></span>      an equation in a sentence; the attribute holds its LaTeX, without $ delimiters
   <div data-id="..." data-math-display="\sum_i x_i"></div>      an equation on its own line, a block of its own;
       numbered (in order, among the numbered ones) unless it has data-number="none"
+  <div data-text-box="true" data-id="..." data-width="50">...</div>      a text box in the text flow, at the top level
+      only, holding <p> paragraphs and display equations; data-width is a whole percent of the text width (10-100),
+      data-align="left" or "right" (absent: centred), data-wrap="left", "right" or "both" (absent: none; a wrapped
+      box has no data-align), data-border="none" (absent: a border)
   <ul> <ol> <li>, <table> <tr> <th> <td>, <blockquote>, <pre>, <hr>, <div data-page-break="true"></div>
 
 Every block, and every footnote, carries a `data-id` that stays with it while it is edited, which is what lets a
@@ -116,7 +120,7 @@ def parse(text: str) -> Node:
     reader.close()
 
     def tidy(node: Node) -> None:
-        holds_blocks = node.tag in ("body", "ul", "ol", "table", "tbody", "thead", "tr", "blockquote", "figure") or (
+        holds_blocks = node.tag in ("body", "ul", "ol", "table", "tbody", "thead", "tr", "blockquote", "figure") or is_text_box(node) or (
             node.tag in ("li", "td", "th", "div") and any(isinstance(c, Node) and c.tag in BLOCKS for c in node.children))
         if holds_blocks:
             node.children = [c for c in node.children if isinstance(c, Node) or c.strip()]
@@ -167,6 +171,11 @@ def is_display_math(node) -> bool:
     return isinstance(node, Node) and node.tag == "div" and "data-math-display" in node.attrs
 
 
+def is_text_box(node) -> bool:
+    """A text box: the block <div data-text-box="true">, holding paragraphs and display equations."""
+    return isinstance(node, Node) and node.tag == "div" and "data-text-box" in node.attrs
+
+
 def equations(root: Node) -> list[tuple[str, bool]]:
     """Every equation of the document in order, as (latex, display); a footnote's comes where its number stands."""
     out = []
@@ -179,11 +188,11 @@ def equations(root: Node) -> list[tuple[str, bool]]:
 
 
 def ensure_ids(root: Node) -> bool:
-    """Give every block, display equation and footnote that lacks one a `data-id`, and a new one to a second one
+    """Give every block, display equation, text box and footnote that lacks one a `data-id`, and a new one to a second one
     carrying the same id. Returns whether anything changed."""
     seen, changed = set(), False
     for node in root.walk():
-        if node.tag in IDENTIFIED or is_note(node) or is_display_math(node):
+        if node.tag in IDENTIFIED or is_note(node) or is_display_math(node) or is_text_box(node):
             current = node.attrs.get("data-id", "")
             if not re.fullmatch(r"[A-Za-z0-9]{1,32}", current) or current in seen:
                 node.attrs["data-id"] = current = new_id()
@@ -298,14 +307,18 @@ def flat_text(node, cite=None, marks: bool = False, note=None) -> str:
 
 def units(root: Node) -> list[dict]:
     """The blocks a reader sees, in order, each with its id, kind and inline content:
-    {"id", "kind": heading | paragraph | list item | caption | code | cell | footnote | equation, "level", "node"}. A
-    table cell's and a list item's paragraphs are units of their own, and so is each footnote, which comes right after
-    the block its number stands in, and each display equation (its node is the equation's div)."""
+    {"id", "kind": heading | paragraph | list item | caption | code | cell | footnote | equation, "level", "node", "box"}.
+    A table cell's and a list item's paragraphs are units of their own, and so is each footnote, which comes right
+    after the block its number stands in, and each display equation (its node is the equation's div). "box" is the
+    data-id of the text box the unit is in, "" outside one; a box is no unit of its own, its paragraphs and equations
+    are."""
     out = []
+    box = [""]
 
     def add(unit: dict) -> None:
+        unit["box"] = box[0]
         out.append(unit)
-        out.extend({"id": n.attrs.get("data-id", ""), "kind": "footnote", "level": 0, "node": n} for n in unit["node"].walk() if is_note(n))
+        out.extend({"id": n.attrs.get("data-id", ""), "kind": "footnote", "level": 0, "node": n, "box": box[0]} for n in unit["node"].walk() if is_note(n))
 
     def visit(node: Node, inside: str = "") -> None:
         for child in node.children:
@@ -327,6 +340,10 @@ def units(root: Node) -> list[dict]:
                 visit(child, "li")
             elif child.tag in ("td", "th"):
                 visit(child, "cell")
+            elif is_text_box(child):
+                box[0] = child.attrs.get("data-id", "")
+                visit(child, inside)
+                box[0] = ""
             else:
                 visit(child, inside)
 
@@ -538,11 +555,11 @@ def insert_after(path: list[Node], new: Node) -> None:
 
 
 def remove(path: list[Node]) -> None:
-    """Take the block at the end of `path` out, with the list item and the list it leaves empty."""
+    """Take the block at the end of `path` out, with the list item, the list and the text box it leaves empty."""
     for depth in range(len(path) - 1, 0, -1):
         node, parent = path[depth], path[depth - 1]
         parent.children.remove(node)
-        if parent.tag not in ("li", "ul", "ol") or any(isinstance(c, Node) for c in parent.children):
+        if (parent.tag not in ("li", "ul", "ol") and not is_text_box(parent)) or any(isinstance(c, Node) for c in parent.children):
             break
 
 

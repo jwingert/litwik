@@ -71,6 +71,11 @@ SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
 CITATION = re.compile(r"(?<![\w.])@(?P<key>[A-Za-z0-9](?:[A-Za-z0-9_:.-]*[A-Za-z0-9])?)(?:#(?P<pid>[A-Za-z0-9][A-Za-z0-9_.-]*))?")
 MATH = re.compile(r"\$[^$\s][^$]*\$")  # an equation in an agent's Markdown: $...$ or $$...$$
 EQUATION_BLOCK = "that block is an equation: citations and footnotes go in a paragraph"
+BOX_CONTENT = "a text box holds paragraphs and equations only"
+BOX_BLOCKS = "name consecutive paragraphs or equations outside lists, tables and boxes"
+BOX_SETTINGS = "width is a whole number; align is left, center or right; wrap is none, left, right or both; border is true or false"
+BOX_INSIDE = "name a paragraph or equation inside the box"
+NOT_A_BOX = "that block is not a text box"
 GROUP = re.compile(r"\[[^\[\]]*@[^\[\]]*\]")  # a bracketed citation group: [@a; see @b, p. 3]
 
 
@@ -1206,7 +1211,8 @@ class Documents:
     def outline(self, doc: str) -> dict:
         """The draft block by block, each with the id that operations of `edit` name: {id, kind, text}. Text is
         Markdown with citations written [@key#p7]. A footnote is shown twice: where its number stands in its block,
-        as ^[the note's text], and after that block as an entry of its own ("footnote 3", with its id)."""
+        as ^[the note's text], and after that block as an entry of its own ("footnote 3", with its id). An entry
+        inside a text box carries "box": the box's id."""
         folder = self.folder(doc)
         self._readable(folder)
         root = self.tree(folder)
@@ -1220,6 +1226,8 @@ class Documents:
                 numbered += u["node"].attrs.get("data-number") != "none"
                 kind = "equation, unnumbered" if u["node"].attrs.get("data-number") == "none" else f"equation ({numbered})"
             blocks.append({"id": u["id"], "kind": kind, "text": richdoc.flat_text(u["node"], marks=True, note=richdoc.note_markdown)})
+            if u["box"]:  # a paragraph or equation inside a text box names the box
+                blocks[-1]["box"] = u["box"]
         figures = sorted(p.name for p in (folder / "figures").glob("*") if p.suffix.lower() in IMAGE_EXT) if (folder / "figures").is_dir() else []
         out = {"document": doc, "title": self._meta(folder)["title"], "blocks": blocks, "figure_files": [f"figures/{n}" for n in figures]}
         names = [f["name"] for f in self.folders(doc)]
@@ -1276,6 +1284,16 @@ class Documents:
                 lines.append(f"Add a footnote to {at(str(op.get('block', '')))}{shown}")
             elif kind == "figure":
                 lines.append(f"Insert the figure {op.get('figure') or op.get('linked') or op.get('file')}{shown}")
+            elif kind == "box" and op.get("blocks") is not None:
+                count = len(op["blocks"]) if isinstance(op["blocks"], list) else 0
+                lines.append(f"Put {count} block{'s' if count != 1 else ''} in a text box")
+            elif kind == "box" and op.get("box") is not None:
+                lines.append("Change a text box")
+            elif kind == "box":
+                after = str(op.get("after") or "end")
+                lines.append(f"Add a text box {at(after)}{shown}" if after in ("start", "end") else f"Add a text box after {at(after)}{shown}")
+            elif kind == "unbox":
+                lines.append("Remove a text box, keeping its text")
             else:
                 lines.append(f"(an operation litwik does not know: {kind})")
         return "\n".join(lines) or "No change."
@@ -1291,6 +1309,19 @@ class Documents:
           {"op": "footnote", "block": id, "after": "words of the block", "markdown": "the note's text"}
           {"op": "figure",  "after": id | "start" | "end", "figure": "citekey#fig2" or "file": "figures/x.png" or
                             "linked": "Folder/path/x.png", "caption": "...", "width": 60, "caption_width": 100, "wrap": "none" | "left" | "right" | "both"}
+          {"op": "box",     "after": id | "start" | "end", "markdown": "...", "width": 50, "align": "center", "wrap": "none", "border": true}
+                            a new text box there holding the Markdown's paragraphs and equations (empty: one empty paragraph)
+          {"op": "box",     "blocks": [id, ...], ...settings}    consecutive top-level paragraphs or equations into a new box, ids kept
+          {"op": "box",     "box": id, ...settings}              change only the settings named of that box
+          {"op": "unbox",   "box": id}                           the box's paragraphs and equations stand where it stood, ids kept
+
+        A text box holds paragraphs and display equations only and stands at the top level. Its settings are optional:
+        "width" a whole percent of the text width (10-100, default 50), "align" "left" | "center" | "right" (default
+        center), "wrap" "none" | "left" | "right" | "both" (default none; a wrapped box is not aligned), "border" true |
+        false (default true). A box op names one of after, blocks or box. The outline gives each paragraph or equation
+        inside a box "box": the box's id; "insert" after one of them puts paragraphs and equations into the box, other
+        blocks after it; "delete" with a box's id removes the box and what it holds; "replace", "cite" and "footnote"
+        name a paragraph or equation inside the box, not the box.
 
         Markdown is plain: **bold**, *italic*, # headings, - lists, pipe tables, citations as [@key#p7], and a
         footnote where its number stands as ^[the note's text]. Equations are written in LaTeX, $...$ in a sentence
@@ -1372,10 +1403,51 @@ class Documents:
                 found = path(after)
                 if len(nodes) == 1 and nodes[0].tag == "p" and found[-2].tag == "li":
                     richdoc.insert_after(found, nodes[0])  # one paragraph after a list item: the next item
+                elif len(found) > 2 and richdoc.is_text_box(found[1]) and all(boxable(n) for n in nodes):
+                    box = found[1]  # paragraphs and equations after a block inside a box: into the box, right after it
+                    at = box.children.index(found[2]) + 1
+                    box.children[at:at] = nodes
                 else:
                     top = found[1]  # after the whole list, table or figure the block is in
                     at = root.children.index(top) + 1
                     root.children[at:at] = nodes
+
+        def boxable(node) -> bool:
+            """What a text box can hold: a paragraph or a display equation."""
+            return isinstance(node, richdoc.Node) and (node.tag == "p" or richdoc.is_display_math(node))
+
+        def in_box(found: list) -> bool:
+            """Whether the block at the end of `found` is a paragraph or equation inside a text box."""
+            return len(found) > 2 and richdoc.is_text_box(found[1])
+
+        def a_box(block) -> list:
+            found = path(block)
+            if not richdoc.is_text_box(found[-1]):
+                raise DocumentError(NOT_A_BOX)
+            return found
+
+        def settings(box: richdoc.Node) -> None:
+            """Set the box settings the operation names, and only those: all are checked before any is set."""
+            width, align, wrap, border = op.get("width"), op.get("align"), op.get("wrap"), op.get("border")
+            if ("width" in op and (isinstance(width, bool) or not isinstance(width, int))) or ("align" in op and align not in ("left", "center", "right")) \
+                    or ("wrap" in op and wrap not in ("none", "left", "right", "both")) or ("border" in op and not isinstance(border, bool)):
+                raise DocumentError(BOX_SETTINGS)
+            if "width" in op:
+                box.attrs["data-width"] = str(min(100, max(10, width)))
+            if "align" in op:
+                box.attrs.pop("data-align", None)
+                if align != "center":
+                    box.attrs["data-align"] = align
+            if "wrap" in op:
+                box.attrs.pop("data-wrap", None)
+                if wrap != "none":
+                    box.attrs["data-wrap"] = wrap
+            if "border" in op:
+                box.attrs.pop("data-border", None)
+                if not border:
+                    box.attrs["data-border"] = "none"
+            if "data-wrap" in box.attrs:  # a wrapped box is not aligned (the Word export ignores align when wrapped)
+                box.attrs.pop("data-align", None)
 
         def note_text(markdown) -> list:
             """One paragraph of Markdown as the inline content of a footnote."""
@@ -1396,8 +1468,51 @@ class Documents:
             nodes = self._content(op.get("markdown", ""))
             place(op.get("after"), nodes)
             return f"inserted {len(nodes)} block{'s' if len(nodes) != 1 else ''}"
+        if kind == "box":
+            named = [k for k in ("after", "blocks", "box") if op.get(k) is not None]
+            if len(named) != 1:
+                raise DocumentError("a box op names one of after, blocks or box")
+            if named == ["box"]:
+                settings(a_box(op["box"])[-1])
+                return "changed the text box"
+            box = richdoc.Node("div", {"data-text-box": "true", "data-id": richdoc.new_id(), "data-width": "50"})
+            settings(box)
+            if named == ["after"]:
+                markdown = str(op.get("markdown") or "")
+                nodes = self._content(markdown) if markdown.strip() else [richdoc.Node("p", {"data-id": richdoc.new_id()})]
+                if not all(boxable(n) for n in nodes):
+                    raise DocumentError(BOX_CONTENT)
+                box.children = nodes
+                place(op.get("after"), [box])
+                return f"added a text box holding {len(nodes)} block{'s' if len(nodes) != 1 else ''}"
+            ids = op["blocks"]
+            if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids) or len(set(ids)) != len(ids):
+                raise DocumentError(BOX_BLOCKS)
+            founds = [path(i) for i in ids]
+            tops = [c for c in root.children if isinstance(c, richdoc.Node)]
+            if any(len(f) != 2 for f in founds):
+                raise DocumentError(BOX_BLOCKS)
+            at = [next(n for n, c in enumerate(tops) if c is f[-1]) for f in founds]
+            if at != list(range(at[0], at[0] + len(at))):
+                raise DocumentError(BOX_BLOCKS)
+            if not all(boxable(f[-1]) for f in founds):
+                raise DocumentError(BOX_CONTENT)
+            box.children = [f[-1] for f in founds]
+            start = root.children.index(box.children[0])
+            for node in box.children:
+                root.children.remove(node)
+            root.children.insert(start, box)
+            return f"put {len(ids)} block{'s' if len(ids) != 1 else ''} in a text box"
+        if kind == "unbox":
+            found = a_box(op.get("box"))
+            box, parent = found[-1], found[-2]
+            at = parent.children.index(box)
+            parent.children[at:at + 1] = [c for c in box.children if isinstance(c, richdoc.Node)]
+            return "removed the text box, keeping its text"
         if kind == "footnote":
             found = path(op.get("block"))
+            if richdoc.is_text_box(found[-1]):
+                raise DocumentError(BOX_INSIDE)
             if richdoc.is_display_math(found[-1]):
                 raise DocumentError(EQUATION_BLOCK)
             if any(richdoc.is_note(n) for n in found):
@@ -1408,10 +1523,14 @@ class Documents:
             return "added the footnote"
         if kind == "replace":
             found = path(op.get("block"))
+            if richdoc.is_text_box(found[-1]):
+                raise DocumentError(BOX_INSIDE)
             if richdoc.is_note(found[-1]):
                 found[-1].children = note_text(op.get("markdown", ""))  # same note, same id and place, new words
                 return "rewrote the footnote"
             nodes = self._content(op.get("markdown", ""))
+            if in_box(found) and not all(boxable(n) for n in nodes):
+                raise DocumentError(BOX_CONTENT)
             block = found[-1]
             if len(nodes) == 1 and richdoc.is_display_math(nodes[0]) and richdoc.is_display_math(block):
                 block.attrs["data-math-display"] = nodes[0].attrs["data-math-display"]  # same equation block: id and numbering kept
@@ -1428,9 +1547,11 @@ class Documents:
         if kind == "delete":
             found = path(op.get("block"))
             richdoc.remove(found)
-            return "deleted the footnote" if richdoc.is_note(found[-1]) else "deleted the block"
+            return "deleted the footnote" if richdoc.is_note(found[-1]) else "deleted the text box" if richdoc.is_text_box(found[-1]) else "deleted the block"
         if kind == "cite":
             found = path(op.get("block"))
+            if richdoc.is_text_box(found[-1]):
+                raise DocumentError(BOX_INSIDE)
             if richdoc.is_display_math(found[-1]):
                 raise DocumentError(EQUATION_BLOCK)
             parts = [(m.group("key"), m.group("pid")) for m in CITATION.finditer(str(op.get("citation", "")))]
@@ -1457,7 +1578,7 @@ class Documents:
                 attrs["data-wrap"] = str(op["wrap"])
             place(op.get("after"), [richdoc.Node("figure", attrs, [richdoc.Node("img", {"src": added["file"]}), richdoc.Node("figcaption", {}, caption)])])
             return f"inserted {added['file']}"
-        raise DocumentError(f"'{kind}' is not an operation: use insert, replace, delete, cite, footnote or figure")
+        raise DocumentError(f"'{kind}' is not an operation: use insert, replace, delete, cite, footnote, figure, box or unbox")
 
     # -- rounds of review in Word
     def _round(self, doc: str, n: int) -> tuple[Path, dict]:

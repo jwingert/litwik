@@ -1,0 +1,168 @@
+"""Tests for text boxes in the document model (richdoc.py) and in an agent's edits and outline (documents.py).
+Run:  litwik's Python:  python tests/test_textboxes.py
+Needs Pandoc (programs.pandoc(): on PATH, or litwik's own) for Markdown that gives a list; a missing Pandoc fails the
+script. The documents are made in a temp wiki with no knowledge base. Exit code 0 when every check passes.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+
+T = Path(tempfile.mkdtemp(prefix="litwik_textboxes_test_"))
+ROOT = T / "wiki"
+os.environ.update({"LITWIK_WIKI": str(ROOT), "LITWIK_DOCUMENTS": str(T / "documents"), "HF_HUB_OFFLINE": "1"})
+for name in ("LITWIK_KB_DIR", "LITWIK_DB"):
+    os.environ.pop(name, None)
+for sub in ("raw/papers", "wiki/sources", "kb"):
+    (ROOT / sub).mkdir(parents=True)
+(ROOT / "wiki.toml").write_text(f'name = "tb"\ntitle = "Text boxes test"\n[kb]\ndir = "{(ROOT / "kb").as_posix()}"\n', encoding="utf-8")
+
+from litwik import config, documents, programs, richdoc  # noqa: E402
+
+RESULTS: list[tuple[bool, str]] = []
+
+
+def check(cond, msg: str) -> None:
+    RESULTS.append((bool(cond), msg))
+    print(("  ok    " if cond else "  FAIL  ") + msg, flush=True)
+
+
+PANDOC = programs.pandoc()
+check(PANDOC, f"Pandoc is found ({PANDOC})")
+DOCS: list = []
+
+
+def docs() -> documents.Documents:
+    if not DOCS:
+        DOCS.append(documents.Documents(config.load(config.find(str(ROOT)))))
+    return DOCS[0]
+
+
+def outline_of(doc: str) -> list[dict]:
+    return docs().outline(doc)["blocks"]
+
+
+def root_of(doc: str) -> richdoc.Node:
+    return richdoc.parse(docs().get(doc)["html"])
+
+
+def tops(root: richdoc.Node) -> list[richdoc.Node]:
+    return [c for c in root.children if isinstance(c, richdoc.Node)]
+
+
+def refused(doc: str, ops: list) -> str:
+    try:
+        docs().edit(doc, ops)
+    except documents.DocumentError as exc:
+        return str(exc)
+    return ""
+
+
+def test_box_storage_roundtrip() -> None:
+    text = ('<div data-text-box="true" data-id="t1" data-width="40" data-align="right" data-border="none">'
+            '<div data-id="e1" data-math-display="x"></div></div>')
+    first = richdoc.serialize(richdoc.parse(text))
+    second = richdoc.serialize(richdoc.parse(first))
+    root = richdoc.parse(second)
+    box = tops(root)[0] if tops(root) else None
+    check(first == second, f"a box holding one display equation reads and writes back the same twice ({first!r}, {second!r})")
+    check(box is not None and richdoc.is_text_box(box) and len(box.children) == 1 and richdoc.is_display_math(box.children[0]),
+          f"the box holds 1 child, the equation ({box and box.children})")
+    check(box is not None and box.attrs == {"data-text-box": "true", "data-id": "t1", "data-width": "40", "data-align": "right", "data-border": "none"},
+          f"the box keeps its attributes ({box and box.attrs})")
+
+
+def test_agent_box_ops() -> None:
+    doc = docs().create("Box ops")["id"]
+    docs().edit(doc, [{"op": "box", "after": "end", "markdown": "One.\n\nTwo."}])
+    blocks = outline_of(doc)
+    inside = [b for b in blocks if b.get("box")]
+    check(len(inside) == 2 and all(b["kind"] == "paragraph" for b in inside) and inside[0]["box"] == inside[1]["box"]
+          and [b["text"] for b in inside] == ["One.", "Two."], f"the outline shows two paragraph entries with the same box id ({blocks})")
+    check(all("box" not in b for b in blocks if b not in inside), "entries outside a box have no box key")
+    boxes = [n for n in root_of(doc).walk() if richdoc.is_text_box(n)]
+    check(len(boxes) == 1 and boxes[0].attrs.get("data-width") == "50" and "data-border" not in boxes[0].attrs
+          and "data-align" not in boxes[0].attrs and "data-wrap" not in boxes[0].attrs,
+          f"the new box is 50 wide, centred, not wrapped, with a border ({boxes and boxes[0].attrs})")
+    if not inside or not boxes:
+        return
+    box_id = inside[0]["box"]
+    check(boxes[0].attrs.get("data-id") == box_id, "the outline's box id is the box's data-id")
+    ids = [b["id"] for b in inside]
+    docs().edit(doc, [{"op": "box", "box": box_id, "width": 30, "align": "right", "border": False}])
+    box = next(n for n in root_of(doc).walk() if richdoc.is_text_box(n))
+    check(box.attrs.get("data-width") == "30" and box.attrs.get("data-align") == "right" and box.attrs.get("data-border") == "none",
+          f'the settings op gives data-width="30" data-align="right" data-border="none" ({box.attrs})')
+    docs().edit(doc, [{"op": "box", "box": box_id, "wrap": "left"}])
+    box = next(n for n in root_of(doc).walk() if richdoc.is_text_box(n))
+    check(box.attrs.get("data-wrap") == "left" and "data-align" not in box.attrs and box.attrs.get("data-width") == "30"
+          and box.attrs.get("data-border") == "none", f"a wrap drops the align and leaves the other settings ({box.attrs})")
+    docs().edit(doc, [{"op": "unbox", "box": box_id}])
+    root = root_of(doc)
+    paras = [n for n in tops(root) if n.tag == "p" and n.attrs.get("data-id") in ids]
+    check(not any(richdoc.is_text_box(n) for n in root.walk()), "unbox leaves no box")
+    check([n.attrs.get("data-id") for n in paras] == ids and [richdoc.inline_text(n) for n in paras] == ["One.", "Two."],
+          f"unbox gives two root <p> with the ids they had in the box, texts One. and Two. ({[richdoc.serialize(n, False) for n in paras]})")
+
+
+def test_agent_box_from_blocks() -> None:
+    doc = docs().create("Box from blocks")["id"]
+    docs().save(doc, '<p data-id="a">A</p>\n<p data-id="b">B</p>\n<p data-id="c">C</p>\n', None)
+    docs().edit(doc, [{"op": "box", "blocks": ["a", "b"]}])
+    kids = tops(root_of(doc))
+    held = [n.attrs.get("data-id") for n in kids[0].children if isinstance(n, richdoc.Node)] if kids else []
+    check(len(kids) == 2 and richdoc.is_text_box(kids[0]) and held == ["a", "b"] and kids[1].attrs.get("data-id") == "c",
+          f"the root holds a box with a and b, then c ({[richdoc.serialize(n, False) for n in kids]})")
+    docs().edit(doc, [{"op": "insert", "after": "b", "markdown": "D"}])
+    kids = tops(root_of(doc))
+    inner = [n for n in kids[0].children if isinstance(n, richdoc.Node)] if kids else []
+    check(len(kids) == 2 and [n.attrs.get("data-id") for n in inner][:2] == ["a", "b"] and len(inner) == 3
+          and richdoc.inline_text(inner[2]) == "D", f"a paragraph inserted after b goes into the box after b ({[richdoc.serialize(n, False) for n in kids]})")
+    new = inner[2].attrs.get("data-id") if len(inner) == 3 else ""
+    docs().edit(doc, [{"op": "delete", "block": "a"}, {"op": "delete", "block": "b"}, {"op": "delete", "block": new}])
+    root = root_of(doc)
+    check(not any(richdoc.is_text_box(n) for n in root.walk()) and [n.attrs.get("data-id") for n in tops(root)] == ["c"],
+          f"deleting what the box holds leaves no box ({richdoc.serialize(root)!r})")
+
+
+def test_agent_box_refusals() -> None:
+    doc = docs().create("Box refusals")["id"]
+    docs().save(doc, '<p data-id="a">A</p>\n<p data-id="b">B</p>\n<p data-id="c">C</p>\n', None)
+    before = docs().get(doc)["html"]
+    said = refused(doc, [{"op": "box", "after": "end", "markdown": "- item"}])
+    check("a text box holds paragraphs and equations only" in said, f"a box of a list is refused ({said})")
+    check(docs().get(doc)["html"] == before, "the refused op leaves the draft unchanged")
+    said = refused(doc, [{"op": "box", "blocks": ["a", "c"]}])
+    check("name consecutive paragraphs or equations outside lists, tables and boxes" in said, f"blocks that are not consecutive are refused ({said})")
+    said = refused(doc, [{"op": "box", "after": "end", "blocks": ["a"]}])
+    check("a box op names one of after, blocks or box" in said, f"a box op naming both after and blocks is refused ({said})")
+    docs().edit(doc, [{"op": "box", "blocks": ["b"]}])
+    box_id = next(n.attrs["data-id"] for n in root_of(doc).walk() if richdoc.is_text_box(n))
+    said = refused(doc, [{"op": "replace", "block": box_id, "markdown": "New."}])
+    check("name a paragraph or equation inside the box" in said, f"replace naming a box id is refused ({said})")
+    said = refused(doc, [{"op": "box", "box": box_id, "width": "wide"}])
+    check("width is a whole number" in said, f"a width that is not a whole number is refused ({said})")
+    check(docs().get(doc)["html"].count('data-text-box="true"') == 1, "the refusals left the one box as it was")
+
+
+if PANDOC:
+    for test in (test_box_storage_roundtrip, test_agent_box_ops, test_agent_box_from_blocks, test_agent_box_refusals):
+        print(f"== {test.__name__}")
+        try:
+            test()
+        except Exception as exc:  # one test that raises fails, the others still run
+            check(False, f"{test.__name__} raised {type(exc).__name__}: {exc}")
+
+passed = sum(ok for ok, _ in RESULTS)
+print(f"\n{passed}/{len(RESULTS)} checks passed")
+if passed == len(RESULTS):
+    shutil.rmtree(T, ignore_errors=True)
+else:
+    print(f"temp folder kept for inspection: {T}")
+sys.exit(0 if passed == len(RESULTS) else 1)

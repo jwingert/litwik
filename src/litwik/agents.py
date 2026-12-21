@@ -986,7 +986,7 @@ class WikiTools:
         """A document block by block, each with the id that edit_document's operations name: {id, kind, text}. Text is
         Markdown with citations as [@citekey#p12]. A footnote appears twice: where its number stands in its block,
         as ^[the note's text], and right after that block as an entry of its own (kind "footnote 3") whose id names
-        the note. Also lists the image files the document holds. Read this before changing a document, and again
+        the note. An entry inside a text box carries "box": the box's id. Also lists the image files the document holds. Read this before changing a document, and again
         after a change that replaced one block by several."""
         from .documents import DocumentError
 
@@ -1010,8 +1010,18 @@ class WikiTools:
         it, "cite" adds a citation inside it. Markdown is plain: **bold**, *italic*, # headings, - lists, citations as
         [@citekey#p12] from passages you have read, and a footnote in place as ^[the note's text]; a block you
         rewrite without its ^[...] loses that note. Equations are written in LaTeX, $...$ in a sentence and $$...$$ on
-        a line of their own (numbered); the outline shows them the same way. Block ids come from document_outline. The draft as it stood is
-        kept in the document's history."""
+        a line of their own (numbered); the outline shows them the same way. A text box holds paragraphs and display
+        equations in the text flow, at the top level only: {"op": "box", "after": id or "start" or "end", "markdown":
+        "...", "width": 50, "align": "center", "wrap": "none", "border": true} adds a box holding the Markdown's
+        paragraphs and equations (empty Markdown: one empty paragraph); {"op": "box", "blocks": [id, ...]} moves
+        consecutive top-level paragraphs or equations into a new box, ids kept; {"op": "box", "box": id, "width": 30}
+        changes only the settings named of that box; {"op": "unbox", "box": id} puts the box's paragraphs and equations
+        where it stood, ids kept. Settings are optional: "width" a whole percent of the text width (10-100), "align"
+        "left", "center" or "right", "wrap" "none", "left", "right" or "both" (a wrapped box is not aligned), "border"
+        true or false. A box op names one of after, blocks or box. Outline entries inside a box carry "box": the box's
+        id; "insert" after one of them puts paragraphs and equations into the box; "delete" with a box's id removes the
+        box and its text; "replace", "cite" and "footnote" name a paragraph or equation inside the box, not the box.
+        Block ids come from document_outline. The draft as it stood is kept in the document's history."""
         from .documents import DocumentError, Documents
 
         try:
