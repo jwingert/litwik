@@ -21,7 +21,7 @@ import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
 import { type Crop, cropValue, parseCrop, widthAfterCrop } from '../lib/crop';
 import { type Cite, chatToHtml, parseCites, type StyledCitations } from '../lib/draft';
-import { cleanLatex, selectionText, toDisplay, toInline } from '../lib/equations';
+import { promptLatex, selectionText, toDisplay, toInline } from '../lib/equations';
 import { citeAt, followHint, linkTarget } from '../lib/follow';
 import { type Band, bandEdge, bandLine, bands, fontLineRules, naturalLine, pageBox, type PageSetup, PX, textHeight } from '../lib/page';
 import { withoutRemotePictures } from '../lib/pictures';
@@ -568,7 +568,11 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     const was = String(math.node.attrs.latex ?? '');
     const given = window.prompt('The equation in LaTeX (empty deletes it):', was);
     if (given === null) return;
-    const latex = cleanLatex(given);
+    const latex = promptLatex(given);
+    if (latex === null) {
+      window.alert('Not changed: give one equation, without $ signs inside it (write \\$ for a dollar sign).');
+      return;
+    }
     const pos = math.at();
     if (pos === undefined) return;
     const { state } = math.view;

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BlockId, findText } from '../editor/extensions';
 import { MathDisplay, MathInline, MathView } from '../editor/math';
 import palette from './equationPalette.json';
-import { cleanLatex, equationNumbers, insertKind, selectionText, toDisplay, toInline } from './equations';
+import { cleanLatex, equationNumbers, insertKind, promptLatex, selectionText, toDisplay, toInline } from './equations';
 
 let open: Editor | null = null;
 
@@ -48,6 +48,16 @@ describe('equations', () => {
 
   it('test clean latex', () => {
     expect(cleanLatex('\\sqrt{\\placeholder{}}+ ')).toBe('\\sqrt{{}}+');
+  });
+
+  it('test prompt latex drops delimiters', () => {
+    expect(promptLatex(' $x$ ')).toBe('x');
+    expect(promptLatex('$$x^2$$')).toBe('x^2');
+    expect(promptLatex('\\$5 + x')).toBe('\\$5 + x');
+    expect(promptLatex('\\$x\\$')).toBe('\\$x\\$');
+    expect(promptLatex('$$')).toBe('');
+    expect(promptLatex('$a$ + $b$')).toBeNull();
+    expect(promptLatex('x$')).toBeNull();
   });
 
   it('test palette json shape', () => {

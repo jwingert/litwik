@@ -50,6 +50,22 @@ export function cleanLatex(value: string): string {
   return value.replaceAll('\\placeholder{}', '{}').trim();
 }
 
+/** a `$` that is not written `\$` (one after an even run of backslashes) */
+const BARE_DOLLAR = /(^|[^\\])(\\\\)*\$/;
+/** text that ends in a `\` of its own (an odd run of backslashes) */
+const ENDS_ESCAPE = /(^|[^\\])(\\\\)*\\$/;
+
+/** The LaTeX typed in the Edit LaTeX prompt, as it is kept: `cleanLatex` of it, without the `$…$` or `$$…$$` around
+    it (the stored LaTeX holds no delimiters). Null when a `$` other than `\$` is still left in it: that text is not
+    one equation, and nothing is changed. */
+export function promptLatex(given: string): string | null {
+  let latex = cleanLatex(given);
+  const wrapped = /^\$\$([\s\S]*)\$\$$/.exec(latex) ?? /^\$([\s\S]*)\$$/.exec(latex);
+  const inner = wrapped?.[1];
+  if (inner !== undefined && !BARE_DOLLAR.test(inner) && !ENDS_ESCAPE.test(inner)) latex = inner.trim();
+  return BARE_DOLLAR.test(latex) ? null : latex;
+}
+
 interface Leaf {
   type: { name: string };
   attrs: Record<string, unknown>;
