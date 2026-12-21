@@ -716,11 +716,11 @@ def test_edit_refuses_clash() -> None:
     a.edit(doc, [insert])
     check('data-cite="smith-2020"' in draft.read_text(encoding="utf-8"), "the same citation from a is made")
     # a citation taken out of one block and put into another keeps the document's count: it is still an insert
-    a.edit(doc, [{"op": "insert", "after": "end", "markdown": "Another sentence about b's paper."}])
+    a.edit(doc, [{"op": "insert", "after": "end", "markdown": "Another sentence about the paper of b."}])
     blocks = [x["id"] for x in a.outline(doc)["blocks"]]
     before = draft.read_text(encoding="utf-8")
     moved = [{"op": "replace", "block": block, "markdown": "A sentence that cites a paper of b."},
-             {"op": "cite", "block": blocks[-1], "after": "b's paper", "citation": "[@smith-2020]"}]
+             {"op": "cite", "block": blocks[-1], "after": "the paper of b", "citation": "[@smith-2020]"}]
     try:
         b.edit(doc, moved)
         check(False, "edit from b refuses [@smith-2020] moved to another block")
@@ -728,7 +728,7 @@ def test_edit_refuses_clash() -> None:
         check(exc.status == 409, f"edit from b that moves [@smith-2020] is refused ({exc.status}: {exc})")
     check(draft.read_text(encoding="utf-8") == before, "the draft is left as it was after the moved citation")
     # a block rewritten with a claim that cites the same key keeps the document's count: it is still written, so refused
-    rewrite = [{"op": "replace", "block": blocks[-1], "markdown": "A new claim about b's paper [@smith-2020#p2]."}]
+    rewrite = [{"op": "replace", "block": blocks[-1], "markdown": "A new claim about the paper of b [@smith-2020#p2]."}]
     try:
         b.edit(doc, rewrite)
         check(False, "edit from b refuses a rewritten block that cites [@smith-2020]")
@@ -743,7 +743,7 @@ def test_edit_refuses_clash() -> None:
 
     documents.connect = locked
     try:
-        b.edit(doc, [{"op": "cite", "block": blocks[-1], "after": "b's paper", "citation": "[@smith-2020]"}])
+        b.edit(doc, [{"op": "cite", "block": blocks[-1], "after": "the paper of b", "citation": "[@smith-2020]"}])
         check(False, "edit from b refuses when b's knowledge base cannot be read")
     except (documents.DocumentError, documents.sqlite3.OperationalError) as exc:
         check(True, f"edit from b is refused when its knowledge base cannot be read ({exc})")
