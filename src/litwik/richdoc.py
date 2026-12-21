@@ -15,14 +15,17 @@ The editor is what-you-see-is-what-you-get, so the file holds formatting as well
       part of the picture: what is cut
       from its left, top, right and bottom, in percent of its width and height (the file itself stays whole); data-caption-width="100"
       gives the caption its own share of the text width (without it, the caption is as wide as the picture)
+  <span data-math="E=mc^2"></span>      an equation in a sentence; the attribute holds its LaTeX, without $ delimiters
+  <div data-id="..." data-math-display="\sum_i x_i"></div>      an equation on its own line, a block of its own;
+      numbered (in order, among the numbered ones) unless it has data-number="none"
   <ul> <ol> <li>, <table> <tr> <th> <td>, <blockquote>, <pre>, <hr>, <div data-page-break="true"></div>
 
 Every block, and every footnote, carries a `data-id` that stays with it while it is edited, which is what lets a
 reviewed Word copy be matched back to the draft paragraph by paragraph (review.py).
 
 This module reads that HTML into a small tree, writes it back, and gives the views other parts need: the blocks in
-order (docxwrite.py), the text with citations as [@key#p7] (the sentence check, and what a chat agent reads), and
-the citations in order. `from_markdown` turns an earlier Markdown draft into this form through Pandoc.
+order (docxwrite.py), the text with citations as [@key#p7] and equations as $LATEX$ or $$LATEX$$ (the sentence check,
+and what a chat agent reads), and the citations and the equations in order. `from_markdown` turns an earlier Markdown draft into this form through Pandoc.
 """
 
 from __future__ import annotations
@@ -154,12 +157,33 @@ def notes(root: Node) -> list[Node]:
     return [node for node in root.walk() if is_note(node)]
 
 
+def is_math(node) -> bool:
+    """An equation in a sentence: <span data-math="LATEX"></span>."""
+    return isinstance(node, Node) and node.tag == "span" and "data-math" in node.attrs
+
+
+def is_display_math(node) -> bool:
+    """An equation on its own line: the block <div data-math-display="LATEX"></div>."""
+    return isinstance(node, Node) and node.tag == "div" and "data-math-display" in node.attrs
+
+
+def equations(root: Node) -> list[tuple[str, bool]]:
+    """Every equation of the document in order, as (latex, display); a footnote's comes where its number stands."""
+    out = []
+    for node in root.walk():
+        if is_math(node):
+            out.append((node.attrs["data-math"], False))
+        elif is_display_math(node):
+            out.append((node.attrs["data-math-display"], True))
+    return out
+
+
 def ensure_ids(root: Node) -> bool:
-    """Give every block and footnote that lacks one a `data-id`, and a new one to a second one carrying the same id.
-    Returns whether anything changed."""
+    """Give every block, display equation and footnote that lacks one a `data-id`, and a new one to a second one
+    carrying the same id. Returns whether anything changed."""
     seen, changed = set(), False
     for node in root.walk():
-        if node.tag in IDENTIFIED or is_note(node):
+        if node.tag in IDENTIFIED or is_note(node) or is_display_math(node):
             current = node.attrs.get("data-id", "")
             if not re.fullmatch(r"[A-Za-z0-9]{1,32}", current) or current in seen:
                 node.attrs["data-id"] = current = new_id()
@@ -225,22 +249,30 @@ def cite_markdown(parts: list[tuple[str, str | None]], passages: bool = True) ->
 
 
 # ------------------------------------------------------------------------------------------ text views
-def inline_text(node, cite=None, marks: bool = False, note=None, _top: bool = True) -> str:
+def math_markdown(node: Node) -> str:
+    """An equation as Markdown writes it: $LATEX$ in a sentence, $$LATEX$$ on its own line."""
+    return f"$${node.attrs['data-math-display']}$$" if is_display_math(node) else f"${node.attrs.get('data-math', '')}$"
+
+
+def inline_text(node, cite=None, marks: bool = False, note=None, _top: bool = True, math=None) -> str:
     """The text of inline content. `cite(parts)` gives what a citation reads as (default: [@key#p7]); with `marks`,
-    bold and italic are written as Markdown. A footnote inside the content is not part of the block's own text: it
-    reads as `note(node)`, or as nothing. Asked for a footnote itself, this gives the note's text."""
+    bold and italic are written as Markdown. An equation reads as `math(node)` (default: $LATEX$, or $$LATEX$$ for a
+    display equation). A footnote inside the content is not part of the block's own text: it reads as `note(node)`,
+    or as nothing. Asked for a footnote itself, this gives the note's text."""
     if isinstance(node, str):
         return node
     if is_cite(node):
         parts = cite_parts(node.attrs["data-cite"])
         return (cite or cite_markdown)(parts) if parts else ""
+    if is_math(node) or is_display_math(node):
+        return (math or math_markdown)(node)
     if node.tag == "br":
         return "\n"
     if node.tag == "img":
         return ""
     if is_note(node) and not _top:
         return note(node) if note else ""
-    inner = "".join(inline_text(c, cite, marks, note, False) for c in node.children)
+    inner = "".join(inline_text(c, cite, marks, note, False, math) for c in node.children)
     if marks and inner.strip():
         if node.tag in ("strong", "b"):
             return f"**{inner}**"
@@ -251,11 +283,24 @@ def inline_text(node, cite=None, marks: bool = False, note=None, _top: bool = Tr
     return inner
 
 
+def flat_text(node, cite=None, marks: bool = False, note=None) -> str:
+    """inline_text with every run of white space made one space, except inside an equation, whose LaTeX is kept
+    exactly as stored (and inside what `note` gives, which is taken as it comes)."""
+    kept: list[str] = []
+
+    def keep(text: str) -> str:
+        kept.append(text)
+        return f"\ue001{len(kept) - 1}\ue002"
+
+    text = " ".join(inline_text(node, cite, marks, (lambda n: keep(note(n))) if note else None, math=lambda n: keep(math_markdown(n))).split())
+    return re.sub("\ue001(\\d+)\ue002", lambda m: kept[int(m.group(1))], text)
+
+
 def units(root: Node) -> list[dict]:
     """The blocks a reader sees, in order, each with its id, kind and inline content:
-    {"id", "kind": heading | paragraph | list item | caption | code | cell | footnote, "level", "node"}. A table
-    cell's and a list item's paragraphs are units of their own, and so is each footnote, which comes right after the
-    block its number stands in."""
+    {"id", "kind": heading | paragraph | list item | caption | code | cell | footnote | equation, "level", "node"}. A
+    table cell's and a list item's paragraphs are units of their own, and so is each footnote, which comes right after
+    the block its number stands in, and each display equation (its node is the equation's div)."""
     out = []
 
     def add(unit: dict) -> None:
@@ -273,6 +318,8 @@ def units(root: Node) -> list[dict]:
                 add({"id": child.attrs.get("data-id", ""), "kind": kind, "level": 0, "node": child})
             elif child.tag == "pre":
                 add({"id": child.attrs.get("data-id", ""), "kind": "code", "level": 0, "node": child})
+            elif is_display_math(child):
+                add({"id": child.attrs.get("data-id", ""), "kind": "equation", "level": 0, "node": child})
             elif child.tag == "figure":
                 for caption in child.find("figcaption"):
                     add({"id": child.attrs.get("data-id", ""), "kind": "caption", "level": 0, "node": caption})
@@ -298,7 +345,7 @@ def to_markdown(root: Node, passages: bool = True) -> str:
         for child in node.children:
             if not isinstance(child, Node):
                 continue
-            text = lambda n: " ".join(inline_text(n, cited, True, lambda x: note_markdown(x, cited)).split())  # noqa: E731
+            text = lambda n: flat_text(n, cited, True, lambda x: note_markdown(x, cited))  # noqa: E731
             if child.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
                 lines.append(f"{'#' * int(child.tag[1])} {text(child)}")
             elif child.tag == "p":
@@ -324,6 +371,8 @@ def to_markdown(root: Node, passages: bool = True) -> str:
                         lines.append("|" + "---|" * len(cells))
             elif child.tag == "pre":
                 lines.append("```\n" + inline_text(child) + "\n```")
+            elif is_display_math(child):
+                lines.append(prefix + math_markdown(child))
             elif child.tag == "blockquote":
                 first = len(lines)
                 block(child, prefix)
@@ -346,7 +395,7 @@ def to_markdown(root: Node, passages: bool = True) -> str:
 
 def note_markdown(node: Node, cite=None) -> str:
     """A footnote as Markdown writes one in place: ^[the note's text]."""
-    return "^[" + " ".join(inline_text(node, cite, True).split()) + "]"
+    return "^[" + flat_text(node, cite, True) + "]"
 
 
 def plain_text(root: Node, footnotes: bool = False) -> str:
@@ -360,11 +409,13 @@ def from_markdown(markdown: str, pandoc: str | None) -> str:
     """An earlier Markdown draft as draft.html. Pandoc does the conversion; without it, paragraphs and headings
     are carried over as plain text."""
     if pandoc:
-        done = subprocess.run([pandoc, "--from", "markdown", "--to", "html", "--wrap=none"], input=markdown, capture_output=True, text=True,
+        # --mathjax: equations come as <span class="math inline">\(...\)</span>, their LaTeX as written
+        done = subprocess.run([pandoc, "--from", "markdown", "--to", "html", "--wrap=none", "--mathjax"], input=markdown, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if done.returncode == 0:
             root = parse(done.stdout)
             _notes_from_pandoc(root)
+            _math_from_pandoc(root)
             for node in list(root.walk()):
                 if node.tag == "span" and "citation" in node.attrs.get("class", "").split():
                     keys = [k for k in node.attrs.get("data-cites", "").split() if CITE_PART.match(k)]
@@ -419,6 +470,35 @@ def _notes_from_pandoc(root: Node) -> None:
     place(root)
 
 
+def _math_from_pandoc(node: Node) -> None:
+    """Pandoc writes an equation as <span class="math inline">\\(LATEX\\)</span>, or "math display" with \\[...\\]. A
+    paragraph that is one display equation becomes a display equation block; one inside other text becomes an
+    equation in the sentence, set as on its own line (\\displaystyle)."""
+    def math(n) -> tuple[str, bool] | None:
+        if not isinstance(n, Node) or n.tag != "span" or "math" not in n.attrs.get("class", "").split():
+            return None
+        display = "display" in n.attrs.get("class", "").split()
+        latex = "".join(c for c in n.children if isinstance(c, str))
+        start, end = ("\\[", "\\]") if display else ("\\(", "\\)")
+        if latex.startswith(start) and latex.endswith(end):
+            latex = latex[len(start):-len(end)]
+        return latex, display
+
+    for i, child in enumerate(node.children):
+        if not isinstance(child, Node):
+            continue
+        content = [c for c in child.children if isinstance(c, Node) or c.strip()]
+        found = math(content[0]) if child.tag == "p" and len(content) == 1 else None
+        if found and found[1]:
+            node.children[i] = Node("div", {"data-math-display": found[0]})
+            continue
+        found = math(child)
+        if found:
+            node.children[i] = Node("span", {"data-math": ("\\displaystyle " if found[1] else "") + found[0]})
+            continue
+        _math_from_pandoc(child)
+
+
 # ------------------------------------------------------------------------------------------ changing a block
 def path_to(root: Node, block_id: str) -> list[Node] | None:
     """The elements from the root down to the block with this id, or None."""
@@ -465,11 +545,11 @@ def remove(path: list[Node]) -> None:
 
 
 def flatten(node: Node, marks: tuple = ()) -> list[tuple]:
-    """A block's inline content as leaves in order: (a string, or a citation, footnote, picture or line break; the
-    inline elements around it, outermost first, each as (tag, attributes))."""
+    """A block's inline content as leaves in order: (a string, or a citation, equation, footnote, picture or line
+    break; the inline elements around it, outermost first, each as (tag, attributes))."""
     out = []
     for child in node.children:
-        if isinstance(child, str) or is_cite(child) or is_note(child) or child.tag in ("br", "img"):
+        if isinstance(child, str) or is_cite(child) or is_math(child) or is_note(child) or child.tag in ("br", "img"):
             out.append((child, marks))
         else:
             out += flatten(child, marks + ((child.tag, tuple(child.attrs.items())),))

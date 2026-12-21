@@ -1009,7 +1009,8 @@ class WikiTools:
         picture. A footnote has its own id in the outline: "replace" with that id rewrites the note, "delete" removes
         it, "cite" adds a citation inside it. Markdown is plain: **bold**, *italic*, # headings, - lists, citations as
         [@citekey#p12] from passages you have read, and a footnote in place as ^[the note's text]; a block you
-        rewrite without its ^[...] loses that note. Block ids come from document_outline. The draft as it stood is
+        rewrite without its ^[...] loses that note. Equations are written in LaTeX, $...$ in a sentence and $$...$$ on
+        a line of their own (numbered); the outline shows them the same way. Block ids come from document_outline. The draft as it stood is
         kept in the document's history."""
         from .documents import DocumentError, Documents
 

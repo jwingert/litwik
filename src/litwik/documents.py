@@ -69,6 +69,8 @@ from .works import Works
 
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
 CITATION = re.compile(r"(?<![\w.])@(?P<key>[A-Za-z0-9](?:[A-Za-z0-9_:.-]*[A-Za-z0-9])?)(?:#(?P<pid>[A-Za-z0-9][A-Za-z0-9_.-]*))?")
+MATH = re.compile(r"\$[^$\s][^$]*\$")  # an equation in an agent's Markdown: $...$ or $$...$$
+EQUATION_BLOCK = "that block is an equation: citations and footnotes go in a paragraph"
 GROUP = re.compile(r"\[[^\[\]]*@[^\[\]]*\]")  # a bracketed citation group: [@a; see @b, p. 3]
 
 
@@ -1161,11 +1163,14 @@ class Documents:
         root = self.tree(folder)
         if richdoc.ensure_ids(root):
             self._write(self.draft(folder), richdoc.serialize(root))
-        blocks, notes = [], 0
+        blocks, notes, numbered = [], 0, 0
         for u in richdoc.units(root):
             notes += u["kind"] == "footnote"
             kind = f"heading {u['level']}" if u["kind"] == "heading" else f"footnote {notes}" if u["kind"] == "footnote" else u["kind"]
-            blocks.append({"id": u["id"], "kind": kind, "text": " ".join(richdoc.inline_text(u["node"], marks=True, note=richdoc.note_markdown).split())})
+            if u["kind"] == "equation":
+                numbered += u["node"].attrs.get("data-number") != "none"
+                kind = "equation, unnumbered" if u["node"].attrs.get("data-number") == "none" else f"equation ({numbered})"
+            blocks.append({"id": u["id"], "kind": kind, "text": richdoc.flat_text(u["node"], marks=True, note=richdoc.note_markdown)})
         figures = sorted(p.name for p in (folder / "figures").glob("*") if p.suffix.lower() in IMAGE_EXT) if (folder / "figures").is_dir() else []
         out = {"document": doc, "title": self._meta(folder)["title"], "blocks": blocks, "figure_files": [f"figures/{n}" for n in figures]}
         names = [f["name"] for f in self.folders(doc)]
@@ -1174,8 +1179,12 @@ class Documents:
         return out
 
     def _content(self, markdown: str) -> list:
-        """Markdown from an agent as blocks of the document (citations [@key#p7] become citations)."""
-        nodes = [n for n in richdoc.parse(richdoc.from_markdown(str(markdown), pandoc())).children if isinstance(n, richdoc.Node)]
+        """Markdown from an agent as blocks of the document (citations [@key#p7] become citations, $...$ and $$...$$
+        equations). Equations need Pandoc: without it, Markdown holding one is refused rather than kept as text."""
+        exe = pandoc()
+        if exe is None and MATH.search(str(markdown)):
+            raise DocumentError("equations need Pandoc, which was not found: litwik get-pandoc installs it")
+        nodes = [n for n in richdoc.parse(richdoc.from_markdown(str(markdown), exe)).children if isinstance(n, richdoc.Node)]
         if not nodes:
             raise DocumentError("that operation has no content")
         return nodes
@@ -1230,7 +1239,8 @@ class Documents:
                             "linked": "Folder/path/x.png", "caption": "...", "width": 60, "caption_width": 100, "wrap": "none" | "left" | "right" | "both"}
 
         Markdown is plain: **bold**, *italic*, # headings, - lists, pipe tables, citations as [@key#p7], and a
-        footnote where its number stands as ^[the note's text]. A footnote has an id of its own in the outline:
+        footnote where its number stands as ^[the note's text]. Equations are written in LaTeX, $...$ in a sentence
+        and $$...$$ on a line of their own (numbered); the outline shows them the same way. A footnote has an id of its own in the outline:
         "replace" with that id rewrites the note, "delete" takes it out, "cite" adds a citation inside it. A block
         rewritten without its ^[...] loses that note. All the operations are applied or none is: a bad one stops the
         call and the draft is left as it was. The draft as it stood is kept in the document's history first. Cited
@@ -1334,6 +1344,8 @@ class Documents:
             return f"inserted {len(nodes)} block{'s' if len(nodes) != 1 else ''}"
         if kind == "footnote":
             found = path(op.get("block"))
+            if richdoc.is_display_math(found[-1]):
+                raise DocumentError(EQUATION_BLOCK)
             if any(richdoc.is_note(n) for n in found):
                 raise DocumentError("a footnote cannot hold another footnote")
             note = richdoc.Node("span", {"data-footnote": "true", "data-id": richdoc.new_id()}, note_text(op.get("markdown", "")))
@@ -1347,6 +1359,9 @@ class Documents:
                 return "rewrote the footnote"
             nodes = self._content(op.get("markdown", ""))
             block = found[-1]
+            if len(nodes) == 1 and richdoc.is_display_math(nodes[0]) and richdoc.is_display_math(block):
+                block.attrs["data-math-display"] = nodes[0].attrs["data-math-display"]  # same equation block: id and numbering kept
+                return "rewrote the equation"
             if len(nodes) == 1 and nodes[0].tag in richdoc.TEXT_BLOCKS and block.tag in (*richdoc.TEXT_BLOCKS, "figure"):
                 richdoc.text_holder(block).children = nodes[0].children  # same block, same id and formatting, new words
                 if block.tag != "figure" and nodes[0].tag.startswith("h") and block.tag != nodes[0].tag and found[-2].tag not in ("li", "td", "th"):
@@ -1362,6 +1377,8 @@ class Documents:
             return "deleted the footnote" if richdoc.is_note(found[-1]) else "deleted the block"
         if kind == "cite":
             found = path(op.get("block"))
+            if richdoc.is_display_math(found[-1]):
+                raise DocumentError(EQUATION_BLOCK)
             parts = [(m.group("key"), m.group("pid")) for m in CITATION.finditer(str(op.get("citation", "")))]
             if not parts:
                 raise DocumentError("a citation is written [@citekey] or [@citekey#p12]")
