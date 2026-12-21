@@ -368,13 +368,14 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   paragraphs with their alignment, indents and spacing; Title, Subtitle, Heading 1 to 3, Caption and Quote; bold,
   italic, underline, strike-through, superscript, subscript, font, size, colour and highlight; bulleted and numbered
   lists, nested; tables with merged cells and column widths; pictures, as figures with the caption that follows
-  them; footnotes and endnotes; links; and the page: paper, orientation, margins, body font, line spacing, a simple
-  header and footer and the page number. A style the writer does not have is read for the formatting it gives,
+  them; footnotes and endnotes; links; Word's equations, as editable equations through Pandoc (one alone on its
+  line, with its number, becomes a numbered display equation); and the page: paper, orientation, margins, body font,
+  line spacing, a simple header and footer and the page number. A style the writer does not have is read for the formatting it gives,
   through the styles it is based on. The Word file is kept in the document's folder under `imported/`.
   What is not carried over as it was is said once, when the document first opens, and kept beside the file as
   `<name>.notes.txt`: tracked changes are taken as accepted and comments left out; citations a reference manager
-  put in (Zotero, Mendeley, EndNote) stay as the text Word showed and are not linked to the wiki's papers; equations
-  become plain text; text boxes become ordinary paragraphs; a table of contents is left out. An old `.doc` is
+  put in (Zotero, Mendeley, EndNote) stay as the text Word showed and are not linked to the wiki's papers; without
+  Pandoc, an equation (or one Pandoc cannot convert) becomes its plain text, and the notes count them; text boxes become ordinary paragraphs; a table of contents is left out. An old `.doc` is
   refused with the advice to save it as `.docx`. A reviewed copy of a document you sent out is not imported this
   way: it goes back through the Review panel, which merges it into the draft.
 - **Versions.** A copy of the draft is kept in `history/` every ten minutes while you write, and before an agent,
