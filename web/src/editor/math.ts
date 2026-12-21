@@ -9,17 +9,33 @@
    field is a change to the document; Enter, Escape or a click elsewhere closes the field, and an equation left
    empty is deleted. Before MathLive has loaded, or when it could not be loaded, the LaTeX stands as it is.
 
+   A new equation comes from `insertEquation` (the toolbar's Equation button, Alt+=, as in Word): on its own line in
+   an empty paragraph, in the sentence in text, with its field open.
+
    The HTML these write is the document format the service reads (richdoc.py). */
 
 import 'mathlive/static.css';
 
 import { mergeAttributes, Node } from '@tiptap/core';
 import type { Node as ProseNode } from '@tiptap/pm/model';
-import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { type Command, type EditorState, NodeSelection, Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state';
 import type { EditorView, NodeView } from '@tiptap/pm/view';
 import type { MathfieldElement } from 'mathlive';
 
-import { cleanLatex, equationNumbers, loadMathLive } from '../lib/equations';
+import { cleanLatex, equationNumbers, insertKind, insertWhere, loadMathLive } from '../lib/equations';
+import { newBlockId } from './extensions';
+import type { FootnoteStorage } from './footnote';
+
+declare module '@tiptap/core' {
+  interface Commands<ReturnType> {
+    math: {
+      /** a new equation where the cursor is, opened for editing: on its own line in an empty paragraph of the
+          document, in the sentence in text (after a selection's end), in the footnote being written in; nothing
+          elsewhere (a heading, a code block, a selected object) */
+      insertEquation: () => ReturnType;
+    };
+  }
+}
 
 type MathLive = Awaited<ReturnType<typeof loadMathLive>>;
 
@@ -39,7 +55,7 @@ export class MathView implements NodeView {
 
   constructor(
     node: ProseNode,
-    private readonly view: EditorView,
+    readonly view: EditorView,
     private readonly getPos: () => number | undefined,
   ) {
     this.node = node;
@@ -207,6 +223,12 @@ export class MathView implements NodeView {
     this.field = null;
   }
 
+  /** where the equation is in its editor, or undefined when it is no longer there */
+  at(): number | undefined {
+    const pos = this.getPos();
+    return typeof pos === 'number' && this.view.state.doc.nodeAt(pos) === this.node ? pos : undefined;
+  }
+
   static of(dom: unknown): MathView | undefined {
     return dom instanceof HTMLElement ? VIEWS.get(dom) : undefined;
   }
@@ -216,6 +238,36 @@ export class MathView implements NodeView {
 export function mathView(node: ProseNode, view: EditorView, getPos: () => number | undefined): MathView {
   return new MathView(node, view, getPos);
 }
+
+/** Put a new, empty equation in `tr` where the state's selection is, selected (which opens its field); false where
+    none can go. A display one takes the empty paragraph's place; an in-line one goes at the cursor, or after a
+    selection's end. */
+function placeEquation(state: EditorState, tr: Transaction): boolean {
+  const kind = insertKind(insertWhere(state.selection));
+  const type = kind ? state.schema.nodes[kind] : undefined;
+  if (!type) return false;
+  let at: number;
+  if (kind === 'mathDisplay') {
+    const { $from } = state.selection;
+    at = $from.before();
+    tr.replaceWith(at, $from.after(), type.create({ id: newBlockId() }));
+  } else {
+    at = state.selection.to;
+    tr.insert(at, type.create());
+  }
+  tr.setSelection(NodeSelection.create(tr.doc, at)).scrollIntoView();
+  return true;
+}
+
+/** `insertEquation` as a ProseMirror command, for an editor of its own (a footnote's) */
+export const insertEquationCommand: Command = (state, dispatch) => {
+  if (!insertKind(insertWhere(state.selection))) return false;
+  if (!dispatch) return true;
+  const tr = state.tr;
+  if (!placeEquation(state, tr)) return false;
+  dispatch(tr);
+  return true;
+};
 
 export const MathInline = Node.create({
   name: 'mathInline',
@@ -244,6 +296,27 @@ export const MathInline = Node.create({
   },
   addNodeView() {
     return ({ node, view, getPos }) => mathView(node, view, getPos as () => number | undefined);
+  },
+  addCommands() {
+    return {
+      insertEquation:
+        () =>
+        ({ editor, state, tr, dispatch }) => {
+          // while a footnote is written in, the equation goes there, in the footnote's own editor
+          const inner = (editor.storage.footnote as FootnoteStorage | undefined)?.active?.inner;
+          if (inner) {
+            if (!insertEquationCommand(inner.state)) return false;
+            if (!dispatch) return true;
+            tr.setMeta('preventDispatch', true); // (the document changes through the footnote's editor, not this one's)
+            return insertEquationCommand(inner.state, inner.dispatch, inner);
+          }
+          if (!insertKind(insertWhere(state.selection))) return false;
+          return dispatch ? placeEquation(state, tr) : true;
+        },
+    };
+  },
+  addKeyboardShortcuts() {
+    return { 'Alt-=': () => this.editor.commands.insertEquation() };
   },
 });
 

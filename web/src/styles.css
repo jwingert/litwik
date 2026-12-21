@@ -3677,6 +3677,20 @@ mark {
   box-shadow: 0 0 0 1px #ffe9d0;
 }
 
+/* The equation row of the toolbar, while an equation's field has the cursor: one menu per group of the palette. */
+.ribbon__row--equation .tool--menu {
+  width: auto;
+  padding: 0 8px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.popover.menu.eqpalette {
+  max-height: 50vh;
+  overflow: auto;
+  white-space: nowrap;
+}
+
 /* The notes layer lies over the sheet, its corner on the corner of the first page's text. Each note is a row put at
    the foot of the page its number stands on, in the room that page keeps for its notes (editor/pages.ts). */
 .sheet__notes {

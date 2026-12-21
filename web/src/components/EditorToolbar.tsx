@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/core';
+import type { MathfieldElement } from 'mathlive';
 import { useEditorState } from '@tiptap/react';
 import {
   AlignCenter,
@@ -25,6 +26,7 @@ import {
   Redo2,
   RemoveFormatting,
   SeparatorHorizontal,
+  Sigma,
   Strikethrough,
   Subscript as SubscriptIcon,
   Superscript as SuperscriptIcon,
@@ -37,6 +39,8 @@ import { type JSX, type ReactNode, useEffect, useRef, useState } from 'react';
 
 import type { FigureAlign, FigureWrap, ParagraphAttrs } from '../editor/extensions';
 import '../editor/footnote'; // the footnote command's types
+import '../editor/math'; // the equation command's types
+import palette from '../lib/equationPalette.json';
 import { FONT_SIZES, FONTS, fromUnit, LINE_SPACINGS, MARGIN_PRESETS, type PageSetup, PAPER, type Slot, toUnit } from '../lib/page';
 
 const STYLES: { id: string; label: string }[] = [
@@ -51,6 +55,7 @@ const STYLES: { id: string; label: string }[] = [
 const TEXT_COLOURS = ['#000000', '#444444', '#7f7f7f', '#c00000', '#e36c09', '#bf9000', '#2e7d32', '#1f4e79', '#2e5cb8', '#7030a0'];
 const HIGHLIGHTS = ['#ffff00', '#b6f3a0', '#a0e7ff', '#ffc2e2', '#ffd591', '#d9d9d9'];
 type Open = '' | 'colour' | 'highlight' | 'paragraph' | 'page' | 'link' | 'table';
+const PALETTE = palette as { group: string; items: { label: string; latex: string }[] }[];
 
 interface Props {
   editor: Editor;
@@ -99,11 +104,36 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, 
         canMerge: e.can().mergeCells(),
         canSplit: e.can().splitCell(),
         link: (e.getAttributes('link').href as string | undefined) ?? '',
+        equation: e.can().insertEquation(),
         canUndo: e.can().undo(),
         canRedo: e.can().redo(),
       };
     },
   });
+
+  // the equation field that has the cursor, if one has: the toolbar then shows the equation row for it
+  const [field, setField] = useState<MathfieldElement | null>(null);
+  const [group, setGroup] = useState(''); // the equation row's group that is open
+  useEffect(() => {
+    const now = (): void => {
+      const active = document.activeElement;
+      const next = active instanceof HTMLElement && active.tagName === 'MATH-FIELD' ? (active as MathfieldElement) : null;
+      setField(next);
+      if (!next) setGroup('');
+    };
+    let timer = 0;
+    const later = (): void => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(now, 0); // (once the focus has gone where it goes)
+    };
+    document.addEventListener('focusin', now);
+    document.addEventListener('focusout', later);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('focusin', now);
+      document.removeEventListener('focusout', later);
+    };
+  }, []);
 
   // a double-click on the sheet's header or footer opens page setup
   useEffect(() => {
@@ -245,6 +275,7 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, 
           </span>,
           () => run().insertFootnote().run(),
         )}
+        {button('Equation (Alt+=): on its own line in an empty paragraph, in the sentence in text', <Sigma size={15} />, () => editor.commands.insertEquation(), false, !s.equation)}
         {button('Picture from this computer', <ImageUp size={15} />, () => file.current?.click())}
         <input
           ref={file}
@@ -345,6 +376,38 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, 
           ))}
         </select>
       </div>
+      {field ? (
+        // (nothing in this row takes the cursor: the field keeps it, and stays open)
+        <div className="ribbon__row ribbon__row--context ribbon__row--equation" aria-label="Equation" onMouseDown={(e) => e.preventDefault()}>
+          <b>Equation</b>
+          {PALETTE.map((g) => (
+            <span className="pop" key={g.group}>
+              <button type="button" className="tool tool--menu" aria-haspopup="menu" aria-expanded={group === g.group} onClick={() => setGroup((o) => (o === g.group ? '' : g.group))}>
+                {g.group} ▾
+              </button>
+              {group === g.group ? (
+                <div className="popover menu eqpalette" role="menu" aria-label={g.group}>
+                  {g.items.map((item) => (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      key={item.label}
+                      title={item.latex}
+                      onClick={() => {
+                        field.executeCommand(['insert', item.latex]);
+                        setGroup('');
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </span>
+          ))}
+          <span className="muted small">Type as in Word: \frac, \sqrt, x^2, a_1, \alpha; Enter or Esc to finish. Right-click an equation for more.</span>
+        </div>
+      ) : null}
       {s.figure ? (
         <div className="ribbon__row ribbon__row--context">
           <b>Picture</b>

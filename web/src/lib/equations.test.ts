@@ -2,10 +2,10 @@ import { Editor, getSchema } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { findText } from '../editor/extensions';
+import { BlockId, findText } from '../editor/extensions';
 import { MathDisplay, MathInline, MathView } from '../editor/math';
 import palette from './equationPalette.json';
-import { cleanLatex, equationNumbers, selectionText } from './equations';
+import { cleanLatex, equationNumbers, insertKind, selectionText, toDisplay, toInline } from './equations';
 
 let open: Editor | null = null;
 
@@ -109,5 +109,47 @@ describe('equations', () => {
     field.value = 'y+1';
     field.el.dispatchEvent(new Event('input'));
     expect(editor.getHTML()).toContain('data-math="y+1"');
+  });
+
+  it('test insert kind', () => {
+    expect(insertKind('empty-top')).toBe('mathDisplay');
+    expect(insertKind('text')).toBe('mathInline');
+    expect(insertKind('other')).toBeNull();
+  });
+
+  it('test split to display', () => {
+    open = new Editor({ element: document.createElement('div'), extensions: [StarterKit, BlockId, MathInline, MathDisplay], content: '<p data-id="p1">a <span data-math="x"></span> b</p>' });
+    const editor = open;
+    // the paragraph opens at 0, "a " is 1–2, the equation is the node at 3
+    const tr = toDisplay(editor.state, 3);
+    expect(tr).not.toBeNull();
+    editor.view.dispatch(tr!);
+    const blocks: { type: string; id: unknown; text: string; latex: unknown }[] = [];
+    editor.state.doc.forEach((node) => blocks.push({ type: node.type.name, id: node.attrs.id, text: node.textContent, latex: node.attrs.latex }));
+    expect(blocks.map((b) => b.type)).toEqual(['paragraph', 'mathDisplay', 'paragraph']);
+    expect(blocks[0]).toMatchObject({ id: 'p1', text: 'a' });
+    expect(blocks[1]).toMatchObject({ latex: 'x' });
+    expect(blocks[1]!.id).toBeTruthy();
+    expect(blocks[1]!.id).not.toBe('p1');
+    expect(editor.state.doc.child(1).attrs.number).toBe('auto');
+    expect(blocks[2]!.text).toBe('b');
+    expect(blocks[2]!.id).not.toBe('p1');
+  });
+
+  it('test join to inline', () => {
+    open = new Editor({ element: document.createElement('div'), extensions: [StarterKit, BlockId, MathInline, MathDisplay], content: '<p>a</p><div data-math-display="x" data-number="none"></div>' });
+    const editor = open;
+    const at = editor.state.doc.child(0).nodeSize;
+    const tr = toInline(editor.state, at);
+    expect(tr).not.toBeNull();
+    editor.view.dispatch(tr!);
+    const { doc } = editor.state;
+    expect(doc.childCount).toBe(1);
+    const para = doc.child(0);
+    expect(para.type.name).toBe('paragraph');
+    expect(para.childCount).toBe(2);
+    expect(para.child(0).text).toBe('a');
+    expect(para.child(1).type.name).toBe('mathInline');
+    expect(para.child(1).attrs.latex).toBe('x');
   });
 });

@@ -20,7 +20,7 @@ import { EditorView, type NodeView } from '@tiptap/pm/view';
 
 import { selectionText } from '../lib/equations';
 import { citationChip, newBlockId } from './extensions';
-import { mathView } from './math';
+import { insertEquationCommand, mathView } from './math';
 
 export interface FootnoteStorage {
   /** the element the notes' rows are put in: the notes area of the sheet */
@@ -73,7 +73,8 @@ export class FootnoteView implements NodeView {
   dom: HTMLElement;
   row: HTMLElement;
   node: ProseNode;
-  private readonly inner: EditorView;
+  /** the note's own editor */
+  readonly inner: EditorView;
   private readonly label: HTMLButtonElement;
 
   constructor(
@@ -121,6 +122,7 @@ export class FootnoteView implements NodeView {
               'Mod-b': mark('bold'),
               'Mod-i': mark('italic'),
               'Mod-u': mark('underline'),
+              'Alt-=': insertEquationCommand, // an equation, as in the text
               // a note is one paragraph: Enter and Escape go back to the text
               Enter: () => (this.back(), true),
               Escape: () => (this.back(), true),

@@ -4,6 +4,7 @@ import Superscript from '@tiptap/extension-superscript';
 import { TableKit } from '@tiptap/extension-table';
 import { TextAlign } from '@tiptap/extension-text-align';
 import { TextStyleKit } from '@tiptap/extension-text-style';
+import type { Transaction } from '@tiptap/pm/state';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
 import StarterKit from '@tiptap/starter-kit';
@@ -13,14 +14,14 @@ import { type CSSProperties, forwardRef, type JSX, type MouseEvent as ReactMouse
 import { DropLine, dropTarget, figurePlace } from '../editor/dropline';
 import { BlockId, Citation, Figure, findText, KeptSelection, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
 import { Footnote, type FootnoteView } from '../editor/footnote';
-import { MathDisplay, MathInline } from '../editor/math';
+import { MathDisplay, MathInline, MathView } from '../editor/math';
 import { Pages } from '../editor/pages';
 import { References } from '../editor/references';
 import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
 import { type Crop, cropValue, parseCrop, widthAfterCrop } from '../lib/crop';
 import { type Cite, chatToHtml, parseCites, type StyledCitations } from '../lib/draft';
-import { selectionText } from '../lib/equations';
+import { cleanLatex, selectionText, toDisplay, toInline } from '../lib/equations';
 import { citeAt, followHint, linkTarget } from '../lib/follow';
 import { type Band, bandEdge, bandLine, bands, fontLineRules, naturalLine, pageBox, type PageSetup, PX, textHeight } from '../lib/page';
 import { withoutRemotePictures } from '../lib/pictures';
@@ -494,7 +495,21 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   // the page the browser's menu stays (it has the spelling suggestions).
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [cropping, setCropping] = useState<{ src: string; crop: Crop | null } | null>(null);
+  // An equation's own menu, on a right click: in line or display, numbered, its LaTeX, delete. (In an open field the
+  // field's own menu stays.)
+  const [equationMenu, setEquationMenu] = useState<{ x: number; y: number; math: MathView } | null>(null);
+  const onEquationMenu = (event: ReactMouseEvent<HTMLDivElement>): boolean => {
+    const el = event.target instanceof Element ? event.target : null;
+    if (!el || el.closest('math-field')) return false;
+    const math = MathView.of(el.closest('.math'));
+    if (!math || math.at() === undefined) return false;
+    event.preventDefault();
+    setMenu(null);
+    setEquationMenu({ x: event.clientX, y: event.clientY, math });
+    return true;
+  };
   const onSheetMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    if (onEquationMenu(event)) return;
     const figure = event.target instanceof Element && event.target.closest('.figure__frame') ? event.target.closest('figure') : null;
     if (!figure || !editor) return;
     let at = -1;
@@ -505,21 +520,24 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     if (at < 0) return;
     event.preventDefault();
     editor.chain().setNodeSelection(at).run(); // the menu's commands act on the picture that is selected
+    setEquationMenu(null);
     setMenu({ x: event.clientX, y: event.clientY });
   };
+  const menuOpen = menu !== null || equationMenu !== null;
   useEffect(() => {
-    if (!menu) return undefined;
+    if (!menuOpen) return undefined;
     const away = (event: Event): void => {
       if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
       if (event.type === 'mousedown' && event.target instanceof Element && event.target.closest('.contextmenu')) return;
       if (event.type === 'blur' && event.target !== window) return; // (the window itself lost the focus, not a field in it)
       setMenu(null);
+      setEquationMenu(null);
     };
     for (const name of ['mousedown', 'keydown', 'wheel', 'resize', 'blur']) window.addEventListener(name, away, true);
     return () => {
       for (const name of ['mousedown', 'keydown', 'wheel', 'resize', 'blur']) window.removeEventListener(name, away, true);
     };
-  }, [menu]);
+  }, [menuOpen]);
   // (asked of the editor when it is needed: this component is not drawn again for every move of the cursor)
   const figureAttrs = (): { src?: string; wrap?: string; crop?: string | null; width?: number; captionWidth?: number | null } | null => (editor?.isActive('figure') ? editor.getAttributes('figure') : null);
   const figureNow = menu ? figureAttrs() : null;
@@ -530,6 +548,33 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   const menuDo = (act: () => void) => (): void => {
     setMenu(null);
     act();
+  };
+  /** One of the equation menu's commands, on the equation where it now is (in the document's editor or a footnote's).
+      `change` gives the transaction, or null when it cannot be made there. */
+  const equationDo =
+    (math: MathView, change: (pos: number) => Transaction | null) =>
+    (): void => {
+      setEquationMenu(null);
+      const pos = math.at();
+      if (pos === undefined) return;
+      const tr = change(pos);
+      if (!tr) return;
+      math.view.dispatch(tr.scrollIntoView());
+      math.view.focus();
+    };
+  const equationNow = equationMenu && equationMenu.math.at() !== undefined ? equationMenu.math : null;
+  const editLatex = (math: MathView): void => {
+    setEquationMenu(null);
+    const was = String(math.node.attrs.latex ?? '');
+    const given = window.prompt('The equation in LaTeX (empty deletes it):', was);
+    if (given === null) return;
+    const latex = cleanLatex(given);
+    const pos = math.at();
+    if (pos === undefined) return;
+    const { state } = math.view;
+    const tr = latex === '' ? state.tr.delete(pos, pos + math.node.nodeSize) : state.tr.setNodeMarkup(pos, undefined, { ...math.node.attrs, latex });
+    math.view.dispatch(tr);
+    math.view.focus();
   };
 
   const box = pageBox(page);
@@ -702,6 +747,60 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
           <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={menuDo(() => editor.chain().focus().deleteNode('figure').run())}>
             Delete
           </button>
+        </div>
+      ) : null}
+      {equationMenu && equationNow ? (
+        <div className="popover menu contextmenu" role="menu" aria-label="Equation" style={{ left: Math.min(equationMenu.x, window.innerWidth - 260), top: Math.min(equationMenu.y, window.innerHeight - 240) }}>
+          {(() => {
+            const math = equationNow;
+            const display = math.node.type.name === 'mathDisplay';
+            const pos = math.at() ?? -1;
+            const canDisplay = display || (pos >= 0 && toDisplay(math.view.state, pos) !== null);
+            return (
+              <>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={display}
+                  disabled={!canDisplay}
+                  title={canDisplay ? 'On its own line: the paragraph splits at the equation' : 'Not here: a display equation stands between paragraphs of the text'}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={equationDo(math, (at) => (display ? null : toDisplay(math.view.state, at)))}
+                >
+                  Display
+                </button>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={!display}
+                  title="In the sentence: at the end of the paragraph before it"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={equationDo(math, (at) => (display ? toInline(math.view.state, at) : null))}
+                >
+                  In line
+                </button>
+                <hr />
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={display && math.node.attrs.number !== 'none'}
+                  disabled={!display}
+                  title="A number (1), (2), … at the right of the line"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={equationDo(math, (at) => math.view.state.tr.setNodeMarkup(at, undefined, { ...math.node.attrs, number: math.node.attrs.number === 'none' ? 'auto' : 'none' }))}
+                >
+                  Numbered
+                </button>
+                <hr />
+                <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={() => editLatex(math)}>
+                  Edit LaTeX…
+                </button>
+                <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={equationDo(math, (at) => math.view.state.tr.delete(at, at + math.node.nodeSize))}>
+                  Delete
+                </button>
+              </>
+            );
+          })()}
         </div>
       ) : null}
       {cropping && editor ? (
