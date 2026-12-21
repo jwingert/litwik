@@ -1,4 +1,8 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import react from '@vitejs/plugin-react';
+import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 // In development the app runs on Vite's port and /api is passed to the litwik service
@@ -12,8 +16,37 @@ import { defineConfig } from 'vitest/config';
 // this on your own computer, with LITWIK_SERVICE set to your end of an SSH tunnel (docs/app.md, SECURITY.md).
 const service = process.env.LITWIK_SERVICE ?? 'http://127.0.0.1:8765';
 
+// The equation editor's fonts (MathLive's, from node_modules) are served by the app itself at /mathlive/fonts/<name>:
+// in development from the package's folder, in the build as files of the app. Nothing is fetched from another site.
+const FONTS = join(import.meta.dirname, 'node_modules', 'mathlive', 'fonts');
+
+function mathliveFonts(): Plugin {
+  const names = (): string[] => (existsSync(FONTS) ? readdirSync(FONTS).filter((name) => !name.startsWith('.')) : []);
+  return {
+    name: 'litwik-mathlive-fonts',
+    configureServer(server) {
+      const known = new Set(names()); // the fonts there when the server starts: any other name is not served
+      server.middlewares.use('/mathlive/fonts', (req, res) => {
+        const name = (req.url ?? '').split('?')[0]?.replace(/^\//, '') ?? ''; // (font names need no decoding)
+        if (!known.has(name)) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        res.setHeader('Content-Type', name.endsWith('.woff2') ? 'font/woff2' : 'application/octet-stream');
+        res.end(readFileSync(join(FONTS, name)));
+      });
+    },
+    generateBundle() {
+      const found = names();
+      if (!found.some((name) => name.endsWith('.woff2'))) this.error('mathlive fonts not found');
+      for (const name of found) this.emitFile({ type: 'asset', fileName: `mathlive/fonts/${name}`, source: readFileSync(join(FONTS, name)) });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), mathliveFonts()],
   server: { host: '127.0.0.1', port: 5173, proxy: { '/api': { target: service, changeOrigin: false } } },
   // The built app goes into the Python package, so that the wheel (and a downloaded litwik) carries it: install.py
   // serves it from there. The folder holds nothing else, so it is emptied before each build.

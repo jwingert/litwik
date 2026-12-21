@@ -23,6 +23,7 @@
     "@tiptap/starter-kit": "^3.35.0",
     "lucide-react": "^1.77.0",
     "markdown-it": "^15.0.3",
+    "mathlive": "0.111.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.6"

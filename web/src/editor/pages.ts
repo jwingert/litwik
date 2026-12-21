@@ -395,7 +395,8 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
         if (!(dom instanceof HTMLElement)) return null;
         const name = node.type.name;
         const wrapped = name === 'figure' && floatsOnPage(node.attrs.wrap);
-        const kind: BlockKind = name === 'table' ? 'table' : name === 'figure' ? (wrapped ? 'float' : 'figure') : name === 'pageBreak' ? 'break' : TEXT.has(name) ? 'text' : 'other';
+        // (a display equation goes to a page whole, as a picture does)
+        const kind: BlockKind = name === 'table' ? 'table' : name === 'figure' ? (wrapped ? 'float' : 'figure') : name === 'mathDisplay' ? 'figure' : name === 'pageBreak' ? 'break' : TEXT.has(name) ? 'text' : 'other';
         const el = kind === 'table' ? (dom.querySelector<HTMLElement>('table') ?? dom) : dom;
         const one: Block = { pos, end: pos + node.nodeSize, kind, heading: name === 'heading', id: String(node.attrs.id ?? ''), ...span(el) };
         if (kind === 'float') {

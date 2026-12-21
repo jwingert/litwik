@@ -13,12 +13,14 @@ import { type CSSProperties, forwardRef, type JSX, type MouseEvent as ReactMouse
 import { DropLine, dropTarget, figurePlace } from '../editor/dropline';
 import { BlockId, Citation, Figure, findText, KeptSelection, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
 import { Footnote, type FootnoteView } from '../editor/footnote';
+import { MathDisplay, MathInline } from '../editor/math';
 import { Pages } from '../editor/pages';
 import { References } from '../editor/references';
 import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
 import { type Crop, cropValue, parseCrop, widthAfterCrop } from '../lib/crop';
 import { type Cite, chatToHtml, parseCites, type StyledCitations } from '../lib/draft';
+import { selectionText } from '../lib/equations';
 import { citeAt, followHint, linkTarget } from '../lib/follow';
 import { type Band, bandEdge, bandLine, bands, fontLineRules, naturalLine, pageBox, type PageSetup, PX, textHeight } from '../lib/page';
 import { withoutRemotePictures } from '../lib/pictures';
@@ -147,7 +149,10 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       PageBreak,
       MoveBlock,
       KeptSelection,
-      Footnote,
+      MathInline,
+      MathDisplay,
+      // a footnote's text can hold equations too
+      Footnote.extend({ content: '(text | citation | mathInline)*' }),
       Pages,
       DropLine,
     ],
@@ -256,9 +261,10 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     const inNote = note();
     if (inNote) return inNote.selected();
     const { from, to } = editor.state.selection;
-    return from === to ? '' : editor.state.doc.textBetween(from, to, ' ').trim();
+    return from === to ? '' : selectionText(editor.state.doc, from, to);
   };
-  /** the selected text with each citation written as [@key#p7; @other], which is how an agent reads and writes them */
+  /** the selected text with each citation written as [@key#p7; @other] and each equation as $LATEX$ (or $$LATEX$$ on
+      its own line), which is how an agent reads and writes them */
   const quoted = (): string => {
     if (!editor || note()) return selected();
     const { from, to } = editor.state.selection;
@@ -271,7 +277,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
             .map((c) => `@${c}`)
             .join('; ')}]`
         : '';
-    return editor.state.doc.textBetween(from, to, ' ', cite).trim();
+    return selectionText(editor.state.doc, from, to, cite);
   };
   const place = (): DocumentPlace => {
     if (!editor) return { selected: '', blocks: [] };

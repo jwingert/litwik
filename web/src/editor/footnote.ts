@@ -18,7 +18,9 @@ import { type Command, EditorState, NodeSelection, Plugin, PluginKey, TextSelect
 import { StepMap } from '@tiptap/pm/transform';
 import { EditorView, type NodeView } from '@tiptap/pm/view';
 
+import { selectionText } from '../lib/equations';
 import { citationChip, newBlockId } from './extensions';
+import { mathView } from './math';
 
 export interface FootnoteStorage {
   /** the element the notes' rows are put in: the notes area of the sheet */
@@ -145,6 +147,8 @@ export class FootnoteView implements NodeView {
               destroy: chip.destroy,
             };
           },
+          // an equation in the note is edited in place here as in the text
+          mathInline: (inside, view, innerPos) => mathView(inside, view, innerPos),
         },
         handleDOMEvents: {
           focus: () => {
@@ -245,10 +249,10 @@ export class FootnoteView implements NodeView {
     outer.focus();
   }
 
-  /** the text selected in the note, or '' */
+  /** the text selected in the note, or '', with each equation written as `$LATEX$` */
   selected(): string {
     const { from, to } = this.inner.state.selection;
-    return from === to ? '' : this.inner.state.doc.textBetween(from, to, ' ').trim();
+    return from === to ? '' : selectionText(this.inner.state.doc, from, to);
   }
 
   /** put a citation in the note: at the end of the selected claim, before its full stop, or at the cursor */

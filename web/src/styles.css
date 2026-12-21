@@ -3630,6 +3630,53 @@ mark {
   box-shadow: 0 0 0 1px #ffe9d0;
 }
 
+/* Equations (editor/math.ts). One on its own line is centred, with its number at the right of the same line; one in a
+   sentence stands on the line's baseline. The field an equation is written in is outlined while it is open. */
+.sheet .math--display {
+  position: relative;
+  display: table;
+  width: 100%;
+  margin: 6pt 0 var(--after, 8pt);
+  text-align: center;
+}
+
+.sheet .math--display .math__number {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  text-align: right;
+}
+
+.math--inline {
+  vertical-align: baseline;
+}
+
+.math {
+  cursor: pointer;
+}
+
+.math code {
+  white-space: pre-wrap;
+}
+
+.math math-field {
+  display: inline-block;
+  min-width: 2em;
+  outline: 1px solid #c2410c;
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
+.math--display math-field {
+  min-width: 50%;
+}
+
+.math--selected:not(.math--open) .math__body {
+  background: #ffe9d0;
+  box-shadow: 0 0 0 1px #ffe9d0;
+}
+
 /* The notes layer lies over the sheet, its corner on the corner of the first page's text. Each note is a row put at
    the foot of the page its number stands on, in the room that page keeps for its notes (editor/pages.ts). */
 .sheet__notes {

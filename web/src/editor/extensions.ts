@@ -142,7 +142,7 @@ export const ParagraphFormat = Extension.create({
   },
 });
 
-const IDENTIFIED = new Set(['paragraph', 'heading', 'codeBlock', 'figure', 'table', 'footnote']);
+const IDENTIFIED = new Set(['paragraph', 'heading', 'codeBlock', 'figure', 'table', 'footnote', 'mathDisplay']);
 
 export function newBlockId(): string {
   return `b${Math.random().toString(16).slice(2, 10).padEnd(8, '0')}`;
