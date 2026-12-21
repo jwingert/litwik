@@ -148,6 +148,17 @@ def test_agent_refusals() -> None:
     finally:
         documents.pandoc = found
     check("equations need Pandoc, which was not found: litwik get-pandoc installs it" in said, f"without Pandoc an edit holding $...$ is refused ({said})")
+    documents.pandoc = lambda: sys.executable  # a "Pandoc" whose run fails: Python exits non-zero on --from
+    try:
+        try:
+            docs().edit(doc, [{"op": "insert", "after": "end", "markdown": "Let $x$ be."}])
+            said = ""
+        except documents.DocumentError as exc:
+            said = str(exc)
+    finally:
+        documents.pandoc = found
+    check("equations need Pandoc, and its run failed" in said, f"a failed Pandoc run refuses an edit holding $...$ ({said})")
+    check(not any("$x$" in b["text"] for b in outline_of(doc)), "the failed edit stored nothing")
     docs().edit(doc, [{"op": "insert", "after": "end", "markdown": "$$a+b$$"}])
     block = next(b["id"] for b in outline_of(doc) if b["kind"].startswith("equation"))
     for op in ({"op": "cite", "block": block, "after": "", "citation": "[@some-key]"}, {"op": "footnote", "block": block, "after": "", "markdown": "A note."}):

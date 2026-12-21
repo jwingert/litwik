@@ -1180,11 +1180,16 @@ class Documents:
 
     def _content(self, markdown: str) -> list:
         """Markdown from an agent as blocks of the document (citations [@key#p7] become citations, $...$ and $$...$$
-        equations). Equations need Pandoc: without it, Markdown holding one is refused rather than kept as text."""
-        exe = pandoc()
-        if exe is None and MATH.search(str(markdown)):
+        equations). Equations need Pandoc: without it, or when its run fails, Markdown holding one is refused rather
+        than kept as text."""
+        exe, math = pandoc(), bool(MATH.search(str(markdown)))
+        if exe is None and math:
             raise DocumentError("equations need Pandoc, which was not found: litwik get-pandoc installs it")
-        nodes = [n for n in richdoc.parse(richdoc.from_markdown(str(markdown), exe)).children if isinstance(n, richdoc.Node)]
+        try:
+            converted = richdoc.from_markdown(str(markdown), exe, strict=math)
+        except RuntimeError as exc:
+            raise DocumentError(f"equations need Pandoc, and its run failed: {exc}") from exc
+        nodes = [n for n in richdoc.parse(converted).children if isinstance(n, richdoc.Node)]
         if not nodes:
             raise DocumentError("that operation has no content")
         return nodes

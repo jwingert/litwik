@@ -405,9 +405,9 @@ def plain_text(root: Node, footnotes: bool = False) -> str:
 
 
 # ------------------------------------------------------------------------------------------ from Markdown
-def from_markdown(markdown: str, pandoc: str | None) -> str:
+def from_markdown(markdown: str, pandoc: str | None, strict: bool = False) -> str:
     """An earlier Markdown draft as draft.html. Pandoc does the conversion; without it, paragraphs and headings
-    are carried over as plain text."""
+    are carried over as plain text. With strict, a Pandoc run that fails raises RuntimeError instead."""
     if pandoc:
         # --mathjax: equations come as <span class="math inline">\(...\)</span>, their LaTeX as written
         done = subprocess.run([pandoc, "--from", "markdown", "--to", "html", "--wrap=none", "--mathjax"], input=markdown, capture_output=True, text=True,
@@ -427,6 +427,8 @@ def from_markdown(markdown: str, pandoc: str | None) -> str:
                     node.attrs.pop("class", None)
             ensure_ids(root)
             return serialize(root)
+        if strict:
+            raise RuntimeError(f"Pandoc could not convert the Markdown: {done.stderr.strip()[:300]}")
     parts = []
     for chunk in re.split(r"\n\s*\n", markdown):
         chunk = " ".join(chunk.split())
