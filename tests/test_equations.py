@@ -362,6 +362,19 @@ def test_review_equation_item() -> None:
           and 'data-math="z"' in docs().get(doc)["html"], f"after the draft's x^2 became z, accepting is left by hand ({got.get('outcome')}, {got.get('why')})")
 
 
+# [AGENT EDIT START | agent: claude | user: wingertj | reason: fix round 1 task 5, Word-rewritten unchanged equation gives no item | date: 2026-12-20]
+def test_review_equation_word_rewrite() -> None:
+    doc, xml = sent_round("Review a Word-saved equation", EQ_DRAFT)
+    old = first_omml(xml, "p1")
+    font = '<m:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr>'
+    check(old.count("<m:r>") > 0, f"the sent equation has math runs ({old})")
+    data = returned_copy(doc, xml.replace(old, old.replace("<m:r>", font), 1))
+    items = docs().receive(doc, 1, "back.docx", data)["returned"][-1]["items"]
+    eq = [i for i in items if i["kind"] == "equation"]
+    check(not eq, f"an equation Word only re-wrote (fonts added to its runs) gives no item ({eq})")
+
+
+# [AGENT EDIT END]
 def test_review_equation_added() -> None:
     doc, xml = sent_round("Review an added equation", EQ_DRAFT)
     extra = equations.to_omml([("w", False)], PANDOC)[0]
@@ -382,7 +395,8 @@ if PANDOC:
                  test_palette_converts, test_latex_attribute_roundtrip, test_review_merge_keeps_equation, test_agent_markdown_equations,
                  test_agent_refusals, test_replace_keeps_equation_identity, test_equations_in_order, test_export_native_equations,
                  test_display_numbering, test_bad_latex_warns, test_export_without_pandoc, test_import_round_trip,
-                 test_import_without_pandoc, test_review_equation_item, test_review_equation_added):
+                 test_import_without_pandoc, test_review_equation_item, test_review_equation_added,
+                 test_review_equation_word_rewrite):
         print(f"== {test.__name__}")
         try:
             test()
