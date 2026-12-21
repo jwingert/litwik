@@ -1619,7 +1619,6 @@ class Documents:
             return
         as_sent = richdoc.parse((here / "sent.html").read_text(encoding="utf-8")) if (here / "sent.html").is_file() else None
         changed = [i for i in found if i.get("index") is not None]
-        # [AGENT EDIT START | agent: claude | user: wingertj | reason: fix round 1 task 5, judge an equation change by its LaTeX, not its XML | date: 2026-12-20]
         read = equations.from_omml([i["revised_xml"] for i in changed] + [i["sent_xml"] for i in changed], pandoc()) if changed else []
         same: list[dict] = []
         for item, got, was in zip(changed, read, read[len(changed):]):
@@ -1629,7 +1628,6 @@ class Documents:
         if same:
             items[:] = [i for i in items if not any(i is s for s in same)]
             found = [i for i in found if not any(i is s for s in same)]
-        # [AGENT EDIT END]
         for item in found:
             path = richdoc.path_to(as_sent, item["unit"]) if as_sent is not None and item.get("index") is not None else None
             held = _block_equations(path[-1]) if path else []

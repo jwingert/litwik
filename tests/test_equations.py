@@ -362,7 +362,6 @@ def test_review_equation_item() -> None:
           and 'data-math="z"' in docs().get(doc)["html"], f"after the draft's x^2 became z, accepting is left by hand ({got.get('outcome')}, {got.get('why')})")
 
 
-# [AGENT EDIT START | agent: claude | user: wingertj | reason: fix round 1 task 5, Word-rewritten unchanged equation gives no item | date: 2026-12-20]
 def test_review_equation_word_rewrite() -> None:
     doc, xml = sent_round("Review a Word-saved equation", EQ_DRAFT)
     old = first_omml(xml, "p1")
@@ -374,7 +373,6 @@ def test_review_equation_word_rewrite() -> None:
     check(not eq, f"an equation Word only re-wrote (fonts added to its runs) gives no item ({eq})")
 
 
-# [AGENT EDIT END]
 def test_review_equation_added() -> None:
     doc, xml = sent_round("Review an added equation", EQ_DRAFT)
     extra = equations.to_omml([("w", False)], PANDOC)[0]
