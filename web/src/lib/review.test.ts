@@ -38,6 +38,10 @@ describe('labels', () => {
     expect(copy.items.map(kindLabel)).toEqual(['Edit', 'Comment', 'New paragraph', 'Paragraph removed', 'Edit in a table, code or the reference list']);
     expect(kindLabel({ kind: 'comment', structural: true })).toBe('Paragraphs joined');
   });
+  it('equation item label', () => {
+    expect(kindLabel({ kind: 'equation', unit: 'p1' })).toBe('Equation changed in Word');
+    expect(kindLabel(item('i5', 'equation', { unit: 'p1', index: 0, sent: 'x^2', revised: 'x^{3}' }))).toBe('Equation changed in Word');
+  });
   it('says when an item is about a footnote', () => {
     expect((['edit', 'added', 'removed', 'comment'] as const).map((kind) => kindLabel({ kind, unit: 'n1', note: true }))).toEqual([
       'Edit in a footnote',

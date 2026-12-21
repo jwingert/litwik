@@ -355,6 +355,22 @@ function Item({ item, copy, busy, onDecide, onReveal }: { item: ReviewItem; copy
           </del>
         </div>
       ) : null}
+      {item.kind === 'equation' ? (
+        <div className="diff">
+          {item.index == null ? (
+            <span className="muted">Equations were added to or removed from this paragraph in Word.</span>
+          ) : (
+            <>
+              <del>
+                <code>{item.sent ?? '(not found in the draft as sent)'}</code>
+              </del>{' '}
+              <ins>
+                <code>{item.revised ?? '(could not be read)'}</code>
+              </ins>
+            </>
+          )}
+        </div>
+      ) : null}
       {item.kind === 'comment' ? (
         <>
           {item.quote ? <div className="quote">{item.quote.length > 220 ? `${item.quote.slice(0, 220)}…` : item.quote}</div> : null}

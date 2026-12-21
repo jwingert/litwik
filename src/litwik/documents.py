@@ -256,6 +256,27 @@ def _touches(sentence: str, selected: list[str]) -> bool:
     return any(words[-n:] == selected[:n] or words[:n] == selected[-n:] for n in range(2, most + 1))
 
 
+def _block_equations(block: richdoc.Node) -> list[richdoc.Node]:
+    """The equation nodes of one block, in order, as Word has them in that block's paragraph: a footnote's equations
+    are in the footnote's own paragraph, so they are left out (unless the block is the footnote)."""
+    out: list[richdoc.Node] = []
+
+    def visit(node: richdoc.Node) -> None:
+        if richdoc.is_math(node) or richdoc.is_display_math(node):
+            out.append(node)
+            return
+        for child in node.children:
+            if isinstance(child, richdoc.Node) and not richdoc.is_note(child):
+                visit(child)
+
+    visit(block)
+    return out
+
+
+def _math_latex(node: richdoc.Node) -> str:
+    return node.attrs.get("data-math-display", "") if richdoc.is_display_math(node) else node.attrs.get("data-math", "")
+
+
 class Documents:
     def __init__(self, wiki: Wiki, wikis: Mapping[str, Wiki] | None = None):
         self.wiki = wiki
@@ -1575,6 +1596,7 @@ class Documents:
         saved = here / f"returned-{len(state['returned']) + 1}.docx"
         incoming.replace(saved)
         items = review.review(sent, back, state["units"])
+        self._read_equations(here, items)
         where = {p["anchor"]: " ".join(p["original"].split()) for p in sent if p["anchor"]}
         for item in items:
             if item["kind"] == "edit":
@@ -1586,6 +1608,26 @@ class Documents:
             state["shared"]["taken"].append(shared)
         self._save_round(here, state)
         return self.review_state(doc, n)
+
+    @staticmethod
+    def _read_equations(here: Path, items: list[dict]) -> None:
+        """Give each equation item its LaTeX: "revised", the reviewer's equation read from Word (None when it could not
+        be read), and "sent", the equation as the round's draft held it; the Word XML is then dropped."""
+        found = [i for i in items if i["kind"] == "equation"]
+        if not found:
+            return
+        as_sent = richdoc.parse((here / "sent.html").read_text(encoding="utf-8")) if (here / "sent.html").is_file() else None
+        changed = [i for i in found if i.get("index") is not None]
+        read = equations.from_omml([i["revised_xml"] for i in changed], pandoc()) if changed else []
+        for item, got in zip(changed, read):
+            item["revised"] = got[0].removeprefix("\\displaystyle ") if got else None
+        for item in found:
+            path = richdoc.path_to(as_sent, item["unit"]) if as_sent is not None and item.get("index") is not None else None
+            held = _block_equations(path[-1]) if path else []
+            item["sent"] = _math_latex(held[item["index"]]) if path and item["index"] < len(held) else None
+            item.setdefault("revised", None)
+            item.pop("sent_xml", None)
+            item.pop("revised_xml", None)
 
     @_holding
     def check_shared(self, doc: str) -> dict:
@@ -1692,6 +1734,17 @@ class Documents:
         target = richdoc.text_holder(path[-1])
         before = richdoc.path_to(as_sent, item["unit"]) if as_sent is not None else None
         same = before is None or richdoc.inline_text(richdoc.text_holder(before[-1])) == richdoc.inline_text(target)
+        if item["kind"] == "equation":
+            if item.get("index") is None:
+                return False, "equations were added or removed in Word", "by hand"
+            held = _block_equations(path[-1])
+            if item["index"] >= len(held) or item.get("sent") is None or _math_latex(held[item["index"]]) != item["sent"]:
+                return False, "this equation has changed in the draft since it was sent", "by hand"
+            if item.get("revised") is None:
+                return False, "the returned equation could not be read", "by hand"
+            node = held[item["index"]]
+            node.attrs["data-math-display" if richdoc.is_display_math(node) else "data-math"] = item["revised"]
+            return True, "", "accepted"
         if item["kind"] == "removed":
             if not same:
                 return False, "this paragraph has been edited in the draft since it was sent: remove it by hand if you agree", "by hand"

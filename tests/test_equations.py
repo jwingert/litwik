@@ -306,12 +306,83 @@ def test_import_without_pandoc() -> None:
     check("1 equations became plain text." in got["notes"], f"the note says so ({got['notes']})")
 
 
+# ------------------------------------------------------------------------------------------ a reviewer's equation edits
+def sent_round(title: str, html_text: str) -> tuple[str, str]:
+    """A document saved with this HTML and sent for review: (its id, the sent file's word/document.xml)."""
+    doc = docs().create(title)["id"]
+    docs().save(doc, html_text, None)
+    return doc, document_xml(docs().send(doc)["path"])
+
+
+def returned_copy(doc: str, xml: str) -> bytes:
+    """Round 1's sent file of `doc` with its word/document.xml replaced by `xml`, as the bytes of a .docx."""
+    import io
+    import zipfile
+
+    source = docs().folder(doc) / "reviews" / "round-1" / "sent.docx"
+    out = io.BytesIO()
+    with zipfile.ZipFile(source) as z, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as w:
+        for name in z.namelist():
+            w.writestr(name, xml.encode("utf-8") if name == "word/document.xml" else z.read(name))
+    return out.getvalue()
+
+
+def first_omml(xml: str, block: str) -> str:
+    """The first <m:oMath> of the paragraph that carries a block's bookmark."""
+    import re
+
+    para = next(p for p in paragraphs_of(xml) if f'w:name="_lw_{block}"' in p)
+    return re.search(r"<m:oMath>.*?</m:oMath>", para, re.S).group(0)
+
+
+EQ_DRAFT = '<p data-id="p1">Let <span data-math="x^2"></span> be.</p>\n<div data-id="d1" data-math-display="y"></div>\n'
+
+
+def test_review_equation_item() -> None:
+    doc, xml = sent_round("Review an equation", EQ_DRAFT)
+    cube = equations.to_omml([("x^3", False)], PANDOC)[0]
+    old = first_omml(xml, "p1")
+    data = returned_copy(doc, xml.replace(old, cube, 1))
+    items = docs().receive(doc, 1, "back.docx", data)["returned"][-1]["items"]
+    eq = [i for i in items if i["kind"] == "equation"]
+    check(len(eq) == 1 and eq[0]["unit"] == "p1" and eq[0]["index"] == 0 and eq[0]["sent"] == "x^2" and eq[0]["revised"] == "x^{3}",
+          f"one equation item: index 0, sent x^2, revised x^{{3}} ({eq})")
+    check(len(eq) == 1 and "sent_xml" not in eq[0] and "revised_xml" not in eq[0], "the item keeps no XML")
+    if len(eq) != 1:
+        return
+    got = docs().decide(doc, 1, 0, eq[0]["id"], "accept")
+    html_now = docs().get(doc)["html"]
+    check(got["outcome"] == "accepted" and 'data-math="x^{3}"' in html_now and 'data-math-display="y"' in html_now and 'data-id="d1"' in html_now,
+          f"accepting sets the draft's equation to x^{{3}}, $$y$$ unchanged ({got['outcome']}, {html_now})")
+    docs().save(doc, EQ_DRAFT.replace('data-math="x^2"', 'data-math="z"'), None)
+    items = docs().receive(doc, 1, "back again.docx", data)["returned"][-1]["items"]
+    eq = [i for i in items if i["kind"] == "equation"]
+    got = docs().decide(doc, 1, 1, eq[0]["id"], "accept") if len(eq) == 1 else {}
+    check(got.get("outcome") == "by hand" and got.get("why") == "this equation has changed in the draft since it was sent"
+          and 'data-math="z"' in docs().get(doc)["html"], f"after the draft's x^2 became z, accepting is left by hand ({got.get('outcome')}, {got.get('why')})")
+
+
+def test_review_equation_added() -> None:
+    doc, xml = sent_round("Review an added equation", EQ_DRAFT)
+    extra = equations.to_omml([("w", False)], PANDOC)[0]
+    old = first_omml(xml, "p1")
+    data = returned_copy(doc, xml.replace(old, old + extra, 1))
+    items = docs().receive(doc, 1, "back.docx", data)["returned"][-1]["items"]
+    eq = [i for i in items if i["kind"] == "equation"]
+    check(len(eq) == 1 and eq[0]["unit"] == "p1" and eq[0]["index"] is None, f"one equation item with index None ({eq})")
+    if len(eq) != 1:
+        return
+    got = docs().decide(doc, 1, 0, eq[0]["id"], "accept")
+    check(got["outcome"] == "by hand" and got["why"] == "equations were added or removed in Word" and 'data-math="x^2"' in docs().get(doc)["html"],
+          f"accepting is left by hand ({got['outcome']}, {got['why']})")
+
+
 if PANDOC:
     for test in (test_to_omml_inline_and_display, test_bad_latex_alone, test_from_omml_round_trip, test_from_omml_refuses, test_no_pandoc,
                  test_palette_converts, test_latex_attribute_roundtrip, test_review_merge_keeps_equation, test_agent_markdown_equations,
                  test_agent_refusals, test_replace_keeps_equation_identity, test_equations_in_order, test_export_native_equations,
                  test_display_numbering, test_bad_latex_warns, test_export_without_pandoc, test_import_round_trip,
-                 test_import_without_pandoc):
+                 test_import_without_pandoc, test_review_equation_item, test_review_equation_added):
         print(f"== {test.__name__}")
         try:
             test()

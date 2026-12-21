@@ -9,6 +9,7 @@ this reads it directly:
   w:bookmarkStart        the bookmark litwik puts at the start of each block it sends: _lw_<block id>
   w:footnoteReference    a footnote's number in the text; the notes themselves are in word/footnotes.xml and are
                          read like paragraphs of the body, each matched to its footnote of the draft by its bookmark
+  m:oMathPara / m:oMath  Word's equations; each paragraph keeps their XML, so a changed equation is found by comparing
 
 Sending is the document writer's job (docxwrite.py): it puts a hidden bookmark, _lw_<block id>, at the start of
 every block of the draft, so a returned file can be matched to the draft paragraph by paragraph however much the
@@ -34,6 +35,7 @@ from pathlib import Path
 from .docxread import part  # a part of a Word file, refused when it would unpack to too much
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 BOOKMARK = "_lw_"  # a block's bookmark is _lw_<its id> (docxwrite.py writes them)
 NOTE_MARK = "\u203b"  # stands for a footnote's number in a paragraph's text (the reference mark, a sign prose does not use)
 TOKEN = re.compile(r"\s+|\w+|[^\w\s]")
@@ -64,6 +66,21 @@ def _comments(z: zipfile.ZipFile) -> dict[str, dict]:
     return out
 
 
+def _equations(paragraph) -> list[str]:
+    """The XML of each equation of a paragraph, in order: each m:oMathPara, and each m:oMath not inside one."""
+    out: list[str] = []
+
+    def visit(node) -> None:
+        for child in node:
+            if child.tag in (f"{M}oMathPara", f"{M}oMath"):
+                out.append(ET.tostring(child, encoding="unicode"))
+            elif child.tag != f"{W}p":  # a paragraph inside this one (a text box) is read on its own
+                visit(child)
+
+    visit(paragraph)
+    return out
+
+
 def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> list[dict]:
     """Every paragraph of a .docx, in order:
 
@@ -71,7 +88,7 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
      "changes": [{"kind": "ins" | "del", "text", "author", "date", "at": position in "original"}],
      "comments": [{"id", "author", "date", "text", "quote": the text commented on}],
      "inserted": the whole paragraph is new, "deleted": the whole paragraph was removed,
-     "note": the paragraph is a footnote's text}
+     "note": the paragraph is a footnote's text, "equations": the XML of each of its equations (see _equations)}
 
     The paragraphs of the body come first, then those of the footnotes. In a paragraph's text, a footnote's number
     reads as NOTE_MARK. Changes by an author in `accept` are taken as made: their insertions are plain text, their
@@ -91,7 +108,7 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
             found += [(p, True) for p in note.iter(f"{W}p")]
     for p, in_note in found:
         para = {"anchor": None, "original": "", "revised": "", "changes": [], "comments": [], "inserted": False, "deleted": False,
-                "joined": None, "note": in_note}
+                "joined": None, "note": in_note, "equations": _equations(p)}
         seen: list[str] = []
 
         def walk(node, state: tuple[str, str, str] | None) -> None:
@@ -150,7 +167,8 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
         walk(p, None)
         para["inserted"] = not para["original"].strip() and bool(para["revised"].strip())
         para["deleted"] = bool(para["original"].strip()) and not para["revised"].strip()
-        if para["original"].strip() or para["revised"].strip() or para["comments"]:
+        # a paragraph that holds only an equation (an unnumbered display equation) has no text, but has its anchor
+        if para["original"].strip() or para["revised"].strip() or para["comments"] or (para["equations"] and para["anchor"]):
             out.append(para)
     return out
 
@@ -164,12 +182,15 @@ def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[di
       {"kind": "added", "after": unit id or None, "text": ..., "author", "date"}
       {"kind": "removed", "unit": id, "sent": text, "tracked": bool}
       {"kind": "comment", "unit": id or None, "author", "date", "text", "quote"}
+      {"kind": "equation", "unit": id, "index": k, "sent_xml": ..., "revised_xml": ...}   the k-th equation changed
+      {"kind": "equation", "unit": id, "index": None}   equations were added to or removed from the paragraph
     """
     def flat(text: str) -> str:
         return " ".join(text.split())
 
     sent_text = {p["anchor"]: p["original"] for p in sent if p["anchor"]}
     sent_note = {p["anchor"]: bool(p.get("note")) for p in sent if p["anchor"]}
+    sent_equations = {p["anchor"]: p.get("equations", []) for p in sent if p["anchor"]}
     known = {u["id"] for u in units}
     items, last, found = [], None, set()
     # paragraphs that never had an anchor (table cells, code, captions, the reference list) are matched by their text
@@ -205,6 +226,13 @@ def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[di
             elif p["changes"] or untracked:
                 items.append({"kind": "edit", "unit": unit, "sent": was, "revised": p["revised"], "changes": p["changes"],
                               "untracked": untracked} | who)
+            before, after = sent_equations.get(unit, []), p.get("equations", [])
+            if not p["deleted"] and unit in sent_equations and before != after:
+                if len(before) == len(after):
+                    items += [{"kind": "equation", "unit": unit, "index": k, "sent_xml": x, "revised_xml": y} | who
+                              for k, (x, y) in enumerate(zip(before, after)) if x != y]
+                else:
+                    items.append({"kind": "equation", "unit": unit, "index": None} | who)
         elif p["loose"]:
             if p["changes"]:  # a change in a table, code, a caption or the reference list: shown, applied by hand
                 items.append({"kind": "edit", "unit": None, "sent": p["original"], "revised": p["revised"], "changes": p["changes"],

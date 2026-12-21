@@ -37,6 +37,7 @@ export function withNoteMarks(text: string): (string | null)[] {
 }
 
 export function kindLabel(item: Pick<ReviewItem, 'kind' | 'unit' | 'structural' | 'note'>): string {
+  if (item.kind === 'equation') return 'Equation changed in Word';
   if (item.note) {
     if (item.kind === 'edit') return 'Edit in a footnote';
     if (item.kind === 'added') return 'New footnote';
@@ -57,6 +58,7 @@ export function summary(copy: Pick<ReturnedCopy, 'items'>): string {
     count('added') ? plural(count('added'), 'new paragraph') : '',
     count('removed') ? plural(count('removed'), 'removed paragraph') : '',
     count('comment') ? plural(count('comment'), 'comment') : '',
+    count('equation') ? plural(count('equation'), 'changed equation') : '',
   ].filter(Boolean);
   return parts.length ? parts.join(', ') : 'no changes or comments';
 }
@@ -77,5 +79,6 @@ export function anchorText(item: ReviewItem, accepted: boolean): string {
   if (item.kind === 'added') return accepted ? (item.text ?? '') : item.where;
   if (item.kind === 'edit') return accepted ? (item.revised ?? item.where) : (item.sent ?? item.where);
   if (item.kind === 'comment') return item.quote || item.where;
+  if (item.kind === 'equation') return item.where;
   return item.sent ?? item.where;
 }

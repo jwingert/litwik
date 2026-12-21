@@ -169,15 +169,18 @@ export type Outcome = 'accepted' | 'in part' | 'rejected' | 'resolved' | 'by han
 
 export interface ReviewItem {
   id: string;
-  kind: 'edit' | 'added' | 'removed' | 'comment';
+  kind: 'edit' | 'added' | 'removed' | 'comment' | 'equation';
   unit?: string | null;
+  /** an equation item: which equation of the paragraph changed (0 = the first), null when equations were added or removed */
+  index?: number | null;
   after?: string | null;
   author: string;
   date: string;
   /** the paragraph the item is at, as it was sent: used to find it in the draft */
   where: string;
-  sent?: string;
-  revised?: string;
+  /** an equation item's LaTeX: null when there is none (index null) or, for revised, when Word's equation could not be read */
+  sent?: string | null;
+  revised?: string | null;
   diff?: DiffRun[];
   /** an edit made without change tracking, found by comparing with what was sent */
   untracked?: boolean;
