@@ -59,7 +59,7 @@ import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import docxcopy, docxread, docxwrite, figsize, linked, remote, review, richdoc, writerkb
+from . import docxcopy, docxread, docxwrite, equations, figsize, linked, remote, review, richdoc, writerkb
 from .dbio import connect, figure_path
 from . import config
 from .config import Wiki, home
@@ -967,7 +967,8 @@ class Documents:
     def _docx(self, doc: str, folder: Path, root: richdoc.Node, out: Path, anchors: bool = False,
               corpus: set[str] | None = None) -> list[str]:
         """The document as a Word file: its own formatting (docxwrite.py), citations and reference list in the
-        document's citation style, pictures embedded. With `anchors`, each block carries a hidden bookmark. A key cited
+        document's citation style, pictures embedded, equations as Word's own (one warning names those written as
+        LaTeX instead). With `anchors`, each block carries a hidden bookmark. A key cited
         by hand that is in the corpus (`corpus`, else `_corpus()`) gets its refs.json entry first."""
         meta = self._meta(folder)
         groups = richdoc.citation_groups(root)
@@ -987,7 +988,34 @@ class Documents:
         def cite(index: int, parts: list) -> list:
             return shown[index] if index < len(shown) else ["(" + "; ".join(k for k, _ in parts) + ")"]
 
-        return notes + docxwrite.write(out, root, meta["page"], meta["title"], cite=cite, bibliography=entries, files=embedded, anchors=anchors)
+        # equations as Word's own (equations.py): each as it stands, and a numbered display equation as an in-line one
+        # set as on its own line, which docxwrite puts between tab stops with its number
+        asked: list[tuple[tuple[str, bool], str]] = []  # each equation as docxwrite asks for it, with its LaTeX as written
+        numbered: list[tuple[str, bool]] = []
+        for node in root.walk():
+            if richdoc.is_math(node):
+                asked.append(((node.attrs["data-math"], False), node.attrs["data-math"]))
+            elif richdoc.is_display_math(node):
+                latex = node.attrs["data-math-display"]
+                key = (latex, True) if node.attrs.get("data-number") == "none" else ("\\displaystyle " + latex, False)
+                if not key[1]:
+                    numbered.append(key)
+                asked.append((key, latex))
+        pairs = richdoc.equations(root) + numbered
+        found: dict[tuple[str, bool], str] = {}
+        said: list[str] = []
+        if pairs:
+            exe = pandoc()
+            omml = equations.to_omml(pairs, exe)
+            found = {pair: xml for pair, xml in zip(pairs, omml) if xml is not None}
+            missed = [latex for key, latex in asked if key not in found]
+            if missed and exe is None:
+                said.append(f"Pandoc was not found, so {len(missed)} equations are written as LaTeX (litwik get-pandoc installs it)")
+            elif missed:
+                named = "; ".join(latex[:60] for latex in missed[:10]) + (f" and {len(missed) - 10} more" if len(missed) > 10 else "")
+                said.append(f"{len(missed)} equations could not be made Word equations and are written as LaTeX: {named}")
+        return notes + docxwrite.write(out, root, meta["page"], meta["title"], cite=cite, bibliography=entries, files=embedded, anchors=anchors,
+                                       math=lambda latex, display: found.get((latex, display))) + said
 
     def _citations(self, folder: Path, meta: dict, groups: list) -> tuple[list[list], list[richdoc.Node], list[str]]:
         """Each citation as it reads in the document's style (inline content), the reference list (one node per

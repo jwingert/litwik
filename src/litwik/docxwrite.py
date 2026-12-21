@@ -22,6 +22,12 @@ carried over as they are. Page breaks fall where Word puts them, and so do page 
 `write` takes the citations already formatted (as inline HTML, from a citation processor) and the reference list;
 `anchors=True` puts a hidden bookmark at the start of each block that has an id (`_lw_<id>`), which is how a
 reviewed copy is matched back to the draft (review.py).
+
+Equations are Word's own (OMML), given by `math(latex, display)` (documents.py converts them with equations.py). An
+equation in a sentence is an `m:oMath` among the runs. One on its own line is a paragraph of its own: unnumbered, a
+centred `m:oMathPara`; numbered, an in-line `m:oMath` set as on its own line (\\displaystyle) at a centre tab stop, and
+its number "(n)" at a right tab stop at the text width, as Word lays out a numbered equation. An equation `math` cannot
+give is written as its LaTeX in text, `$LATEX$` or `$$LATEX$$`; the caller says so.
 """
 
 from __future__ import annotations
@@ -38,7 +44,8 @@ W_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" 
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
         'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
         'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
-        'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"')
+        'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" '
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"')
 PAPER = {"letter": (612.0, 792.0), "a4": (595.3, 841.9), "legal": (612.0, 1008.0)}
 ALIGN = {"left": "left", "center": "center", "right": "right", "justify": "both"}
 PSTYLE = {"h1": "Heading1", "h2": "Heading2", "h3": "Heading3", "h4": "Heading3", "h5": "Heading3", "h6": "Heading3", "title": "Title",
@@ -74,8 +81,10 @@ def colour(value: str | None) -> str | None:
 
 
 class _Writer:
-    def __init__(self, page: dict, cite, files, anchors: bool):
+    def __init__(self, page: dict, cite, files, anchors: bool, math=None):
         self.page, self.cite, self.files, self.anchors = page, cite, files, anchors
+        self.math = math or (lambda latex, display: None)
+        self.equation_number = 0  # numbered display equations written so far
         self.rels: list[tuple[str, str, str, bool]] = []  # id, type, target, external
         self.media: dict[str, bytes] = {}
         self.lists: list[str] = []  # the kind of each numbering instance: "bullet" | "number"
@@ -148,6 +157,9 @@ class _Writer:
             return "".join(self.inline(c, f) for c in shown)
         if richdoc.is_note(node):
             return self.note(node)
+        if richdoc.is_math(node):
+            latex = node.attrs["data-math"]
+            return self.math(latex, False) or self.run(f"${latex}$", f)
         tag = node.tag
         if tag == "br":
             return f"<w:r>{self.rpr(f)}<w:br/></w:r>"
@@ -341,11 +353,27 @@ class _Writer:
                 out.append(self.table(node))
             elif tag == "hr":
                 out.append('<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="999999"/></w:pBdr></w:pPr></w:p>')
+            elif richdoc.is_display_math(node):
+                out.append(self.display_math(node))
+                first_in_item = False
             elif tag == "div" and "data-page-break" in node.attrs:
                 out.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
             else:
                 out.append(self.blocks(node, lst, f, quote))
         return "".join(out)
+
+    def display_math(self, node: Node) -> str:
+        """An equation on its own line: a centred m:oMathPara, or, numbered, the equation at a centre tab stop and
+        "(n)" at a right tab stop. n counts the numbered ones from 1, whether converted or not."""
+        latex = node.attrs["data-math-display"]
+        if node.attrs.get("data-number") == "none":
+            body = self.math(latex, True) or self.run(f"$${latex}$$", {})
+            return f'<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{self.anchor(node)}{body}</w:p>'
+        self.equation_number += 1
+        body = self.math("\\displaystyle " + latex, False) or self.run(f"$${latex}$$", {})
+        tabs = f'<w:tabs><w:tab w:val="center" w:pos="{twips(self.text_width / 2)}"/><w:tab w:val="right" w:pos="{twips(self.text_width)}"/></w:tabs>'
+        tab = "<w:r><w:tab/></w:r>"
+        return f'<w:p><w:pPr>{tabs}</w:pPr>{self.anchor(node)}{tab}{body}{tab}{self.run(f"({self.equation_number})", {})}</w:p>'
 
     def figure(self, node: Node) -> str:
         """A picture and its caption. The picture takes its share of the text width; the caption is as wide as the
@@ -553,12 +581,13 @@ def _band(w: _Writer, page: dict, which: str) -> str:
 
 
 def write(out: Path, root: Node, page: dict, title: str = "", cite=None, bibliography: list[Node] | None = None, files=None,
-          anchors: bool = False, references_title: str = "References") -> list[str]:
+          anchors: bool = False, references_title: str = "References", math=None) -> list[str]:
     """Write `root` to `out` as a .docx. `cite(index, parts)` gives a citation's inline content (strings and inline
-    nodes); `bibliography` holds one node per entry; `files(src)` gives the path of an embedded file, or None.
+    nodes); `bibliography` holds one node per entry; `files(src)` gives the path of an embedded file, or None;
+    `math(latex, display)` gives an equation's OMML, or None to write its LaTeX as text (no note is made of that here).
     Returns notes about anything left out."""
     cite = cite or (lambda index, parts: ["(" + "; ".join(k for k, _ in parts) + ")"])
-    w = _Writer(page, cite, files or (lambda src: None), anchors)
+    w = _Writer(page, cite, files or (lambda src: None), anchors, math)
     body = w.blocks(root)
     if bibliography:
         body += f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{w.run(references_title, {})}</w:p>'

@@ -1,6 +1,6 @@
 """Tests for the batch conversion between LaTeX and Word's equations (equations.py), for the writer's equation
 palette (web/src/lib/equationPalette.json), each entry of which Pandoc must be able to convert, and for equations in
-the document model (richdoc.py) and in an agent's edits (documents.py).
+the document model (richdoc.py), in an agent's edits and in the Word file (documents.py, docxwrite.py).
 Run:  litwik's Python:  python tests/test_equations.py
 Needs Pandoc (programs.pandoc(): on PATH, or litwik's own); a missing Pandoc fails the script. The documents are made
 in a temp wiki with no knowledge base. Exit code 0 when every check passes.
@@ -188,10 +188,94 @@ def test_equations_in_order() -> None:
     check(got == [("a", False), ("b", True), ("y", False)], f"every equation in document order, a footnote's where its number stands ({got})")
 
 
+# ------------------------------------------------------------------------------------------ the Word file
+def document_xml(path) -> str:
+    import zipfile
+
+    with zipfile.ZipFile(path) as z:
+        return z.read("word/document.xml").decode("utf-8")
+
+
+def paragraphs_of(xml: str) -> list[str]:
+    import re
+
+    return re.findall(r"<w:p>.*?</w:p>|<w:p\s[^>]*>.*?</w:p>", xml, re.S)
+
+
+def exported(title: str, html_text: str) -> tuple[str, list[str]]:
+    doc = docs().create(title)["id"]
+    docs().save(doc, html_text, None)
+    done = docs().export(doc)
+    return document_xml(done["file"]), done["warnings"]
+
+
+def test_export_native_equations() -> None:
+    xml, warnings = exported("Native", '<p data-id="p1">Let <span data-math="x^2"></span> be.</p>\n'
+                                       '<div data-id="d1" data-number="none" data-math-display="\\sum_i x_i"></div>\n')
+    import re
+
+    outside = re.sub(r"<m:oMathPara>.*?</m:oMathPara>", "", xml, flags=re.S)
+    check(outside.count("<m:oMath>") == 1, f"one <m:oMath> outside any m:oMathPara ({outside.count('<m:oMath>')})")
+    check(xml.count("<m:oMathPara>") == 1, f"one <m:oMathPara> ({xml.count('<m:oMathPara>')})")
+    check("$" not in xml, "no $ in word/document.xml")
+    import xml.etree.ElementTree as ET
+
+    try:
+        ET.fromstring(xml.encode("utf-8"))
+        formed = True
+    except ET.ParseError:
+        formed = False
+    check(formed, "word/document.xml is well-formed XML")
+    check('xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"' in xml, "the math namespace is declared")
+    check(not any("equation" in w for w in warnings), f"no equation warning ({warnings})")
+
+
+def test_display_numbering() -> None:
+    import re
+
+    xml, _ = exported("Numbering", '<div data-id="d1" data-math-display="a+b"></div>\n'
+                                   '<div data-id="d2" data-number="none" data-math-display="c"></div>\n'
+                                   '<div data-id="d3" data-math-display="\\frac{a}{"></div>\n')
+    paras = [p for p in paragraphs_of(xml) if "m:oMath" in p or "$$" in p]
+    check(len(paras) == 3, f"three equation paragraphs ({len(paras)})")
+    if len(paras) != 3:
+        return
+    first, second, third = paras
+    check("<m:oMath>" in first and "<m:oMathPara>" not in first and first.index("<m:oMath>") < first.index("(1)"),
+          "the first equation is an in-line <m:oMath> in its paragraph with the text (1) after it")
+    check('w:val="center"' in first and 'w:val="right"' in first and first.count("<w:tab/>") == 2, "a centre and a right tab stop, two tabs")
+    check(xml.index("(1)") < xml.index("<m:oMathPara>"), "(1) stands before the next equation")
+    check("<m:oMathPara>" in second and not re.search(r">\(\d+\)</w:t>", second), "the second is an <m:oMathPara> with no number")
+    check("$$\\frac{a}{$$" in third and "(2)" in third, f"the third is written $$\\frac{{a}}{{$$ and numbered (2) ({third[-200:]})")
+    check("(3)" not in xml, "no (3)")
+
+
+def test_bad_latex_warns() -> None:
+    xml, warnings = exported("Bad", '<p data-id="p1">Good <span data-math="y"></span> and bad <span data-math="\\frac{a}{"></span>.</p>\n')
+    check(xml.count("<m:oMath>") == 1, f"one native equation ({xml.count('<m:oMath>')})")
+    check("$\\frac{a}{$" in xml, "the bad one is the text $\\frac{a}{$")
+    said = [w for w in warnings if "equations" in w]
+    check(said == ["1 equations could not be made Word equations and are written as LaTeX: \\frac{a}{"], f"the warning ({said})")
+
+
+def test_export_without_pandoc() -> None:
+    found = documents.pandoc
+    documents.pandoc = lambda: None
+    try:
+        xml, warnings = exported("No Pandoc", '<p data-id="p1">Let <span data-math="x^2"></span> be.</p>\n'
+                                              '<div data-id="d1" data-math-display="y"></div>\n')
+    finally:
+        documents.pandoc = found
+    check("$x^2$" in xml and "<m:oMath" not in xml, "without Pandoc $x^2$ is text")
+    said = [w for w in warnings if "equations" in w]
+    check(said == ["Pandoc was not found, so 2 equations are written as LaTeX (litwik get-pandoc installs it)"], f"one warning ({said})")
+
+
 if PANDOC:
     for test in (test_to_omml_inline_and_display, test_bad_latex_alone, test_from_omml_round_trip, test_from_omml_refuses, test_no_pandoc,
                  test_palette_converts, test_latex_attribute_roundtrip, test_review_merge_keeps_equation, test_agent_markdown_equations,
-                 test_agent_refusals, test_replace_keeps_equation_identity, test_equations_in_order):
+                 test_agent_refusals, test_replace_keeps_equation_identity, test_equations_in_order, test_export_native_equations,
+                 test_display_numbering, test_bad_latex_warns, test_export_without_pandoc):
         print(f"== {test.__name__}")
         try:
             test()
