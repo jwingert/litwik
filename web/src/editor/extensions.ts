@@ -602,7 +602,8 @@ export const PageBreak = Node.create({
   },
 });
 
-/** Where a run of text sits in the document: positions to select, or null. Inline nodes without text are stepped over. */
+/** Where a run of text sits in the document: positions to select, or null. An in-line equation is read as `$LATEX$`,
+    the way an agent writes it, and is found whole; other inline nodes without text are stepped over. */
 export function findText(doc: ProseNode, text: string): { from: number; to: number } | null {
   const wanted = text.trim();
   if (!wanted) return null;
@@ -610,19 +611,28 @@ export function findText(doc: ProseNode, text: string): { from: number; to: numb
   doc.descendants((node, pos) => {
     if (found) return false;
     if (!node.isTextblock) return true;
-    const map: number[] = []; // for each character of the block's text, its position in the document
+    // for each character of the block's text, where it starts and ends in the document (each character of an
+    // equation starts and ends where the equation does)
+    const starts: number[] = [];
+    const ends: number[] = [];
     let content = '';
     node.forEach((child, offset) => {
-      if (!child.isText) return;
-      const value = child.text ?? '';
-      for (let i = 0; i < value.length; i += 1) map.push(pos + 1 + offset + i);
+      const at = pos + 1 + offset;
+      let value = '';
+      if (child.type.name === 'mathInline') value = `$${String(child.attrs.latex ?? '')}$`;
+      else if (child.isText) value = child.text ?? '';
+      else return;
+      for (let i = 0; i < value.length; i += 1) {
+        starts.push(child.isText ? at + i : at);
+        ends.push(child.isText ? at + i + 1 : at + child.nodeSize);
+      }
       content += value;
     });
     const at = content.indexOf(wanted);
     if (at >= 0) {
-      const last = map[at + wanted.length - 1];
-      const first = map[at];
-      if (first !== undefined && last !== undefined) found = { from: first, to: last + 1 };
+      const first = starts[at];
+      const last = ends[at + wanted.length - 1];
+      if (first !== undefined && last !== undefined) found = { from: first, to: last };
     }
     return false;
   });

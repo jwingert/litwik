@@ -174,6 +174,10 @@ export class MathView implements NodeView {
     const changed = node.attrs.latex !== this.node.attrs.latex;
     this.node = node;
     if (changed && !this.field) this.draw();
+    // a change from outside the field (an agent's edit, a review, an undo) is shown in the open field, silently:
+    // the field's next keystroke then starts from it instead of writing the old value back over it
+    const latex = this.latex();
+    if (this.field && cleanLatex(this.field.getValue('latex')) !== latex) this.field.setValue(latex, { silenceNotifications: true });
     return true;
   }
 
