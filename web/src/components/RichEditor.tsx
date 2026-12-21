@@ -17,6 +17,7 @@ import { Footnote, type FootnoteView } from '../editor/footnote';
 import { MathDisplay, MathInline, MathView } from '../editor/math';
 import { Pages } from '../editor/pages';
 import { References } from '../editor/references';
+import { BoxedDocument, TextBox } from '../editor/textbox';
 import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
 import { type Crop, cropValue, parseCrop, widthAfterCrop } from '../lib/crop';
@@ -135,7 +136,9 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   const editor = useEditor({
     extensions: [
       // (the editor's own drop cursor is off: editor/dropline.ts draws the place of a drop)
-      StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true }, dropcursor: false }),
+      StarterKit.configure({ document: false, heading: { levels: [1, 2, 3] }, link: { openOnClick: false, autolink: true }, dropcursor: false }),
+      // (the document is StarterKit's with a place for text boxes, at its top level only)
+      BoxedDocument,
       TextStyleKit.configure({ lineHeight: false }),
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       Subscript,
@@ -152,6 +155,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       KeptSelection,
       MathInline,
       MathDisplay,
+      TextBox,
       // a footnote's text can hold equations too
       Footnote.extend({ content: '(text | citation | mathInline)*' }),
       Pages,

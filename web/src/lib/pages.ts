@@ -64,6 +64,21 @@ export function floatsOnPage(wrap: unknown): boolean {
 
 export type BlockKind = 'text' | 'table' | 'figure' | 'float' | 'break' | 'other';
 
+/** the blocks whose lines go from page to page */
+const TEXT = new Set(['paragraph', 'heading', 'bulletList', 'orderedList', 'blockquote', 'codeBlock']);
+
+/** What kind of block a top-level node of this name is on the page, with this wrapping. A picture or a text box goes
+    to a page whole, or floats beside the text when it is wrapped left or right; a display equation goes whole, as a
+    picture does. */
+export function kindOf(name: string, wrap: unknown): BlockKind {
+  if (name === 'table') return 'table';
+  if (name === 'figure' || name === 'textBox') return floatsOnPage(wrap) ? 'float' : 'figure';
+  if (name === 'mathDisplay') return 'figure';
+  if (name === 'pageBreak') return 'break';
+  if (TEXT.has(name)) return 'text';
+  return 'other';
+}
+
 export interface Block {
   /** the position before the block in the document, and after it */
   pos: number;

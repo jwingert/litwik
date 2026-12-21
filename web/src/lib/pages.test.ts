@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { type Block, carriedOver, type Closing, cutRow, divide, EMPTY_PLAN, floatsOnPage, type Geometry, keepTogether, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, room, type Span, spaceStop, type Split, textEnd } from './pages';
+import { type Block, carriedOver, type Closing, cutRow, divide, EMPTY_PLAN, floatsOnPage, type Geometry, keepTogether, kindOf, type Line, linesOf, mapPlan, type Measure, NEW_END, type Note, pageCount, type Plan, revise, room, type Span, spaceStop, type Split, textEnd } from './pages';
 
 /* Pages 100 high with 20 between them: page 1's text is 0-100, the gap 100-120, page 2's text 120-220. The rule above a page's notes takes 6. */
 const GEO: Geometry = { text: 100, gap: 20, rule: 6 };
@@ -48,6 +48,17 @@ describe('floatsOnPage', () => {
     expect(floatsOnPage('left')).toBe(true);
     expect(floatsOnPage('right')).toBe(true);
     for (const wrap of ['none', 'both', '', null, undefined]) expect(floatsOnPage(wrap), String(wrap)).toBe(false);
+  });
+});
+
+describe('kindOf', () => {
+  it('test_kind_of_box', () => {
+    expect(kindOf('textBox', null)).toBe('figure');
+    expect(kindOf('textBox', 'left')).toBe('float');
+    expect(kindOf('textBox', 'both')).toBe('figure');
+    expect(kindOf('figure', 'right')).toBe('float');
+    expect(kindOf('mathDisplay', null)).toBe('figure');
+    expect(kindOf('paragraph', null)).toBe('text');
   });
 });
 

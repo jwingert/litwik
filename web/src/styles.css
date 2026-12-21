@@ -3167,6 +3167,117 @@ mark {
   pointer-events: none;
 }
 
+/* A text box (editor/textbox.ts) is laid out as a table, as a picture is, so the browser carries it whole below a
+   page gap. Its width (a share of the text width) is set on it by its view. Centred unless aligned left or right;
+   wrapped left or right it floats, and wrapped on both sides it stands centred, as a picture does. */
+.sheet .textbox {
+  position: relative;
+  display: table;
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 6pt auto var(--after, 8pt);
+  border: 1px solid currentColor;
+  table-layout: fixed;
+}
+
+.sheet .textbox[data-align='left'] {
+  margin-left: 0;
+}
+
+.sheet .textbox[data-align='right'] {
+  margin-right: 0;
+}
+
+/* no `clear` here, as for a wrapped picture */
+.sheet .textbox[data-wrap='left'] {
+  float: left;
+  margin: 3pt 12pt 6pt 0;
+}
+
+.sheet .textbox[data-wrap='right'] {
+  float: right;
+  margin: 3pt 0 6pt 12pt;
+}
+
+/* a box without a border shows its edge only under the mouse, and never on paper */
+.sheet .textbox[data-border='none'] {
+  border-color: transparent;
+}
+
+.sheet .textbox[data-border='none']:hover,
+.sheet .textbox[data-border='none'].textbox--active {
+  outline: 1px dashed #a8a29e;
+  outline-offset: -1px;
+}
+
+.textbox__body {
+  padding: 4pt 6pt;
+}
+
+.textbox__body > :first-child {
+  margin-top: 0;
+}
+
+.textbox__body > :last-child {
+  margin-bottom: 0;
+}
+
+/* the handle the box is moved by: a bar along its top */
+.textbox__handle {
+  position: absolute;
+  top: -9px;
+  left: 50%;
+  display: none;
+  width: 28px;
+  height: 8px;
+  border: 1px solid #fff;
+  border-radius: 3px;
+  background: #c2410c;
+  cursor: grab;
+  transform: translateX(-50%);
+}
+
+.textbox__grip {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  display: none;
+  width: 11px;
+  height: 11px;
+  border: 1px solid #fff;
+  border-radius: 2px;
+  background: #c2410c;
+  cursor: nwse-resize;
+}
+
+.sheet .textbox[data-wrap='right'] .textbox__grip,
+.sheet .textbox[data-align='right']:not([data-wrap]) .textbox__grip {
+  right: auto;
+  left: -5px;
+  cursor: nesw-resize;
+}
+
+.sheet .textbox:hover > :is(.textbox__handle, .textbox__grip),
+.sheet .textbox.textbox--active > :is(.textbox__handle, .textbox__grip),
+.sheet .textbox.ProseMirror-selectednode > :is(.textbox__handle, .textbox__grip) {
+  display: block;
+}
+
+.sheet .textbox.ProseMirror-selectednode {
+  outline: 2px solid #c2410c;
+}
+
+@media print {
+  .sheet .textbox[data-border='none'] {
+    outline: none;
+  }
+
+  .textbox__handle,
+  .textbox__grip {
+    display: none !important;
+  }
+}
+
 /* A table is lifted out of the flow of the text, so that the gaps between pages neither move it nor squeeze it;
    its holder keeps its place, as tall as the table (editor/pages.ts sets the height). */
 .sheet .tableWrapper {

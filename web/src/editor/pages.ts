@@ -34,7 +34,7 @@ import { Plugin, PluginKey, Selection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 
 import type { Band } from '../lib/page';
-import { type Block, type BlockKind, carriedOver, EMPTY_PLAN, floatsOnPage, type Geometry, type Line, linesOf, mapPlan, type Measure, type Note, pageCount, type Plan, revise, type Span, textEnd } from '../lib/pages';
+import { type Block, carriedOver, EMPTY_PLAN, floatsOnPage, type Geometry, kindOf, type Line, linesOf, mapPlan, type Measure, type Note, pageCount, type Plan, revise, type Span, textEnd } from '../lib/pages';
 
 export interface PagesStorage {
   /** a page's text height and the gap between two pages' text, in CSS pixels; null until the page is set up */
@@ -54,7 +54,6 @@ declare module '@tiptap/core' {
 }
 
 const KEY = new PluginKey<Plan>('pages');
-const TEXT = new Set(['paragraph', 'heading', 'bulletList', 'orderedList', 'blockquote', 'codeBlock']);
 const TEXTBLOCKS = 'p, h1, h2, h3, pre';
 /** how long one run of corrections may hold the page before it lets the browser draw and goes on */
 const BUDGET_MS = 28;
@@ -382,7 +381,7 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
       const flowTop = (el: Element): number => {
         // where a wrapped picture would stand if nothing held it down: under the block before it
         let prev = el.previousElementSibling;
-        while (prev && (prev.classList.contains('pageflow') || prev.matches('figure[data-wrap="left"], figure[data-wrap="right"]'))) prev = prev.previousElementSibling;
+        while (prev && (prev.classList.contains('pageflow') || prev.matches('figure[data-wrap="left"], figure[data-wrap="right"], div.textbox[data-wrap="left"], div.textbox[data-wrap="right"]'))) prev = prev.previousElementSibling;
         if (!prev) return el.parentElement ? span(el.parentElement).top : 0;
         return span(prev).bottom + (parseFloat(getComputedStyle(prev).marginBottom) || 0);
       };
@@ -394,9 +393,15 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
         const dom = view.nodeDOM(pos);
         if (!(dom instanceof HTMLElement)) return null;
         const name = node.type.name;
-        const wrapped = name === 'figure' && floatsOnPage(node.attrs.wrap);
-        // (a display equation goes to a page whole, as a picture does)
-        const kind: BlockKind = name === 'table' ? 'table' : name === 'figure' ? (wrapped ? 'float' : 'figure') : name === 'mathDisplay' ? 'figure' : name === 'pageBreak' ? 'break' : TEXT.has(name) ? 'text' : 'other';
+        let wrap: unknown = node.attrs.wrap;
+        // A wrapped text box taller than a page's text is paged as a box standing in the text: so the backstop for
+        // one taller than a page (lib/pages.ts, `tooTall`) stops it adding pages without end.
+        if (name === 'textBox' && floatsOnPage(wrap)) {
+          const geo = geometry();
+          const drawn = span(dom);
+          if (geo && drawn.bottom - drawn.top > geo.text * snap) wrap = null;
+        }
+        const kind = kindOf(name, wrap);
         const el = kind === 'table' ? (dom.querySelector<HTMLElement>('table') ?? dom) : dom;
         const one: Block = { pos, end: pos + node.nodeSize, kind, heading: name === 'heading', id: String(node.attrs.id ?? ''), ...span(el) };
         if (kind === 'float') {
@@ -478,12 +483,13 @@ export const Pages = Extension.create<Record<string, never>, PagesStorage>({
           const i = all.findIndex((l) => l.top <= middle && middle <= l.bottom);
           const line = all[i] ?? at;
           // The lines that go with the number's line from page to page: the first two of a paragraph, its last two,
-          // all of three or fewer. (Not inside a table: its rows are not divided.)
+          // all of three or fewer. (Not inside a table: its rows are not divided; nor inside a text box, which goes
+          // to a page whole with its notes.)
           const of = all.length;
           let lead = 0;
           let trail = 0;
           let after = 0;
-          if (holder && i >= 0 && !holder.closest('table')) {
+          if (holder && i >= 0 && !holder.closest('table') && !holder.closest('.textbox')) {
             if (of <= 3) [lead, trail] = [i, of - 1 - i];
             else if (i <= 1) [lead, trail] = [i, 1 - i];
             else if (i >= of - 2) [lead, trail] = [i - (of - 2), of - 1 - i];
