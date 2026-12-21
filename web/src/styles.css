@@ -2138,6 +2138,14 @@ mark {
   cursor: pointer;
 }
 
+/* a tool that shows its name beside its icon */
+.tool.tool--word {
+  gap: 4px;
+  width: auto;
+  padding: 0 6px;
+  font-size: 12.5px;
+}
+
 .tool:hover:not(:disabled) {
   background: var(--surface-2);
   color: var(--text);

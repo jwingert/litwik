@@ -11,8 +11,46 @@
 
 import { mergeAttributes, Node } from '@tiptap/core';
 import type { Node as ProseNode } from '@tiptap/pm/model';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { type EditorState, NodeSelection, Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
+
+import { boxTargets } from '../lib/textbox';
+
+export interface TextBoxAttrs {
+  /** percent of the text width, 10–100 */
+  width?: number;
+  /** null: centred */
+  align?: 'left' | 'right' | null;
+  /** null: none */
+  wrap?: 'left' | 'right' | 'both' | null;
+  border?: boolean;
+}
+
+declare module '@tiptap/core' {
+  interface Commands<ReturnType> {
+    textBox: {
+      /** the selected paragraphs and display equations in a new box; with none selected, an empty box after the block
+          the cursor is in, with the cursor in it. Nothing in a box. */
+      insertTextBox: () => ReturnType;
+      /** change the box the cursor (or the node selection) is in; a wrap drops the box's align */
+      setTextBox: (attrs: TextBoxAttrs) => ReturnType;
+      /** the box's paragraphs and equations where it stood, ids kept, and no box */
+      removeTextBox: () => ReturnType;
+    };
+  }
+}
+
+/** the box the selection is in or is, and where it starts; null when there is none */
+function boxAt(state: EditorState): { pos: number; node: ProseNode } | null {
+  const selected = state.selection instanceof NodeSelection ? state.selection.node : null;
+  if (selected?.type.name === 'textBox') return { pos: state.selection.from, node: selected };
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    const node = $from.node(depth);
+    if (node.type.name === 'textBox') return { pos: $from.before(depth), node };
+  }
+  return null;
+}
 
 /** The document with a place for text boxes: blocks, and at the top level only, boxes. It is TipTap's Document
     (StarterKit's, turned off with `document: false`) with that content, made here, since the Document package is
@@ -151,6 +189,70 @@ export const TextBox = Node.create({
         stopEvent: (event) => event.target === grip,
         ignoreMutation: (mutation) => !body.contains(mutation.target),
       };
+    };
+  },
+  addCommands() {
+    return {
+      insertTextBox:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const { from, to, $from, $to } = state.selection;
+          const inBox = (depth: number, $pos: typeof $from): boolean => depth > 0 && ($pos.node(depth).type.name === 'textBox' || inBox(depth - 1, $pos));
+          if (boxAt(state) || inBox($to.depth, $to)) return false;
+          const type = state.schema.nodes.textBox;
+          const paragraph = state.schema.nodes.paragraph;
+          if (!type || !paragraph) return false;
+          const targets = boxTargets(state.doc, from, to);
+          if (targets) {
+            const blocks: ProseNode[] = [];
+            state.doc.nodesBetween(targets.from, targets.to, (node) => {
+              blocks.push(node);
+              return false; // (the top-level blocks only)
+            });
+            if (dispatch) {
+              tr.replaceWith(targets.from, targets.to, type.create(null, blocks));
+              // the same text stays selected, now one deeper
+              tr.setSelection(TextSelection.between(tr.doc.resolve(from + 1), tr.doc.resolve(to + 1))).scrollIntoView();
+            }
+            return true;
+          }
+          // after the top-level block the cursor is in (or that is selected)
+          const after = $from.depth > 0 ? $from.after(1) : state.selection instanceof NodeSelection ? state.selection.to : -1;
+          if (after < 0) return false;
+          if (dispatch) {
+            tr.insert(after, type.create(null, paragraph.create()));
+            tr.setSelection(TextSelection.create(tr.doc, after + 2)).scrollIntoView();
+          }
+          return true;
+        },
+      setTextBox:
+        (attrs) =>
+        ({ state, tr, dispatch }) => {
+          const box = boxAt(state);
+          if (!box) return false;
+          const next: Record<string, unknown> = { ...box.node.attrs };
+          for (const [key, value] of Object.entries(attrs)) if (value !== undefined) next[key] = value;
+          if (attrs.wrap) next.align = null;
+          if (dispatch) tr.setNodeMarkup(box.pos, undefined, next);
+          return true;
+        },
+      removeTextBox:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const box = boxAt(state);
+          if (!box) return false;
+          if (dispatch) {
+            const { from, to } = state.selection;
+            const end = box.pos + box.node.nodeSize;
+            tr.replaceWith(box.pos, end, box.node.content);
+            // a selection in the box stays on the same text, now one shallower; the box itself selected: its first block
+            const inside = from > box.pos && to < end;
+            if (inside && state.selection instanceof TextSelection) tr.setSelection(TextSelection.between(tr.doc.resolve(from - 1), tr.doc.resolve(to - 1)));
+            else tr.setSelection(Selection.near(tr.doc.resolve(inside ? from - 1 : box.pos)));
+            tr.scrollIntoView();
+          }
+          return true;
+        },
     };
   },
   addProseMirrorPlugins() {

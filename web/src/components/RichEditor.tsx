@@ -4,7 +4,7 @@ import Superscript from '@tiptap/extension-superscript';
 import { TableKit } from '@tiptap/extension-table';
 import { TextAlign } from '@tiptap/extension-text-align';
 import { TextStyleKit } from '@tiptap/extension-text-style';
-import type { Transaction } from '@tiptap/pm/state';
+import { Selection, type Transaction } from '@tiptap/pm/state';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
 import StarterKit from '@tiptap/starter-kit';
@@ -17,7 +17,7 @@ import { Footnote, type FootnoteView } from '../editor/footnote';
 import { MathDisplay, MathInline, MathView } from '../editor/math';
 import { Pages } from '../editor/pages';
 import { References } from '../editor/references';
-import { BoxedDocument, TextBox } from '../editor/textbox';
+import { BoxedDocument, TextBox, type TextBoxAttrs } from '../editor/textbox';
 import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
 import { type Crop, cropValue, parseCrop, widthAfterCrop } from '../lib/crop';
@@ -509,11 +509,33 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     if (!math || math.at() === undefined) return false;
     event.preventDefault();
     setMenu(null);
+    setBoxMenu(null);
     setEquationMenu({ x: event.clientX, y: event.clientY, math });
+    return true;
+  };
+  // A text box's own menu, on a right click on its handle, border or padding (in its text the browser's menu stays).
+  const [boxMenu, setBoxMenu] = useState<{ x: number; y: number } | null>(null);
+  const onBoxMenu = (event: ReactMouseEvent<HTMLDivElement>): boolean => {
+    const el = event.target instanceof Element ? event.target : null;
+    if (!el || !editor || !el.matches('.textbox, .textbox__handle, .textbox__body, .textbox__grip')) return false;
+    const dom = el.closest('.textbox');
+    let at = -1;
+    editor.state.doc.forEach((n, pos) => {
+      if (at < 0 && n.type.name === 'textBox' && editor.view.nodeDOM(pos) === dom) at = pos;
+    });
+    if (at < 0) return false;
+    event.preventDefault();
+    // the menu's commands act on the box the cursor is in: it goes to the start of the box's text
+    const { state } = editor;
+    editor.view.dispatch(state.tr.setSelection(Selection.near(state.doc.resolve(at + 1))));
+    setMenu(null);
+    setEquationMenu(null);
+    setBoxMenu({ x: event.clientX, y: event.clientY });
     return true;
   };
   const onSheetMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
     if (onEquationMenu(event)) return;
+    if (onBoxMenu(event)) return;
     const figure = event.target instanceof Element && event.target.closest('.figure__frame') ? event.target.closest('figure') : null;
     if (!figure || !editor) return;
     let at = -1;
@@ -525,9 +547,10 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     event.preventDefault();
     editor.chain().setNodeSelection(at).run(); // the menu's commands act on the picture that is selected
     setEquationMenu(null);
+    setBoxMenu(null);
     setMenu({ x: event.clientX, y: event.clientY });
   };
-  const menuOpen = menu !== null || equationMenu !== null;
+  const menuOpen = menu !== null || equationMenu !== null || boxMenu !== null;
   useEffect(() => {
     if (!menuOpen) return undefined;
     const away = (event: Event): void => {
@@ -536,6 +559,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       if (event.type === 'blur' && event.target !== window) return; // (the window itself lost the focus, not a field in it)
       setMenu(null);
       setEquationMenu(null);
+      setBoxMenu(null);
     };
     for (const name of ['mousedown', 'keydown', 'wheel', 'resize', 'blur']) window.addEventListener(name, away, true);
     return () => {
@@ -551,6 +575,11 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   };
   const menuDo = (act: () => void) => (): void => {
     setMenu(null);
+    act();
+  };
+  const boxNow = boxMenu && editor?.isActive('textBox') ? (editor.getAttributes('textBox') as TextBoxAttrs) : null;
+  const boxDo = (act: () => void) => (): void => {
+    setBoxMenu(null);
     act();
   };
   /** One of the equation menu's commands, on the equation where it now is (in the document's editor or a footnote's).
@@ -753,6 +782,61 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
             Move down
           </button>
           <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={menuDo(() => editor.chain().focus().deleteNode('figure').run())}>
+            Delete
+          </button>
+        </div>
+      ) : null}
+      {boxMenu && editor && boxNow ? (
+        <div className="popover menu contextmenu" role="menu" aria-label="Text box" style={{ left: Math.min(boxMenu.x, window.innerWidth - 300), top: Math.min(boxMenu.y, window.innerHeight - 380) }}>
+          {(
+            [
+              ['Align left', 'left'],
+              ['Centre', null],
+              ['Align right', 'right'],
+            ] as const
+          ).map(([label, align]) => (
+            <button
+              key={label}
+              type="button"
+              role="menuitemradio"
+              aria-checked={!boxNow.wrap && (boxNow.align ?? null) === align}
+              disabled={Boolean(boxNow.wrap)}
+              title={boxNow.wrap ? 'A wrapped box stands on the side the text flows past it: choose Top and bottom first' : undefined}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={boxDo(() => editor.chain().focus().setTextBox({ align }).run())}
+            >
+              {label}
+            </button>
+          ))}
+          <hr />
+          {(
+            [
+              [null, 'Top and bottom'],
+              ['left', 'Square: box on the left'],
+              ['right', 'Square: box on the right'],
+              ['both', 'Square: text on both sides (in Word only)'],
+            ] as const
+          ).map(([wrap, label]) => (
+            <button key={label} type="button" role="menuitemradio" aria-checked={(boxNow.wrap ?? null) === wrap} onMouseDown={(e) => e.preventDefault()} onClick={boxDo(() => editor.chain().focus().setTextBox({ wrap }).run())}>
+              {label}
+            </button>
+          ))}
+          <hr />
+          <button type="button" role="menuitemcheckbox" aria-checked={boxNow.border !== false} onMouseDown={(e) => e.preventDefault()} onClick={boxDo(() => editor.chain().focus().setTextBox({ border: boxNow.border === false }).run())}>
+            Border
+          </button>
+          <hr />
+          <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={boxDo(() => editor.chain().focus().removeTextBox().run())}>
+            Remove box, keep text
+          </button>
+          <hr />
+          <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={boxDo(() => editor.chain().focus().moveBlock('up').run())}>
+            Move up
+          </button>
+          <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={boxDo(() => editor.chain().focus().moveBlock('down').run())}>
+            Move down
+          </button>
+          <button type="button" role="menuitem" onMouseDown={(e) => e.preventDefault()} onClick={boxDo(() => editor.chain().focus().deleteNode('textBox').run())}>
             Delete
           </button>
         </div>

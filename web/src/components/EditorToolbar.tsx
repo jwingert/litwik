@@ -27,6 +27,7 @@ import {
   RemoveFormatting,
   SeparatorHorizontal,
   Sigma,
+  SquareDashed,
   Strikethrough,
   Subscript as SubscriptIcon,
   Superscript as SuperscriptIcon,
@@ -105,6 +106,7 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, 
         canSplit: e.can().splitCell(),
         link: (e.getAttributes('link').href as string | undefined) ?? '',
         equation: e.can().insertEquation(),
+        textBox: e.can().insertTextBox(),
         canUndo: e.can().undo(),
         canRedo: e.can().redo(),
       };
@@ -276,6 +278,17 @@ export function EditorToolbar({ editor, page, onPage, zoom, onZoom, onCitation, 
           () => run().insertFootnote().run(),
         )}
         {button('Equation (Alt+=): on its own line in an empty paragraph, in the sentence in text', <Sigma size={15} />, () => editor.commands.insertEquation(), false, !s.equation)}
+        <button
+          type="button"
+          className="tool tool--word"
+          title="Text box: puts the selected paragraphs in a box, or adds an empty box"
+          disabled={!s.textBox}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => run().insertTextBox().run()}
+        >
+          <SquareDashed size={15} />
+          <span>Text box</span>
+        </button>
         {button('Picture from this computer', <ImageUp size={15} />, () => file.current?.click())}
         <input
           ref={file}
