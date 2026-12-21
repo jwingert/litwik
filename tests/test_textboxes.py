@@ -346,6 +346,81 @@ def test_import_word_text_box() -> None:
     check("1 text boxes held lists, tables or pictures; those follow their box." in got["notes"], f"the notes say the table follows its box ({got['notes']})")
 
 
+# [AGENT EDIT START | agent: claude | user: wingertj | reason: plan task 3 fix round 1 - per-shape box settings, empty framed box with a page break, note for a framed box's moved blocks | date: 2026-12-21]
+def word_docx(body: str, files: dict[str, bytes] | None = None) -> bytes:
+    """A hand-made .docx with this body on a Letter page with 72 pt margins (468 pt of text width)."""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", f'<?xml version="1.0"?><w:document {WORD_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+                                        'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+                                        f'<w:body>{body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>'
+                                        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>')
+        for name, data in (files or {}).items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def word_drawing(cx: int, side: str, wrap: bool, line: str, text: str) -> str:
+    """A Word text box's drawing: cx EMU wide at `side`, square wrapping or none, its a:ln as given."""
+    return ('<w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">'
+            f'<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:align>{side}</wp:align></wp:positionH>'
+            f'<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="914400"/>'
+            + ('<wp:wrapSquare wrapText="bothSides"/>' if wrap else '<wp:wrapTopAndBottom/>')
+            + '<wp:docPr id="1" name="Text Box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+            f'<wps:wsp><wps:spPr>{line}</wps:spPr><wps:txbx><w:txbxContent>{word_p(text)}</w:txbxContent></wps:txbx></wps:wsp>'
+            '</a:graphicData></a:graphic></wp:anchor></w:drawing>')
+
+
+def test_import_two_shapes_own_settings() -> None:
+    from litwik import docxread
+
+    # two drawings in one Choice: each box takes its own drawing's width, side and border
+    first = word_drawing(1371600, "left", False, '<a:ln><a:noFill/></a:ln>', "First.")    # 108 pt, aligned left, no border
+    second = word_drawing(2743200, "right", True, '<a:ln w="6350"><a:solidFill/></a:ln>', "Second.")  # 216 pt, wrapped right, a border
+    body = f'<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps">{first}{second}</mc:Choice><mc:Fallback/></mc:AlternateContent></w:r></w:p>'
+    got = docxread.read(word_docx(body), "two.docx")
+    boxes = [n for n in tops(richdoc.parse(got["html"])) if richdoc.is_text_box(n)]
+    check(len(boxes) == 2, f"two boxes ({got['html']!r})")
+    if len(boxes) == 2:
+        a, b = box_attrs(boxes[0]), box_attrs(boxes[1])
+        check(held_texts(boxes[0]) == ["First."] and a.get("data-width") == str(round(100 * 108 / 468)) and a.get("data-align") == "left"
+              and "data-wrap" not in a and a.get("data-border") == "none", f"the first box keeps its own settings ({a})")
+        check(held_texts(boxes[1]) == ["Second."] and b.get("data-width") == str(round(100 * 216 / 468)) and b.get("data-wrap") == "right"
+              and "data-align" not in b and "data-border" not in b, f"the second box keeps its own settings ({b})")
+
+
+def test_import_empty_frame_page_break() -> None:
+    from litwik import docxread
+
+    body = ('<w:p><w:r><w:t>Before.</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:pageBreakBefore/><w:framePr w:w="4680" w:wrap="around" w:xAlign="right"/>'
+            '<w:pBdr><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/></w:pBdr></w:pPr></w:p>')
+    got = docxread.read(word_docx(body), "empty.docx")
+    boxes = [n for n in tops(richdoc.parse(got["html"])) if richdoc.is_text_box(n)]
+    check(len(boxes) == 1 and held_texts(boxes[0]) == [""] and "<hr" not in got["html"],
+          f"an empty framed paragraph after a page break is one empty box, no rule ({got['html']!r})")
+    check("1 text boxes kept as text boxes." in got["notes"], f"the notes count the box ({got['notes']})")
+
+
+def test_import_framed_picture_note() -> None:
+    from litwik import docxread
+
+    pic = ('<w:drawing><wp:inline><wp:extent cx="635000" cy="635000"/><wp:docPr id="2" name="Picture"/><a:graphic>'
+           '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId9"/></pic:blipFill></pic:pic>'
+           '</a:graphicData></a:graphic></wp:inline></w:drawing>')
+    body = f'<w:p><w:pPr><w:framePr w:w="4680" w:wrap="around" w:xAlign="left"/></w:pPr><w:r><w:t>Words and </w:t></w:r><w:r>{pic}</w:r></w:p>'
+    rels = ('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/></Relationships>')
+    got = docxread.read(word_docx(body, {"word/_rels/document.xml.rels": rels, "word/media/a.png": b"\x89PNG\r\n\x1a\n"}), "pic.docx")
+    check("<img" in got["html"], f"the picture is kept ({got['html']!r})")
+    check("1 text boxes held lists, tables or pictures; those follow their box." in got["notes"],
+          f"the notes say the framed box's picture paragraph follows it ({got['notes']})")
+# [AGENT EDIT END]
+
+
 def test_docxread_unchanged() -> None:
     import subprocess
 
@@ -358,7 +433,8 @@ if PANDOC:
     for test in (test_box_storage_roundtrip, test_agent_box_ops, test_agent_box_from_blocks, test_agent_box_refusals, test_unbox_keeps_text,
                  test_unknown_wrap_keeps_align, test_delete_keeps_loose_box_text, test_markdown_box_html_refused,
                  test_export_box_frame, test_export_box_no_border_wrap, test_review_box_paragraph,
-                 test_import_box_round_trip, test_import_word_text_box, test_docxread_unchanged):
+                 test_import_box_round_trip, test_import_word_text_box, test_import_two_shapes_own_settings,
+                 test_import_empty_frame_page_break, test_import_framed_picture_note, test_docxread_unchanged):
         print(f"== {test.__name__}")
         try:
             test()

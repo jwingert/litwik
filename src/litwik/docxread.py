@@ -535,8 +535,17 @@ class _Reader:
                 use = use if use is not None else el.find(f"{MC}Fallback")
                 boxes = list(use.iter(f"{W}txbxContent")) if use is not None else []
                 if boxes:
-                    attrs = self.shape_box(use)
+                    # [AGENT EDIT START | agent: claude | user: wingertj | reason: plan task 3 fix round 1 - each box its own drawing's settings | date: 2026-12-21]
+                    # each box takes the settings of the drawing it is in (the nearest wp:anchor or wp:inline)
+                    shape_of = {}
+                    for anchor in use.iter():
+                        if anchor.tag in (f"{WP}anchor", f"{WP}inline"):
+                            attrs = self.shape_box(anchor)
+                            for inner in anchor.iter(f"{W}txbxContent"):
+                                shape_of[id(inner)] = attrs
+                    # [AGENT EDIT END]
                     for box in boxes:  # each box's paragraphs are read apart, so two boxes in one paragraph stay two
+                        attrs = shape_of.get(id(box)) or self.shape_box(None)
                         saved, self._after = self._after, []
                         try:
                             held = self.blocks(box, part)
@@ -556,12 +565,11 @@ class _Reader:
                     out.append(("note", self.note(note, "footnotes" if tag == f"{W}footnoteReference" else "endnotes")))
         return out
 
-    def shape_box(self, use) -> tuple[int, str, str, bool]:
+    def shape_box(self, anchor) -> tuple[int, str, str, bool]:
         """(width share, align, wrap, border) of a Word text box, from the wp:anchor or wp:inline of its drawing: the
         share of the text width its extent takes; at a side (wp:positionH/wp:align) with square or tight wrapping, it is
-        wrapped on that side, without, aligned to it; a border unless its line (a:ln) has no fill. What is not said is
-        the new box's: 50, centred, a border."""
-        anchor = next((el for el in use.iter() if el.tag in (f"{WP}anchor", f"{WP}inline")), None)
+        wrapped on that side, without, aligned to it; a border unless its line (a:ln) has no fill. What is not said
+        (or no drawing, `anchor` None) is the new box's: 50, centred, a border."""
         share, align, wrap = 50, "", ""
         if anchor is not None:
             extent = anchor.find(f"{WP}extent")
@@ -575,7 +583,7 @@ class _Reader:
             wrapped = anchor.find(f"{WP}wrapSquare") is not None or anchor.find(f"{WP}wrapTight") is not None
             if side in ("left", "right"):
                 wrap, align = (side, "") if wrapped else ("", side)
-        line = use.find(f".//{A}ln")
+        line = anchor.find(f".//{A}ln") if anchor is not None else None
         border = not (line is not None and line.find(f"{A}noFill") is not None)
         return share, align, wrap, border
 
@@ -679,7 +687,7 @@ class _Reader:
             border = ppr.find(f"{W}pBdr/{W}bottom") if ppr is not None else None
             if border is not None and _val(border) not in ("", "nil", "none") and not framed:  # (a box's border is not a rule)
                 out.append(("html", "<hr>"))
-            elif not out and not trailing:
+            elif framed or (not out and not trailing):  # (a framed one is a box, its page breaks kept outside it)
                 out.append(("html", "<p></p>"))  # an empty line is part of how the page was laid out
         else:
             inner = self.to_html(items)
@@ -807,7 +815,9 @@ class _Reader:
                 width = _pt(w) if w else None
                 share = 100 if not w else 50 if width is None else max(10, min(100, round(100 * width / self.text_width)))
                 side = {"left": "left", "right": "right", "center": "both"}.get(x, "") if wrap == "around" else ""
-                out.append(self._box((share, x if not side and x in ("left", "right") else "", side, bordered), run)[0])
+                text, more = self._box((share, x if not side and x in ("left", "right") else "", side, bordered), run)
+                self.counts["text boxes with more"] += more  # (as for Word's text boxes: what follows its box is said)
+                out.append(text)
                 continue
             if b[0] == "box":
                 if top:
