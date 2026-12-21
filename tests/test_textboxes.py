@@ -71,7 +71,8 @@ def test_box_storage_roundtrip() -> None:
     second = richdoc.serialize(richdoc.parse(first))
     root = richdoc.parse(second)
     box = tops(root)[0] if tops(root) else None
-    check(first == second, f"a box holding one display equation reads and writes back the same twice ({first!r}, {second!r})")
+    check(first == second == text + "\n",
+          f"a box holding one display equation reads and writes back as given, twice ({first!r}, {second!r})")
     check(box is not None and richdoc.is_text_box(box) and len(box.children) == 1 and richdoc.is_display_math(box.children[0]),
           f"the box holds 1 child, the equation ({box and box.children})")
     check(box is not None and box.attrs == {"data-text-box": "true", "data-id": "t1", "data-width": "40", "data-align": "right", "data-border": "none"},
@@ -149,10 +150,23 @@ def test_agent_box_refusals() -> None:
     said = refused(doc, [{"op": "box", "box": box_id, "width": "wide"}])
     check("width is a whole number" in said, f"a width that is not a whole number is refused ({said})")
     check(docs().get(doc)["html"].count('data-text-box="true"') == 1, "the refusals left the one box as it was")
+    for selector in ("blocks", "box"):
+        said = refused(doc, [{"op": "box", "after": "end", "markdown": "X.", selector: None}])
+        check("a box op names one of after, blocks or box" in said, f"a box op with after and a null {selector} is refused ({said})")
+    check(docs().get(doc)["html"].count('data-text-box="true"') == 1, "the null-selector refusals added no box")
+
+
+def test_unbox_keeps_text() -> None:
+    doc = docs().create("Unbox text")["id"]
+    docs().save(doc, '<div data-text-box="true" data-id="t"><p data-id="a">A</p>Important words.</div>\n', None)
+    docs().edit(doc, [{"op": "unbox", "box": "t"}])
+    html = docs().get(doc)["html"]
+    check("Important words." in html and 'data-id="a"' in html and "data-text-box" not in html,
+          f"unbox keeps text held directly in the box, and the paragraph ({html!r})")
 
 
 if PANDOC:
-    for test in (test_box_storage_roundtrip, test_agent_box_ops, test_agent_box_from_blocks, test_agent_box_refusals):
+    for test in (test_box_storage_roundtrip, test_agent_box_ops, test_agent_box_from_blocks, test_agent_box_refusals, test_unbox_keeps_text):
         print(f"== {test.__name__}")
         try:
             test()

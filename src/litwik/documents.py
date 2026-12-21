@@ -1469,7 +1469,7 @@ class Documents:
             place(op.get("after"), nodes)
             return f"inserted {len(nodes)} block{'s' if len(nodes) != 1 else ''}"
         if kind == "box":
-            named = [k for k in ("after", "blocks", "box") if op.get(k) is not None]
+            named = [k for k in ("after", "blocks", "box") if k in op]  # by presence: a null selector still counts
             if len(named) != 1:
                 raise DocumentError("a box op names one of after, blocks or box")
             if named == ["box"]:
@@ -1507,7 +1507,7 @@ class Documents:
             found = a_box(op.get("box"))
             box, parent = found[-1], found[-2]
             at = parent.children.index(box)
-            parent.children[at:at + 1] = [c for c in box.children if isinstance(c, richdoc.Node)]
+            parent.children[at:at + 1] = list(box.children)  # every child, text too, in order
             return "removed the text box, keeping its text"
         if kind == "footnote":
             found = path(op.get("block"))
