@@ -91,6 +91,14 @@ def test_lists_only_litwik_chats() -> None:
     check(chatlog.read_claude(place, builder) is None, "a wiki builder's run is not read")
     check(chatlog.read_claude(place, "notes") is None and chatlog.read_claude(place, f"../{folder.name}/{older}") is None, "nor a name that is no chat id")
     check(chatlog.read_claude(place, older) is not None, "a litwik chat is read")
+    for field, value in (("permissionMode", 12), ("cwd", []), ("entrypoint", {}), ("uuid", [])):
+        chat = transcript(root, [{**said("odd", root), field: value}, said("hello", root)])
+        titles = [c["title"] for c in chatlog.claude_chats(place) if c["id"] == chat]
+        past = chatlog.read_claude(place, chat)
+        check(titles == ["hello"] and past is not None and past.events == [{"type": "said", "text": "hello", "images": []}],
+              f"a record whose {field} has another type is skipped, in the list and in the chat")
+    transcript(root, [said("hello", root, entry="cli"), said("hello", root)])
+    check(len(ids(place)) == 6, "a terminal session a litwik message follows is still left out")
 
 
 def test_other_folder_same_slug() -> None:
@@ -163,10 +171,11 @@ def test_read_claude_events() -> None:
     picture = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}
     failed = [{"type": "text", "text": "no " + "x" * 400}]
     chat = transcript(root, [
-        {**said("x", root), "message": "not an object"},
+        said("a mode that is no text", root, mode=12),
         first,
         answered({"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "Searching."}),
         answered({"type": "tool_use", "id": "t1", "name": "Grep", "input": {"pattern": "tone"}}),
+        {**said("x", root), "message": "not an object"},  # what was said before it stays
         said([{"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": failed}], root),
         said("a subagent's prompt", root, isSidechain=True),
         answered({"type": "text", "text": "a subagent's answer"}, isSidechain=True),

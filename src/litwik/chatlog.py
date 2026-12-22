@@ -34,6 +34,7 @@ COMMAND_ARGS = re.compile(r"<command-args>([\s\S]*)</command-args>")
 # User records that no person typed: a background task's end, a local command's output, a reminder
 NOT_SAID = ("<task-notification>", "<local-command-", "<system-reminder>")
 INTERRUPTED = "[Request interrupted"
+TEXT_FIELDS = ("uuid", "cwd", "permissionMode", "entrypoint")  # the fields of a record used here that hold a text
 
 
 @dataclass(frozen=True)
@@ -79,14 +80,15 @@ def cleaned(text: str) -> str:
 
 
 def _records(path: Path) -> Iterator[dict]:
-    """A transcript's records in file order; a line that is not a JSON object is skipped."""
+    """A transcript's records in file order; a line that is not a JSON object, or one with a TEXT_FIELDS field of
+    another type, is skipped."""
     with path.open("rb") as f:
         for line in f:
             try:
                 record = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if isinstance(record, dict):
+            if isinstance(record, dict) and all(isinstance(record.get(k), str | None) for k in TEXT_FIELDS):
                 yield record
 
 
@@ -146,11 +148,11 @@ def _parts(record: dict) -> tuple[str | None, list[str], list[dict]] | None:
     return "".join(texts) if said else None, images, events
 
 
-def _release(cwd: object, alias: str) -> str:
+def _release(cwd: str | None, alias: str) -> str:
     """The release folder of a lab server wiki that `cwd` is or lies in, by its name; "" when it lies in none."""
     from . import remote
 
-    if not isinstance(cwd, str) or not cwd:
+    if not cwd:
         return ""
     try:
         inside = Path(os.path.realpath(cwd)).relative_to(os.path.realpath(config.home() / "remotes" / alias)).parts
@@ -244,7 +246,7 @@ def read_claude(place: Place, chat_id: str) -> Past | None:
                 continue
             uuid = record.get("uuid")
             parts = _parts(record)
-            if parts is None or not isinstance(uuid, str | None) or uuid in seen:
+            if parts is None or uuid in seen:
                 continue
             if uuid is not None:
                 seen.add(uuid)
