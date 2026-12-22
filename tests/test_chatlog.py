@@ -91,14 +91,18 @@ def test_lists_only_litwik_chats() -> None:
     check(chatlog.read_claude(place, builder) is None, "a wiki builder's run is not read")
     check(chatlog.read_claude(place, "notes") is None and chatlog.read_claude(place, f"../{folder.name}/{older}") is None, "nor a name that is no chat id")
     check(chatlog.read_claude(place, older) is not None, "a litwik chat is read")
-    for field, value in (("permissionMode", 12), ("cwd", []), ("entrypoint", {}), ("uuid", [])):
+    for field, value in (("permissionMode", 12), ("permissionMode", None), ("cwd", []), ("cwd", None), ("entrypoint", {}), ("entrypoint", None),
+                         ("uuid", []), ("uuid", None), ("isMeta", 1), ("isSidechain", "true"), ("isCompactSummary", None)):
         chat = transcript(root, [{**said("odd", root), field: value}, said("hello", root)])
         titles = [c["title"] for c in chatlog.claude_chats(place) if c["id"] == chat]
         past = chatlog.read_claude(place, chat)
         check(titles == ["hello"] and past is not None and past.events == [{"type": "said", "text": "hello", "images": []}],
-              f"a record whose {field} has another type is skipped, in the list and in the chat")
+              f"a record whose {field} is {value!r} is skipped, in the list and in the chat")
+    no_mode = said("hello", root)
+    del no_mode["permissionMode"]
+    transcript(root, [no_mode, said("hello", root)])
     transcript(root, [said("hello", root, entry="cli"), said("hello", root)])
-    check(len(ids(place)) == 6, "a terminal session a litwik message follows is still left out")
+    check(len(ids(place)) == 13, "a terminal session a litwik message follows is still left out, as is a chat begun with no mode")
 
 
 def test_other_folder_same_slug() -> None:
@@ -184,6 +188,10 @@ def test_read_claude_events() -> None:
         first,  # the same record again
         said([{"type": "text", "text": 3}], root),
         said(["not a block"], root),
+        said([{"type": 5}, {"type": "text", "text": "a block whose type is no text"}], root),
+        said([{"type": "image", "source": {"type": None}}], root),
+        said([{"type": "tool_result", "tool_use_id": "t1", "is_error": "false", "content": "odd"}], root),
+        answered({"type": "text", "text": "a flag that is no boolean"}, isSidechain="true"),
         said("<task-notification>done</task-notification>", root),
         said("<local-command-stdout>ok</local-command-stdout>", root),
         said([{"type": "text", "text": "and "}, {"type": "text", "text": "this"}, picture], root),

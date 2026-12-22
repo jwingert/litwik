@@ -34,7 +34,9 @@ COMMAND_ARGS = re.compile(r"<command-args>([\s\S]*)</command-args>")
 # User records that no person typed: a background task's end, a local command's output, a reminder
 NOT_SAID = ("<task-notification>", "<local-command-", "<system-reminder>")
 INTERRUPTED = "[Request interrupted"
-TEXT_FIELDS = ("uuid", "cwd", "permissionMode", "entrypoint")  # the fields of a record used here that hold a text
+# The fields of a record used here, by type. A record may lack any of them; one that holds another type (null too) is skipped
+FIELD_TYPES = {"uuid": str, "cwd": str, "permissionMode": str, "entrypoint": str,
+               "isMeta": bool, "isSidechain": bool, "isCompactSummary": bool}
 
 
 @dataclass(frozen=True)
@@ -80,20 +82,20 @@ def cleaned(text: str) -> str:
 
 
 def _records(path: Path) -> Iterator[dict]:
-    """A transcript's records in file order; a line that is not a JSON object, or one with a TEXT_FIELDS field of
-    another type, is skipped."""
+    """A transcript's records in file order; a line that is not a JSON object, or one with a field of another
+    type than FIELD_TYPES names, is skipped."""
     with path.open("rb") as f:
         for line in f:
             try:
                 record = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if isinstance(record, dict) and all(isinstance(record.get(k), str | None) for k in TEXT_FIELDS):
+            if isinstance(record, dict) and all(isinstance(record[k], t) for k, t in FIELD_TYPES.items() if k in record):
                 yield record
 
 
 def _left_out(record: dict) -> bool:
-    return any(record.get(k) is True for k in ("isMeta", "isSidechain", "isCompactSummary"))
+    return any(record.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary"))
 
 
 def _parts(record: dict) -> tuple[str | None, list[str], list[dict]] | None:
@@ -117,6 +119,8 @@ def _parts(record: dict) -> tuple[str | None, list[str], list[dict]] | None:
         if not isinstance(block, dict):
             return None
         kind = block.get("type")
+        if not isinstance(kind, str):
+            return None
         if kind == "text":
             if not isinstance(block.get("text"), str):
                 return None
@@ -127,7 +131,7 @@ def _parts(record: dict) -> tuple[str | None, list[str], list[dict]] | None:
                 events.append({"type": "text", "delta": block["text"]})
         elif kind == "image" and person:
             source = block.get("source")
-            if not isinstance(source, dict):
+            if not isinstance(source, dict) or not isinstance(source.get("type"), str):
                 return None
             said = True
             if source.get("type") == "base64":
@@ -135,7 +139,7 @@ def _parts(record: dict) -> tuple[str | None, list[str], list[dict]] | None:
                     return None
                 images.append(f"data:{source['media_type']};base64,{source['data']}")
         elif kind == "tool_result" and person:
-            if not isinstance(block.get("tool_use_id"), str):
+            if not isinstance(block.get("tool_use_id"), str) or not isinstance(block.get("is_error", False), bool):
                 return None
             result = block.get("content")
             summary = result if isinstance(result, str) else json.dumps(result, default=str)
