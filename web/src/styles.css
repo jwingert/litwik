@@ -869,12 +869,17 @@ body.is-resizing iframe {
 
 .write__bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   font-size: 13px;
+}
+
+.write__bar .btn {
+  white-space: nowrap;
 }
 
 .write__title {
@@ -1941,6 +1946,17 @@ mark {
   flex-direction: column;
   gap: 8px;
   margin: 4px 16px 8px;
+}
+
+.review__made {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 16px 8px;
+}
+
+.review__made code {
+  overflow-wrap: anywhere;
 }
 
 .review__send label,
@@ -4166,6 +4182,17 @@ mark {
 /* The chat as a tab of the writer's side panel, and what it shows about the open document */
 .write__side .sidehead {
   padding: 8px 10px 0;
+}
+
+.write__side .sidehead--titled {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+}
+
+.write__side .sidehead--titled h3 {
+  margin: 0;
 }
 
 .write__side .sidehead .tabs {

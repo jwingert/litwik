@@ -379,7 +379,7 @@ entry looked up by DOI), `figures/`, `context/`, `exports/` and `reviews/`.
   put in (Zotero, Mendeley, EndNote) stay as the text Word showed and are not linked to the wiki's papers; without
   Pandoc, an equation (or one Pandoc cannot convert) becomes its plain text, and the notes count them; a table of contents is left out. An old `.doc` is
   refused with the advice to save it as `.docx`. A reviewed copy of a document you sent out is not imported this
-  way: it goes back through the Review panel, which merges it into the draft.
+  way: it goes back through **Share & review**, which merges it into the draft.
 - **Versions.** A copy of the draft is kept in `history/` every ten minutes while you write, and before an agent,
   an edit tool or a review change alters it; any of them can be brought back.
 

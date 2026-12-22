@@ -82,8 +82,8 @@ What it has so far:
   shorten, expand or check the selection; continue, review or outline the document); an answer goes into the page
   at the cursor or in place of the selection with one click, or the agent makes the change itself: in Manual each
   one is put to you in words first, in Auto Claude Code's safety check decides. In a narrow window the side panel slides over the page
-  from the Chat button. The Review tab sends a round to co-authors as a Word file, takes in the copies that come back, and
-  shows each tracked change and comment to accept, reject or resolve; accepted changes are merged into the draft.
+  from the Chat button. The **Share & review** button of the document's toolbar opens in the side panel's place:
+  it makes a Word copy (a round) for you to send to co-authors, takes in the copies that come back, and shows each tracked change and comment to accept, reject or resolve; accepted changes are merged into the draft.
   Each round sent from now on is also written once to the document's `share/` folder as `<doc>-round-N.docx`, for a
   co-author to edit in place (in Word Online through a synced folder); "Check shared copy" takes in a changed copy
   that a sync tool brought back, each changed snapshot once, never the same bytes twice.

@@ -91,6 +91,7 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
         setPicked({ n: state.n, k: state.returned.length - 1 });
         await reload();
       });
+    reader.onerror = () => setError(new Error(`${file.name} could not be read.`));
     reader.readAsDataURL(file);
   };
 
@@ -131,7 +132,7 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
 
   return (
     <div className="panel">
-      <h4>Send for review</h4>
+      <h4>Make a copy to share</h4>
       <div className="review__send">
         <input className="input" placeholder="A note for yourself: who it goes to" value={note} onChange={(e) => setNote(e.target.value)} aria-label="Note for this round" />
         {latest ? (
@@ -141,22 +142,30 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
           </label>
         ) : null}
         <button type="button" className="btn primary" disabled={!canSend || busy !== ''} onClick={() => void send()}>
-          <Download size={14} /> {busy === 'send' ? 'Writing the file' : `Write the Word file for round ${(latest?.n ?? 0) + 1}`}
+          <Download size={14} /> {busy === 'send' ? 'Writing the copy' : `Make a Word copy (round ${(latest?.n ?? 0) + 1})`}
         </button>
       </div>
       {!canSend ? <p className="flag small">Writing the Word file needs Pandoc, which was not found on this machine.</p> : null}
       {sent ? (
-        <p className="small">
-          Round {sent.n} is at {sent.path}.{sent.shared ? ` Shared as ${sent.shared}.` : ''}{sent.warnings.length ? ` ${plural(sent.warnings.length, 'warning')}: ${sent.warnings.slice(0, 2).join(' ')}` : ''}
-        </p>
+        <div className="review__made small" role="status">
+          <b>Copy made · round {sent.n}</b>
+          <span>
+            Downloaded, and kept at <code>{sent.shared || sent.path}</code>
+          </span>
+          <span>Not sent yet: email the file, or sync that folder.</span>
+          {sent.warnings.length ? (
+            <span className="flag">
+              {plural(sent.warnings.length, 'warning')}: {sent.warnings.slice(0, 2).join(' ')}
+            </span>
+          ) : null}
+        </div>
       ) : (
         <p className="muted small">
-          The file reads as a normal manuscript. Each paragraph carries a hidden bookmark, so a copy that comes back with tracked changes and comments can
-          be merged into this draft.
+          A Word file to edit with tracked changes and comments.
         </p>
       )}
 
-      <h4>A copy came back</h4>
+      <h4>Bring changes back</h4>
       <p style={{ margin: '0 16px 6px' }}>
         <input
           type="file"
@@ -172,7 +181,7 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
           Check shared copy
         </button>
       </p>
-      {list.length === 0 ? <p className="muted small">Send a round first: a returned copy is matched to the round it was made from.</p> : null}
+      {list.length === 0 ? <p className="muted small">Make a copy to share first.</p> : null}
       {busy === 'upload' ? <Spinner label="Reading the file" /> : null}
       {busy === 'shared' ? <Spinner label="Checking the shared copy" /> : null}
       {checked && checked.rounds.length ? (

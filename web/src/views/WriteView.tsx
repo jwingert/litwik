@@ -215,8 +215,8 @@ const DOCX_COPY: Record<Exclude<DocumentFull['docx_copy_state'], 'off'>, { label
   failed: { label: 'copy failed', tone: 'bad' },
 };
 
-type Panel = 'chat' | 'cite' | 'figures' | 'files' | 'check' | 'review';
-const PANELS: Panel[] = ['chat', 'cite', 'figures', 'files', 'check', 'review'];
+type Panel = 'chat' | 'cite' | 'figures' | 'files' | 'check';
+const PANELS: Panel[] = ['chat', 'cite', 'figures', 'files', 'check'];
 const PANEL_KEPT = 'litwik.write.panel';
 
 /** The side panel last used, or the chat. */
@@ -240,10 +240,13 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const [panel, showPanel] = useState<Panel>(keptPanel);
   // in a narrow window the side panel slides over the page when it is called for, and is put away again
   const [drawer, setDrawer] = useState(false);
-  const shown = useRef({ panel, drawer });
-  shown.current = { panel, drawer };
+  // Share & review stands in the side panel's place while it is open; closing it brings back the tab that was there
+  const [reviewing, setReviewing] = useState(false);
+  const shown = useRef({ panel, drawer, reviewing });
+  shown.current = { panel, drawer, reviewing };
   const setPanel = useCallback((next: Panel): void => {
     showPanel(next);
+    setReviewing(false);
     setDrawer(true);
     try {
       localStorage.setItem(PANEL_KEPT, next);
@@ -387,7 +390,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   useEffect(() => {
     const onChat = (event: Event): void => {
       // the Chat button of the top bar puts the panel away again when the chat is already showing
-      if ((event as CustomEvent<string>).detail === 'toggle' && shown.current.drawer && shown.current.panel === 'chat') setDrawer(false);
+      if ((event as CustomEvent<string>).detail === 'toggle' && shown.current.drawer && !shown.current.reviewing && shown.current.panel === 'chat') setDrawer(false);
       else setPanel('chat');
     };
     window.addEventListener('litwik:chat', onChat);
@@ -536,6 +539,10 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
 
   if (loadError) return <div className="page"><ErrorNote error={loadError} /></div>;
   if (!loaded) return <div className="page"><Spinner /></div>;
+  const showReview = (open: boolean): void => {
+    setReviewing(open);
+    setDrawer(open);
+  };
   const flush = (): Promise<void> => (live.current.state === 'unsaved' ? save() : Promise.resolve());
 
   return (
@@ -607,6 +614,16 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         <button type="button" className="btn" disabled={!loaded.can_export.pdf || working !== ''} onClick={() => void runExport('pdf')}>
           <Download size={14} /> {working === 'pdf' ? 'Writing' : 'PDF'}
         </button>
+        <button
+          type="button"
+          className="btn toggle"
+          aria-pressed={reviewing}
+          title={`Make a Word copy to share, and bring the changes back${toDecide ? `; ${plural(toDecide, 'change')} to decide` : ''}`}
+          onClick={() => showReview(!reviewing)}
+        >
+          <FileDiff size={14} /> Share &amp; review
+          {toDecide ? <span className="badge warn">{toDecide}</span> : null}
+        </button>
       </header>
       {state === 'conflict' ? (
         <div className="write__notice bad">
@@ -673,66 +690,77 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         />
         <Splitter pane="write" side="right" label="Width of the side panel" />
         <aside className="reader__side write__side">
-          <div className="sidehead">
-            <div className="tabs" role="tablist">
-              <button type="button" role="tab" aria-selected={panel === 'chat'} onClick={() => setPanel('chat')} title="Chat with an agent about this document, or have it draft and change text">
-                <MessageSquare size={13} /> Chat
-              </button>
-              <button type="button" role="tab" aria-selected={panel === 'cite'} onClick={() => setPanel('cite')}>
-                <BookMarked size={13} /> Cite
-              </button>
-              <button type="button" role="tab" aria-selected={panel === 'figures'} onClick={() => setPanel('figures')}>
-                <ImagePlus size={13} /> Figures
-              </button>
-              <button type="button" role="tab" aria-selected={panel === 'files'} onClick={() => setPanel('files')} title="Folders of your own working files (figures, analysis code, notes) for this document and its chat">
-                <FolderOpen size={13} /> Files{loaded.folders.length ? <span className="count">{loaded.folders.length}</span> : null}
-              </button>
-              <button type="button" role="tab" aria-selected={panel === 'check'} onClick={() => setPanel('check')}>
-                <FileCheck2 size={13} /> Check
-              </button>
-              <button type="button" role="tab" aria-selected={panel === 'review'} onClick={() => setPanel('review')} title="Send to co-authors as a Word file, and merge what comes back">
-                <FileDiff size={13} /> Review{toDecide ? <span className="count">{toDecide}</span> : null}
-              </button>
-              <button type="button" className="write__sideclose" title="Put the panel away" aria-label="Put the panel away" onClick={() => setDrawer(false)}>
-                <X size={14} />
-              </button>
-            </div>
-          </div>
-          {panel === 'chat' ? <AgentPane embedded /> : null}
-          <div className="scroll" hidden={panel === 'chat'}>
-            {panel === 'chat' ? null : panel === 'cite' ? (
-              <CitePanel wiki={wiki.name} doc={doc} claim={claim} onCite={(cites) => editor.current?.cite(cites)} onChanged={() => void refresh()} />
-            ) : panel === 'figures' ? (
-              <FigurePanel
-                wiki={wiki.name}
-                doc={doc}
-                loaded={loaded}
-                cited={[...new Set(cited.map((c) => c.key))].filter((k) => corpus.has(k))}
-                onInsert={(src, caption, width) => editor.current?.insertFigure(src, caption, width)}
-                onChanged={() => void refresh()}
-              />
-            ) : panel === 'files' ? (
-              <FilesPanel
-                wiki={wiki.name}
-                doc={doc}
-                folders={loaded.folders}
-                onInsert={(src, caption, width) => editor.current?.insertFigure(src, caption, width)}
-                onChanged={() => void refresh()}
-              />
-            ) : panel === 'check' ? (
-              <CheckPanel
-                wiki={wiki.name}
-                doc={doc}
-                part={part}
-                beforeCheck={flush}
-                onReveal={(t) => editor.current?.reveal(t) ?? false}
-                onCiteAfter={(sentence, cites) => editor.current?.citeAfter(sentence, cites)}
-                onChanged={() => void refresh()}
-              />
-            ) : (
-              <ReviewPanel wiki={wiki.name} doc={doc} canSend={loaded.can_export.docx} canTrack={loaded.can_export.pdf} beforeAct={flush} onDraft={adoptText} onReveal={(t) => editor.current?.reveal(t) ?? false} />
-            )}
-          </div>
+          {reviewing ? (
+            <>
+              <div className="sidehead sidehead--titled">
+                <h3>Share &amp; review</h3>
+                <button type="button" className="btn small" title="Close Share &amp; review" aria-label="Close Share &amp; review" onClick={() => showReview(false)}>
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="scroll">
+                <ReviewPanel wiki={wiki.name} doc={doc} canSend={loaded.can_export.docx} canTrack={loaded.can_export.pdf} beforeAct={flush} onDraft={adoptText} onReveal={(t) => editor.current?.reveal(t) ?? false} />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="sidehead">
+                <div className="tabs" role="tablist">
+                  <button type="button" role="tab" aria-selected={panel === 'chat'} onClick={() => setPanel('chat')} title="Chat with an agent about this document, or have it draft and change text">
+                    <MessageSquare size={13} /> Chat
+                  </button>
+                  <button type="button" role="tab" aria-selected={panel === 'cite'} onClick={() => setPanel('cite')}>
+                    <BookMarked size={13} /> Cite
+                  </button>
+                  <button type="button" role="tab" aria-selected={panel === 'figures'} onClick={() => setPanel('figures')}>
+                    <ImagePlus size={13} /> Figures
+                  </button>
+                  <button type="button" role="tab" aria-selected={panel === 'files'} onClick={() => setPanel('files')} title="Folders of your own working files (figures, analysis code, notes) for this document and its chat">
+                    <FolderOpen size={13} /> Files{loaded.folders.length ? <span className="count">{loaded.folders.length}</span> : null}
+                  </button>
+                  <button type="button" role="tab" aria-selected={panel === 'check'} onClick={() => setPanel('check')}>
+                    <FileCheck2 size={13} /> Check
+                  </button>
+                  <button type="button" className="write__sideclose" title="Put the panel away" aria-label="Put the panel away" onClick={() => setDrawer(false)}>
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+              {panel === 'chat' ? <AgentPane embedded /> : null}
+              <div className="scroll" hidden={panel === 'chat'}>
+                {panel === 'chat' ? null : panel === 'cite' ? (
+                  <CitePanel wiki={wiki.name} doc={doc} claim={claim} onCite={(cites) => editor.current?.cite(cites)} onChanged={() => void refresh()} />
+                ) : panel === 'figures' ? (
+                  <FigurePanel
+                    wiki={wiki.name}
+                    doc={doc}
+                    loaded={loaded}
+                    cited={[...new Set(cited.map((c) => c.key))].filter((k) => corpus.has(k))}
+                    onInsert={(src, caption, width) => editor.current?.insertFigure(src, caption, width)}
+                    onChanged={() => void refresh()}
+                  />
+                ) : panel === 'files' ? (
+                  <FilesPanel
+                    wiki={wiki.name}
+                    doc={doc}
+                    folders={loaded.folders}
+                    onInsert={(src, caption, width) => editor.current?.insertFigure(src, caption, width)}
+                    onChanged={() => void refresh()}
+                  />
+                ) : (
+                  <CheckPanel
+                    wiki={wiki.name}
+                    doc={doc}
+                    part={part}
+                    beforeCheck={flush}
+                    onReveal={(t) => editor.current?.reveal(t) ?? false}
+                    onCiteAfter={(sentence, cites) => editor.current?.citeAfter(sentence, cites)}
+                    onChanged={() => void refresh()}
+                  />
+                )}
+              </div>
+            </>
+          )}
         </aside>
       </div>
     </div>
