@@ -138,6 +138,8 @@ function pageNamed(text: string | null | undefined): string | null {
   return name && /^[\p{L}\p{N} ._(),&+-]{1,160}$/u.test(name) ? name : null;
 }
 
+// viewContext's and placeContext's texts go at the end of a message in brackets, and chatlog.py's VIEW removes that
+// paragraph from a past chat by its first words: they stay `The user has `, `The user is ` or `the document "`.
 export function viewContext(pathname: string, search: string, documentsDir = ''): string {
   let parts: string[];
   try {
@@ -189,6 +191,7 @@ const SELECTION_CHARS = 2000;
 /**
  * Where the user is in the open document, in words for the agent: the selected text and the blocks it is in, by the
  * ids document_outline gives, or the block the cursor is in.
+ * Its first words stay `the document "`: chatlog.py's VIEW goes by them (see viewContext).
  */
 export function placeContext(doc: string, place: { selected: string; source?: string; blocks: string[] } | null, folders: string[] = []): string {
   // the folders of the user's own files linked to the document: the agent's list_linked_files and the tools beside it read them

@@ -69,6 +69,15 @@ describe('chat state', () => {
     expect(q.length).toBeLessThan(260);
   });
 
+  it('test_view_openings', () => {
+    const openings = /^(The user has |The user is |the document ")/;
+    const views = ['/ac/paper/a-2014-x', '/ac/work/PMID%3A123', '/ac/wiki/overview', '/ac/write/review', '/ac/build', '/ac/database', '/ac/search'];
+    for (const path of views) expect(viewContext(path, '?q=tone&p=a-2014-x%23p3', '/docs'), path).toMatch(openings);
+    expect(placeContext('review', null)).toMatch(openings);
+    expect(placeContext('review', { selected: '', blocks: ['b1'] }, ['Figures'])).toMatch(openings);
+    expect(placeContext('review', { selected: 'Some text.', blocks: ['b1'] })).toMatch(openings);
+  });
+
   it('reads server-sent events across chunk boundaries', () => {
     const first = drainEvents('data: {"type":"text","delta":"Hel');
     expect(first.events).toEqual([]);
