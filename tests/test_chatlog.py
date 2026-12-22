@@ -1,19 +1,23 @@
-"""Tests for past chats (chatlog.py): the Claude Code chats litwik started on a wiki, listed and read back.
+"""Tests for past chats (chatlog.py): the Claude Code chats litwik started on a wiki, and the chats with other agents it
+saved, listed and read back.
 
 Run:  litwik's Python:  python tests/test_chatlog.py   (or through tests/run_portable.py)
 
 Everything happens in a temp folder: the home folder (HOME), litwik's own folder (LITWIK_HOME), the documents folder
 and Claude Code's folder (CLAUDE_CONFIG_DIR), where the transcripts are written by hand. No Claude Code is started and
-nothing goes over the network. Exit code 0 when every check passes.
+nothing goes over the network: the other agents' endpoint is a stand-in for agents._request. Exit code 0 when every check passes.
 """
 from __future__ import annotations
 
+import asyncio
 import atexit
+import contextlib
 import json
 import os
 import shutil
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -32,7 +36,7 @@ for var in ("LITWIK_KB_DIR", "LITWIK_DB"):
 (T / "wikis" / "main" / "wiki.toml").write_text(f'name = "main"\ntitle = "Main"\n\n[kb]\ndir = "{(T / "kb").as_posix()}"\n', encoding="utf-8")
 os.environ["LITWIK_WIKI"] = str(T / "wikis" / "main" / "wiki.toml")  # common.py reads the active wiki when it is imported
 
-from litwik import agents, chatlog, config  # noqa: E402
+from litwik import agents, chatlog, config, keyfiles, remote  # noqa: E402
 from litwik.chatlog import Place  # noqa: E402
 
 RELEASE = "20261220-101500-ab12"
@@ -220,12 +224,266 @@ def test_read_claude_events() -> None:
     check(past.messages == past.said == past.failed == [], "Claude Code keeps the conversation itself")
 
 
+# an openai-compatible endpoint that is never reached: endpoint() answers in its place
+SPEC = {"kind": "openai-compatible", "label": "stand-in", "base_url": "http://127.0.0.1:9/v1"}
+CALL = {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "no_such_tool", "arguments": '{"q": 1}'}}]}
+
+
+@contextlib.contextmanager
+def endpoint(*answers):
+    """Answer each model call with the next of `answers`: its deltas, a callable among them being called in its place.
+    Yields the bodies the endpoint was sent."""
+    left, sent, real = list(answers), [], agents._request
+
+    @contextlib.contextmanager
+    def request(spec, path, body=None, timeout=60):
+        sent.append(json.loads(json.dumps(body)))
+
+        def lines():
+            for delta in left.pop(0):
+                if callable(delta):
+                    delta()
+                else:
+                    yield b"data: " + json.dumps({"choices": [{"delta": delta}]}).encode()
+            yield b"data: [DONE]"
+        yield lines()
+
+    agents._request = request
+    try:
+        yield sent
+    finally:
+        agents._request = real
+
+
+def a_wiki(name: str) -> config.Wiki:
+    root = T / "wikis" / name
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "wiki.toml").write_text(f'name = "{name}"\n\n[kb]\ndir = "{(T / "kb" / name).as_posix()}"\n', encoding="utf-8")
+    return config.load(root / "wiki.toml")
+
+
+def a_chat(wikis: dict[str, config.Wiki], name: str, context=None) -> agents.Session:
+    return agents.Session(name, wikis.get(name), "stand-in", SPEC, "m", "read", "http://127.0.0.1:9", wikis, remote=context)
+
+
+async def ask(session: agents.Session, text: str, **more) -> list[dict]:
+    async def read():
+        return [event async for event in session.turn(text, **more)]
+    return await asyncio.wait_for(read(), 60)
+
+
+def test_turn_is_saved() -> None:
+    print("test_turn_is_saved")
+    wikis = {"saved": a_wiki("saved")}
+    place = Place(wikis["saved"].root)
+
+    async def go():
+        session = a_chat(wikis, "saved")
+        rt = session._runtime
+        check(session.place() == place and not rt.unsaved and not session.working, "a new chat: nothing to save")
+        await rt.keep()
+        check(chatlog.chats(place) == [], "a chat in which nothing was said is not saved")
+        during = []
+        with endpoint([lambda: during.append((session.working, rt.unsaved)), CALL], [{"content": "None found."}]):
+            await ask(session, "find  tones", images=[{"media": "image/png", "data": "QUJD"}])
+        check(during == [(True, True)], f"while it answers it is working, and unsaved ({during})")
+        check(not session.working and not rt.unsaved, "afterwards it is neither")
+        await session.close()
+        return rt
+
+    rt = asyncio.run(go())
+    files = list((T / "home" / "chats").iterdir())
+    check([p.name for p in files] == [f"{rt.chat_id}.json"], f"one file ({files})")
+    if os.name != "nt":
+        check(files[0].stat().st_mode & 0o777 == 0o600 and files[0].parent.stat().st_mode & 0o777 == 0o700, "private, in a private folder")
+    listed = chatlog.chats(place)
+    check(listed == [{"id": rt.chat_id, "title": "find tones", "agent": "stand-in", "model": "m",
+                      "updated": files[0].stat().st_mtime_ns // 1_000_000}], f"listed by what was typed ({listed})")
+    past = chatlog.read(place, rt.chat_id)
+    check(past is not None, "the chat is read")
+    if past is None:
+        return
+    result = past.events[2].get("summary", "") if len(past.events) > 2 else ""
+    check(result != "" and past.events == [
+        {"type": "said", "text": "find  tones", "images": ["data:image/png;base64,QUJD"]},
+        {"type": "tool", "id": "c1", "name": "no_such_tool", "input": {"q": 1}},
+        {"type": "tool_result", "id": "c1", "ok": False, "summary": result},
+        {"type": "text", "delta": "None found."}], f"its events ({past.events})")
+    check((past.kind, past.agent, past.model, past.said, past.failed) == ("openai-compatible", "stand-in", "m", [1], [3]), "what the chat is")
+    check(past.messages == [{"role": "system", "content": ""}, *rt.messages[1:]], "the conversation, without the system message's text")
+    check(chatlog.read(place, "../" + rt.chat_id) is None and chatlog.read(place, "0" * 16) is None, "any other id is no chat")
+    chat = transcript(place.root, [said("in Claude", place.root)])
+    check([c["id"] for c in chatlog.chats(place)] == [rt.chat_id, chat], "listed together with Claude's chats, newest first")
+    check(chatlog.read(place, chat).kind == "claude-code", "a Claude chat is read by its id")
+
+
+def test_stopped_call_is_answered() -> None:
+    print("test_stopped_call_is_answered")
+    wikis = {"stopped": a_wiki("stopped")}
+
+    async def go():
+        session = a_chat(wikis, "stopped")
+        rt = session._runtime
+        with endpoint([CALL, rt.stop.set, {}]):
+            await ask(session, "find tones")
+        check(rt.messages[-1] == {"role": "tool", "tool_call_id": "c1", "content": "Stopped."}, f"the last message ({rt.messages[-1]})")
+        with endpoint([{"content": "Hello."}]) as sent:
+            await ask(session, "again")
+        check([m["role"] for m in sent[0]["messages"]] == ["system", "user", "assistant", "tool", "user"], "it is answered once")
+        await session.close()
+        return rt
+
+    rt = asyncio.run(go())
+    past = chatlog.read(Place(wikis["stopped"].root), rt.chat_id)
+    calls = {c["id"] for m in past.messages for c in m.get("tool_calls", [])}
+    open_calls = calls - {m.get("tool_call_id") for m in past.messages}
+    check(calls == {"c1"} and len(open_calls) == 0, f"0 open calls in the saved chat ({open_calls})")
+    check(past.failed == [3], f"the call did not succeed ({past.failed})")
+
+
+def test_save_failure_is_said() -> None:
+    print("test_save_failure_is_said")
+    wikis = {"full": a_wiki("full")}
+    real = chatlog.save
+
+    def full(*args):
+        raise OSError("disk full")
+
+    async def go():
+        session = a_chat(wikis, "full")
+        chatlog.save = full
+        try:
+            with endpoint([{"content": "One."}]):
+                events = await ask(session, "first")
+        finally:
+            chatlog.save = real
+        check({"type": "error", "message": "Chat not saved: OSError: disk full"} in events, f"the failure is said ({events})")
+        check(session._runtime.unsaved and not session.working, "the chat is unsaved, and free")
+        with endpoint([{"content": "Two."}]):
+            events = await ask(session, "second")
+        check({"type": "text", "delta": "Two."} in events and not any(e["type"] == "error" for e in events), "the next turn is answered")
+        check(not session._runtime.unsaved, "and saved")
+        await session.close()
+        return session._runtime.chat_id
+
+    chat = asyncio.run(go())
+    past = chatlog.read(Place(wikis["full"].root), chat)
+    check([e["text"] for e in past.events if e["type"] == "said"] == ["first", "second"], "the saved chat holds both turns")
+
+
+def test_saved_chat_place() -> None:
+    print("test_saved_chat_place")
+    wikis = {"a": a_wiki("a"), "b": a_wiki("b")}
+    contexts = []
+    for n in (1, 2):
+        pages = T / "home" / "remotes" / f"lab{n}" / RELEASE
+        pages.mkdir(parents=True)
+        contexts.append(remote.RemoteContext(alias=f"lab{n}", url=f"https://lab{n}.example", wiki="ac", title="AC", release=RELEASE, pages=pages))
+
+    async def go():
+        for context in contexts:
+            session = a_chat({}, context.alias, context)
+            with endpoint([{"content": "Hello."}]):
+                await ask(session, f"on {context.alias}")
+            check(session.place() == Place(None, context.alias, context.url, "ac", RELEASE), "a lab server chat's place")
+            await session.close()
+        session = a_chat(wikis, "a")
+        with endpoint([{"content": "One."}], [{"content": "Two."}]):
+            await ask(session, "moves")
+            session.switch("b")
+            await ask(session, "moved")
+        await session.close()
+
+    asyncio.run(go())
+    for context in contexts:
+        listed = chatlog.chats(Place(None, "renamed", context.url, "ac"))
+        check([c["title"] for c in listed] == [f"on {context.alias}"], f"each server lists 1 ({listed})")
+        past = chatlog.read(Place(None, context.alias, context.url, "ac"), listed[0]["id"]) if listed else None
+        check(past is not None and past.release == RELEASE, "with the release it read")
+    on_a = chatlog.chats(Place(wikis["a"].root))
+    check([c["title"] for c in on_a] == ["moves"], f"the moved chat is listed under a ({on_a})")
+    check(chatlog.chats(Place(wikis["b"].root)) == [], "and not under b")
+    check(bool(on_a) and chatlog.read(Place(wikis["b"].root), on_a[0]["id"]) is None, "nor read there")
+
+
+def test_refused_replace_keeps_old() -> None:
+    print("test_refused_replace_keeps_old")
+    path = T / "refused" / "chat.json"
+    keyfiles.write_private(path, "old", in_place=False)
+
+    class Windows:
+        """The os module of a Windows on which another program holds the file open."""
+        name = "nt"
+
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        def replace(self, *args):
+            raise PermissionError("held open")
+
+    keyfiles.os = Windows()
+    try:
+        try:
+            keyfiles.write_private(path, "new", in_place=False)
+            check(False, "it raises")
+        except PermissionError:
+            check(True, "it raises")
+        check(path.read_text(encoding="utf-8") == "old", "the old file is unchanged")
+        check([p.name for p in path.parent.iterdir()] == ["chat.json"], "0 .tmp files are left")
+        keyfiles.write_private(path, "new")
+        check(path.read_text(encoding="utf-8") == "new", "by default the old file is written over, as before")
+    finally:
+        keyfiles.os = os
+
+
+def test_old_files_go() -> None:
+    print("test_old_files_go")
+    place = Place(T / "wikis" / "old")
+    folder = T / "home" / "chats"
+    messages = [{"role": "system", "content": ""}, {"role": "user", "content": "hello"}]
+
+    def aged(name: str, days: float, text: str | None = None) -> Path:
+        path = folder / name
+        if text is None:
+            chatlog.save(place, path.stem, "stand-in", "m", messages, [1], [])
+        else:
+            path.write_text(text, encoding="utf-8")
+        then = time.time() - days * 86400
+        os.utime(path, (then, then))
+        return path
+
+    old, kept = aged("a" * 16 + ".json", 31), aged("b" * 16 + ".json", 29)
+    notes, left = aged("notes.json", 31, "{}"), aged("." + "a" * 16 + ".json.x1.tmp", 31, "{")
+    good = json.loads(kept.read_text(encoding="utf-8"))
+    odd = {"not JSON": "{", "another file's id": json.dumps(good), "no object": "[]"}
+    for what, change in {"messages of another type": {"messages": [{"role": "user", "content": 3}]}, "no messages": {"messages": []},
+                         "no system message first": {"messages": messages[1:], "said": [0]}, "a said position of no user message": {"said": [0]},
+                         "a position past the end": {"said": [2]}, "a failed position of no tool answer": {"failed": [1]},
+                         "a title of another type": {"title": None}}.items():
+        odd[what] = json.dumps(good | {"id": f"{len(odd):016x}"} | change)
+    for i, text in enumerate(odd.values()):
+        aged(f"{i:016x}.json", 1, text)
+    listed = chatlog.chats(place)
+    check(not old.exists(), "the 31-day chat is deleted")
+    check(not left.exists(), "and what a cut-off save left")
+    check(notes.exists(), "notes.json stays")
+    check([c["id"] for c in listed] == [kept.stem], f"1 chat is listed ({listed})")
+    for i, what in enumerate(odd):
+        check(chatlog.read(place, f"{i:016x}") is None and (folder / f"{i:016x}.json").exists(), f"left out: {what}")
+
+
 if __name__ == "__main__":
     test_lists_only_litwik_chats()
     test_other_folder_same_slug()
     test_lab_server_chats()
     test_cleaned()
     test_read_claude_events()
+    test_turn_is_saved()
+    test_stopped_call_is_answered()
+    test_save_failure_is_said()
+    test_saved_chat_place()
+    test_refused_replace_keeps_old()
+    test_old_files_go()
     failed_checks = [msg for ok, msg in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed_checks)} of {len(RESULTS)} checks passed")
     sys.exit(1 if failed_checks else 0)

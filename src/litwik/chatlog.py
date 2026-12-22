@@ -5,6 +5,9 @@ with one JSON record per line; the folder is named after the working folder the 
 claude_chats lists the ones litwik started on a wiki, and read_claude gives one as the events the chat pane shows. The
 same folders hold the user's terminal sessions and the wiki builder's runs, which are left out. Claude Code's folder is
 only read here: nothing in it is written, moved or deleted.
+
+A chat with any other agent is kept by litwik: save writes it after each turn to <litwik home>/chats/<chat id>.json, and
+a file not saved for KEEP_DAYS days is deleted when a list is made. chats and read serve both kinds.
 """
 
 from __future__ import annotations
@@ -12,13 +15,19 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config
+from . import config, keyfiles
 
 CHAT_ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")  # a Claude Code chat: its transcript's name
+SAVED_ID = re.compile(r"^[0-9a-f]{16}$")  # a chat with another agent: its file's name
+# The files litwik makes in the chats folder: a saved chat, and what a write_private that was cut off left
+SAVED_FILE = re.compile(r"^[0-9a-f]{16}\.json$|^\.[0-9a-f]{16}\.json\..*\.tmp$")
+KEEP_DAYS = 30
 TITLE_CHARS = 80
 SUMMARY_CHARS = 300  # of a tool's result, as ClaudeRuntime._translate gives it
 
@@ -37,6 +46,11 @@ INTERRUPTED = "[Request interrupted"
 # The fields of a record used here, by type. A record may lack any of them; one that holds another type (null too) is skipped
 FIELD_TYPES = {"uuid": str, "cwd": str, "permissionMode": str, "entrypoint": str,
                "isMeta": bool, "isSidechain": bool, "isCompactSummary": bool}
+
+# The fields of a saved chat, by type
+SAVED_TYPES = {"id": str, "place": dict, "release": str, "agent": str, "model": str, "title": str,
+               "messages": list, "said": list, "failed": list}
+_LOCK = threading.Lock()  # one save, deletion or read of a saved chat at a time: one just saved is not deleted by its old age
 
 
 @dataclass(frozen=True)
@@ -79,6 +93,11 @@ def cleaned(text: str) -> str:
         # (the view went with the command, so it stands at the end of its arguments)
         text = f"{command[1]} {VIEW.sub('', args[1]).strip() if args else ''}"
     return text.strip()
+
+
+def _title(text: str) -> str:
+    """A chat's title, from the first message as it was sent."""
+    return " ".join(cleaned(text).split())[:TITLE_CHARS] or "Image"
 
 
 def _records(path: Path) -> Iterator[dict]:
@@ -211,7 +230,7 @@ def _entry(path: Path, place: Place) -> dict | None:
             if record.get("entrypoint") != "sdk-py" or not isinstance(mode, str) or mode == "dontAsk" \
                     or not isinstance(cwd, str) or not _of_place(cwd, path.parent.name, place):
                 return None
-            return {"id": path.stem, "title": " ".join(cleaned(parts[0]).split())[:TITLE_CHARS] or "Image", "agent": "claude",
+            return {"id": path.stem, "title": _title(parts[0]), "agent": "claude",
                     "model": "", "updated": path.stat().st_mtime_ns // 1_000_000}
     except OSError:
         pass
@@ -263,3 +282,144 @@ def read_claude(place: Place, chat_id: str) -> Past | None:
     except OSError:
         return None
     return Past(id=chat_id, kind="claude-code", agent="", model="", release=release, events=events, messages=[], said=[], failed=[])
+
+
+def _folder() -> Path:
+    return config.home() / "chats"
+
+
+def _place_fields(place: Place) -> dict:
+    """What a saved chat holds of its place. A lab server wiki is its server and its name there: the alias it has on
+    this computer may change."""
+    return {"root": os.path.realpath(place.root)} if place.root is not None else {"server": place.url, "wiki": place.wiki}
+
+
+def _user_content(message: dict) -> tuple[str, list[str]]:
+    """The text and the pictures (data URLs) of a user message, as agents.openai_user_message makes it."""
+    content = message["content"]
+    if isinstance(content, str):
+        return content, []
+    return ("".join(p["text"] for p in content if p["type"] == "text"),
+            [p["image_url"]["url"] for p in content if p["type"] == "image_url"])
+
+
+def save(place: Place, chat_id: str, agent: str, model: str, messages: list[dict], said: list[int], failed: list[int]) -> None:
+    """Write a chat with an agent other than Claude Code to its file, in one step: a save that fails raises and leaves
+    the chat as it was saved before. `said` and `failed` are the positions in `messages` of the person's own messages
+    and of the answers of tool calls that failed."""
+    text = json.dumps({"id": chat_id, "place": _place_fields(place), "release": place.release, "agent": agent, "model": model,
+                       "title": _title(_user_content(messages[said[0]])[0]), "messages": messages, "said": said, "failed": failed})
+    with _LOCK:
+        _folder().mkdir(mode=0o700, parents=True, exist_ok=True)
+        keyfiles.write_private(_folder() / f"{chat_id}.json", text, in_place=False)
+
+
+def _message_ok(message: object) -> bool:
+    """Whether a saved message has the fields used here, each of its type."""
+    if not isinstance(message, dict):
+        return False
+    role, content = message.get("role"), message.get("content")
+    if role == "system":
+        return isinstance(content, str)
+    if role == "user":
+        return isinstance(content, str) or isinstance(content, list) and all(
+            isinstance(p, dict) and (p.get("type") == "text" and isinstance(p.get("text"), str)
+                                     or p.get("type") == "image_url" and isinstance(p.get("image_url"), dict)
+                                     and isinstance(p["image_url"].get("url"), str)) for p in content)
+    if role == "assistant":
+        calls = message.get("tool_calls", [])
+        return (content is None or isinstance(content, str)) and isinstance(calls, list) and all(
+            isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("function"), dict)
+            and isinstance(c["function"].get("name"), str) and isinstance(c["function"].get("arguments"), str) for c in calls)
+    return role == "tool" and isinstance(content, str) and isinstance(message.get("tool_call_id"), str)
+
+
+def _saved(path: Path, place: Place) -> tuple[dict, int] | None:
+    """A saved chat of this wiki and its file's time in ms; None when it is another wiki's, or cannot be read."""
+    try:
+        with _LOCK:
+            text, updated = path.read_text(encoding="utf-8"), path.stat().st_mtime_ns // 1_000_000
+        chat = json.loads(text)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(chat, dict) or not all(isinstance(chat.get(k), t) for k, t in SAVED_TYPES.items()) \
+            or chat["id"] != path.stem or chat["place"] != _place_fields(place):
+        return None
+    messages = chat["messages"]
+    if not messages or not all(map(_message_ok, messages)) or messages[0]["role"] != "system":
+        return None
+    for positions, role in ((chat["said"], "user"), (chat["failed"], "tool")):
+        if not all(type(p) is int and 0 <= p < len(messages) and messages[p]["role"] == role for p in positions):
+            return None
+    return chat, updated
+
+
+def _delete_old() -> None:
+    """Delete the saved chats, and what cut-off saves left, not written for KEEP_DAYS days."""
+    try:
+        files = [p for p in _folder().iterdir() if SAVED_FILE.fullmatch(p.name)]
+    except OSError:
+        return
+    before = time.time() - KEEP_DAYS * 86400
+    for path in files:
+        try:
+            with _LOCK:
+                if path.stat().st_mtime < before:
+                    path.unlink()
+        except OSError:  # (it stays)
+            continue
+
+
+def chats(place: Place) -> list[dict]:
+    """The past chats of this wiki with any agent, newest first, as claude_chats gives them. Old saved ones go first."""
+    _delete_old()
+    entries = claude_chats(place)
+    try:
+        files = [p for p in _folder().iterdir() if p.suffix == ".json" and SAVED_ID.fullmatch(p.stem)]
+    except OSError:
+        files = []
+    for path in files:
+        if found := _saved(path, place):
+            chat, updated = found
+            entries.append({k: chat[k] for k in ("id", "title", "agent", "model")} | {"updated": updated})
+    return sorted(entries, key=lambda e: e["updated"], reverse=True)
+
+
+def _input(arguments: str) -> dict:
+    """A tool call's arguments; {} when they are not a JSON object."""
+    try:
+        value = json.loads(arguments)
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _events(messages: list[dict], said: list[int], failed: list[int]) -> list[dict]:
+    """What the chat pane shows of a saved conversation."""
+    events: list[dict] = []
+    for i, message in enumerate(messages):
+        if message["role"] == "user" and i in said:  # (another user message is litwik's own: pictures a tool gave)
+            text, images = _user_content(message)
+            events.append({"type": "said", "text": cleaned(text), "images": images})
+        elif message["role"] == "assistant":
+            if message.get("content"):
+                events.append({"type": "text", "delta": message["content"]})
+            events += [{"type": "tool", "id": c["id"], "name": c["function"]["name"], "input": _input(c["function"]["arguments"])}
+                       for c in message.get("tool_calls", [])]
+        elif message["role"] == "tool":
+            events.append({"type": "tool_result", "id": message["tool_call_id"], "ok": i not in failed,
+                           "summary": message["content"][:SUMMARY_CHARS]})
+    return events
+
+
+def read(place: Place, chat_id: str) -> Past | None:
+    """One chat of chats(place) with everything said in it; None when the wiki has no such chat."""
+    if CHAT_ID.fullmatch(chat_id):
+        return read_claude(place, chat_id)
+    found = _saved(_folder() / f"{chat_id}.json", place) if SAVED_ID.fullmatch(chat_id) else None
+    if found is None:
+        return None
+    chat, _ = found
+    return Past(id=chat_id, kind="openai-compatible", agent=chat["agent"], model=chat["model"], release=chat["release"],
+                events=_events(chat["messages"], chat["said"], chat["failed"]), messages=chat["messages"], said=chat["said"],
+                failed=chat["failed"])

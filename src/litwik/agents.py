@@ -56,7 +56,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
 
-from . import SET_HERE as LITWIK_SET_HERE, config, keyfiles, owntext, servicetoken, spend
+from . import SET_HERE as LITWIK_SET_HERE, chatlog, config, keyfiles, owntext, servicetoken, spend
 
 if TYPE_CHECKING:
     from .remote import RemoteContext
@@ -1350,6 +1350,10 @@ class OpenAIRuntime:
         self.knowledge_last = "auto"  # the knowledge choice of the last message, for a system message rebuilt by rebind()
         self.messages: list[dict] = [{"role": "system", "content": self._system("auto")}]
         self.stop = threading.Event()
+        self.chat_id = uuid.uuid4().hex[:16]  # the chat's name on disk (chatlog.save)
+        self.said: list[int] = []  # where the person's own messages are in `messages`
+        self.failed: list[int] = []  # where the answers of tool calls that failed are
+        self.unsaved = False  # from the start of a run until a save works
 
     def rebind(self) -> None:
         """Follow the session to the wiki it now reads (Session.switch): that wiki's tools, and a system message naming it."""
@@ -1438,10 +1442,40 @@ class OpenAIRuntime:
         return "".join(text), [calls[i] for i in sorted(calls)], usage
 
     async def run(self, text: str, emit: Emit, knowledge: str = "auto", images: list[dict] | None = None) -> None:
+        self.unsaved = True
+        try:
+            await self._run(text, emit, knowledge, images)
+        finally:
+            self._answer_open_calls()
+
+    def _answer_open_calls(self) -> None:
+        """Answer the tool calls a turn left open (it was stopped, or it failed): an endpoint refuses a conversation
+        with an unanswered call. Only the last assistant message can have them, so the answers go at the end."""
+        asked = next((i for i in range(len(self.messages) - 1, -1, -1) if self.messages[i].get("tool_calls")), None)
+        if asked is None:
+            return
+        answered = {m["tool_call_id"] for m in self.messages[asked + 1:] if m["role"] == "tool"}
+        for call in self.messages[asked]["tool_calls"]:
+            if call["id"] not in answered:
+                self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": "Stopped."})
+                self.failed.append(len(self.messages) - 1)
+
+    async def keep(self) -> None:
+        """Save the chat (chatlog.save), on the wiki it began on. Its system message is made anew when it is reopened,
+        so it is saved with no text."""
+        if not self.said:
+            return
+        messages = [{"role": "system", "content": ""}, *self.messages[1:]]
+        await asyncio.to_thread(chatlog.save, self.session.place(), self.chat_id, self.session.agent, self.session.model,
+                                messages, list(self.said), list(self.failed))
+        self.unsaved = False
+
+    async def _run(self, text: str, emit: Emit, knowledge: str, images: list[dict] | None) -> None:
         self.knowledge_last = knowledge
         self.stop.clear()
         self.messages[0] = {"role": "system", "content": self._system(knowledge)}  # the choice holds for this message
         self.messages.append(openai_user_message(text, images or []))
+        self.said.append(len(self.messages) - 1)
         asked = len(self.messages) - 1  # where the person's message is, while its pictures may have to go (D17)
         first = True
         mode = self.mode
@@ -1459,6 +1493,7 @@ class OpenAIRuntime:
             room = await asyncio.to_thread(spend.left) if rate.known else 0.0
             if why or room <= 0:
                 self.messages.pop()  # the message was not sent
+                self.said.pop()
                 emit({"type": "error", "message": why or f"Not sent: {spend.reached_text()}."})
                 emit({"type": "done", "duration_ms": 0, "usage": {}, "stopped": False})
                 return
@@ -1529,6 +1564,8 @@ class OpenAIRuntime:
                         pictures.append(tools.seen)
                 emit({"type": "tool_result", "id": call["id"], "ok": ok, "summary": result[:300]})
                 self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                if not ok:
+                    self.failed.append(len(self.messages) - 1)
             if pictures:  # after every tool's answer, as the message order of the protocol asks
                 shown = self._shown(pictures)
                 self.messages.append(shown)
@@ -2531,6 +2568,9 @@ class Session:
         self.effort = ""  # Claude Code's effort level (EFFORTS), "" for the model's default: it may change between messages
         self.pending: dict[str, asyncio.Future] = {}
         self._turning = False  # a tab turn runs (turn)
+        # a message is being answered or the chat saved after it (_serve_items). Unlike `busy`, it stays True when the
+        # page reading the answer went away.
+        self.working = False
         self._watchers: set[asyncio.Queue] = set()  # the queues of watch(): each gets every broadcast event
         # Remote Control (a Claude Code chat): the name it was turned on under, kept while Claude Code restarts, and its
         # session link while it is on ("" when off). Set by ClaudeRuntime (remote_control, _connect, close).
@@ -2561,6 +2601,12 @@ class Session:
     def busy(self) -> bool:
         """A turn runs: the tab's own, or one sent from another device."""
         return self._turning or getattr(self._runtime, "owner", "") == "other"
+
+    def place(self) -> chatlog.Place:
+        """The wiki the chat began on, whatever wiki it reads now (switch): its past chats are listed there."""
+        if self.remote is None:
+            return chatlog.Place(root=self.start_root)
+        return chatlog.Place(None, self.remote.alias, self.remote.url, self.remote.wiki, self.remote.release)
 
     def info(self) -> dict:
         return {"id": self.id, "wiki": self.wiki_name, "agent": self.agent, "model": self.model, "mode": self.mode,
@@ -2668,18 +2714,26 @@ class Session:
                 self._asking = None  # (kept when cancelled: _serve answers it)
                 continue
             text, knowledge, images = item
+            self.working = True
             try:
                 # (no images: the call a runtime takes without them)
                 await self._runtime.run(text, self._put_tab, knowledge, **({"images": images} if images else {}))
             except Exception as exc:  # noqa: BLE001 - the chat reports the failure and stays usable
                 self._put_tab({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:600]})
             finally:
-                # a wiki the person chose during a turn that no ResultMessage ended (an error, a stop) is taken now,
-                # before the turn's end, so its event reaches them; a turn its ResultMessage ended had it taken by the
-                # reader (D22). While a turn from another device runs, it waits for that turn's end (_end_other).
-                if not getattr(self._runtime, "result_ended", False) and getattr(self._runtime, "owner", "") != "other":
-                    self.take_pending_wiki(self._put_tab)
-                self._put_tab(None)
+                try:
+                    if hasattr(self._runtime, "keep"):  # (Claude Code keeps its chats itself)
+                        await self._runtime.keep()
+                except Exception as exc:  # noqa: BLE001 - said in the chat, which goes on
+                    self._put_tab({"type": "error", "message": f"Chat not saved: {type(exc).__name__}: {exc}"[:600]})
+                finally:
+                    self.working = False
+                    # a wiki the person chose during a turn that no ResultMessage ended (an error, a stop) is taken now,
+                    # before the turn's end, so its event reaches them; a turn its ResultMessage ended had it taken by the
+                    # reader (D22). While a turn from another device runs, it waits for that turn's end (_end_other).
+                    if not getattr(self._runtime, "result_ended", False) and getattr(self._runtime, "owner", "") != "other":
+                        self.take_pending_wiki(self._put_tab)
+                    self._put_tab(None)
 
     async def turn(self, text: str, knowledge: str = "auto", mode: str | None = None, effort: str | None = None,
                    images: list[dict] | None = None) -> AsyncIterator[dict]:
@@ -2772,7 +2826,8 @@ class Session:
 
 
 class Sessions:
-    """The chats this service holds. They live in memory and end with the service."""
+    """The chats this service holds. They live in memory and end with the service; what was said in one
+    is kept on disk, by Claude Code or by chatlog.save."""
 
     def __init__(self, wikis: dict[str, config.Wiki], service_url: str):
         self.wikis, self.service_url = wikis, service_url

@@ -60,7 +60,7 @@ def secret(path: Path | str) -> bool:
     return bool(KEY_NAME.search(name)) or (bool(API_KEY.search(name)) and path.suffix.lower() not in CODE)
 
 
-def write_private(path: Path | str, text: str) -> Path:
+def write_private(path: Path | str, text: str, in_place: bool = True) -> Path:
     """Write a key (or another secret) to its file so that only its owner can read it, from the first byte.
 
     Writing the file and then chmod-ing it leaves a moment in which, on Linux, anyone on the machine may read the key,
@@ -68,7 +68,8 @@ def write_private(path: Path | str, text: str) -> Path:
     same folder, made with mode 0o600 (mkstemp), which then replaces the old one in one step: a reader sees the old key
     or the new one, never half of either. litwik's own keys folder (~/.litwik/keys) is made 0o700 when it is made. On
     Windows the modes are mostly ignored and the file takes its folder's permissions, as any file there does; when
-    Windows refuses the replace (another program holds the old file open), the old file is overwritten in place."""
+    Windows refuses the replace (another program holds the old file open), the old file is overwritten in place.
+    `in_place` False: it is left whole instead, and the PermissionError is raised (a saved chat, chatlog.py)."""
     from . import config  # here, not at the top: keyfiles stays importable without a wiki's settings
 
     path = Path(path)
@@ -84,16 +85,15 @@ def write_private(path: Path | str, text: str) -> Path:
     data = text.encode("utf-8")
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=folder)  # 0o600, binary on Windows
     try:
-        try:
-            os.write(fd, data)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        with os.fdopen(fd, "wb") as f:  # (all of it or an error: one os.write may write only a part on a full disk)
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         try:
             os.replace(tmp, path)
             return path
         except PermissionError:
-            if os.name != "nt":
+            if os.name != "nt" or not in_place:
                 raise
     finally:
         if os.path.exists(tmp):
