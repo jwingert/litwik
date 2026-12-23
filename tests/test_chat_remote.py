@@ -33,7 +33,8 @@ os.environ["USERPROFILE"] = str(T / "user")
 os.environ["LITWIK_HOME"] = str(T / "home")
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
-for var in ("LITWIK_KB_DIR", "LITWIK_DB", "CLAUDE_CONFIG_DIR", "LITWIK_SPEND_DIR"):  # the ledger file stays in the temp LITWIK_HOME
+os.environ["CLAUDE_CONFIG_DIR"] = str(T / "claude")
+for var in ("LITWIK_KB_DIR", "LITWIK_DB", "LITWIK_SPEND_DIR"):  # the ledger file stays in the temp LITWIK_HOME
     os.environ.pop(var, None)
 
 ROOT = T / "wikis" / "a"
@@ -186,12 +187,18 @@ def opened(mode: str = "read", served: dict | None = None) -> tuple[agents.Sessi
     return session, feed
 
 
-def watching(session: agents.Session) -> tuple[list[dict], asyncio.Task]:
+async def hidden(task: asyncio.Task) -> None:
+    """End a view as a tab does when it is hidden: its request is dropped."""
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+def watching(session: agents.Session, after: int | None = None) -> tuple[list[dict], asyncio.Task]:
     got: list[dict] = []
 
     async def read():
-        async for event in session.watch():
-            got.append(event)
+        async for event in session.watch(after):
+            got.append(event if after is not None else {k: v for k, v in event.items() if k != "n"})
 
     return got, asyncio.create_task(read())
 
@@ -256,6 +263,45 @@ def test_remote_turn_mirrored() -> None:
         check(len(got) > 2 and got[2] == {"type": "user", "text": "hi from phone"}, f"then the message sent there ({got[2:3]})")
         check(texts(got) == "answer", f"then the answer ({texts(got)!r})")
         check(session.busy is False, "the chat is free once the turn has ended")
+        await session.close()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+
+
+def test_events_kept_until_shown() -> None:
+    print("test_events_kept_until_shown")
+
+    async def go():
+        session, feed = opened()
+        got, task = watching(session, 0)
+        await settle()
+        await hidden(task)
+        session.broadcast({"type": "remote", "url": "https://old.example"})
+        for text in ("first", "second"):
+            feed.feed(UserMessage(content="job done"), said(text), result())
+            await settle()
+        check([e["type"] for e in got] == ["state"], f"a view that ended gets nothing more ({got})")
+        stream = session.watch(0)
+        check((await anext(stream))["type"] == "state" and (await anext(stream))["type"] == "start", "a view opened again starts to read")
+        await stream.aclose()  # and is hidden before it has read the rest
+        again, task = watching(session, 0)
+        await settle()
+        kinds = [e["type"] for e in again]
+        check(kinds == ["state"] + ["start", "user", "text", "done"] * 2,
+              f"the next one still gets every event not shown, in order; Remote's link is in the state ({kinds})")
+        check(texts(again) == "firstsecond" and [e["n"] for e in again[1:]] == list(range(1, 9)), f"with the answers, numbered ({again})")
+        await hidden(task)
+        rest, task = watching(session, 3)  # the tab showed three of them
+        await settle()
+        check([e["n"] for e in rest[1:]] == [4, 5, 6, 7, 8], f"a tab that showed some gets the others only ({rest})")
+        feed.feed(UserMessage(content="live"), said("third"), result())
+        await until(lambda: texts(rest).endswith("third"))
+        check(texts(rest) == "secondthird", f"and what follows once, live ({texts(rest)!r})")
+        await hidden(task)
+        shown, task = watching(session, 12)
+        await settle()
+        check([e["type"] for e in shown] == ["state"] and session._said == [], f"a tab that showed all gets none, and none is kept ({shown})")
         await session.close()
         await asyncio.wait_for(task, 5)
 
@@ -911,13 +957,13 @@ def routes_app(*sessions: agents.Session):
     return Starlette(routes=service.chat_routes(chats, {"a": WIKI}))
 
 
-async def asgi(app, method: str, path: str, body=None, frames: list | None = None, gone: asyncio.Event | None = None):
+async def asgi(app, method: str, path: str, body=None, frames: list | None = None, gone: asyncio.Event | None = None, query: bytes = b""):
     """One request to `app` in this event loop (no HTTP client): (status, JSON body or the text). `body` is sent as
     JSON (bytes as they are). A streamed answer's chunks go to `frames` as they come; the request is let go when
     `gone` is set."""
     raw = body if isinstance(body, bytes) else (b"" if body is None else json.dumps(body).encode())
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
-             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "path": path, "raw_path": path.encode(), "query_string": query, "root_path": "",
              "headers": [(b"content-type", b"application/json"), (b"host", b"127.0.0.1")],
              "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80)}
     given = False
@@ -1151,6 +1197,16 @@ def test_events_route() -> None:
         status, _ = await asyncio.wait_for(reading, 5)
         missing = await asgi(routes_app(session), "GET", "/api/agent/sessions/nope/events")
         check(status == 200 and missing[0] == 404, f"200 for the chat, 404 for an unknown one ({status}, {missing})")
+        kept: list[str] = []
+        gone = asyncio.Event()
+        path = f"/api/agent/sessions/{session.id}/events"
+        reading = asyncio.create_task(asgi(routes_app(session), "GET", path, frames=kept, gone=gone, query=b"after=2"))
+        await until(lambda: len(kept) == 3)
+        check([json.loads(f[len("data: "):]).get("n") for f in kept] == [None, 3, 4], f"?after=2 gives the state, then the events above 2 ({kept})")
+        gone.set()
+        await asyncio.wait_for(reading, 5)
+        bad = await asgi(routes_app(session), "GET", path, query=b"after=x")
+        check(bad[0] == 400, f"an `after` that is no number is refused ({bad})")
         await session.close()
 
     asyncio.run(go())
@@ -1441,7 +1497,7 @@ def test_signatures() -> None:
         return f"({', '.join(part(p) for p in sig.parameters.values())}) -> {sig.return_annotation}"
 
     check(shown(agents.Session.remote_control) == "(self, on: bool, name: str = '') -> dict", shown(agents.Session.remote_control))
-    check(shown(agents.Session.watch) == "(self) -> AsyncIterator[dict]", shown(agents.Session.watch))
+    check(shown(agents.Session.watch) == "(self, after: int | None = None) -> AsyncIterator[dict]", shown(agents.Session.watch))
     check(shown(agents.Session.broadcast) == "(self, event: dict) -> None", shown(agents.Session.broadcast))
     check(inspect.iscoroutinefunction(agents.Session.remote_control) and inspect.isasyncgenfunction(agents.Session.watch),
           "remote_control is a coroutine, watch an async iterator")
@@ -1450,6 +1506,7 @@ def test_signatures() -> None:
 if __name__ == "__main__":
     test_options_replay()
     test_remote_turn_mirrored()
+    test_events_kept_until_shown()
     test_idle_system_not_a_turn()
     test_local_turn_after_remote()
     test_replayed_local_message_dropped()

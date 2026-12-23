@@ -158,9 +158,10 @@ export const agentApi = {
   remote: (chat: string, on: boolean, name: string) => send<{ url: string }>(`/api/agent/sessions/${chat}/remote`, 'POST', { on, name }),
 
   /** Call `onEvent` for each of the chat's events outside the tab's own turns (its state, Remote Control's link, the
-      turns sent from another device) until the stream ends (the chat closed) or `signal` aborts. */
-  async watch(chat: string, onEvent: (event: AgentEvent) => void, signal: AbortSignal): Promise<void> {
-    const response = await fetch(`/api/agent/sessions/${chat}/events`, {
+      turns sent from another device) until the stream ends (the chat closed) or `signal` aborts. A turn's events are
+      numbered (`n`): those above `after`, the last one the tab showed (0 for none), come first. */
+  async watch(chat: string, after: number, onEvent: (event: AgentEvent & { n?: number }) => void, signal: AbortSignal): Promise<void> {
+    const response = await fetch(`/api/agent/sessions/${chat}/events?after=${after}`, {
       method: 'GET',
       headers: headersFor(undefined, { Accept: 'text/event-stream' }),
       signal,

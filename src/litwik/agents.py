@@ -2604,6 +2604,10 @@ class Session:
         # page reading the answer went away.
         self.working = False
         self._watchers: set[asyncio.Queue] = set()  # the queues of watch(): each gets every broadcast event
+        # every broadcast event but Remote's link (`state` carries it), numbered (`n`), until the tab has shown it: a tab
+        # that opens its live view again says the last it showed (watch), so none is lost however the view ended
+        self._said: list[dict] = []
+        self._count = 0  # the number of the last of them
         # Remote Control (a Claude Code chat): the name it was turned on under, kept while Claude Code restarts, and its
         # session link while it is on ("" when off). Set by ClaudeRuntime (remote_control, _connect, close).
         self.remote_name = ""
@@ -2686,14 +2690,24 @@ class Session:
         self._loop.call_soon_threadsafe(self._events.put_nowait, event)
 
     def broadcast(self, event: dict) -> None:
-        """Give an event to every watcher of this chat (watch)."""
+        """Give an event to every watcher of this chat (watch), and keep it for a tab that is not watching now (a
+        hidden tab holds no live view): Claude Code also answers by itself, when a background job ends."""
+        if event["type"] != "remote":
+            self._count += 1
+            event = {**event, "n": self._count}
+            self._said.append(event)
         for queue in list(self._watchers):
             queue.put_nowait(event)
 
-    async def watch(self) -> AsyncIterator[dict]:
-        """The chat's events outside the tab's own turns, for as long as the chat is open: first its state, then each
-        event of a turn sent from another device. It ends when the chat closes."""
+    async def watch(self, after: int | None = None) -> AsyncIterator[dict]:
+        """The chat's events outside the tab's own turns, for as long as the chat is open: first its state, then, with
+        `after`, the kept events numbered above it (those up to it were shown, and are dropped), then each event of a
+        turn sent from another device. It ends when the chat closes."""
         queue: asyncio.Queue = asyncio.Queue()
+        if after is not None:
+            self._said = [event for event in self._said if event["n"] > after]
+            for event in self._said:
+                queue.put_nowait(event)
         self._watchers.add(queue)
         try:
             yield {"type": "state", "busy": self.busy, "remote_url": self.remote_url}

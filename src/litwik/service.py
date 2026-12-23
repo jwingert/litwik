@@ -344,13 +344,18 @@ def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{w
 
     async def agent_events(request):
         """The chat's events outside the tab's own turns, as server-sent events while the chat is open: its state, then
-        Remote Control's link and each turn sent from another device (agents.Session.watch)."""
+        Remote Control's link and each turn sent from another device (agents.Session.watch). `?after=<n>`: also the
+        events numbered above n, the last one the tab showed."""
         session = chat_of(request)
         if session is None:
             return fail(404, "no such chat (chats end when the service restarts)")
+        given = request.query_params.get("after")
+        if given is not None and not (given.isascii() and given.isdigit()):
+            return fail(400, "'after' must be a whole number")
+        after = None if given is None else int(given)
 
         async def stream():
-            async for event in session.watch():
+            async for event in session.watch(after):
                 yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})

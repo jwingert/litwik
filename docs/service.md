@@ -230,7 +230,10 @@ own Remote Control, so that you can go on with it from another device.
 - `GET /api/agent/sessions/<id>/events` streams the chat's events outside the tab's own turns, one `data: <json>`
   frame each, for as long as the chat is open: first its state (`busy`, `remote_url`), then each change of the link
   (`{"type": "remote", "url": ...}`, `""` when off) and each turn sent from another device (its `start` carries
-  `"remote": true`, then its message, its answer and its `done`); `closed` when the chat ends.
+  `"remote": true`, then its message, its answer and its `done`); `closed` when the chat ends. A turn's
+  events are numbered (`n`); with `?after=<n>` the stream also gives, after the state, the events numbered above `n`,
+  which is the last one the tab showed (`0` for none). The app uses it so that a hidden tab, which does not read this
+  stream unless Remote is on, shows what was said meanwhile.
 - Who can use it: a Claude Code chat on your own Claude sign-in, a chat on a lab server wiki included. A chat on
   an API key (`claude-api`) is refused, so that its spend stays held to the month's limit; so are the other
   agents and a setup run.

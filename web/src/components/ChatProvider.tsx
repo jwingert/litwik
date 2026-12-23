@@ -6,7 +6,7 @@ import { AgentError, type AgentEvent, type AgentInfo, agentApi, type Answers, ty
 import { api, type WikiInfo } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
-import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, pastBlocks, placeOf, switchPath, viewContext } from '../lib/chat';
+import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, pastBlocks, placeOf, switchPath, viewContext, watchesChat } from '../lib/chat';
 import { chosenModel, keptMode, sentEffort, sentMode } from '../lib/agentChoice';
 import { chatMoves, isRemote } from '../lib/layout';
 
@@ -185,6 +185,7 @@ function OneChat({
   opened.current = session;
   const [busy, setBusy] = useState(Boolean(begin));
   const [remoteUrl, setRemoteUrl] = useState(''); // Remote Control's link ('' when off)
+  const remoteOn = useRef(false); // Remote Control is on, also while Claude Code starts again with it
   const own = useRef(false); // the tab's own turn is running: the chat's state, read meanwhile, does not end `busy`
   const [draft, setDraft] = useState('');
   const [images, setImages] = useState<Picked[]>([]);
@@ -200,6 +201,8 @@ function OneChat({
   const sender = useRef<(given?: string) => Promise<void>>(async () => undefined); // the latest `send`, for the listener below
   const handler = useRef<(event: AgentEvent, tools: Map<string, string>) => void>(() => undefined); // the latest `handle`, for the watch below
   const renewer = useRef<() => void>(() => undefined); // the latest `renew`, for the watch below
+  // the last event of the chat's live view that the tab showed, and the running other-device turn's tool calls
+  const seen = useRef({ session: '', n: 0, tools: new Map<string, string>() });
   const released = useRef<() => void>(() => undefined); // takes the other-device events held while the tab's own turn ran
   const accepter = useRef<() => boolean>(() => false); // and the latest `accept`
   const waiting = useRef<string | null>(null); // a one-click request made before the list of agents had arrived
@@ -509,25 +512,29 @@ function OneChat({
 
   // A Claude Code chat's events outside the tab's own turns: its state, Remote Control's link, and each turn sent from
   // another device, live. A stream that ends without `closed` (the connection dropped) opens again after 2 s.
-  const watched = agent?.kind === 'claude-code';
+  // A hidden tab without Remote holds none; shown again, it reads the chat's state, then the events it has not shown.
+  // (a message that starts Claude Code again takes Remote's link away until it is back: Remote counts as on meanwhile)
+  remoteOn.current = remoteUrl !== '' || (remoteOn.current && busy);
+  const watched = watchesChat(agent?.kind, shown, remoteOn.current);
   useEffect(() => {
     if (!session || !watched) return;
     const controller = new AbortController();
     let timer: number | undefined;
-    let tools = new Map<string, string>(); // the running other-device turn's tool calls
+    if (seen.current.session !== session) seen.current = { session, n: 0, tools: new Map() };
     let other = false; // a turn sent from another device is running: its done ends `busy`
-    let held: AgentEvent[] = []; // its events while the tab's own answer still comes in: they follow that answer
+    let held: (AgentEvent & { n?: number })[] = []; // its events while the tab's own answer still comes in: they follow that answer
     let failed = false; // the last open failed (and said so); the next state says it is read again
-    const take = (event: AgentEvent): void => {
+    const take = (event: AgentEvent & { n?: number }): void => {
+      seen.current.n = event.n ?? seen.current.n;
       if (event.type === 'start' && event.remote) {
         other = true;
-        tools = new Map();
+        seen.current.tools = new Map();
         setBusy(true);
       } else if (event.type === 'done' && other) {
         other = false;
         setBusy(false);
       }
-      handler.current(event, tools);
+      handler.current(event, seen.current.tools);
     };
     released.current = () => {
       const now = held;
@@ -536,15 +543,17 @@ function OneChat({
     };
     const open = (): void => {
       let closed = false;
+      held = []; // (they were not shown: the service gives them again)
       agentApi
         .watch(
           session,
+          seen.current.n,
           (event) => {
             if (controller.signal.aborted) return;
             if (event.type === 'closed') {
               // the service closed the chat (it stops, or closed it): no Remote Control, no link; the next message opens a new chat
               closed = true;
-              handler.current(event, tools);
+              handler.current(event, seen.current.tools);
               setBlocks((b) => [...b, { kind: 'error', message: 'The chat ended in the service', wiki: onWiki.current ?? wiki }]);
               renewer.current();
             } else if (event.type === 'state') {
@@ -554,10 +563,10 @@ function OneChat({
               other = event.busy;
               setBusy(event.busy || own.current);
               setRemoteUrl(event.remote_url);
-              handler.current(event, tools);
+              handler.current(event, seen.current.tools);
             } else if (event.type === 'remote') {
               setRemoteUrl(event.url);
-              handler.current(event, tools);
+              handler.current(event, seen.current.tools);
             } else if (own.current || held.length) held.push(event); // (each turn's events stay together, in order)
             else take(event);
           },
@@ -575,7 +584,7 @@ function OneChat({
             failed = true;
             setBlocks((b) => [
               ...b,
-              { kind: 'error', message: `Lost the chat's live view (${message}); trying again. Turns sent from another device meanwhile may not show here.`, wiki: onWiki.current ?? wiki },
+              { kind: 'error', message: `Lost the chat's live view (${message}); trying again.`, wiki: onWiki.current ?? wiki },
             ]);
           }
         })
