@@ -106,6 +106,9 @@ describe('past chats', () => {
     expect(blocks[2]).toMatchObject({ ok: true, summary: '[...]' });
     const picture = 'data:image/png;base64,AAAA';
     expect(pastBlocks([{ type: 'said', text: '', images: [picture] }], 'ac')).toEqual([{ kind: 'user', text: '', images: [picture], wiki: 'ac' }]);
+    // a call cut off before its result ended with that chat: no spinner
+    const cut = pastBlocks([{ type: 'tool', id: 't2', name: 'Read', input: {} }], 'ac');
+    expect(cut).toEqual([{ kind: 'tool', id: 't2', name: 'Read', input: {}, ok: false, summary: 'Stopped.', wiki: 'ac' }]);
   });
 
   it('test_where_past_chat_opens', () => {

@@ -371,7 +371,8 @@ def _delete_old() -> None:
 
 
 def chats(place: Place) -> list[dict]:
-    """The past chats of this wiki with any agent, newest first, as claude_chats gives them. Old saved ones go first."""
+    """The past chats of this wiki with any agent, newest first, as claude_chats gives them. Saved ones
+    older than KEEP_DAYS days are deleted first."""
     _delete_old()
     entries = claude_chats(place)
     try:

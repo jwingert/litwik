@@ -50,9 +50,12 @@ export function applyEvent(blocks: Block[], event: AgentEvent): Block[] {
   }
 }
 
-/** What a past chat shows: its events as blocks, each with the wiki the chat began on. */
+/** What a past chat shows: its events as blocks, each with the wiki the chat began on. A tool call with no result was
+    cut off with its chat, so it is shown as stopped, not as running. */
 export function pastBlocks(events: AgentEvent[], wiki: string): Block[] {
-  return events.reduce(applyEvent, []).map((b) => ({ ...b, wiki }));
+  return events
+    .reduce(applyEvent, [])
+    .map((b) => ({ ...(b.kind === 'tool' && b.ok === undefined ? { ...b, ok: false, summary: 'Stopped.' } : b), wiki }));
 }
 
 /** Where a past chat opens: the tab that has it already is shown; else it goes into the shown tab while that is empty
