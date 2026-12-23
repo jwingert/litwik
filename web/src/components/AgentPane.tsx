@@ -11,6 +11,7 @@ import { type Block, KNOWLEDGE, lastAnswer, questionAnswers, reportsChange, sele
 import { linkPassageIds, renderPage } from '../lib/markdown';
 import { useChat, useTabs } from './ChatProvider';
 import { Spinner } from './common';
+import { PastChats } from './PastChats';
 
 /**
  * The chat pane: the conversation with the chosen agent about the open wiki (ChatProvider holds it). It stands beside
@@ -194,6 +195,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
             Open in Claude
           </a>
         ) : null}
+        <PastChats key={wiki} wiki={wiki} onPick={(past) => tabs.openPast(past, { ...choice, agent: agent?.id ?? choice.agent, wiki })} />
         <button type="button" className="btn small" title="Open a new chat tab" onClick={() => tabs.open()}>
           <Plus size={13} /> New
         </button>

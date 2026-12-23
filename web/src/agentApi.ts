@@ -44,6 +44,21 @@ export interface ChatInfo {
   effort?: string;
 }
 
+/** A chat begun on a wiki, as its list of past chats has it. */
+export interface PastChat {
+  id: string;
+  title: string;
+  agent: string;
+  /** the agent's name as the pane shows it */
+  label: string;
+  /** '' for a Claude chat, whose transcript does not say it */
+  model: string;
+  /** when it was last used, in milliseconds */
+  updated: number;
+  /** the service's open chat that has it, or '' */
+  session: string;
+}
+
 /** What a chat may do: only read; make changes, each put to the person first; draft a new wiki's setup in one run that
     asks nothing; or, with Claude, work with its full tools (commands, code, the web), asking before each, or in Claude
     Code's auto mode, where its safety check decides instead of the person. */
@@ -79,6 +94,8 @@ export type AgentEvent =
   | { type: 'note'; text: string }
   /** a message sent from another device (Remote Control) */
   | { type: 'user'; text: string; remote?: boolean }
+  /** a message of the person in a past chat; `images`: the pictures sent with it, as data URLs */
+  | { type: 'said'; text: string; images: string[] }
   /** Remote Control's link changed ('' when it is off) */
   | { type: 'remote'; url: string }
   /** the chat's state, first on its events stream */
@@ -122,6 +139,11 @@ export const agentApi = {
   list: () => send<AgentInfo[]>('/api/agents', 'GET'),
   open: (wiki: string, agent: string, model: string, mode: string) =>
     send<ChatInfo>(`/api/wikis/${encodeURIComponent(wiki)}/agent/sessions`, 'POST', { agent, model, mode }),
+  /** the past chats begun on the wiki, newest first */
+  past: (wiki: string) => send<{ chats: PastChat[] }>(`/api/wikis/${encodeURIComponent(wiki)}/agent/chats`, 'GET'),
+  /** go on with a past chat in a new session; `events` are what was said in it so far */
+  reopen: (wiki: string, id: string, agent: string, model: string, mode: string) =>
+    send<ChatInfo & { events: AgentEvent[] }>(`/api/wikis/${encodeURIComponent(wiki)}/agent/sessions`, 'POST', { agent, model, mode, resume: id }),
   permission: (chat: string, requestId: string, allow: boolean) =>
     send<{ ok: boolean }>(`/api/agent/sessions/${chat}/permission`, 'POST', { request_id: requestId, allow }),
   /** answer the agent's questions, or (null) leave them: it is then told to ask in its reply */

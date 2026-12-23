@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { type AgentEvent, drainEvents } from '../agentApi';
-import { answerPermission, applyEvent, type Block, BUBBLE_KEYS, hotkeyAction, lastAnswer, placeContext, REWORD_REQUEST, VERIFY_REQUEST, reportsChange, selectionNote, toolName, toolSummary, viewContext } from './chat';
+import { type AgentEvent, drainEvents, type PastChat } from '../agentApi';
+import { answerPermission, applyEvent, type Block, BUBBLE_KEYS, hotkeyAction, lastAnswer, pastBlocks, placeContext, placeOf, REWORD_REQUEST, VERIFY_REQUEST, reportsChange, selectionNote, toolName, toolSummary, viewContext } from './chat';
 import { linkPassageIds } from './markdown';
 
 const fold = (events: AgentEvent[], start: Block[] = []): Block[] => events.reduce(applyEvent, start);
@@ -84,6 +84,39 @@ describe('chat state', () => {
     const second = drainEvents(`${first.rest}lo"}\n\ndata: {"type":"done"}\n\ndata: not json\n\n`);
     expect(second.events).toEqual([{ type: 'text', delta: 'Hello' }, { type: 'done' }]);
     expect(second.rest).toBe('');
+  });
+});
+
+describe('past chats', () => {
+  it('test_past_blocks', () => {
+    const blocks = pastBlocks(
+      [
+        { type: 'said', text: 'What is gain?', images: [] },
+        { type: 'text', delta: 'A change of slope.' },
+        { type: 'tool', id: 't1', name: 'mcp__ac-kb__search_literature', input: { query: 'gain' } },
+        { type: 'tool_result', id: 't1', ok: true, summary: '[...]' },
+        { type: 'note', text: 'Stopped' },
+      ],
+      'ac',
+    );
+    expect(blocks).toHaveLength(4);
+    expect(blocks.map((b) => b.kind)).toEqual(['user', 'text', 'tool', 'line']);
+    expect(blocks.every((b) => b.wiki === 'ac')).toBe(true);
+    expect(blocks[0]).toEqual({ kind: 'user', text: 'What is gain?', wiki: 'ac' }); // no `remote`, and no empty `images`
+    expect(blocks[2]).toMatchObject({ ok: true, summary: '[...]' });
+    const picture = 'data:image/png;base64,AAAA';
+    expect(pastBlocks([{ type: 'said', text: '', images: [picture] }], 'ac')).toEqual([{ kind: 'user', text: '', images: [picture], wiki: 'ac' }]);
+  });
+
+  it('test_where_past_chat_opens', () => {
+    const past = (session: string): PastChat => ({ id: '00000000000000aa', title: 'Gain', agent: 'claude', label: 'Claude', model: '', updated: 0, session });
+    const tab = (id: string, session: string | null, empty: boolean, setup = false): { id: string; session: string | null; empty: boolean; setup: boolean } => ({ id, session, empty, setup });
+    expect(placeOf(past('s2'), [tab('chat-1', null, true), tab('chat-2', 's2', false)], 'chat-1')).toEqual({ show: 'chat-2' });
+    expect(placeOf(past('gone'), [tab('chat-1', null, true), tab('chat-2', 's2', false)], 'chat-1')).toEqual({ into: 'chat-1' });
+    expect(placeOf(past('gone'), [tab('chat-1', null, true), tab('chat-2', 's2', false)], 'chat-2')).toEqual({ fresh: true });
+    expect(placeOf(past(''), [tab('chat-1', null, true), tab('setup', null, true, true)], 'setup')).toEqual({ fresh: true });
+    expect(placeOf(past(''), [tab('chat-1', null, false), tab('chat-2', null, true)], 'chat-2')).toEqual({ into: 'chat-2' });
+    expect(placeOf(past(''), [tab('chat-1', null, false)], 'chat-1')).toEqual({ fresh: true });
   });
 });
 

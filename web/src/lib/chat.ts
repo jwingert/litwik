@@ -1,6 +1,6 @@
 /* The chat pane's state: a list of blocks built from the agent's event stream. Pure, so it can be tested. */
 
-import type { AgentEvent, Answers, AskedQuestion } from '../agentApi';
+import type { AgentEvent, Answers, AskedQuestion, PastChat } from '../agentApi';
 import { changesDocuments } from './bridge';
 
 /** One block of the chat. `wiki`: the wiki the chat was on when the block was made, so its links keep pointing there. */
@@ -42,10 +42,30 @@ export function applyEvent(blocks: Block[], event: AgentEvent): Block[] {
       return [...blocks, { kind: 'line', text: event.text }];
     case 'user': // a message sent from another device: the tab's own are added when they are sent
       return [...blocks, { kind: 'user', text: event.text, remote: true }];
+    case 'said': // the person's own message in a past chat
+      return [...blocks, { kind: 'user', text: event.text, ...(event.images.length ? { images: event.images } : {}) }];
     // (state, remote and closed are about the chat, not its conversation: they leave the blocks as they are)
     default:
       return blocks;
   }
+}
+
+/** What a past chat shows: its events as blocks, each with the wiki the chat began on. */
+export function pastBlocks(events: AgentEvent[], wiki: string): Block[] {
+  return events.reduce(applyEvent, []).map((b) => ({ ...b, wiki }));
+}
+
+/** Where a past chat opens: the tab that has it already is shown; else it goes into the shown tab while that is empty
+    (the setup run's tab never takes one), or into a new tab. */
+export function placeOf(
+  past: PastChat,
+  tabs: { id: string; session: string | null; empty: boolean; setup: boolean }[],
+  shown: string,
+): { show: string } | { into: string } | { fresh: true } {
+  const holding = past.session ? tabs.find((t) => t.session === past.session) : undefined;
+  if (holding) return { show: holding.id };
+  const here = tabs.find((t) => t.id === shown);
+  return here?.empty && !here.setup ? { into: here.id } : { fresh: true };
 }
 
 /**

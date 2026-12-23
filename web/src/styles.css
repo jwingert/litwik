@@ -3489,6 +3489,36 @@ mark {
   overflow: auto;
 }
 
+/* the chat pane's past chats, under their button */
+.agent__head .pop {
+  flex: none;
+}
+
+.popover.menu.pastchats {
+  right: 0;
+  left: auto;
+  width: 280px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.popover.menu.pastchats button {
+  flex: none;
+}
+
+.pastchats__title,
+.pastchats__about {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pastchats__note {
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+}
+
 .write__bar .pop .popover {
   top: 36px;
 }

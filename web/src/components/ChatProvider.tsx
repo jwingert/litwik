@@ -2,11 +2,11 @@ import { useQuery } from '@tanstack/react-query';
 import { createContext, type JSX, type MutableRefObject, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
-import { AgentError, type AgentEvent, type AgentInfo, agentApi, type Answers } from '../agentApi';
+import { AgentError, type AgentEvent, type AgentInfo, agentApi, type Answers, type PastChat } from '../agentApi';
 import { api, type WikiInfo } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
-import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, switchPath, viewContext } from '../lib/chat';
+import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, pastBlocks, placeOf, switchPath, viewContext } from '../lib/chat';
 import { chosenModel, keptMode, sentEffort, sentMode } from '../lib/agentChoice';
 import { chatMoves, isRemote } from '../lib/layout';
 
@@ -24,6 +24,9 @@ export interface Choice {
   /** which knowledge system the next message is put to; it can change from one message to the next */
   knowledge: 'auto' | 'wiki' | 'papers';
 }
+
+/** The pane's choice and wiki when a past chat was picked in it: the reopening goes by them. */
+type PickedFrom = Choice & { wiki: string };
 
 /** A picture waiting in the box to go with the next message: its media type, its base64 data and the whole data URL. */
 export interface Picked {
@@ -95,8 +98,12 @@ export interface Chat {
   /** counts the times something elsewhere in the app asked for the chat; the pane takes the cursor when it rises */
   attention: number;
   attended: MutableRefObject<number>;
-  /** the tab has a chat open with the service (it has sent a message) */
+  /** the tab has a chat open with the service (it has sent a message, or reopened a past chat) */
   ready: boolean;
+  /** the service's id of that chat; null with none */
+  session: string | null;
+  /** go on with a past chat of the wiki in this tab, which is empty: what was said is shown, and the next message follows it */
+  reopen: (past: PastChat) => Promise<void>;
   /** Remote Control's link to the chat in the Claude apps; '' when it is off */
   remoteUrl: string;
   /** turn Remote Control on or off for this tab's chat, named `litwik · <wiki title> · <tab title>` */
@@ -138,7 +145,20 @@ function stamped(blocks: Block[], wiki: string): Block[] {
  * first moves the chat to the wiki in the address, and a move the agent makes (switch_wiki) takes the address with it
  * when its tab is shown. It shows nothing itself: it publishes its chat and its tab's state to the provider's store.
  */
-function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown: boolean; publish: (id: string, chat: Chat, info: Omit<TabInfo, 'id' | 'setup'>) => void }): null {
+function OneChat({
+  id,
+  wiki,
+  shown,
+  begin,
+  publish,
+}: {
+  id: string;
+  wiki: string;
+  shown: boolean;
+  /** a tab made for a past chat: it reopens the chat once, when it mounts, with the choice of the pane it was picked in */
+  begin?: { past: PastChat; from: PickedFrom } | undefined;
+  publish: (id: string, chat: Chat, info: Omit<TabInfo, 'id' | 'setup'>) => void;
+}): null {
   const store = useContext(StoreContext);
   const showing = useRef(shown); // whether this tab is shown now, for an answer that is still streaming
   showing.current = shown;
@@ -149,8 +169,12 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   const documentsDir = wikis.data?.find((w) => w.name === wiki)?.documents_dir ?? '';
   const seat = wikis.data?.find((w) => w.name === wiki)?.chat; // the agent and model this wiki gives its chat (Build, Advanced, Models)
   const infoOf = (name: string | null): WikiInfo | undefined => (name === null ? undefined : wikis.data?.find((w) => w.name === name));
-  const unchosen = useRef(typeof remembered().agent !== 'string'); // no agent was chosen in the pane yet: the seat decides
+  const unchosen = useRef(!begin && typeof remembered().agent !== 'string'); // no agent was chosen in the pane yet: the seat decides
   const [choice, setChoice] = useState<Choice>(() => {
+    if (begin) {
+      const { wiki: _, ...picked } = begin.from;
+      return picked;
+    }
     const kept = remembered();
     const mode = keptMode(kept.mode);
     return { agent: 'claude', model: '', ...kept, mode, effort: typeof kept.effort === 'string' ? kept.effort : '', knowledge: knowledgeOf(kept.knowledge) };
@@ -159,7 +183,7 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
   const [session, setSession] = useState<string | null>(null);
   const opened = useRef<string | null>(null); // the session as last rendered, for an answer that ends after a change
   opened.current = session;
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(Boolean(begin));
   const [remoteUrl, setRemoteUrl] = useState(''); // Remote Control's link ('' when off)
   const own = useRef(false); // the tab's own turn is running: the chat's state, read meanwhile, does not end `busy`
   const [draft, setDraft] = useState('');
@@ -444,6 +468,45 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
 
   sender.current = send;
 
+  const reopenFrom = async (past: PastChat, from: PickedFrom): Promise<void> => {
+    turn.current += 1;
+    const mine = turn.current;
+    const current = (): boolean => turn.current === mine;
+    setBusy(true);
+    // a Claude chat goes on with the pane's Claude agent and model, or with `claude` when the pane has another agent; a
+    // chat with another agent goes on with its own, whatever is asked for
+    const listed = agents.data ?? [];
+    const claude = listed.find((a) => a.id === from.agent && a.kind === 'claude-code');
+    const asked = claude ? { agent: claude.id, model: from.model || claude.model } : { agent: 'claude', model: '' };
+    const saved = listed.find((a) => a.id === past.agent && a.kind !== 'claude-code');
+    const goesOn = saved ?? listed.find((a) => a.id === asked.agent);
+    const model = saved ? past.model : asked.model;
+    const mode = goesOn ? sentMode(from.mode, goesOn, chosenModel(goesOn, model || goesOn.model), isRemote(infoOf(from.wiki)), false) : 'read'; // (each message sends its own)
+    try {
+      const opened = await agentApi.reopen(from.wiki, past.id, asked.agent, asked.model, mode);
+      if (!current()) {
+        void agentApi.close(opened.id).catch(() => undefined);
+        return;
+      }
+      onWiki.current = opened.wiki || from.wiki;
+      setSession(opened.id);
+      setBlocks(pastBlocks(opened.events, onWiki.current));
+      // shown in the pane, not remembered; the pane's own Claude choice stays as it was picked
+      const now = claude && opened.agent === claude.id ? { agent: claude.id, model: from.model } : { agent: opened.agent, model: opened.model };
+      setChoice((c) => ({ ...c, ...now }));
+    } catch (error) {
+      if (current()) setBlocks((b) => [...b, { kind: 'error', message: error instanceof Error ? error.message : String(error), wiki: from.wiki }]);
+    } finally {
+      if (current()) setBusy(false);
+    }
+  };
+  // (after a 0 ms wait that the cleanup ends: React's development mode mounts each tab twice, and the chat is reopened once)
+  useEffect(() => {
+    if (!begin) return;
+    const timer = window.setTimeout(() => void reopenFrom(begin.past, begin.from));
+    return () => window.clearTimeout(timer);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   // A Claude Code chat's events outside the tab's own turns: its state, Remote Control's link, and each turn sent from
   // another device, live. A stream that ends without `closed` (the connection dropped) opens again after 2 s.
   const watched = agent?.kind === 'claude-code';
@@ -627,6 +690,8 @@ function OneChat({ id, wiki, shown, publish }: { id: string; wiki: string; shown
     attention,
     attended,
     ready: session !== null,
+    session,
+    reopen: (past) => reopenFrom(past, { ...choice, agent: agent?.id ?? choice.agent, wiki }),
     remoteUrl,
     setRemote,
   };
@@ -681,6 +746,8 @@ const PLACEHOLDER: Chat = {
   attention: 0,
   attended: { current: 0 },
   ready: false,
+  session: null,
+  reopen: async () => undefined,
   remoteUrl: '',
   setRemote: async () => undefined,
 };
@@ -697,6 +764,9 @@ interface Tabs {
   shown: string;
   show: (id: string) => void;
   open: () => void;
+  /** show the past chat in the tab that has it, else reopen it in the shown tab while that is empty, or in a new one;
+      `from`: the pane's choice and wiki when it was picked */
+  openPast: (past: PastChat, from: PickedFrom) => void;
   close: (id: string) => void;
 }
 
@@ -711,7 +781,7 @@ class TabStore {
   listeners = new Set<() => void>();
   order: string[] = [FIRST];
   shown = FIRST;
-  actions: Pick<Tabs, 'show' | 'open' | 'close'> = { show: () => undefined, open: () => undefined, close: () => undefined };
+  actions: Pick<Tabs, 'show' | 'open' | 'openPast' | 'close'> = { show: () => undefined, open: () => undefined, openPast: () => undefined, close: () => undefined };
   listed: { tabs: TabInfo[]; shown: string } = { tabs: [], shown: FIRST };
 
   subscribe = (listener: () => void): (() => void) => {
@@ -798,7 +868,16 @@ export function useSetupChat(): Chat {
 export function useTabs(): Tabs {
   const store = useStore();
   const listed = useSyncExternalStore(store.subscribe, () => store.listed);
-  return useMemo(() => ({ ...listed, show: (id: string) => store.actions.show(id), open: () => store.actions.open(), close: (id: string) => store.actions.close(id) }), [listed, store]);
+  return useMemo(
+    () => ({
+      ...listed,
+      show: (id: string) => store.actions.show(id),
+      open: () => store.actions.open(),
+      openPast: (past: PastChat, from: PickedFrom) => store.actions.openPast(past, from),
+      close: (id: string) => store.actions.close(id),
+    }),
+    [listed, store],
+  );
 }
 
 /**
@@ -811,6 +890,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   const tabStore = store.current;
   const [tabs, setTabs] = useState<string[]>([FIRST]);
   const [shown, setShown] = useState(FIRST);
+  const begins = useRef(new Map<string, { past: PastChat; from: PickedFrom }>()); // the past chats that tabs were made for
   const next = useRef(2); // the number of the next new tab
   // the setup tab leaves the list when it is emptied: the pane then shows the first tab
   const setupListed = useSyncExternalStore(tabStore.subscribe, tabStore.setupListed);
@@ -830,6 +910,21 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
       setTabs([...tabs, id]);
       setShown(id);
     },
+    openPast: (past, from) => {
+      const held = [...tabs, SETUP].map((id) => {
+        const { session, blocks, busy } = tabStore.chatOf(id);
+        return { id, session, empty: session === null && !blocks.length && !busy, setup: id === SETUP };
+      });
+      const place = placeOf(past, held, visible);
+      if ('show' in place) setShown(place.show);
+      else if ('into' in place) void tabStore.chatOf(place.into).reopen(past);
+      else {
+        const id = newId();
+        begins.current.set(id, { past, from });
+        setTabs([...tabs, id]);
+        setShown(id);
+      }
+    },
     close: (id) => {
       if (id === SETUP) {
         const setup = tabStore.chatOf(SETUP);
@@ -840,6 +935,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
       }
       const at = tabs.indexOf(id);
       if (at < 0) return;
+      begins.current.delete(id);
       const left = tabs.filter((t) => t !== id);
       if (!left.length) {
         const fresh = newId();
@@ -855,7 +951,7 @@ export function ChatProvider({ wiki, children }: { wiki: string; children: React
   return (
     <StoreContext.Provider value={tabStore}>
       {tabs.map((id) => (
-        <OneChat key={id} id={id} wiki={wiki} shown={visible === id} publish={tabStore.publish} />
+        <OneChat key={id} id={id} wiki={wiki} shown={visible === id} begin={begins.current.get(id)} publish={tabStore.publish} />
       ))}
       <OneChat key={SETUP} id={SETUP} wiki={wiki} shown={visible === SETUP} publish={tabStore.publish} />
       {children}
