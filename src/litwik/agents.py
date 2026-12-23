@@ -1355,6 +1355,12 @@ class OpenAIRuntime:
         self.failed: list[int] = []  # where the answers of tool calls that failed are
         self.unsaved = False  # from the start of a run until a save works
 
+    def go_on(self, past: chatlog.Past) -> None:
+        """Take up a saved chat: its messages after the present system message, under its own id."""
+        self.chat_id = past.id
+        self.messages = [self.messages[0], *past.messages[1:]]
+        self.said, self.failed = list(past.said), list(past.failed)
+
     def rebind(self) -> None:
         """Follow the session to the wiki it now reads (Session.switch): that wiki's tools, and a system message naming it."""
         old, self.tools = self.tools, WikiTools(self.session.wiki)
@@ -1466,9 +1472,13 @@ class OpenAIRuntime:
         if not self.said:
             return
         messages = [{"role": "system", "content": ""}, *self.messages[1:]]
-        await asyncio.to_thread(chatlog.save, self.session.place(), self.chat_id, self.session.agent, self.session.model,
-                                messages, list(self.said), list(self.failed))
-        self.unsaved = False
+        self.unsaved = False  # (before the save: a turn that starts while it runs, Sessions.release, sets it again)
+        try:
+            await asyncio.to_thread(chatlog.save, self.session.place(), self.chat_id, self.session.agent, self.session.model,
+                                    messages, list(self.said), list(self.failed))
+        except BaseException:
+            self.unsaved = True
+            raise
 
     async def _run(self, text: str, emit: Emit, knowledge: str, images: list[dict] | None) -> None:
         self.knowledge_last = knowledge
@@ -1607,6 +1617,9 @@ class ClaudeRuntime:
         self.full = False         # whether Claude Code was started with its full tools: they are fixed when it starts
         self.started = (False, "")  # and whether in auto mode, and with what effort
         self.conversation = ""    # Claude Code's own id of this conversation, to go on with it after a restart
+        # the same id as soon as Claude Code names it, for Sessions.holding: `conversation` waits for a turn's result,
+        # since a restart must not resume a conversation Claude Code has not written yet
+        self.chat_id = ""
         # whether the program runs on an API key (billed by use): the connection says so, and then the program itself as it starts
         self.billed = on_key(getattr(session, "spec", None) or {})
         self.totals = [0, 0, 0.0]  # the session's running totals when last logged: tokens in, tokens out, dollars
@@ -1626,6 +1639,13 @@ class ClaudeRuntime:
         self._ledger_q: asyncio.Queue = asyncio.Queue()
         self._ledger_task: asyncio.Task | None = None
         self.result_ended = False  # the tab's turn was ended by its ResultMessage (its pending wiki taken by the reader, D22)
+
+    def go_on(self, past: chatlog.Past) -> None:
+        """Take up a past chat: Claude Code resumes it as it starts, and the next plain message says what the chat may do
+        now and which wiki it is on, whatever they were before."""
+        self.conversation = self.chat_id = past.id
+        self.told_mode = ""
+        self.wiki_note = f"(Now on the wiki {(self._remote or self.session.wiki).title}.) "
 
     @property
     def _remote(self):
@@ -2293,6 +2313,7 @@ class ClaudeRuntime:
                     emit({"type": "tool_result", "id": block.tool_use_id, "ok": not block.is_error, "summary": (content or "")[:300]})
         elif isinstance(message, ResultMessage):
             self.conversation = message.session_id or self.conversation
+            self.chat_id = message.session_id or self.chat_id
             self._ledger_q.put_nowait(message)  # written by _write_ledger, in order; the reader does not wait (D23)
             if message.subtype == "error_max_turns":  # the session goes on: the next message starts afresh
                 emit({"type": "error", "message": "Stopped after the most rounds of tool use one message may take. Ask "
@@ -2357,7 +2378,9 @@ class ClaudeRuntime:
         try:
             async for message in client.receive_messages():
                 if isinstance(message, SystemMessage):  # never starts or ends a turn
-                    source = (message.data or {}).get("apiKeySource") if message.subtype == "init" else None
+                    started = (message.data or {}) if message.subtype == "init" else {}
+                    self.chat_id = started.get("session_id") or self.chat_id
+                    source = started.get("apiKeySource")
                     if source is not None:  # the program itself says whether it runs on a key ("none": the plan's sign-in)
                         self.billed = source not in ("", "none")
                     continue
@@ -2559,7 +2582,7 @@ class Session:
     """One chat. A task of its own owns the agent, because the Claude client must be used from the task that opened it."""
 
     def __init__(self, wiki_name: str, wiki: config.Wiki | None, agent: str, spec: dict, model: str, mode: str, service_url: str,
-                 served: dict[str, config.Wiki] | None = None, remote: Any = None):
+                 served: dict[str, config.Wiki] | None = None, remote: Any = None, past: chatlog.Past | None = None):
         self.id = uuid.uuid4().hex[:16]
         self.wiki_name, self.wiki, self.agent, self.spec = wiki_name, wiki, agent, spec
         # a chat on a lab server wiki (remote.RemoteContext): no wiki of this computer, and it stays on it; it reads, or
@@ -2590,7 +2613,10 @@ class Session:
         self._loop = asyncio.get_running_loop()
         self._inbox: asyncio.Queue = asyncio.Queue()
         self._events: asyncio.Queue = asyncio.Queue()
+        self.closed = asyncio.Event()  # set once Sessions.close has closed it
         self._runtime = ClaudeRuntime(self) if spec["kind"] == "claude-code" else OpenAIRuntime(self)
+        if past is not None:  # a past chat, gone on with
+            self._runtime.go_on(past)
         if self._runtime.tools is not None:
             self._runtime.tools.switcher, self._runtime.tools.wikis = self.switch, self.served  # the agent's switch_wiki
         # (a remote's mirror folder comes held by remote.mirror: the chat lets it go when it closes)
@@ -2841,17 +2867,20 @@ class Sessions:
     def __init__(self, wikis: dict[str, config.Wiki], service_url: str):
         self.wikis, self.service_url = wikis, service_url
         self.sessions: dict[str, Session] = {}
+        self.closing: dict[str, Session] = {}  # taken out of `sessions`, their close still running
+        self.reopening = asyncio.Lock()  # one past chat is reopened at a time, so no chat gets two sessions
 
-    def open(self, wiki_name: str, agent: str, model: str = "", mode: str = "read", remote: Any = None) -> Session:
+    def open(self, wiki_name: str, agent: str, model: str = "", mode: str = "read", remote: Any = None, past: Any = None) -> Session:
         """A new chat on `wiki_name`: a wiki this service serves, or a lab server wiki (config.remotes()), whose pages
-        are mirrored first (`remote`: the remote.RemoteContext when the caller has mirrored them already)."""
+        are mirrored first (`remote`: the remote.RemoteContext when the caller has mirrored them already). With `past`
+        (a chatlog.Past) it goes on with that chat; the caller has seen to it that no other session holds it (release)."""
         from . import remote as remote_mod
 
         if wiki_name not in self.wikis and remote is None and wiki_name in config.remotes():
             remote = remote_mod.mirror(wiki_name)
         # the mirror folder comes held (remote.mirror): the session takes it over, or it is let go here
         try:
-            session = self._open(wiki_name, agent, model, mode, None if wiki_name in self.wikis else remote)
+            session = self._open(wiki_name, agent, model, mode, None if wiki_name in self.wikis else remote, past)
         except BaseException:
             if remote is not None:
                 remote_mod.let_go(Path(remote.pages))
@@ -2860,13 +2889,30 @@ class Sessions:
             remote_mod.let_go(Path(remote.pages))
         return session
 
-    def _open(self, wiki_name: str, agent: str, model: str, mode: str, remote: Any) -> Session:
+    @staticmethod
+    def _spec(agent: str) -> dict:
         specs = agents()
-        if wiki_name not in self.wikis and remote is None:
-            raise KeyError(f"no wiki '{wiki_name}'")
         if agent not in specs:
             raise KeyError(f"no agent '{agent}' (known: {', '.join(specs)})")
-        spec = specs[agent]
+        return specs[agent]
+
+    def agent_for(self, past: chatlog.Past, agent: str, model: str) -> tuple[str, str]:
+        """The agent and the model a past chat goes on with: a saved chat its own, a Claude chat the ones given.
+        ValueError when that agent is not of the kind that had the chat."""
+        if past.kind == "openai-compatible":
+            if self._spec(past.agent)["kind"] == "claude-code":
+                raise ValueError("this chat's agent is now another kind")
+            return past.agent, past.model
+        if self._spec(agent)["kind"] != "claude-code":
+            raise ValueError("a Claude chat needs a Claude agent")
+        return agent, model
+
+    def _open(self, wiki_name: str, agent: str, model: str, mode: str, remote: Any, past: chatlog.Past | None) -> Session:
+        if wiki_name not in self.wikis and remote is None:
+            raise KeyError(f"no wiki '{wiki_name}'")
+        if past is not None:
+            agent, model = self.agent_for(past, agent, model)
+        spec = self._spec(agent)
         if spec["kind"] != "claude-code":  # these agents never edit the wiki's files; in "edit" they may change your documents
             model = model or spec.get("model", "")
             if not model:
@@ -2876,15 +2922,47 @@ class Sessions:
             mode = "edit"
         local = wiki_name in self.wikis
         session = Session(wiki_name, self.wikis[wiki_name] if local else None, agent, spec, model or spec.get("model", ""), mode,
-                          self.service_url, self.wikis, remote=remote)
+                          self.service_url, self.wikis, remote=remote, past=past)
         self.sessions[session.id] = session
         return session
+
+    def holding(self, chat_id: str) -> Session | None:
+        """The session that has the past chat `chat_id` (chatlog's id), one still closing included; "" is no chat's."""
+        held = [*self.sessions.values(), *self.closing.values()] if chat_id else []
+        return next((s for s in held if s._runtime.chat_id == chat_id), None)
+
+    async def release(self, chat_id: str) -> str:
+        """Close the session that has the past chat, saved, so that it can be opened again (under `reopening`); "" once
+        none has it, else why its session stays open."""
+        answering = "this chat is still answering"
+        while (session := self.holding(chat_id)) is not None:
+            if session.id in self.closing:
+                await session.closed.wait()
+                continue
+            if session.busy or session.working:
+                return answering
+            if getattr(session._runtime, "unsaved", False):  # its last save failed (Claude Code keeps its chats itself)
+                try:
+                    await session._runtime.keep()
+                except Exception:  # noqa: BLE001 - whatever kept it from being saved, the chat is only in its session
+                    return "the open chat could not be saved"
+                if session.id not in self.sessions:  # closed meanwhile
+                    continue
+                if session.busy or session.working:  # a message was sent meanwhile
+                    return answering
+            await self.close(session.id)
+        return ""
 
     async def close(self, session_id: str) -> bool:
         session = self.sessions.pop(session_id, None)
         if session is None:
             return False
-        await session.close()
+        self.closing[session_id] = session
+        try:
+            await session.close()
+        finally:
+            del self.closing[session_id]
+            session.closed.set()
         return True
 
     async def close_all(self) -> None:

@@ -160,7 +160,7 @@ async def _body_of(request) -> dict:
 
 
 def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{wiki}") -> list:
-    """The chat agents' routes on `chats` (agents.Sessions): the agents, and a chat's open, turn, permission, stop, wiki
+    """The chat agents' routes on `chats` (agents.Sessions): the agents, a wiki's past chats, and a chat's open, turn, permission, stop, wiki
     and close, and a Claude Code chat's Remote Control and events. A chat is on a wiki of `wikis` or on a lab server
     wiki (config.remotes()), whose pages are mirrored first; so the first-run service, with no wiki of this computer,
     has them too."""
@@ -168,9 +168,17 @@ def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{w
     from starlette.routing import Route
 
     from . import agents as agent_mod
+    from . import chatlog
     from . import remote as remote_mod
 
     fail, body_of = _fail, _body_of
+
+    def place_of(name: str) -> chatlog.Place | None:
+        """Where the past chats of a wiki are kept (no request to a lab server); None for a name that is no wiki's."""
+        if name in wikis:
+            return chatlog.Place(wikis[name].root)
+        record = config.remotes().get(name)
+        return chatlog.Place(None, name, record["url"], record["wiki"]) if record else None
 
     async def agent_list(request):
         from starlette.concurrency import run_in_threadpool
@@ -182,6 +190,11 @@ def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{w
 
         data = await body_of(request)
         name = request.path_params["wiki"]
+        resume = data.get("resume", "")
+        if not isinstance(resume, str):
+            return fail(400, "resume is the id of a past chat")
+        if resume:
+            return await agent_reopen(name, resume, data)
         try:
             # a lab server wiki: its pages are mirrored first, away from the event loop (it waits on the server)
             context = await run_in_threadpool(remote_mod.mirror, name) if name not in wikis and name in config.remotes() else None
@@ -192,6 +205,55 @@ def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{w
         except ValueError as exc:
             return fail(400, str(exc))
         return JSONResponse(session.info())
+
+    async def agent_reopen(name: str, chat_id: str, data: dict):
+        """Go on with a past chat of the wiki in a new session: info() and the chat's "events" so far. A session that
+        has the chat is closed first, so the chat never has two; while it answers, the request is refused (409)."""
+        from starlette.concurrency import run_in_threadpool
+
+        place = place_of(name)
+        if place is None:
+            return fail(404, f"no wiki '{name}'")
+        past = await run_in_threadpool(chatlog.read, place, chat_id)
+        if past is None:
+            return fail(404, "no such past chat")
+        context, handed = None, False
+        try:
+            if place.root is None:
+                context = await run_in_threadpool(remote_mod.mirror, name)
+            agent, model = str(data.get("agent", "claude")), str(data.get("model", ""))
+            async with chats.reopening:
+                chats.agent_for(past, agent, model)  # refused before anything is closed
+                if why := await chats.release(chat_id):
+                    return fail(409, why)
+                past = await run_in_threadpool(chatlog.read, place, chat_id)  # with what the closed session said last
+                if past is None:
+                    return fail(404, "no such past chat")
+                handed = True  # chats.open lets the mirror folder go itself when it fails
+                session = chats.open(name, agent, model, str(data.get("mode", "read")), remote=context, past=past)
+        except KeyError as exc:
+            return fail(404, str(exc).strip("'\""))
+        except ValueError as exc:
+            return fail(400, str(exc))
+        finally:
+            if context is not None and not handed:
+                remote_mod.let_go(context.pages)
+        changed = context is not None and past.release not in ("", context.release)
+        return JSONResponse(session.info() | {
+            "events": [*past.events, *([{"type": "note", "text": "Pages updated since this chat"}] if changed else [])]})
+
+    async def agent_chats(request):
+        """The past chats begun on the wiki, newest first, each with the open session that has it ("" for none)."""
+        from starlette.concurrency import run_in_threadpool
+
+        name = request.path_params["wiki"]
+        place = place_of(name)
+        if place is None:
+            return fail(404, f"no wiki '{name}'")
+        listed, specs = await run_in_threadpool(chatlog.chats, place), agent_mod.agents()
+        return JSONResponse({"chats": [
+            {**chat, "label": specs.get(chat["agent"], {}).get("label", chat["agent"]),
+             "session": held.id if (held := chats.holding(chat["id"])) else ""} for chat in listed]})
 
     def chat_of(request):
         return chats.sessions.get(request.path_params["session"])
@@ -298,6 +360,7 @@ def chat_routes(chats, wikis: dict[str, config.Wiki], base: str = "/api/wikis/{w
 
     return [
         Route("/api/agents", agent_list),
+        Route(f"{base}/agent/chats", agent_chats),
         Route(f"{base}/agent/sessions", agent_open, methods=["POST"]),
         Route("/api/agent/sessions/{session}/turn", agent_turn, methods=["POST"]),
         Route("/api/agent/sessions/{session}/permission", agent_permission, methods=["POST"]),

@@ -247,12 +247,28 @@ own Remote Control, so that you can go on with it from another device.
   turned on again under the same name and the link may change. If that fails, litwik closes Claude Code in the
   same way: the turn that started it ends with the error and its message is not sent, and the next message starts
   Claude Code with Remote Control off.
-- It ends with the tab (the chat is closed) or with the service: chats live in memory only.
+- Remote Control ends with the tab (the chat is closed) or with the service. The chat can be reopened then, with
+  Remote Control off (**Past chats**, below).
 
 Agents are listed in `~/.litwik/agents.toml` on top of the built-in ones (`claude`, `openrouter`, `ollama`,
 `llama-server`); see the top of `agents.py`. A key lives in a file under `~/.litwik/keys/` or in an environment
 variable, is read when a request is sent, and is never returned by a route. What an agent reads goes to its
 provider, and the pane says which.
+
+**Past chats** (`chatlog.py`). A chat begun in litwik can be reopened after its tab was closed, the page reloaded or
+litwik restarted. The list holds the chats begun in litwik on that wiki, a wiki of this computer or a lab server's;
+Claude Code sessions of your own in a terminal and the wiki builder's runs are not in it. A Claude chat is read from
+Claude Code's own transcript, which litwik never changes; Claude Code deletes its transcripts by its own
+`cleanupPeriodDays` setting. A chat with any other agent is saved by litwik after each turn, in a private file in
+`~/.litwik/chats`, and deleted 30 days after its last save, when a list is opened. A reopened chat takes the present
+permission, not the one it had, and its older copy, when one is still open, is closed. A Claude chat goes on with the
+Claude agent and model asked for, any other chat with its own.
+- `GET /api/wikis/<wiki>/agent/chats` answers `{"chats": [{"id", "title", "agent", "label", "model", "updated",
+  "session"}]}`, newest first: `updated` in milliseconds, `session` the open chat that has it, or `""`.
+- `POST /api/wikis/<wiki>/agent/sessions` with `{"agent", "model", "mode", "resume": "<id>"}` reopens one. It answers
+  as for a new chat, with what was said so far as `events`; the last one says so when a lab server's pages changed
+  since. An id that is not in the wiki's list is a `404`; a chat still answering, or an open copy that cannot be
+  saved, is a `409` and stays open; a chat whose agent is now of another kind is a `400`.
 
 `/api/connections` serves the app's Agents view (`connections.py`): everything a seat can be given to, as one list
 for the computer. It says what state each connection is in and what to do about it, takes a pasted key
