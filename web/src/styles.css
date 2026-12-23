@@ -3489,9 +3489,19 @@ mark {
   overflow: auto;
 }
 
-/* the chat pane's past chats, under their button */
+/* the chat pane's header: its buttons go to a second line before the agent and the model are too narrow to read */
+.agent__head {
+  flex-wrap: wrap;
+}
+
+.agent__head .input {
+  flex-basis: 80px;
+}
+
+/* and its past chats, under their button */
 .agent__head .pop {
   flex: none;
+  margin-left: auto;
 }
 
 .popover.menu.pastchats {
