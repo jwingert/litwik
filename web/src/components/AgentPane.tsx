@@ -195,7 +195,7 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
             Open in Claude
           </a>
         ) : null}
-        <PastChats key={wiki} wiki={wiki} onPick={(past) => tabs.openPast(past, { ...choice, agent: agent?.id ?? choice.agent, wiki })} />
+        <PastChats key={wiki} wiki={wiki} disabled={chat.loading} onPick={(past) => tabs.openPast(past, { ...choice, agent: agent?.id ?? choice.agent, wiki })} />
         <button type="button" className="btn small" title="Open a new chat tab" onClick={() => tabs.open()}>
           <Plus size={13} /> New
         </button>

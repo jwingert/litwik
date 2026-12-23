@@ -11,8 +11,11 @@ function usedAt(updated: number): string {
   return `Today ${at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
 }
 
-/** The button with the wiki's past chats, asked for each time it opens. One per wiki (its `key`): another wiki closes it. */
-export function PastChats({ wiki, onPick }: { wiki: string; onPick: (past: PastChat) => void }): JSX.Element {
+/**
+ * The button with the wiki's past chats, asked for each time it opens. One per wiki (its `key`): another wiki closes it.
+ * `disabled` while the agents are being listed: a chat reopens with the pane's agent and model, not known before that.
+ */
+export function PastChats({ wiki, disabled, onPick }: { wiki: string; disabled: boolean; onPick: (past: PastChat) => void }): JSX.Element {
   const [open, setOpen] = useState(false);
   const [chats, setChats] = useState<PastChat[] | null>(null); // null while they are asked for
   const [error, setError] = useState('');
@@ -55,7 +58,7 @@ export function PastChats({ wiki, onPick }: { wiki: string; onPick: (past: PastC
 
   return (
     <span className="pop" ref={pop}>
-      <button type="button" className="btn small" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <button type="button" className="btn small" aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}>
         <History size={13} /> Past chats
       </button>
       {open ? (
