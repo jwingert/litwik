@@ -17,6 +17,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -36,7 +37,7 @@ for var in ("LITWIK_KB_DIR", "LITWIK_DB"):
 (T / "wikis" / "main" / "wiki.toml").write_text(f'name = "main"\ntitle = "Main"\n\n[kb]\ndir = "{(T / "kb").as_posix()}"\n', encoding="utf-8")
 os.environ["LITWIK_WIKI"] = str(T / "wikis" / "main" / "wiki.toml")  # common.py reads the active wiki when it is imported
 
-from litwik import agents, chatlog, config, keyfiles, remote  # noqa: E402
+from litwik import agents, chatlog, config, keyfiles, remote, spend  # noqa: E402
 from litwik.chatlog import Place  # noqa: E402
 
 RELEASE = "20261220-101500-ab12"
@@ -372,6 +373,42 @@ def test_cut_off_answer_is_saved() -> None:
           f"the saved chat holds the text that was shown ({past.events})")
 
 
+def test_answer_is_saved_while_the_ledger_waits() -> None:
+    print("test_answer_is_saved_while_the_ledger_waits")
+    wikis = {"ledger": a_wiki("ledger")}
+    real_record, real_wait = spend.record, agents.CLOSE_WAIT_S
+
+    async def go(answer: dict) -> str:
+        writing, free = threading.Event(), threading.Event()
+
+        def waits(*args, **kwargs):  # another program holds the ledger
+            writing.set()
+            free.wait(30)
+
+        spend.record = waits
+        session = agents.Session("ledger", wikis["ledger"], "stand-in", {**SPEC, "price_in_per_m": 0.001, "price_out_per_m": 0.001}, "m", "read",
+                                 "http://127.0.0.1:9", wikis)
+        try:
+            with endpoint([{"content": "Shown."}, answer]):
+                turn = asyncio.create_task(ask(session, "find tones"))
+                check(await asyncio.to_thread(writing.wait, 20), "the ledger is being written")
+                await session.close()
+                turn.cancel()
+                await asyncio.gather(turn, return_exceptions=True)
+        finally:
+            free.set()
+        return session._runtime.chat_id
+
+    agents.CLOSE_WAIT_S = 0.2
+    try:
+        for answer, kinds in (({}, ["said", "text"]), (CALL, ["said", "text", "tool", "tool_result"])):
+            past = chatlog.read(Place(wikis["ledger"].root), asyncio.run(go(answer)))
+            check([e["type"] for e in past.events] == kinds, f"the saved chat holds the shown answer ({past.events})")
+            check(len(kinds) == 2 or past.messages[-1]["content"] == "Stopped.", "its open call is answered")
+    finally:
+        spend.record, agents.CLOSE_WAIT_S = real_record, real_wait
+
+
 def test_save_failure_is_said() -> None:
     print("test_save_failure_is_said")
     wikis = {"full": a_wiki("full")}
@@ -512,6 +549,7 @@ if __name__ == "__main__":
     test_turn_is_saved()
     test_stopped_call_is_answered()
     test_cut_off_answer_is_saved()
+    test_answer_is_saved_while_the_ledger_waits()
     test_save_failure_is_said()
     test_saved_chat_place()
     test_refused_replace_keeps_old()

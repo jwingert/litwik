@@ -1520,15 +1520,6 @@ class OpenAIRuntime:
                     raise
                 finally:
                     first = False
-                if not rate.free:
-                    tokens_in = int(usage.get("prompt_tokens") or sent)
-                    tokens_out = int(usage.get("completion_tokens") or (len(content) + sum(len(c["arguments"]) for c in calls)) // 4)
-                    stated = usage.get("cost") if isinstance(usage.get("cost"), (int, float)) else None
-                    price = stated if stated is not None else rate.usd(tokens_in, tokens_out)
-                    cost += price or 0.0
-                    with contextlib.suppress(Exception):  # a ledger that cannot be written must not end the chat
-                        await asyncio.to_thread(spend.record, self.session.wiki_name, "chat", self.session.model, tokens_in, tokens_out, price,
-                                                provider=self.session.agent)
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", "replace")[:400]
                 if shown is not None and shown in self.messages and exc.code in (400, 404, 415, 422):
@@ -1549,6 +1540,15 @@ class OpenAIRuntime:
                                           "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}} for c in calls]
             self.messages.append(message)
             shown = None
+            if not rate.free:  # after the answer is in the conversation: a chat closed while the ledger is written keeps it
+                tokens_in = int(usage.get("prompt_tokens") or sent)
+                tokens_out = int(usage.get("completion_tokens") or (len(content) + sum(len(c["arguments"]) for c in calls)) // 4)
+                stated = usage.get("cost") if isinstance(usage.get("cost"), (int, float)) else None
+                price = stated if stated is not None else rate.usd(tokens_in, tokens_out)
+                cost += price or 0.0
+                with contextlib.suppress(Exception):  # a ledger that cannot be written must not end the chat
+                    await asyncio.to_thread(spend.record, self.session.wiki_name, "chat", self.session.model, tokens_in, tokens_out, price,
+                                            provider=self.session.agent)
             if not calls or self.stop.is_set():
                 break
             pictures: list[dict] = []
