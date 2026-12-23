@@ -341,6 +341,37 @@ def test_stopped_call_is_answered() -> None:
     check(past.failed == [3], f"the call did not succeed ({past.failed})")
 
 
+def test_cut_off_answer_is_saved() -> None:
+    print("test_cut_off_answer_is_saved")
+    wikis = {"cut": a_wiki("cut")}
+
+    def fails(exc: BaseException):
+        def fail():
+            raise exc
+        return fail
+
+    async def go():
+        session = a_chat(wikis, "cut")
+        # the connection fails, the endpoint times out, an error no one expects; and one before any text came
+        for exc in (OSError("reset"), TimeoutError("timed out"), ValueError("odd"), OSError("refused")):
+            begun = [] if str(exc) == "refused" else [{"content": "Half an "}, {"content": "answer"}]
+            with endpoint([*begun, fails(exc)]):
+                events = await ask(session, str(exc), images=[{"media": "image/png", "data": "QUJD"}])
+            check(any(e["type"] == "error" and str(exc) in e["message"] for e in events), f"the failure is said ({events})")
+        with endpoint([CALL], [{"content": "It failed: "}, fails(OSError("reset"))]):
+            await ask(session, "find tones")
+        with endpoint([{"content": "Whole."}]) as sent:
+            await ask(session, "again")
+        check([m["role"] for m in sent[0]["messages"][1:]] == ["user", "assistant"] * 3 + ["user", "user", "assistant", "tool", "assistant", "user"],
+              "the endpoint is sent what was shown")
+        await session.close()
+        return session._runtime.chat_id
+
+    past = chatlog.read(Place(wikis["cut"].root), asyncio.run(go()))
+    check([e["delta"] for e in past.events if e["type"] == "text"] == ["Half an answer"] * 3 + ["It failed: ", "Whole."],
+          f"the saved chat holds the text that was shown ({past.events})")
+
+
 def test_save_failure_is_said() -> None:
     print("test_save_failure_is_said")
     wikis = {"full": a_wiki("full")}
@@ -480,6 +511,7 @@ if __name__ == "__main__":
     test_read_claude_events()
     test_turn_is_saved()
     test_stopped_call_is_answered()
+    test_cut_off_answer_is_saved()
     test_save_failure_is_said()
     test_saved_chat_place()
     test_refused_replace_keeps_old()

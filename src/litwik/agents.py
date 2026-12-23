@@ -1503,11 +1503,20 @@ class OpenAIRuntime:
                 break
             try:
                 sent = sum(len(json.dumps(m, default=str)) for m in self.messages) // 4  # for an endpoint that reports no usage
+                heard: list[str] = []  # the text of this answer that was shown
+
+                def hear(event: dict, heard: list[str] = heard) -> None:
+                    if event["type"] == "text":
+                        heard.append(event["delta"])
+                    emit(event)
+
                 try:
-                    content, calls, usage = await asyncio.to_thread(self._stream_once, schemas, emit)
+                    content, calls, usage = await asyncio.to_thread(self._stream_once, schemas, hear)
                 except BaseException:
                     if first and images:  # the message's text stays in the conversation; its pictures go (D17)
                         self.messages[asked] = openai_user_message(text, [])
+                    if heard:  # an answer cut off in the middle: what was shown of it stays too
+                        self.messages.append({"role": "assistant", "content": "".join(heard)})
                     raise
                 finally:
                     first = False
