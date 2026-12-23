@@ -1,6 +1,6 @@
 /* The chat pane's state: a list of blocks built from the agent's event stream. Pure, so it can be tested. */
 
-import type { AgentEvent, AgentInfo, Answers, AskedQuestion, PastChat } from '../agentApi';
+import type { AgentEvent, Answers, AskedQuestion, PastChat } from '../agentApi';
 import { changesDocuments } from './bridge';
 
 /** One block of the chat. `wiki`: the wiki the chat was on when the block was made, so its links keep pointing there. */
@@ -66,13 +66,6 @@ export function placeOf(
   if (holding) return { show: holding.id };
   const here = tabs.find((t) => t.id === shown);
   return here?.empty && !here.setup ? { into: here.id } : { fresh: true };
-}
-
-/** Whether a tab holds its chat's live view open: the shown tab, and a hidden one with Remote on, which takes turns from
-    another device. Each view keeps one connection to the service, and a browser has six for all its windows: with one
-    for every open chat, nothing else (the writer's save too) would get through. */
-export function watchesChat(kind: AgentInfo['kind'] | undefined, shown: boolean, remote: boolean): boolean {
-  return kind === 'claude-code' && (shown || remote);
 }
 
 /**

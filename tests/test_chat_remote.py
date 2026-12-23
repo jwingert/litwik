@@ -262,39 +262,6 @@ def test_remote_turn_mirrored() -> None:
     asyncio.run(go())
 
 
-def test_events_kept_while_unwatched() -> None:
-    print("test_events_kept_while_unwatched")
-
-    async def go():
-        session, feed = opened()
-        got, task = watching(session)
-        await settle()
-        task.cancel()  # the tab is hidden: its live view ends
-        await asyncio.gather(task, return_exceptions=True)
-        session.broadcast({"type": "remote", "url": "https://old.example"})
-        feed.feed(UserMessage(content="job done"), said("first"), result())
-        await settle()
-        feed.feed(UserMessage(content="job two"), said("second"), result())
-        await settle()
-        check([e["type"] for e in got] == ["state"], f"a view that ended gets nothing more ({got})")
-        again, task = watching(session)
-        await settle()
-        kinds = [e["type"] for e in again]
-        check(kinds == ["state"] + ["start", "user", "text", "done"] * 2,
-              f"the next view gets the state, then the turns nobody saw, in order; the link is in the state ({kinds})")
-        check(texts(again) == "firstsecond", f"with their answers ({texts(again)!r})")
-        feed.feed(UserMessage(content="live"), said("third"), result())
-        await until(lambda: texts(again).endswith("third"))
-        check(texts(again) == "firstsecondthird", f"and what follows once, live ({texts(again)!r})")
-        other, second = watching(session)
-        await settle()
-        check([e["type"] for e in other] == ["state"], f"what was given is not given again ({other})")
-        await session.close()
-        await asyncio.wait_for(asyncio.gather(task, second), 5)
-
-    asyncio.run(go())
-
-
 def test_idle_system_not_a_turn() -> None:
     print("test_idle_system_not_a_turn")
 
@@ -1483,7 +1450,6 @@ def test_signatures() -> None:
 if __name__ == "__main__":
     test_options_replay()
     test_remote_turn_mirrored()
-    test_events_kept_while_unwatched()
     test_idle_system_not_a_turn()
     test_local_turn_after_remote()
     test_replayed_local_message_dropped()

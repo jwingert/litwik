@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { type AgentEvent, drainEvents, type PastChat } from '../agentApi';
-import { answerPermission, applyEvent, type Block, BUBBLE_KEYS, hotkeyAction, lastAnswer, pastBlocks, placeContext, placeOf, REWORD_REQUEST, VERIFY_REQUEST, reportsChange, selectionNote, toolName, toolSummary, viewContext, watchesChat } from './chat';
+import { answerPermission, applyEvent, type Block, BUBBLE_KEYS, hotkeyAction, lastAnswer, pastBlocks, placeContext, placeOf, REWORD_REQUEST, VERIFY_REQUEST, reportsChange, selectionNote, toolName, toolSummary, viewContext } from './chat';
 import { linkPassageIds } from './markdown';
 
 const fold = (events: AgentEvent[], start: Block[] = []): Block[] => events.reduce(applyEvent, start);
@@ -117,16 +117,6 @@ describe('past chats', () => {
     expect(placeOf(past(''), [tab('chat-1', null, true), tab('setup', null, true, true)], 'setup')).toEqual({ fresh: true });
     expect(placeOf(past(''), [tab('chat-1', null, false), tab('chat-2', null, true)], 'chat-2')).toEqual({ into: 'chat-2' });
     expect(placeOf(past(''), [tab('chat-1', null, false)], 'chat-1')).toEqual({ fresh: true });
-  });
-});
-
-describe('the live view of a chat', () => {
-  it('is held for the shown tab and for a hidden one with Remote on only', () => {
-    expect(watchesChat('claude-code', true, false)).toBe(true);
-    expect(watchesChat('claude-code', false, true)).toBe(true);
-    expect(watchesChat('claude-code', false, false)).toBe(false); // else six reopened chats take every connection to the service
-    expect(watchesChat('openai-compatible', true, false)).toBe(false);
-    expect(watchesChat(undefined, true, false)).toBe(false);
   });
 });
 

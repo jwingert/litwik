@@ -6,7 +6,7 @@ import { AgentError, type AgentEvent, type AgentInfo, agentApi, type Answers, ty
 import { api, type WikiInfo } from '../api';
 import { bridge, changesDocuments } from '../lib/bridge';
 import { changesSetup } from '../lib/build';
-import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, pastBlocks, placeOf, switchPath, viewContext, watchesChat } from '../lib/chat';
+import { answerPermission, answerQuestion, applyEvent, type Block, knowledgeOf, lastAnswer, pastBlocks, placeOf, switchPath, viewContext } from '../lib/chat';
 import { chosenModel, keptMode, sentEffort, sentMode } from '../lib/agentChoice';
 import { chatMoves, isRemote } from '../lib/layout';
 
@@ -185,7 +185,6 @@ function OneChat({
   opened.current = session;
   const [busy, setBusy] = useState(Boolean(begin));
   const [remoteUrl, setRemoteUrl] = useState(''); // Remote Control's link ('' when off)
-  const remoteOn = useRef(false); // Remote Control is on, also while Claude Code starts again with it
   const own = useRef(false); // the tab's own turn is running: the chat's state, read meanwhile, does not end `busy`
   const [draft, setDraft] = useState('');
   const [images, setImages] = useState<Picked[]>([]);
@@ -510,10 +509,7 @@ function OneChat({
 
   // A Claude Code chat's events outside the tab's own turns: its state, Remote Control's link, and each turn sent from
   // another device, live. A stream that ends without `closed` (the connection dropped) opens again after 2 s.
-  // A hidden tab without Remote holds none; shown again, it reads the chat's state first.
-  // (a message that starts Claude Code again takes Remote's link away until it is back: Remote counts as on meanwhile)
-  remoteOn.current = remoteUrl !== '' || (remoteOn.current && busy);
-  const watched = watchesChat(agent?.kind, shown, remoteOn.current);
+  const watched = agent?.kind === 'claude-code';
   useEffect(() => {
     if (!session || !watched) return;
     const controller = new AbortController();
