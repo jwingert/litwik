@@ -228,7 +228,8 @@ own Remote Control, so that you can go on with it from another device.
   A body that is not a JSON object, or a request the chat cannot take, is a `400` with the reason; an unknown chat
   is a `404`.
 - `GET /api/agent/sessions/<id>/events` streams the chat's events outside the tab's own turns, one `data: <json>`
-  frame each, for as long as the chat is open: first its state (`busy`, `remote_url`), then each change of the link
+  frame each, for as long as the chat is open: first its state (`busy`, `remote_url`), then the events of turns that ran
+  while nobody read this stream (a hidden tab without Remote does not), then each change of the link
   (`{"type": "remote", "url": ...}`, `""` when off) and each turn sent from another device (its `start` carries
   `"remote": true`, then its message, its answer and its `done`); `closed` when the chat ends.
 - Who can use it: a Claude Code chat on your own Claude sign-in, a chat on a lab server wiki included. A chat on

@@ -114,8 +114,8 @@ What it has so far:
   links into the wiki they were given in; in a reopened chat they link into the wiki it began on.
 - **Work from another device**: in a Claude Code chat, the **Remote** switch in the pane's header puts the tab's
   chat in the Claude apps (the phone app, claude.ai) under the name `litwik · <wiki title> · <tab title>`. It can be
-  used once the tab has sent a message, and not while it answers. While it is on, **Open in Claude** beside it opens
-  the chat there. A message sent from another device runs in the same chat: the tab shows it live, marked "from
+  used once the tab has sent a message or reopened a past chat, and not while it answers. While it is on,
+  **Open in Claude** beside it opens the chat there. A message sent from another device runs in the same chat: the tab shows it live, marked "from
   another device", with its answer. Who can use it and what such turns may do: [Remote
   Control](service.md#remote-control).
 - **The frame**: the top bar holds, at its left, the switch that puts the rail (the logo, the wiki and the

@@ -2604,6 +2604,7 @@ class Session:
         # page reading the answer went away.
         self.working = False
         self._watchers: set[asyncio.Queue] = set()  # the queues of watch(): each gets every broadcast event
+        self._unseen: list[dict] = []  # the events broadcast while nobody watched, for the next watcher
         # Remote Control (a Claude Code chat): the name it was turned on under, kept while Claude Code restarts, and its
         # session link while it is on ("" when off). Set by ClaudeRuntime (remote_control, _connect, close).
         self.remote_name = ""
@@ -2686,14 +2687,21 @@ class Session:
         self._loop.call_soon_threadsafe(self._events.put_nowait, event)
 
     def broadcast(self, event: dict) -> None:
-        """Give an event to every watcher of this chat (watch)."""
+        """Give an event to every watcher of this chat (watch). With none (a hidden tab holds no live view) it is kept
+        for the next one: Claude Code also answers by itself, when a background job ends. The link is in `state`."""
+        if not self._watchers and event["type"] != "remote":
+            self._unseen.append(event)
         for queue in list(self._watchers):
             queue.put_nowait(event)
 
     async def watch(self) -> AsyncIterator[dict]:
-        """The chat's events outside the tab's own turns, for as long as the chat is open: first its state, then each
-        event of a turn sent from another device. It ends when the chat closes."""
+        """The chat's events outside the tab's own turns, for as long as the chat is open: first its state, then what
+        was broadcast while nobody watched, then each event of a turn sent from another device. It ends when the chat
+        closes."""
         queue: asyncio.Queue = asyncio.Queue()
+        unseen, self._unseen = self._unseen, []
+        for event in unseen:
+            queue.put_nowait(event)
         self._watchers.add(queue)
         try:
             yield {"type": "state", "busy": self.busy, "remote_url": self.remote_url}
