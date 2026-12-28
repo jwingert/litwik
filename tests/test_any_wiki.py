@@ -40,7 +40,7 @@ for name in ("LITWIK_KB_DIR", "LITWIK_DB", "LITWIK_SPEND_DIR"):
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["LITWIK_NO_WIKIINDEX"] = "1"
 sys.path.insert(0, str(SRC))
-from litwik import batch, build, claims, common, findings, flows, harness, topics  # noqa: E402
+from litwik import batch, build, claims, common, findings, flows, harness, screen, topics  # noqa: E402
 
 assert str(common.DB_PATH).startswith(str(T)), common.DB_PATH
 TOPIC = "sound localization in bats"
@@ -188,6 +188,43 @@ def test_no_facet_file() -> None:
     database([{"openalex": "W1", "year": 2020}]).close()
     code, got = select("no-facets")
     check(code == 0 and len(got) == 1, f"select exits 0 without a facet-tags.jsonl ({code})")
+
+
+def test_kind_missing() -> None:
+    scope()
+    question = {"type": "noul", "text": "Is it about bats?"}
+    (ROOT / "config" / "facets.json").write_text(json.dumps({"questions": {"in_scope": question}, "sets": {"screen": ["in_scope"]}, "tag_map": {}}), encoding="utf-8")
+    types = {"W1": "article", "W2": "article", "W3": "article", "W4": "review"}
+    conn = database([{"openalex": w, "year": 2020, "type": t, "decision": None, "status": "harvested", "paper_kind": None} for w, t in types.items()])
+    conn.executescript(screen.facets.DDL + screen.DDL)
+    name, h = screen.question()
+    conn.executemany("INSERT INTO facet_qa VALUES (?, ?, ?, 'm', ?, 'x')", [(w, name, h, json.dumps({"type": "noul", "noul": 0.9})) for w in types])
+    conn.commit()
+    taken = screen.accept(conn, "m")["in"]
+    code, got = select("kinds")
+    check(taken == 4 and code == 0 and sorted(p["openalex"] for p in got) == ["W1", "W2", "W3"],
+          f"of 4 papers the decision model took in, the 3 articles count as primary ({sorted(p['openalex'] for p in got)})")
+    quiet(batch.cmd_select, "kinds-review", 20, ["review"])
+    got = [p["openalex"] for p in batch.load(KB / "ingest" / "kinds-review" / "selected.json")]
+    check(got == ["W4"], f"and the review as review ({got})")
+    kinds = [r[0] for r in conn.execute("SELECT paper_kind FROM candidates")]
+    check(kinds == [None] * 4, f"no kind is stored ({kinds})")
+    conn.execute("UPDATE candidates SET paper_kind = 'methods' WHERE openalex = 'W1'")
+    conn.commit()
+    conn.close()
+    _, got = select("kinds-known")
+    check(sorted(p["openalex"] for p in got) == ["W2", "W3"], "a paper with a kind goes by that kind, whatever its type")
+
+
+def test_area_other_wiki() -> None:
+    def finding(area: str) -> dict:
+        return {"statement": "Cells fire.", "area": area, "state_variable": "", "cell_type": "", "other_states": ""}
+    mec, a1 = ["area/entorhinal"], ["area/a1"]
+    check(topics.offered(mec, finding("medial entorhinal cortex"), mec), "a page on an area AC does not know is offered a paper with that tag")
+    check(topics.offered(mec, finding("CA1"), mec), "every finding of it, as with topic/ tags")
+    check(not topics.offered(mec, finding("medial entorhinal cortex"), a1), "but no paper without the tag")
+    got = [topics.offered(a1, finding(area), a1) for area in ("A1 L2/3", "V1", "scalp EEG")]
+    check(got == [True, False, False], f"area/a1 still goes by the finding's own area ({got})")
 
 
 # ------------------------------------------------------------------------------------------------------- the prompts
@@ -377,7 +414,7 @@ Return the page name and how many problems you fixed and left unfixed.""",
 
 if __name__ == "__main__":
     for test in (test_order_queue_new_backlog, test_new_wiki_backlog, test_general_priority, test_tags_other_wiki, test_args_topic, test_no_facet_file,
-                 test_prompts_other_wiki, test_prompts_ac):
+                 test_kind_missing, test_area_other_wiki, test_prompts_other_wiki, test_prompts_ac):
         print(f"\n== {test.__name__}")
         try:
             test()

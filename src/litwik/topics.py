@@ -109,13 +109,14 @@ def pages() -> dict[str, dict]:
 
 def matches(tag: str, finding: dict, paper_tags: list[str]) -> bool:
     """Whether one topic tag fits one general finding: its state variable, its area, or its text for cell types and
-    neuromodulators. Method and species tags fit every finding of a paper carrying the tag."""
+    neuromodulators. Other tags (method, species, topic, and an area not in AREA_TAG_FAMILIES) fit every finding of a
+    paper carrying the tag."""
     kind, _, value = tag.partition("/")
     if kind == "state":
         return value in [v.strip() for v in re.split(r"[;,]", finding["state_variable"] or "")]
-    if kind == "area":
-        fam = AREA_TAG_FAMILIES.get(value)
-        fams = {fam} if isinstance(fam, str) else set(fam or ())
+    if kind == "area" and value in AREA_TAG_FAMILIES:
+        fam = AREA_TAG_FAMILIES[value]
+        fams = {fam} if isinstance(fam, str) else set(fam)
         return bool(fams & families(finding["area"] or ""))
     if tag in TEXT_TAGS:
         text = " ".join(str(finding.get(k) or "") for k in ("statement", "cell_type", "area", "other_states")).lower()

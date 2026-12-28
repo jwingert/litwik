@@ -196,6 +196,12 @@ def is_new(row: dict, first: str, year_now: int) -> bool:
     return not first or (dt.date.fromisoformat(row["added"]) - dt.date.fromisoformat(first)).days > 7
 
 
+def kind_of(row: dict) -> str:
+    """The kind a candidate counts as for --kinds. The decision model takes papers in without a paper_kind: those go by
+    OpenAlex's type. Nothing is stored; the full-text reader settles the kind."""
+    return row["paper_kind"] or ("review" if row["type"] == "review" else "primary")
+
+
 def queue() -> list[str]:
     """The user's ingest queue: openalex ids added and not removed since, oldest first (a re-add moves to the end)."""
     path, order = RUNS / "queue.jsonl", {}
@@ -300,7 +306,7 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
         why[r["openalex"]] = ("queue", 0, 0.0)
     outside = ties.out_of_focus(conn)  # what the wiki's focus leaves out (ties.py); a paper the user queued is taken all the same
     pool = [r for r in cand.values() if r["decision"] == "include" and not r["duplicate_of"] and r["pmcid"]
-            and r["paper_kind"] in kinds and (r["type"] in (None, "", "article", "review")) and not taken(r)
+            and kind_of(r) in kinds and (r["type"] in (None, "", "article", "review")) and not taken(r)
             and r["openalex"] not in why and r["openalex"] not in outside]
     score, general = {}, bool(topic())
     for r in pool:
