@@ -671,6 +671,147 @@ for hub_nl, index_nl, said in ((b"\r\n", b"\n", "index writes a CRLF hub with CR
             for data, nl in ((HUB.read_bytes(), hub_nl), (topics.INDEX.read_bytes(), index_nl))]
     check(all(kept), f"{said} ({kept})")
 
+print("\n== 7. check a rewritten page, suggest new pages")
+PROSE = "Running lowers the sound responses of most neurons in this area, and the effect grows with speed."
+TABLE = "\n".join([topics.START.format("findings"), "| Paper | Finding |", "|---|---|",
+                   *[f"| [[p{i}]] G1 | Running lowers response {i}. |" for i in range(4)], topics.END])
+OLD = f"""---
+type: concept
+title: Checked page
+---
+
+# Checked page
+
+**Summary:** {PROSE}
+
+## Evidence
+{PROSE}
+
+### In   layer 2/3
+{PROSE}
+
+## Evidence table
+{TABLE}
+
+## Contradictions and open questions
+
+> [!warning] Contradiction
+> One paper finds an increase.
+
+> [!warning] Contradiction
+> Another finds no change.
+
+> [!question] Open question
+> Does the layer matter?
+
+## Related
+"""
+
+
+def small_wiki(name: str) -> Path:
+    """A wiki of its own for one test, so that the pages above do not count; topics reads it until `real_wiki`."""
+    root = T / name / "wiki"
+    for d in ("concepts", "sources"):
+        (root / d).mkdir(parents=True)
+    topics.WIKI_DIR, topics.WORK = root, T / name / "topics"
+    (topics.WORK / "out").mkdir(parents=True)
+    return root
+
+
+def real_wiki() -> None:
+    topics.WIKI_DIR, topics.WORK = WIKI, T / "kb" / "topics"
+
+
+def add_findings(key: str, count: int, first: int = 1, verified: int = 1) -> None:
+    for i in range(first, first + count):
+        conn.execute("INSERT INTO general_findings (citekey, gid, statement, species, area, state_variable, direction, "
+                     "evidence, check_note, verified_evidence, verified_support) VALUES (?,?,'x','mouse','A1','locomotion',"
+                     "'decrease','c001','',1,?)", (key, f"G{i}", verified))
+    conn.commit()
+
+
+def test_worse_each_loss() -> None:
+    more = OLD.replace("## Related\n", f"## Related\n{PROSE}\n")  # words added, so that only one rule is broken
+    check(topics.worse(OLD, OLD) == [] and topics.worse(OLD, more) == [], "a page that lost nothing: no line")
+    check(topics.worse(OLD, more.replace("### In   layer 2/3", "### In layer 2/3").replace("\n", "\r\n")) == [],
+          "other spacing in a heading, or other line ends, are no loss")
+    cut = OLD.replace("Running lowers the sound responses of most neurons in this area, ", "", 1)
+    for what, new, names in (
+            ("a heading", more.replace("### In   layer 2/3\n", ""), "### In layer 2/3"),
+            ("a heading's level", more.replace("### In ", "#### In "), "### In layer 2/3"),
+            ("a contradiction", more.replace("> [!warning] Contradiction\n> Another", "> Another"), "Contradiction"),
+            ("an open question", more.replace("> [!question] Open question\n", ""), "open question"),
+            ("words", cut, "words"),
+            ("the type", more.replace("type: concept", "type: debate"), "debate")):
+        got = topics.worse(OLD, new)
+        check(len(got) == 1 and names in got[0], f"{what} lost: one line that names it ({got})")
+    ten = OLD.replace("Running lowers the sound responses of most neurons in this ", "", 1)
+    check(topics.worse(OLD, ten) == ["10 fewer words"], f"ten words fewer ({topics.worse(OLD, ten)})")
+    twice = OLD.replace("## Related", "### In layer 2/3\n\n## Related")
+    check(topics.worse(twice, more) == ["heading lost: ### In layer 2/3"], "one of two equal headings lost: one line")
+
+
+def test_worse_ignores_table() -> None:
+    short = OLD.replace("| [[p2]] G1 | Running lowers response 2. |\n", "").replace("| [[p3]] G1 | Running lowers response 3. |\n", "")
+    check(short.count("[[p") == 2 and topics.worse(OLD, short) == [], "an evidence table two rows shorter is no loss")
+
+
+def test_check_command() -> None:
+    root = small_wiki("checked")
+    add_findings("checked-2020-a", 1)
+    add_findings("checked-2020-a", 1, first=2, verified=0)
+    out_dir = topics.WORK / "out"
+    member = lambda gid: json.dumps({"citekey": "checked-2020-a", "gid": gid, "note": "x"}) + "\n"  # noqa: E731
+    for name in ("good", "headless", "unverified", "unwritten", "memberless", "garbled"):
+        (root / "concepts" / f"{name}.md").write_text(OLD, encoding="utf-8")
+        (out_dir / f"{name}.md").write_text(OLD, encoding="utf-8")
+        (out_dir / f"{name}.members.jsonl").write_text(member("G1"), encoding="utf-8")
+    page(root / "sources" / "checked-2020-a.md", {"type": "source"}, "# Checked 2020")
+    (out_dir / "headless.md").write_text(OLD.replace("### In   layer 2/3", PROSE), encoding="utf-8")
+    (out_dir / "unverified.members.jsonl").write_text(member("G1") + member("G2"), encoding="utf-8")
+    code, out = run(topics, ["litwik topics", "check", "good", "headless", "unverified"])
+    lines = out.splitlines()
+    check(code == 1 and len(lines) == 3 and lines[0] == "good: ok" and lines[1].startswith("headless: ")
+          and "### In layer 2/3" in lines[1] and lines[2].startswith("unverified: ") and "checked-2020-a G2" in lines[2],
+          f"check passes the good page and names the problem of the two others ({lines})")
+    code, out = run(topics, ["litwik topics", "check", "good"])
+    check(code == 0 and out == "good: ok\n", "exit 0 when every page is good")
+    (out_dir / "unwritten.md").unlink()
+    (out_dir / "memberless.members.jsonl").unlink()
+    (out_dir / "garbled.members.jsonl").write_text("{not json\n[1]\n", encoding="utf-8")
+    for name in ("unwritten", "memberless", "garbled", "no-such-page", "checked-2020-a"):
+        code, out = run(topics, ["litwik topics", "check", name])
+        check(code == 1 and out.startswith(f"{name}: ") and len(out.splitlines()) == 1 and out != f"{name}: ok\n",
+              f"exit 1 with the reason ({out.strip()})")
+    real_wiki()
+
+
+def test_suggestions() -> None:
+    root = small_wiki("suggested")
+    for tag, counts in (("state/first", (4, 2, 2)), ("state/two-papers", (4, 4)), ("state/seven", (3, 2, 2)),
+                        ("species/mouse", (8, 6, 6)), ("state/has-page", (3, 3, 3))):
+        for i, count in enumerate(counts):
+            key = f"{tag.split('/')[1]}-202{i}-x"
+            page(root / "sources" / f"{key}.md", {"type": "source", "tags": f"[{tag}]"}, f"# {key}")
+            add_findings(key, count)
+    add_findings("seven-2020-x", 1, first=50, verified=0)  # not verified: does not count
+    page(root / "concepts" / "has-page.md", {"type": "concept", "topic_tags": "[state/has-page]"}, "# Has a page")
+    want = [{"tag": "state/first", "papers": 3, "findings": 8}]
+    check(topics.suggestions(conn) == want, f"one suggestion, the first tag ({topics.suggestions(conn)})")
+    code, out = run(topics, ["litwik topics", "suggest", "--json"])
+    check(code == 0 and json.loads(out) == want, "suggest --json prints them as JSON")
+    code, out = run(topics, ["litwik topics", "suggest"])
+    check(code == 0 and out == "state/first: 8 findings, 3 papers\n", f"suggest prints a line each ({out.strip()})")
+    (root / "concepts" / "has-page.md").unlink()
+    check([s["tag"] for s in topics.suggestions(conn)] == ["state/has-page", "state/first"], "most findings first")
+    real_wiki()
+
+
+test_worse_each_loss()
+test_worse_ignores_table()
+test_check_command()
+test_suggestions()
+
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

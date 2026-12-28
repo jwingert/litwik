@@ -6,11 +6,14 @@ theirs in `hub_tags`. This module writes only between `<!-- litwik:generated sta
 - `route` sends newly imported papers' verified general findings to the topic pages their tags name, and writes each
   affected page's input for the integrate-topics workflow (the page's members so far, the new candidates, and the
   links among them). A page listing both state and area tags gets only findings that match one of each (`offered`).
+- `check` compares each page the workflow rewrote with the wiki's page, and reads its membership file, before either is
+  used: it names what the rewrite lost and each line an import would refuse.
 - `import` stores the workflow's membership decisions (the topic_members table).
 - `publish` installs the pages the workflow rewrote, then compiles them.
 - `compile` regenerates each topic page's evidence table from its verified members: one row per general finding.
 - `index` regenerates each hub's topic list and paper table, and index.md as the root index (overview, hubs, debates,
   concepts, circuits, methods, syntheses), keeping the one-line summaries already written there.
+- `suggest` lists the tags with enough verified findings for a topic page of their own that no topic page covers yet.
 - `split` carries out a plan that splits an oversized topic page into child pages (CLAUDE.md section 6, "Decisions
   agents make": page splits; the plan comes from the split-plan workflow). Blocks move verbatim, the parent keeps a
   summary and a link for each child, a member moves to each child whose text cites its paper and whose topic_tags its
@@ -19,12 +22,14 @@ theirs in `hub_tags`. This module writes only between `<!-- litwik:generated sta
 
 Usage, from inside the wiki:
   litwik topics route <citekey> ...   affected pages' inputs and the integrate-topics workflow's args
+  litwik topics check <page> ...      what each rewritten page lost against the wiki's page; exit 1 when any did
   litwik topics import [<page> ...]   store membership from <kb dir>/topics/out/<page>.members.jsonl
   litwik topics add <file>            add memberships decided outside an integration (JSON lines: page, citekey, gid, note,
                                       accept), such as findings first verified by a re-read; then compile those pages
   litwik topics publish <page> ...    install <kb dir>/topics/out/<page>.md in the wiki, then compile it
   litwik topics compile [<page> ...]  regenerate evidence tables (default: every topic page with members)
   litwik topics index                 regenerate the hubs' lists and the root index.md
+  litwik topics suggest [--json]      tags that no topic page covers and that have the findings for one
   litwik topics blocks <page>         the blocks a split plan may move: exact text, words, cited papers
   litwik topics split <plan.json> [--dry-run]   split a topic page into child pages as the plan says
 """
@@ -37,6 +42,7 @@ import re
 import shutil
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 from .builder import scope
@@ -53,6 +59,9 @@ MEMBERS = ("CREATE TABLE IF NOT EXISTS topic_members (page TEXT, citekey TEXT, g
            "UNIQUE(page, citekey, gid))")
 START = "<!-- litwik:generated start: {} -->"
 END = "<!-- litwik:generated end -->"
+# `suggestions`: tags of these kinds get no topic page of their own; another tag needs this many findings and papers
+NO_PAGE_TAGS = ("species/", "method/", "prep/", "status/")
+SUGGEST_FINDINGS, SUGGEST_PAPERS = 8, 3
 AREA_TAG_FAMILIES = {
     # the vocabulary has no auditory-brainstem tag; area/ic carries the subcortical auditory pathway below the MGB
     "a1": "auditory-cortex", "aud-secondary": "auditory-cortex", "mgb": "auditory-thalamus",
@@ -255,6 +264,29 @@ def cmd_route(conn, citekeys: list[str], only: list[str] | None = None, allow: s
     return 0
 
 
+def read_members(path: Path, known: set[tuple[str, str]]) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """A membership file's (citekey, gid, note) rows, and why each other line is refused. `known`: the verified general
+    findings, as (citekey, gid)."""
+    rows, bad = [], []
+    for n, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            d = json.loads(line)
+        except json.JSONDecodeError:
+            bad.append(f"line {n}: not JSON")
+            continue
+        if not isinstance(d, dict):
+            bad.append(f"line {n}: not a JSON object")
+            continue
+        pair = (str(d.get("citekey", "")), str(d.get("gid", "")))
+        if pair not in known:
+            bad.append(f"line {n}: {pair[0]} {pair[1]} is not a verified general finding")
+            continue
+        rows.append((*pair, str(d.get("note", ""))[:300]))
+    return rows, bad
+
+
 def cmd_import(conn, names: list[str]) -> int:
     files = sorted((WORK / "out").glob("*.members.jsonl"))
     names = names or [f.name.split(".", 1)[0] for f in files]
@@ -267,20 +299,8 @@ def cmd_import(conn, names: list[str]) -> int:
             print(f"  {name}: no {path.name}")
             code = 1
             continue
-        rows, bad = [], []
-        for n, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
-            if not line.strip():
-                continue
-            try:
-                d = json.loads(line)
-            except json.JSONDecodeError:
-                bad.append(f"line {n}: not JSON")
-                continue
-            pair = (str(d.get("citekey", "")), str(d.get("gid", "")))
-            if pair not in known:
-                bad.append(f"line {n}: {pair[0]} {pair[1]} is not a verified general finding")
-                continue
-            rows.append((name, *pair, str(d.get("note", ""))[:300], now))
+        members, bad = read_members(path, known)
+        rows = [(name, *m, now) for m in members]
         with conn:
             conn.execute("DELETE FROM topic_members WHERE page = ?", (name,))
             conn.executemany("INSERT OR REPLACE INTO topic_members (page, citekey, gid, note, created) VALUES "
@@ -434,6 +454,75 @@ def cmd_publish(conn, names: list[str]) -> int:
     cmd_compile(conn, done)
     reindex(done)
     return code
+
+
+def worse(old: str, new: str) -> list[str]:
+    """What a rewritten page lost against the page it replaces, one line per loss: another type, fewer words, fewer
+    Contradiction callouts or open questions, and each heading that is gone. The evidence table does not count: compile
+    writes it from the members."""
+    a, b = _Doc(old), _Doc(new)
+    out = []
+    was, now = (m.group(1).strip().strip('"') if (m := re.search(r"^type:(.*)$", d.fm, re.M)) else "" for d in (a, b))
+    if was != now:
+        out.append(f"the type is '{now}', not '{was}'")
+    prose, rewritten = a.prose(), b.prose()
+    for word, count in (("word", _words), ("Contradiction callout", lambda t: len(CONTRADICTION.findall(t))),
+                        ("open question", lambda t: len(QUESTION.findall(t)))):
+        if (lost := count(prose) - count(rewritten)) > 0:
+            out.append(_n(lost, f"fewer {word}"))
+    heads, kept = (Counter(f"{'#' * level} {' '.join(text.split())}" for _, level, text in d.heads) for d in (a, b))
+    out += [f"heading lost: {h}" for h in (heads - kept).elements()]
+    return out
+
+
+def cmd_check(conn, names: list[str]) -> int:
+    """Whether each rewritten page can take the place of the wiki's page: nothing lost (`worse`), and a membership file
+    of which an import would refuse no line."""
+    allp = pages()
+    known = {(r[0], r[1]) for r in conn.execute("SELECT citekey, gid FROM verified_findings")}
+    code = 0
+    for name in names:
+        page = allp.get(name)
+        out, members = WORK / "out" / f"{name}.md", WORK / "out" / f"{name}.members.jsonl"
+        if not page or page["type"] not in TOPIC_TYPES:
+            problems = ["not a topic page"]
+        elif not out.exists() or not (text := read_page(out)[0]).strip():
+            problems = ["no rewritten page"]
+        else:
+            problems = worse(read_page(page["path"])[0], text)
+            problems += read_members(members, known)[1] if members.exists() else [f"no {members.name}"]
+        print(f"{name}: {'; '.join(problems) or 'ok'}")
+        code = 1 if problems else code
+    return code
+
+
+def suggestions(conn) -> list[dict]:
+    """Tags of source pages that no topic page has in its topic_tags, although enough papers carrying them have enough
+    verified general findings for one. `papers` counts the papers that have such findings. Most findings first."""
+    allp = pages()
+    covered = {t for p in allp.values() if p["type"] in TOPIC_TYPES for t in p["topic_tags"]}
+    counts = {r[0]: r[1] for r in conn.execute("SELECT citekey, count(*) FROM verified_findings GROUP BY citekey")}
+    by_tag: dict[str, list[int]] = {}
+    for key, page in allp.items():
+        if page["type"] == "source" and counts.get(key):
+            for tag in set(page["tags"]) - covered:
+                if not tag.startswith(NO_PAGE_TAGS):
+                    by_tag.setdefault(tag, []).append(counts[key])
+    found = [{"tag": tag, "papers": len(ns), "findings": sum(ns)} for tag, ns in by_tag.items()
+             if len(ns) >= SUGGEST_PAPERS and sum(ns) >= SUGGEST_FINDINGS]
+    return sorted(found, key=lambda s: (-s["findings"], s["tag"]))
+
+
+def cmd_suggest(conn, as_json: bool) -> int:
+    found = suggestions(conn)
+    if as_json:
+        print(json.dumps(found, ensure_ascii=False, indent=1))
+        return 0
+    for s in found:
+        print(f"{s['tag']}: {_n(s['findings'], 'finding')}, {_n(s['papers'], 'paper')}")
+    if not found:
+        print("no suggestions")
+    return 0
 
 
 def _summary(page: dict) -> str:
@@ -1123,6 +1212,8 @@ def main() -> int:
     p.add_argument("citekeys", nargs="+")
     p.add_argument("--pages", nargs="+", help="route to these topic pages only (for example, new pages)")
     p.add_argument("--findings", help="JSON file with a list of [citekey, gid]: route these findings only")
+    p = sub.add_parser("check", help="what each rewritten page lost against the wiki's page (exit 1 when any did)")
+    p.add_argument("pages", nargs="+")
     p = sub.add_parser("import", help="store membership decisions")
     p.add_argument("pages", nargs="*")
     p = sub.add_parser("add", help="add memberships decided outside an integration")
@@ -1132,6 +1223,8 @@ def main() -> int:
     p = sub.add_parser("compile", help="regenerate evidence tables")
     p.add_argument("pages", nargs="*")
     sub.add_parser("index", help="regenerate the hubs' lists and the root index.md")
+    p = sub.add_parser("suggest", help="tags that no topic page covers and that have the findings for one")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("blocks", help="the blocks of a topic page that a split plan may move")
     p.add_argument("page")
     p = sub.add_parser("split", help="split an oversized topic page into child pages as a plan says "
@@ -1150,6 +1243,10 @@ def main() -> int:
         allow = ({tuple(x) for x in json.loads(Path(args.findings).read_text(encoding="utf-8"))}
                  if args.findings else None)
         return cmd_route(conn, args.citekeys, args.pages, allow)
+    if args.cmd == "check":
+        return cmd_check(conn, args.pages)
+    if args.cmd == "suggest":
+        return cmd_suggest(conn, args.json)
     if args.cmd == "import":
         return cmd_import(conn, args.pages)
     if args.cmd == "add":
