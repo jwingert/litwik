@@ -819,11 +819,11 @@ def test_check_command() -> None:
 def test_check_members() -> None:
     root = small_wiki("held")
     add_findings("held-2020-a", 4)
-    add_findings("held-2020-a", 1, first=5, verified=0)  # was a member before a re-read; no file can name it now
+    add_findings("held-2020-a", 1, first=5, verified=0)
     (root / "concepts" / "held.md").write_text(OLD, encoding="utf-8")
     (topics.WORK / "out" / "held.md").write_text(OLD, encoding="utf-8")
     conn.executemany("INSERT INTO topic_members (page, citekey, gid) VALUES ('held', 'held-2020-a', ?)",
-                     [("G1",), ("G2",), ("G3",), ("G5",)])
+                     [("G1",), ("G2",), ("G3",)])
     conn.commit()
     path = topics.WORK / "out" / "held.members.jsonl"
     for gids, want in (((), "3 fewer members"), ((1, 2), "1 fewer member"), ((1, 2, 4), "ok"), ((1, 2, 3, 4), "ok"),
@@ -831,6 +831,11 @@ def test_check_members() -> None:
         path.write_text("".join(json.dumps({"citekey": "held-2020-a", "gid": f"G{i}"}) + "\n" for i in gids), encoding="utf-8")
         code, out = run(topics, ["litwik topics", "check", "held"])
         check(out == f"held: {want}\n" and code == (want != "ok"), f"3 members, a file naming {gids}: {out.strip()}")
+    conn.execute("UPDATE topic_members SET gid = 'G5' WHERE page = 'held' AND gid = 'G3'")
+    conn.commit()
+    path.write_text("".join(json.dumps({"citekey": "held-2020-a", "gid": g}) + "\n" for g in ("G1", "G2")), encoding="utf-8")
+    code, out = run(topics, ["litwik topics", "check", "held"])
+    check(code == 1 and out == "held: 1 fewer member\n", f"a member that is no longer verified counts too ({out.strip()})")
     conn.execute("DELETE FROM topic_members WHERE page = 'held'")
     conn.commit()
     path.write_text("", encoding="utf-8")

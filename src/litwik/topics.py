@@ -511,14 +511,11 @@ def worse(old: str, new: str) -> list[str]:
 
 def cmd_check(conn, names: list[str]) -> int:
     """Whether each rewritten page can take the place of the wiki's page: nothing lost (`worse`), and a membership file
-    of which an import would refuse no line and that names no fewer findings than the page has members. Members whose
-    finding is no longer verified do not count: `route` does not pass them on, and an import would refuse them."""
+    of which an import would refuse no line and that names no fewer findings than the page has members now, each row of
+    topic_members counted, also one whose finding is no longer verified."""
     allp = pages()
     known = {(r[0], r[1]) for r in conn.execute("SELECT citekey, gid FROM verified_findings")}
-    held: dict[str, set] = {}
-    for r in conn.execute("SELECT page, citekey, gid FROM topic_members"):
-        if (r[1], r[2]) in known:
-            held.setdefault(r[0], set()).add((r[1], r[2]))
+    held = dict(conn.execute("SELECT page, count(*) FROM topic_members GROUP BY page").fetchall())
     code = 0
     for name in names:
         page = allp.get(name)
@@ -533,7 +530,7 @@ def cmd_check(conn, names: list[str]) -> int:
                 if members.exists():
                     rows, bad = read_members(members, known)
                     problems += bad
-                    if (lost := len(held.get(name, ())) - len({row[:2] for row in rows})) > 0:
+                    if (lost := held.get(name, 0) - len({row[:2] for row in rows})) > 0:
                         problems.append(_n(lost, "fewer member"))
                 else:
                     problems.append(f"no {members.name}")
