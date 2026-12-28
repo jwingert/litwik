@@ -448,6 +448,23 @@ def test_start_error() -> None:
         s.look(after(minutes))
     check(len(tried) == 3 and on_file(w)["library"]["tries"] == 3, f"at most 3 tries in the week ({len(tried)})")
 
+    w = due_wiki("older")
+    s = Service(SUNDAY, w)
+    s.updates.start("older", w, search=True)
+    s.ended()
+    old = s.updates.state(w)
+    kept = [x for x in old["steps"] if x["entry"] in ("seed", "query")]
+    (updates.folder(w) / "state.json").write_text(json.dumps(old | {"id": "20270105-120000", "state": "failed", "steps": kept, "done": ["seed", "query"]}), encoding="utf-8")
+    s.jobs.called.clear()
+    s.starts.clear()
+    real = s.updates.start
+    s.updates.start = start
+    s.look()
+    s.updates.start = real
+    check(s.look(after(60)) == [("older", "library")] and s.starts == [{"resume": False, "search": True}], "after a start error the second try does not go on with that older update")
+    s.ended()
+    check(("older", "query") in s.jobs.called and s.updates.state(w)["resumed"] == "", "so it searches")
+
 
 def test_interrupted_goes_on() -> None:
     w = due_wiki("cutoff")

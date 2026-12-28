@@ -260,12 +260,14 @@ class Scheduler:
         return []
 
     def _library(self, name: str, wiki: Wiki, now: dt.datetime) -> bool:
-        """Start the wiki's library update when a first or a further try of it is owed."""
+        """Start the wiki's library update when a first or a further try of it is owed. A further try goes on with the run
+        the entry names; without one it starts afresh, since the update on disk may be an older one whose search is done."""
         first = due(wiki, "library", now)[0]
         again = None if first else second_try(wiki, "library", now, self.updates.current(name, wiki))
         if not first and (again is None or now < again):
             return False
-        return self._begin(wiki, "library", now, first, lambda: self.updates.start(name, wiki, resume=not first, search=True)["id"])
+        resume = not first and bool(entries(wiki, now)["library"]["run"])
+        return self._begin(wiki, "library", now, first, lambda: self.updates.start(name, wiki, resume=resume, search=True)["id"])
 
     def _begin(self, wiki: Wiki, kind: str, now: dt.datetime, first: bool, start: Callable[[], str]) -> bool:
         """One start, noted before it is made (`start` returns the run's id). Refused because the wiki is busy: the entry
