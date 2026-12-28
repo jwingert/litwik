@@ -265,6 +265,9 @@ check(status == 200 and page0["running"] is False and page0["update"] is None an
       and all(x["state"] == "never" and x["steps"] == [] for x in page0["lines"]) and page0["schedule"]["scheduled"] is False and page0["held"] == []
       and page0["coming"] is None and page0["can_resume"] is False,
       "before any update the page has its five lines, none of them run, and says that this wiki has no scheduled run")
+check(page0["schedule"]["library"] == {"on": True, "next": None, "why": "no searches in its scope", "outside": ""}
+      and page0["schedule"]["pages"]["on"] is True and dt.datetime.fromisoformat(page0["schedule"]["pages"]["next"]) > dt.datetime.now().astimezone()
+      and page0["schedule"]["pages"]["why"] == "", "it says when litwik itself starts next, or why it does not")
 call(f"{W}/builder/settings", {"seats": {"decision": {"provider": "openai-compatible", "agent": "local", "model": "fake-model"}}}, "PUT")
 call(f"{W}/builder/scope", {"queries": {"openalex": {"core": '"sleep" AND "memory consolidation"'}}}, "PUT")
 candidates(DB, 1, 6)

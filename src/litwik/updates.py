@@ -1,6 +1,7 @@
 """An update: one chain, in a fixed order, that does what is due and skips what has nothing to do.
 
-Build (a wiki's first build) and Refresh (its Database and Wiki pages) run this chain on the wiki:
+Build (a wiki's first build) and Refresh (its Database and Wiki pages) run this chain on the wiki, and so does `litwik
+service` at the wiki's set times (schedule.py):
 
   Find new papers          seed, query (when a search is due, or asked for), links, fetch, abstracts, authors
   Screen them              the in-scope question, then the decision model's word on it (`litwik.screen accept`);
@@ -69,7 +70,7 @@ import time
 import zlib
 from pathlib import Path
 
-from . import builder, jobs as jobs_mod, pdfs, runs, spend
+from . import builder, jobs as jobs_mod, pdfs, runs, schedule as schedule_mod, spend
 from .config import Wiki
 
 KEPT = "decision = 'include' AND duplicate_of IS NULL"  # one record per included work (status.py)
@@ -1242,17 +1243,22 @@ def needs_you(name: str, wiki: Wiki, state: dict | None, loaded: dict | None = N
     return out
 
 
-def schedule(wiki: Wiki) -> dict:
-    """The wiki's scheduled run, when it has one: a wiki whose runs have recorded nothing has none set up."""
+def schedule(wiki: Wiki, state: dict | None = None) -> dict:
+    """The wiki's scheduled run, when it has one (a wiki whose runs have recorded nothing has none set up), and litwik's
+    own two schedules, under "library" and "pages". `state`: the wiki's latest update as Updates.current gives it, which
+    knows one that was cut off; without it, the update as it is on disk."""
     try:
-        o = runs.overview(wiki)
+        o, at = runs.overview(wiki), runs._now()
+        state = state or _read(folder(wiki) / "state.json", None)
+        own = {kind: schedule_mod.shown(wiki, kind, at, state if isinstance(state, dict) else None) for kind in schedule_mod.KINDS}
     except runs.RunsError as exc:
-        return {"scheduled": False, "problem": str(exc), "paused": False}
+        return {"scheduled": False, "problem": str(exc), "paused": False,
+                **{kind: {"on": False, "next": None, "why": str(exc), "outside": ""} for kind in schedule_mod.KINDS}}
     scheduled = bool(o["history"])
     return {"scheduled": scheduled, "next_run": o["next_run"] if scheduled else None, "paused": o["settings"]["runs"]["paused"],
             "every_weeks": o["settings"]["discovery"]["every_weeks"], "last_search": o["settings"]["discovery"]["last_run"],
             "search_due": o["discovery"]["due_today"],
-            "latest": {k: o["latest"].get(k) for k in ("started", "ended", "state", "papers_ingested", "stopped_on")} if o["latest"] else None}
+            "latest": {k: o["latest"].get(k) for k in ("started", "ended", "state", "papers_ingested", "stopped_on")} if o["latest"] else None, **own}
 
 
 # ---------------------------------------------------------------------------------------------- what the page shows
@@ -1276,7 +1282,7 @@ def overview(updates: Updates, name: str, wiki: Wiki, loaded: dict | None = None
                       "steps": steps, "summary": line_summary(line["id"], state, steps) if state and active else "",
                       "last": {"when": last.get("when", ""), "summary": last.get("summary", "")},
                       "numbers": [{"label": k, "value": v} for k, v in counted[line["id"]]]})
-    sched = schedule(wiki)
+    sched = schedule(wiki, state)
     c = builder.counts(wiki)
     questions = _questions(wiki, "screen")
     return {"wiki": name, "title": wiki.title, "builds_wiki": builds, "has_kb": wiki.db_path.is_file(), "running": running,

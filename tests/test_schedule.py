@@ -1,13 +1,17 @@
-"""Tests for the wiki's own schedule (schedule.py): its settings, the set times, and when a start is due.
+"""Tests for the wiki's own schedule (schedule.py): its settings, the set times, when a start is due, and the scheduler
+that `litwik service` runs.
 
 Run:  litwik's Python:  python tests/test_schedule.py
 
 Everything happens in a temp folder: small wikis with their own wiki.toml, scope file and an empty database file, and
-litwik's own folder (LITWIK_HOME). No wiki of this machine is read or written, and nothing is started. The time is
-always given to the functions, never taken from the clock. Exit code 0 when every check passes.
+litwik's own folder (LITWIK_HOME). No wiki of this machine is read or written. The updates the scheduler starts are real
+ones (updates.py) over stand-in steps: a step notes that it was called and ends as the test says, and no process is
+started. The time is given to the functions and to the scheduler, never taken from the clock. Exit code 0 when every
+check passes.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import ctypes
 import datetime as dt
@@ -16,6 +20,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -26,7 +31,7 @@ os.environ.pop("LITWIK_WIKI", None)  # this suite makes its own wikis
 os.environ["LITWIK_HOME"] = str(T / "home")
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
-from litwik import config, runs, schedule  # noqa: E402
+from litwik import config, runs, schedule, service, updates  # noqa: E402
 
 RESULTS: list[tuple[bool, str]] = []
 
@@ -132,7 +137,7 @@ def test_missed_start() -> None:
 
 
 def test_two_weeks() -> None:
-    w = make_wiki("two")
+    w = make_wiki("twoweeks")
     runs.save(w, {"schedule": {"library_weeks": 2}})
     check(schedule.next_start(w, "library", WEDNESDAY) == local(2027, 1, 10, 7, 0), "the first start is the next set day, whatever the interval")
     write_entry(w, "library", local(2026, 12, 27, 7, 0), tries=1)
@@ -223,8 +228,273 @@ def test_clock_change() -> None:
         read_zone()
 
 
+# ---------------------------------------------------------------- the scheduler, over stand-in steps
+class StandInJobs:
+    """What an update asks of jobs.Jobs, with no process: a step ends at once with the exit code in `codes` (0 when it
+    has none there), or, when it is in `waits`, once it is let go or stopped."""
+
+    def __init__(self):
+        self.held, self.jobs, self.called = {}, {}, []
+        self.codes: dict[str, int] = {}
+        self.waits: dict[str, threading.Event] = {}
+
+    def running(self, name: str):
+        return next((j for j in self.jobs.values() if j["wiki"] == name and self.get(j["id"])["running"]), None)
+
+    def start(self, name, wiki, step, options=None, confirmed=False, by=""):
+        self.called.append((name, step))
+        log = wiki.kb_dir / f"{len(self.jobs)}.log"
+        log.write_text(f"$ {step}\n{step}: done\n", encoding="utf-8")
+        job = {"id": str(len(self.jobs)), "wiki": name, "step": step, "log_file": str(log), "stopped": False}
+        self.jobs[job["id"]] = job
+        return self.get(job["id"])
+
+    def get(self, job_id: str) -> dict:
+        job = self.jobs[job_id]
+        wait = self.waits.get(job["step"])
+        running = wait is not None and not wait.is_set() and not job["stopped"]
+        code = None if running else -15 if job["stopped"] else self.codes.get(job["step"], 0)
+        return job | {"running": running, "ok": None if running else code == 0, "returncode": code}
+
+    def stop(self, job_id: str) -> dict:
+        self.jobs[job_id]["stopped"] = True
+        return self.get(job_id)
+
+
+class Service:
+    """The scheduler, the updates and the steps of one run of the service, with a clock the test sets."""
+
+    def __init__(self, now: dt.datetime, *served: config.Wiki):
+        self.now, self.wikis, self.jobs = now, {w.name: w for w in served}, StandInJobs()
+        self.updates, self.starts = updates.Updates(self.jobs, poll=0.01), []
+        real = self.updates.start
+
+        def start(name, wiki, **options):
+            self.starts.append(options)
+            return real(name, wiki, **options)
+
+        self.updates.start = start
+        self.scheduler = schedule.Scheduler(self.wikis, self.jobs, self.updates, clock=lambda: self.now)
+
+    def look(self, now: dt.datetime | None = None) -> list:
+        self.now = now or self.now
+        return self.scheduler.look()
+
+    def ended(self) -> None:
+        until = time.time() + 30
+        while any(self.updates.running(name) for name in self.wikis) and time.time() < until:
+            time.sleep(0.01)
+
+
+SUNDAY = local(2027, 1, 10, 7, 0)
+
+
+def after(minutes: float) -> dt.datetime:
+    return SUNDAY + dt.timedelta(minutes=minutes)
+
+
+def due_wiki(name: str) -> config.Wiki:
+    w = make_wiki(name, pages=False)
+    write_entry(w, "library", local(2027, 1, 3, 7, 0))
+    return w
+
+
+def test_starts_due_library() -> None:
+    one, two = due_wiki("one"), due_wiki("two")
+    s = Service(SUNDAY, one, two)
+    hold = s.jobs.waits["query"] = threading.Event()
+    check(s.look() == [("one", "library")], "of two wikis that are due the first is started, and only it")
+    state = s.updates.state(one)
+    check(state["search"] is True and s.starts == [{"resume": False, "search": True}], "its update looks for new papers")
+    entry = on_file(one)["library"]
+    check((entry["slot"], entry["tries"], entry["run"], entry["why"], entry["cut"]) == (SUNDAY.isoformat(), 1, state["id"], "", False),
+          "the entry holds the slot, the first try and the update's id")
+    check(s.look() == [] and len(s.starts) == 1, "while it runs nothing else is started")
+    hold.set()
+    s.ended()
+    check(s.look() == [("two", "library")], "when it has ended the second wiki is started")
+    s.ended()
+    check(s.look() == [] and s.look(after(61)) == [], "both ended well: nothing more is started")
+    del s.jobs.waits["query"]
+    step = s.jobs.waits["report"] = threading.Event()
+    s.jobs.start("two", two, "report")
+    check(s.look(after(7 * 24 * 60)) == [], "a step started by hand on one wiki holds back the others too")
+    step.set()
+    check(s.look() == [("one", "library")], "and once it has ended the start is made")
+    s.ended()
+
+    broken, fine = due_wiki("broken"), due_wiki("fine")
+    s = Service(SUNDAY, broken, fine)
+    broken.config_path.write_text("[half", encoding="utf-8")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        got = s.look()
+    check(got == [("fine", "library")] and "broken" in out.getvalue(), "a wiki that cannot be looked at is named in the output, and the next one is started")
+    s.ended()
+
+    busy = due_wiki("busy")
+    s = Service(SUNDAY, busy)
+    before, real = on_file(busy)["library"], s.updates.start
+
+    def refuse(*args, **options):
+        raise updates.UpdateError("an update is already running on this wiki", 409)
+
+    s.updates.start = refuse
+    check(s.look() == [] and on_file(busy)["library"] == before, "a start refused because the wiki is busy puts the entry back as it was")
+    s.updates.start = real
+    check(s.look(after(1)) == [("busy", "library")] and on_file(busy)["library"]["tries"] == 1, "and the next look starts it, as the first try")
+    s.ended()
+
+
+def test_search_despite_every_weeks() -> None:
+    w = due_wiki("weeks")
+    runs.save(w, {"discovery": {"every_weeks": 4}})
+    runs.searched(w, dt.date.today() - dt.timedelta(days=7))
+    s = Service(SUNDAY, w)
+    check(s.look() == [("weeks", "library")], "a library that is due is started")
+    s.ended()
+    check(("weeks", "query") in s.jobs.called, "and it searches, though the last search was 7 days ago and [discovery] says every 4 weeks")
+
+
+def test_retry_rules() -> None:
+    w = due_wiki("retry")
+    s = Service(SUNDAY, w)
+    s.jobs.codes["query"] = 1
+    check(s.look() == [("retry", "library")], "the first start")
+    s.ended()
+    check(s.updates.state(w)["state"] == "failed" and s.look(after(59)) == [], "a failed update is not started again after 59 minutes")
+    check(s.look(after(61)) == [("retry", "library")] and s.starts[-1] == {"resume": True, "search": True}, "but after 61, from where it failed")
+    s.ended()
+    check(s.look(after(61 + 59)) == [] and s.look(after(61 + 60)) == [("retry", "library")], "the third start is an hour after the second")
+    s.ended()
+    check(on_file(w)["library"]["tries"] == 3 and all(s.look(after(60 * h)) == [] for h in (4, 24, 6 * 24, 7 * 24 - 1)), "after the third there is none in that week")
+    check(s.look(after(7 * 24 * 60)) == [("retry", "library")] and on_file(w)["library"]["tries"] == 1 and s.starts[-1]["resume"] is False,
+          "the next slot begins again with a first try")
+    s.ended()
+    runs.save(w, {"schedule": {"library": False}})
+    check(s.look(after(7 * 24 * 60 + 61)) == [], "switched off, a failed update is not tried again")
+
+    w = due_wiki("byhand")
+    s = Service(SUNDAY, w)
+    s.jobs.waits["query"] = threading.Event()
+    s.look()
+    s.updates.stop("byhand", w)
+    check(s.updates.state(w)["state"] == "stopped" and [s.look(after(m)) for m in (61, 122, 24 * 60)] == [[], [], []],
+          "an update the person stopped is not started again")
+
+
+def test_service_stopped() -> None:
+    w = due_wiki("shutdown")
+    s = Service(SUNDAY, w)
+    s.jobs.waits["query"] = threading.Event()
+    s.look()
+    s.scheduler.stop()
+    s.updates.stop_all()
+    s.ended()
+    entry = on_file(w)["library"]
+    check(entry["cut"] is True and entry["tries"] == 1 and s.updates.state(w)["state"] == "stopped", "an update at work when the service stops is marked as cut off")
+    again = Service(after(59), w)
+    check(again.look() == [], "the service started again leaves it for an hour")
+    check(again.look(after(60)) == [("shutdown", "library")] and again.starts == [{"resume": True, "search": True}], "and then goes on with it")
+    again.ended()
+    check(on_file(w)["library"]["cut"] is False and on_file(w)["library"]["tries"] == 2, "the new start is not cut off")
+    again.scheduler.stop()
+    check(on_file(w)["library"]["cut"] is False, "an update that has ended is not marked when the service stops")
+
+
+def test_start_error() -> None:
+    w = due_wiki("error")
+    s = Service(SUNDAY, w)
+    tried = []
+
+    def start(*args, **options):
+        tried.append(options)
+        raise OSError("the disk is full")
+
+    s.updates.start = start
+    check(s.look() == [], "a start that raises starts nothing")
+    entry = on_file(w)["library"]
+    check(entry["tries"] == 1 and entry["run"] == "" and "the disk is full" in entry["why"], f"it used one try, and the entry says why ({entry['why']})")
+    real = runs._now
+    runs._now = lambda: after(5)
+    try:
+        shown = updates.schedule(w)["library"]
+    finally:
+        runs._now = real
+    check(shown == {"on": True, "next": after(60).isoformat(), "why": entry["why"], "outside": ""}, "the page is told the reason, and the next try: an hour after the first")
+    check(s.look(after(59)) == [] and len(tried) == 1, "it is not tried again before an hour")
+    for minutes in range(60, 7 * 24 * 60, 60):
+        s.look(after(minutes))
+    check(len(tried) == 3 and on_file(w)["library"]["tries"] == 3, f"at most 3 tries in the week ({len(tried)})")
+
+
+def test_interrupted_goes_on() -> None:
+    w = due_wiki("cutoff")
+    s = Service(SUNDAY, w)
+    s.look()
+    s.ended()
+    state = s.updates.state(w)
+    kept = [x for x in state["steps"] if x["entry"] in ("seed", "query")]
+    (updates.folder(w) / "state.json").write_text(json.dumps(state | {"id": "20270110-070000", "state": "running", "steps": kept, "done": ["seed", "query"]}), encoding="utf-8")
+    schedule.mark(w, "library", SUNDAY, 1, "20270110-070000")
+    again = Service(after(120), w)
+    check(again.look() == [("cutoff", "library")] and again.starts == [{"resume": True, "search": True}], "an update cut off with the service goes on")
+    again.ended()
+    got = again.updates.state(w)
+    check(got["state"] == "done" and got["resumed"] == "20270110-070000" and ("cutoff", "query") not in again.jobs.called and ("cutoff", "query") in s.jobs.called,
+          "and the steps it had finished are not run again")
+    w = due_wiki("crashed")
+    schedule.mark(w, "library", SUNDAY, 1)
+    s = Service(after(59), w)
+    check(s.look() == [] and s.look(after(60)) == [("crashed", "library")], "a service that ended while it was starting one tries again after an hour")
+    s.ended()
+
+
+def scheduler_threads() -> int:
+    return sum(t.name == "litwik-schedule" for t in threading.enumerate())
+
+
+def test_only_the_real_service() -> None:
+    from starlette.testclient import TestClient
+
+    w = make_wiki("served")
+    with TestClient(service.create_app({"served": w})):
+        check(scheduler_threads() == 0, "an app made without asking for it runs no scheduler")
+    members = T / "members.toml"
+    members.write_text("", encoding="utf-8")
+    with TestClient(service.create_app({"served": w}, published="r1", networks=["127.0.0.0/8"], members_file=members, usage_file=T / "usage.sqlite", scheduler=True)):
+        check(scheduler_threads() == 0, "nor does a published service")
+    with TestClient(service.create_app({"served": w}, scheduler=True)):
+        check(scheduler_threads() == 1, "with scheduler=True there is one")
+    check(scheduler_threads() == 0, "and it is gone after shutdown")
+
+    async def first_wiki(wanted: bool) -> int:
+        first = service.FirstRun(0, scheduler=wanted)
+        await first.take_over("served", w)
+        n = scheduler_threads()
+        await first.close()
+        return n
+
+    check([asyncio.run(first_wiki(wanted)) for wanted in (True, False)] == [1, 0] and scheduler_threads() == 0,
+          "a first wiki made while the service runs is scheduled too, unless the service was started without")
+
+
+def test_scheduler_thread() -> None:
+    w = due_wiki("ticks")
+    s = Service(SUNDAY, w)
+    s.scheduler.tick = 0.01
+    s.scheduler.start()
+    until = time.time() + 30
+    while not s.starts and time.time() < until:
+        time.sleep(0.01)
+    s.ended()
+    s.scheduler.stop()
+    check(len(s.starts) == 1 and scheduler_threads() == 0, "the thread looks by itself, starts what is due once, and ends when stopped")
+
+
 for test in (test_first_start_waits, test_missed_start, test_two_weeks, test_day_changed, test_switched_off_owes_nothing, test_search_only_wiki_pages,
-             test_schedule_settings, test_clock_change):
+             test_schedule_settings, test_clock_change, test_starts_due_library, test_search_despite_every_weeks, test_retry_rules, test_service_stopped,
+             test_start_error, test_interrupted_goes_on, test_scheduler_thread, test_only_the_real_service):
     print(f"\n== {test.__name__}")
     test()
 

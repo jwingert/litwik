@@ -1,7 +1,7 @@
 """The local service: one process that keeps the models loaded and serves every wiki on this machine.
 
 Usage:
-  litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES]
+  litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES] [--no-schedule]
   litwik open [--print] [--port 8765]     (the app in the browser, which is given the service's token: servicetoken.py)
   litwik stop [--force] [--port 8765]     (stop it: refused while work is running, unless --force; stop.py)
   litwik serve --release DIR --allow CIDR [--allow CIDR ...] [--host 0.0.0.0] [--port 8766]
@@ -18,6 +18,7 @@ It serves, on this computer only (127.0.0.1):
 The wikis are the ones registered in ~/.litwik/wikis.toml, plus the one the command was started in. Models are
 loaded once and shared by the wikis that use them; a search then costs the query alone, not a 13 s start.
 Batch tools (build, discover, dedupe, facets) stay separate commands: they change one wiki and run to an end.
+Each wiki's library is updated at its set times while the service runs (schedule.py); `--no-schedule` starts nothing.
 
 Every request must show the service's token (servicetoken.py): other accounts on the same computer can reach
 127.0.0.1 too. litwik's own clients send it as `Authorization: Bearer ...`; the browser is given it as a cookie by the
@@ -625,8 +626,8 @@ class FirstRun:
     from then on. No restart is needed, and the new wiki's tools for agents (MCP) are there from the start; the chats
     held here end then (the app opens a new one)."""
 
-    def __init__(self, port: int = DEFAULT_PORT, file_inbox: bool = False):
-        self.port, self.file_inbox = port, file_inbox
+    def __init__(self, port: int = DEFAULT_PORT, file_inbox: bool = False, scheduler: bool = False):
+        self.port, self.file_inbox, self.scheduler = port, file_inbox, scheduler
         self.full = None  # the whole service, once a wiki exists
         self._held: asyncio.Task | None = None
         self._stop: asyncio.Event | None = None
@@ -725,7 +726,7 @@ class FirstRun:
         what it opens must be closed by the task that opened it)."""
         from starlette.concurrency import run_in_threadpool
 
-        full = await run_in_threadpool(create_app, {name: wiki}, self.port, self.file_inbox, docx_copies=True)
+        full = await run_in_threadpool(create_app, {name: wiki}, self.port, self.file_inbox, docx_copies=True, scheduler=self.scheduler)
         inner = full.app.app  # create_app's wrapping, outside in: LocalOnly → remote.Relay → Starlette
         started, self._stop = asyncio.Event(), asyncio.Event()
 
@@ -1068,14 +1069,15 @@ class HandedOver:
 
 
 def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inbox: bool = False, docx_copies: bool = False,
-               published: str = "", networks: list[str] | None = None, members_file: Path | None = None, usage_file: Path | None = None):
+               scheduler: bool = False, published: str = "", networks: list[str] | None = None, members_file: Path | None = None, usage_file: Path | None = None):
     """The ASGI app. Imports the query code here, after the process's first wiki is settled (common.py reads it).
 
     `published` (a release id) makes it the published service `litwik serve` runs: reads, search and MCP only, for
     the lab members in `members_file` on `networks` (members.MembersOnly), and no folder of this computer in its answers.
     The published service logs every member tool call (the tools route and MCP) to `usage_file` (default
     ~/.litwik/usage.sqlite; usage.py); any other app logs nothing. `docx_copies` keeps the switched-on documents' .docx
-    copies rebuilt (docxcopy.Copier); only `litwik service` turns it on."""
+    copies rebuilt (docxcopy.Copier), and `scheduler` starts each wiki's updates at its set times (schedule.Scheduler);
+    only `litwik service` turns them on."""
     if published and (not networks or members_file is None):
         raise ValueError("a published service needs the networks it answers and its members file")
     from starlette.applications import Starlette
@@ -1094,6 +1096,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     from . import jobs as jobs_mod
     from . import members as members_mod
     from . import remote as remote_mod
+    from . import schedule as schedule_mod
     from . import spend as spend_mod
     from . import updates as updates_mod
     from . import usage as usage_mod
@@ -1122,6 +1125,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
     chat_server = make_chat_server(chat_wiki)  # the Claude chats' one server: it follows a chat that changes wiki
     jobs = jobs_mod.Jobs()
     updates = updates_mod.Updates(jobs)  # at most one update per wiki, each a chain of those steps (updates.py)
+    scheduled = schedule_mod.Scheduler(wikis, jobs, updates) if scheduler and not published else None
     # PDFs that land in a wiki's raw/inbox/ are filed as they arrive (pdfs.Watcher). Only the service started by
     # `litwik service` does this: an app made for a test, or by another program, files nothing unless it asks to.
     inbox = pdfs.Watcher(wikis) if file_inbox and not published else None
@@ -1640,6 +1644,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             inbox.start()
         if copier is not None:
             copier.start()
+        if scheduled is not None:
+            scheduled.start()
         async with contextlib.AsyncExitStack() as stack:
             # a published service mounts no chats' server, so it has no session manager to run
             for server in (*(() if published else (chat_server,)), *servers.values()):
@@ -1647,6 +1653,8 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
             try:
                 yield
             finally:
+                if scheduled is not None:  # first: it notes which of its runs the lines below cut off
+                    scheduled.stop()
                 if inbox is not None:
                     inbox.stop()
                 if copier is not None:
@@ -2017,6 +2025,8 @@ def main() -> int:
                         help="let the models go after this many minutes without a search (default 3; 0 keeps them loaded)")
     parser.add_argument("--no-filing", action="store_true",
                         help="leave PDFs that land in a wiki's raw/inbox/ where they are (default: file them as they arrive)")
+    parser.add_argument("--no-schedule", action="store_true",
+                        help="start no updates at the wikis' set times (default: each wiki is updated on its schedule)")
     args = parser.parse_args()
     wikis = served_wikis(args.only, none_is_fine=not args.only)
     STAY_ONLINE[0] = args.online
@@ -2035,8 +2045,8 @@ def main() -> int:
 
     # with no wiki yet, the app opens on making the first one, and the rest of the service starts when it exists; the
     # lab server wikis are read through remote.Relay from the start, and chats on them run here (FirstRun)
-    app = (create_app(wikis, args.port, file_inbox=not args.no_filing, docx_copies=True) if wikis
-           else LocalOnly(remote_mod.Relay(FirstRun(args.port, not args.no_filing)), args.port))
+    app = (create_app(wikis, args.port, file_inbox=not args.no_filing, docx_copies=True, scheduler=not args.no_schedule) if wikis
+           else LocalOnly(remote_mod.Relay(FirstRun(args.port, not args.no_filing, scheduler=not args.no_schedule)), args.port))
     if args.idle is not None:
         from . import search as search_mod
 
