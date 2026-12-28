@@ -491,10 +491,10 @@ def week(runs: list[dict], settings: dict, now: dt.datetime) -> dict:
 
 def gate(wiki: config.Wiki, allowance_now: float | None = None, now: dt.datetime | None = None, weekly: bool = False) -> dict:
     """Whether the wiki's runs may take on more work this week, as far as it is measured: {"ok", "why", "points_used",
-    "points_left", "usd_left", "papers_max", ...}. Not when the scheduled run is paused (`weekly`: the work is the
-    scheduled run's; work asked for by hand is not held back by the pause), or while litwik itself reads papers into the wiki; when the week's runs have used the weekly
-    cap (a run still going counts with what it has recorded, and with the use since its start when `allowance_now`, the
-    week's total use in percent now, is given); when the dollar cap is reached; or when the week's total use is at the
+    "points_left", "usd_left", "papers_max", ...}. With `weekly` (the work is the scheduled run's; work asked for by
+    hand is not held back by these two) not when the scheduled run is paused, or while litwik itself reads papers into
+    the wiki. Else not when the week's runs have used the weekly cap (a run still going counts with what it has recorded,
+    and with the use since its start when `allowance_now`, the week's total use in percent now, is given); when the dollar cap is reached; or when the week's total use is at the
     ceiling. papers_max is what the caps leave at the measured points (and dollars) a paper."""
     now = now or _now()
     settings = read(wiki)["settings"]
@@ -1048,7 +1048,7 @@ def main(argv: list[str] | None = None) -> int:
     record_p.add_argument("--final", action="store_true", help="the run has ended: add it to the history")
     gate_p = sub.add_parser("gate", help="whether the caps leave room for more work this week, and for how many papers (exit 3: no)")
     gate_p.add_argument("--allowance-now", type=float, help="the week's total use in percent now, as get_usage shows it")
-    gate_p.add_argument("--weekly", action="store_true", help="for the scheduled run: refused while it is paused")
+    gate_p.add_argument("--weekly", action="store_true", help="for the scheduled run: refused while it is paused, or while litwik reads papers into the wiki")
     gate_p.add_argument("--json", action="store_true", help="print it as JSON")
     queue_p = sub.add_parser("queue", help="papers to ingest first: add, remove, list")
     queue_sub = queue_p.add_subparsers(dest="action", required=True, metavar="{add,remove,list}")

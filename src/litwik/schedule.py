@@ -22,7 +22,8 @@ A kind with no entry yet gets one at the present slot, so a wiki's first start i
 that is off, or that the wiki cannot take, so that switching it on later owes nothing.
 
 A start that failed, or that was cut off when litwik stopped, is tried again an hour after it, up to three starts at
-one slot. One the person stopped is not. A wiki's library comes before its pages. No papers are read into the pages of a
+one slot. One the person stopped is not, also when
+litwik starts again since: the entry's why is then `stopped`. A wiki's library comes before its pages. No papers are read into the pages of a
 wiki with an outside run (runs.py) in the last 14 days, since both would write the same pages: the slot is passed over,
 with that as its reason. The Scheduler looks every minute and makes at most one start at a time over all the wikis it
 serves; the start is noted before it is made, so none is lost or repeated when litwik ends in between.
@@ -197,6 +198,16 @@ def pages_job(wiki: Wiki, jobs: Jobs, now: dt.datetime) -> dict | None:
         return None
 
 
+def note_stopped(wiki: Wiki, jobs: Jobs, now: dt.datetime) -> None:
+    """Write into the pages entry that the person stopped its job, which only this run of the service knows: on Windows
+    Stop ends the run at once, and its state file stays `running`, as after a crash."""
+    job = pages_job(wiki, jobs, now)
+    if job and job["stopped"]:
+        entry = entries(wiki, now)["pages"]
+        if entry["why"] != "stopped":
+            _put(wiki, "pages", entry | {"why": "stopped"}, now)
+
+
 def _ended_by_signal(wiki: Wiki, job: dict) -> bool:
     """Whether the pages run of this ended job was ended by a signal that is not litwik's Stop. The state file is the latest
     run's, which can be a later one: it is the job's when the job's log, where a run prints its start, names the same."""
@@ -212,6 +223,8 @@ def _pages_broke_off(wiki: Wiki, entry: dict, job: dict | None) -> bool:
 
     if job:
         return not job["running"] and not job["ok"] and not job["stopped"]
+    if entry["why"] == "stopped":  # by the person (note_stopped)
+        return False
     state = pages.state(wiki)
     if state is None or state.get("state") in ("failed", "running"):
         return True
@@ -294,6 +307,7 @@ class Scheduler:
                         _put(wiki, "library", entry | {"cut": True}, now)
                     continue
                 now = self.clock()
+                note_stopped(wiki, self.jobs, now)
                 job = pages_job(wiki, self.jobs, now)
                 if job and not job["stopped"] and (job["running"] or _ended_by_signal(wiki, job)):
                     _put(wiki, "pages", entries(wiki, now)["pages"] | {"cut": True}, now)
@@ -307,6 +321,7 @@ class Scheduler:
         for name, wiki in list(self.wikis.items()):  # (wikis are added and forgotten while this runs)
             try:
                 due(wiki, "pages", self.clock())  # also while something runs: a paused wiki's slot is passed over, so Resume owes nothing
+                note_stopped(wiki, self.jobs, self.clock())
                 served.append((name, wiki))
             except Exception as exc:  # noqa: BLE001 - the other wikis are still looked at
                 print(f"schedule: '{name}': {type(exc).__name__}: {exc}", flush=True)

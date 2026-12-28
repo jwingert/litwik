@@ -647,6 +647,15 @@ def test_pages_retry() -> None:
     check([s.look(after(m)) for m in (61, 24 * 60)] == [[], []] and on_file(w)["pages"]["cut"] is False, "one the person stopped is not started again")
     check(Service(after(61), w).look() == [], "nor by the service started again")
 
+    w = pages_wiki("pkilled")  # on Windows Stop ends the run at once: its state file stays `running`
+    s = Service(SUNDAY, w)
+    s.jobs.waits["pages"] = threading.Event()
+    s.look()
+    ran(w, "running", after(0.1))
+    s.jobs.stop(on_file(w)["pages"]["run"])
+    s.look(after(1))
+    check(on_file(w)["pages"]["why"] == "stopped" and Service(after(61), w).look() == [], "a stopped run whose state file still says running is not started again after a restart, a crash of the service included")
+
     w = pages_wiki("pcut")
     s = Service(SUNDAY, w)
     s.jobs.waits["pages"] = threading.Event()
