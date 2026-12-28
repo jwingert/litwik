@@ -266,7 +266,8 @@ def cmd_route(conn, citekeys: list[str], only: list[str] | None = None, allow: s
 
 def read_members(path: Path, known: set[tuple[str, str]]) -> tuple[list[tuple[str, str, str]], list[str]]:
     """A membership file's (citekey, gid, note) rows, and why each other line is refused. `known`: the verified general
-    findings, as (citekey, gid)."""
+    findings, as (citekey, gid). Raises ValueError on a line that is JSON but no object: such a file is no membership file,
+    and an import must not replace a page's members from it."""
     rows, bad = [], []
     for n, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         if not line.strip():
@@ -277,8 +278,7 @@ def read_members(path: Path, known: set[tuple[str, str]]) -> tuple[list[tuple[st
             bad.append(f"line {n}: not JSON")
             continue
         if not isinstance(d, dict):
-            bad.append(f"line {n}: not a JSON object")
-            continue
+            raise ValueError(f"{path.name} line {n}: not a JSON object")
         pair = (str(d.get("citekey", "")), str(d.get("gid", "")))
         if pair not in known:
             bad.append(f"line {n}: {pair[0]} {pair[1]} is not a verified general finding")
@@ -299,7 +299,12 @@ def cmd_import(conn, names: list[str]) -> int:
             print(f"  {name}: no {path.name}")
             code = 1
             continue
-        members, bad = read_members(path, known)
+        try:
+            members, bad = read_members(path, known)
+        except ValueError as e:
+            print(f"  {name}: NOT imported, its members stay as they were: {e}")
+            code = 1
+            continue
         rows = [(name, *m, now) for m in members]
         with conn:
             conn.execute("DELETE FROM topic_members WHERE page = ?", (name,))
@@ -458,16 +463,16 @@ def cmd_publish(conn, names: list[str]) -> int:
 
 def worse(old: str, new: str) -> list[str]:
     """What a rewritten page lost against the page it replaces, one line per loss: another type, fewer words, fewer
-    Contradiction callouts or open questions, and each heading that is gone. The evidence table does not count: compile
-    writes it from the members."""
-    a, b = _Doc(old), _Doc(new)
+    Contradiction callouts or Open question callouts, and each heading that is gone. The evidence table does not count:
+    compile writes it from the members. Any other generated region does: its markers go, so that _Doc reads its text."""
+    a, b = (_Doc(REGION.sub(lambda m: m.group(0) if m.group(1) == "findings" else "", t)) for t in (old, new))
     out = []
     was, now = (m.group(1).strip().strip('"') if (m := re.search(r"^type:(.*)$", d.fm, re.M)) else "" for d in (a, b))
     if was != now:
         out.append(f"the type is '{now}', not '{was}'")
     prose, rewritten = a.prose(), b.prose()
     for word, count in (("word", _words), ("Contradiction callout", lambda t: len(CONTRADICTION.findall(t))),
-                        ("open question", lambda t: len(QUESTION.findall(t)))):
+                        ("Open question callout", lambda t: len(OPEN_QUESTION.findall(t)))):
         if (lost := count(prose) - count(rewritten)) > 0:
             out.append(_n(lost, f"fewer {word}"))
     heads, kept = (Counter(f"{'#' * level} {' '.join(text.split())}" for _, level, text in d.heads) for d in (a, b))
@@ -490,7 +495,10 @@ def cmd_check(conn, names: list[str]) -> int:
             problems = ["no rewritten page"]
         else:
             problems = worse(read_page(page["path"])[0], text)
-            problems += read_members(members, known)[1] if members.exists() else [f"no {members.name}"]
+            try:
+                problems += read_members(members, known)[1] if members.exists() else [f"no {members.name}"]
+            except ValueError as e:
+                problems.append(str(e))
         print(f"{name}: {'; '.join(problems) or 'ok'}")
         code = 1 if problems else code
     return code
@@ -617,6 +625,7 @@ WIKILINK = re.compile(r"\[\[([^\]|#\\]+)\\?(?:#[^\]|]*)?(?:\\?\|[^\]]*)?\]\]")  
 CITEKEY = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*-\d{4}-[a-z0-9]+(?:-[a-z0-9]+)*$")
 CONTRADICTION = re.compile(r"(?im)^[ \t]*>[ \t>]*\[!warning\][+-]?[ \t]*contradiction\b")
 QUESTION = re.compile(r"(?im)^[ \t]*>[ \t>]*\[!question\]")
+OPEN_QUESTION = re.compile(QUESTION.pattern + r"[+-]?[ \t]*open question\b")  # `worse`: that title only
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 

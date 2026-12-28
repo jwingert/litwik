@@ -740,7 +740,9 @@ def test_worse_each_loss() -> None:
             ("a heading", more.replace("### In   layer 2/3\n", ""), "### In layer 2/3"),
             ("a heading's level", more.replace("### In ", "#### In "), "### In layer 2/3"),
             ("a contradiction", more.replace("> [!warning] Contradiction\n> Another", "> Another"), "Contradiction"),
-            ("an open question", more.replace("> [!question] Open question\n", ""), "open question"),
+            ("an open question", more.replace("> [!question] Open question\n", ""), "Open question"),
+            ("an open question made another question callout",
+             more.replace("[!question] Open question", "[!question] Background context"), "Open question"),
             ("words", cut, "words"),
             ("the type", more.replace("type: concept", "type: debate"), "debate")):
         got = topics.worse(OLD, new)
@@ -749,6 +751,10 @@ def test_worse_each_loss() -> None:
     check(topics.worse(OLD, ten) == ["10 fewer words"], f"ten words fewer ({topics.worse(OLD, ten)})")
     twice = OLD.replace("## Related", "### In layer 2/3\n\n## Related")
     check(topics.worse(twice, more) == ["heading lost: ### In layer 2/3"], "one of two equal headings lost: one line")
+    notes = "\n".join([topics.START.format("notes"), "## Notes", PROSE, topics.END, ""])
+    got = topics.worse(OLD.replace("## Related", notes + "\n## Related"), OLD)
+    check(len(got) == 2 and "fewer words" in got[0] and got[1] == "heading lost: ## Notes",
+          f"a generated region other than the evidence table counts ({got})")
 
 
 def test_worse_ignores_table() -> None:
@@ -783,6 +789,17 @@ def test_check_command() -> None:
         code, out = run(topics, ["litwik topics", "check", name])
         check(code == 1 and out.startswith(f"{name}: ") and len(out.splitlines()) == 1 and out != f"{name}: ok\n",
               f"exit 1 with the reason ({out.strip()})")
+    # an import of a file that is no membership file leaves the page's saved members alone
+    saved = lambda: [tuple(r) for r in conn.execute(  # noqa: E731
+        "SELECT citekey, gid, note FROM topic_members WHERE page = 'garbled'")]
+    (out_dir / "garbled.members.jsonl").write_text(member("G1"), encoding="utf-8")
+    run(topics, ["litwik topics", "import", "garbled"])
+    before = saved()
+    for text in ("[]\n", member("G1") + "null\n"):
+        (out_dir / "garbled.members.jsonl").write_text(text, encoding="utf-8")
+        code, out = run(topics, ["litwik topics", "import", "garbled"])
+        check(code == 1 and "NOT imported" in out and len(before) == 1 and saved() == before,
+              f"a line that is no JSON object: nothing imported, the members stay ({out.strip()})")
     real_wiki()
 
 
