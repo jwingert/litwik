@@ -49,6 +49,7 @@ MOST_PAPERS = 25
 PARALLEL = 4
 GROUP = 4  # papers, or topic pages, sent to a workflow at a time
 TRIES = 2
+LINT_LINES = 5  # of lint's problems, in the notes
 NO_ROOM = "waits for room under the cap"
 MODEL = "claude-sonnet-5-5"  # the workflows' writers and reviewers, recorded with each claim
 ROUND = "r2"
@@ -276,7 +277,7 @@ class Run:
         self.capped = False  # the latest workflow was held back by the week's cap
         before = _before(wiki) or {}
         goes_on = bool(before.get("batch")) and before.get("state") != "done"
-        fresh = {"done": [], "keys": [], "notes": [], "read": {}, "pages": {}, "fetch_tries": 0}
+        fresh = {"done": [], "keys": [], "notes": [], "read": {}, "pages": {}, "fetch_tries": 0, "first_read": False}
         self.state = {"id": uuid.uuid4().hex[:12], "batch": before["batch"] if goes_on else self._next_batch(),
                       "started": self.began.isoformat(), "ended": "", "state": "running", "why": "",
                       **{k: before.get(k, v) if goes_on else v for k, v in fresh.items()},
@@ -284,6 +285,7 @@ class Run:
                       "to_publish": before.get("to_publish") or [], "usd": 0.0}
         self.batch = str(self.state["batch"])
         self.folder = self.kb / "ingest" / self.batch
+        self.had = len(self.ingested()), len(self.excluded())  # by earlier runs of this batch: the history adds up all runs
 
     def _next_batch(self) -> int:
         folder = self.kb / "ingest"
@@ -365,8 +367,9 @@ class Run:
     # -- the run
     def record(self, final: bool = False) -> None:
         s = self.state
+        read, out = (max(len(now) - had, 0) for now, had in zip((self.ingested(), self.excluded()), self.had))
         runs.record(self.wiki, {"started": s["started"], "ended": s["ended"], "state": s["state"], "by": "litwik",
-                                "papers_ingested": len(self.ingested()), "papers_excluded": len(self.excluded()), "cost_usd": s["usd"],
+                                "papers_ingested": read, "papers_excluded": out, "cost_usd": s["usd"],
                                 "stopped_on": s["why"], "digest": self.digest}, final=final)
 
     def go(self) -> dict:
@@ -451,9 +454,12 @@ class Run:
         again, second, read = (self.folder / f"{name}.json" for name in ("rejudge-args", "rejudge-results", "read-results"))
         for stale in (again, second):  # of a run that was cut off here: `drafts` would take them for this reading's
             stale.unlink(missing_ok=True)
-        self.call("batch", "read-args", self.batch)
+        if not s["first_read"]:  # else a run that was cut off here has it: `drafts` may have written pages from it
+            self.call("batch", "read-args", self.batch)
+            _save(read, self.agents("read-scope", _load(self.folder / "read-args.json")) or {"results": []})
+            s["first_read"] = True
+            self.save()
         asked = _load(self.folder / "read-args.json")
-        _save(read, self.agents("read-scope", asked) or {"results": []})
         reading_capped = self.capped
         self.call("batch", "drafts", self.batch, str(read))
         args = _load(again) if again.is_file() else {}
@@ -497,7 +503,13 @@ class Run:
             (self.folder / "eval.md").write_text(out, encoding="utf-8")
 
     def publish_paper(self, key: str) -> bool:
-        """Import and publish one paper. A refusal is noted, and holds back no other paper."""
+        """Import and publish one paper. A refusal is noted, and holds back no other paper. A page that `claims publish`
+        would refuse is refused before the import, which would leave claims without their page."""
+        from . import claims
+
+        if why := claims.page_problems(key, self.kb / "claims" / "out"):
+            self.note(f"{key}: NOT published: {'; '.join(why)}")
+            return False
         for argv in (["claims", "import", key, "--model", MODEL, "--verifier", MODEL], ["claims", "publish", key]):
             code, out = self.tool(argv)
             if code:
@@ -511,13 +523,32 @@ class Run:
         with contextlib.closing(_topics(self.wiki).connect()) as conn:
             return {row[0] for row in conn.execute("SELECT citekey FROM papers")}
 
+    def drop_gone(self) -> None:
+        """Drop the papers and pages that the wiki no longer has: a tool given one of them would refuse them all."""
+        s, left = self.state, self.state["left_pages"]
+        lost = {}
+        if papers := dict.fromkeys([*s["waiting"], *s["keys"], *(k for page in left.values() for k in page["keys"])]):
+            known = self.known()
+            lost |= {k: "is no paper of the knowledge base any more" for k in papers if k not in known}
+            s["waiting"] = {k: n for k, n in s["waiting"].items() if k in known}
+            s["keys"] = [k for k in s["keys"] if k in known]
+            for page in left.values():
+                page["keys"] = [k for k in page["keys"] if k in known]
+        if pages := dict.fromkeys([*left, *s["to_publish"]]):
+            topics = _topics(self.wiki)
+            there = {name for name, p in topics.pages().items() if p["type"] in topics.TOPIC_TYPES}
+            lost |= {p: "is no topic page any more" for p in pages if p not in there}
+            s["to_publish"] = [p for p in s["to_publish"] if p in there]
+            lost |= {p: "nothing waits for it any more" for p in left if p in there and not left[p]["keys"] and p not in s["to_publish"]}
+            s["left_pages"] = {p: x for p, x in left.items() if p not in lost}
+        for name, why in lost.items():
+            if (text := f"{name}: {why}") not in s["notes"]:
+                self.note(text)
+        self.save()
+
     def ingest(self) -> None:
         s = self.state
-        if s["waiting"]:
-            known = self.known()
-            for key in [k for k in s["waiting"] if k not in known]:
-                s["waiting"].pop(key)
-                self.note(f"{key}: waited to be read, and is no paper of the knowledge base any more")
+        self.drop_gone()
         todo = [k for k in dict.fromkeys([*s["waiting"], *s["keys"]]) if k not in s["read"]]
         while group := self.group(todo, PAPER_USD):
             self.call("claims", "prepare", *group)
@@ -538,12 +569,16 @@ class Run:
         for key in todo:
             s["waiting"].setdefault(key, 0)
         s["keys"] = self.ingested()
+        self.drop_gone()  # one that an earlier run of this batch published may be gone since
         if s["keys"]:
             self.call("ahead", "tidy", noted=True)
         else:
             self.skip_to("topics")
 
     def repair(self) -> None:
+        self.drop_gone()
+        if not self.state["keys"]:
+            return
         self.call("batch", "repair", self.batch, "--round", ROUND, "--keys", *self.state["keys"])
         args = _load(self.folder / f"repair-{ROUND}-args.json")
         if not args.get("papers"):
@@ -559,18 +594,21 @@ class Run:
             self.call("status", "sync")
 
     def link(self) -> None:
+        self.drop_gone()
+        if not self.state["keys"]:
+            return
         keys, path = self.state["keys"], self.kb / "findings" / "args.json"
         path.unlink(missing_ok=True)  # an earlier batch's: `candidates` writes it, also when it exits 1
         self.call("findings", "candidates", *keys, noted=True)
         args = _load(path) if path.is_file() else {}
-        if any(p.get("pairs") for p in args.get("papers") or []):
+        if paired := [p["citekey"] for p in args.get("papers") or [] if p.get("pairs")]:
             try:
                 self.agents("link-findings", args)
             except Ended:
                 raise
             except Exception as exc:  # noqa: BLE001 - the pages can do without the links
                 self.note(f"link-findings: {exc}")
-        self.call("findings", "import", *keys, noted=True)
+            self.call("findings", "import", *paired, noted=True)
 
     def publish_pages(self) -> None:
         s = self.state
@@ -582,25 +620,33 @@ class Run:
             s["pages"][page] = ""
             self.save()
 
-    def route(self) -> tuple[dict, dict[str, dict]]:
+    def route(self) -> tuple[dict, dict[str, dict], dict[str, list[str]]]:
         """The integrate-topics args, and the affected pages by name: those of the batch's papers, and the ones left
-        before, with what waits for them."""
+        before, with what waits for them; and the papers of each page's candidates."""
         s, path = self.state, self.kb / "topics" / "args.json"
         args, pages = {}, {}
+
+        def routed(*argv: str) -> dict[str, dict]:
+            self.call("topics", "route", *argv)
+            args.update(_load(path))
+            return {p["page"]: p for p in args["pages"]}
+
         if s["keys"]:
-            self.call("topics", "route", *s["keys"])
-            args = _load(path)
-            pages = {p["page"]: p for p in args["pages"]}
+            pages = routed(*s["keys"])
         if s["left_pages"]:
             keys = dict.fromkeys([*s["keys"], *(k for left in s["left_pages"].values() for k in left["keys"])])
-            self.call("topics", "route", *keys, "--pages", *s["left_pages"])
-            args = _load(path)
-            again = {p["page"]: p for p in args["pages"]}
+            again = routed(*keys, "--pages", *s["left_pages"])
             for page in [p for p in s["left_pages"] if p not in again]:
                 s["left_pages"].pop(page)
                 self.note(f"{page}: nothing waits for it any more")
             pages |= again
-        return args, pages
+        waits = {}
+        for name, page in pages.items():
+            try:
+                waits[name] = list(dict.fromkeys(c["citekey"] for c in _load(Path(page["input"]))["candidates"]))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise PagesError(f"{name}: its input file cannot be read ({type(exc).__name__}: {exc})") from None
+        return args, pages, waits
 
     def verdict(self, page: str, result: dict | None) -> str:
         """Why a rewritten page may not take the place of the wiki's; "" when it may."""
@@ -614,21 +660,9 @@ class Run:
 
     def topics(self) -> None:
         s = self.state
+        self.drop_gone()
         self.publish_pages()  # those a run that was cut off here had found good
-        if s["left_pages"]:
-            topics = _topics(self.wiki)
-            there = {name for name, p in topics.pages().items() if p["type"] in topics.TOPIC_TYPES}
-            for page in [p for p in s["left_pages"] if p not in there]:
-                s["left_pages"].pop(page)
-                self.note(f"{page}: waited to be updated, and is no topic page any more")
-        args, pages = self.route()
-
-        def leave(page: str, tries: int) -> None:
-            with contextlib.suppress(OSError, ValueError, KeyError):  # else every paper of the run: a wider net, nothing lost
-                s["left_pages"][page] = {"tries": tries, "keys": list(dict.fromkeys(c["citekey"] for c in _load(Path(pages[page]["input"]))["candidates"]))}
-                return
-            before = s["left_pages"].get(page, {}).get("keys", [])
-            s["left_pages"][page] = {"tries": tries, "keys": list(dict.fromkeys([*before, *s["keys"]]))}
+        args, pages, waits = self.route()
 
         # not those this batch has sent already, in a run that was cut off here
         todo = [p for p in pages if s["pages"].get(p, NO_ROOM) == NO_ROOM]
@@ -647,22 +681,26 @@ class Run:
                     s["to_publish"].append(page)
                     continue
                 tries = s["left_pages"].get(page, {}).get("tries", 0) + 1
-                leave(page, tries)
-                if tries >= TRIES:
-                    s["left_pages"].pop(page)
+                if tries < TRIES:
+                    s["left_pages"][page] = {"tries": tries, "keys": waits[page]}
+                else:
+                    s["left_pages"].pop(page, None)
                 s["pages"][page] = reason
                 self.note(f"{page}: not updated: {reason}" + (f"; given up after {tries} tries" if tries >= TRIES else ""))
             self.save()
             self.publish_pages()
             self.save()
         for page in todo:
-            leave(page, s["left_pages"].get(page, {}).get("tries", 0))
+            s["left_pages"][page] = {"tries": s["left_pages"].get(page, {}).get("tries", 0), "keys": waits[page]}
             s["pages"][page] = NO_ROOM
         self.save()
         self.call("topics", "index")
 
     def wrap(self) -> None:
-        self.call("lint", noted=True)
+        code, out = self.tool(["lint"])
+        if code:
+            found = [line.strip() for line in out.splitlines() if line.startswith("PROBLEM")] or [_last(out)]
+            self.note(f"lint: {'; '.join(found[:LINT_LINES])}" + (f"; {len(found) - LINT_LINES} more" if len(found) > LINT_LINES else ""))
         if (self.folder / "keys-in.txt").is_file():
             self.call("batch", "checklist", self.batch, noted=True)
         today = dt.date.today().isoformat()

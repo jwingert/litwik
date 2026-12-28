@@ -97,12 +97,14 @@ class Stand:
     """The tools and the workflows, stood in for. `papers`: what `batch select` picks. `routed`: topic page -> the papers
     routed to it. The other settings say what goes wrong."""
 
-    def __init__(self, papers=(), routed=None, out=(), flagged=(), incomplete=(), capped=False, fails=None, bad=None, not_fixed=(), costs=None, unread=None, refuse=None, each=None):
+    def __init__(self, papers=(), routed=None, out=(), flagged=(), incomplete=(), capped=False, fails=None, bad=None, not_fixed=(), costs=None, unread=None, refuse=None, each=None, badpage=None, pairless=()):
         self.papers, self.routed, self.out, self.flagged = list(papers), dict(routed or {}), out, flagged
         self.incomplete, self.capped, self.fails, self.bad = set(incomplete), capped, dict(fails or {}), dict(bad or {})
         self.not_fixed, self.costs = not_fixed, dict(costs or {})
         self.each = dict(each or {})       # workflow -> what each of its papers or pages costs
         self.refuse = dict(refuse or {})   # paper -> which of its `claims import` calls is refused, 1 for the first
+        self.badpage = dict(badpage or {})  # paper -> what its agents leave as its page, None for no page
+        self.pairless = pairless           # papers without candidate pairs
         self.sent: list[tuple[str, list[str]]] = []  # each workflow started, with its papers or pages
         self.unread = dict(unread or {})   # paper -> what kept it from being read: "text", "answer", "review" or "second"
         self.calls: list[list[str]] = []   # tools as their arguments, workflows as ["flow", name]
@@ -154,7 +156,7 @@ class Stand:
                 return 1, f"not in the knowledge base (build them first: litwik build <citekey>): {', '.join(gone)}\n"
             put(KB / "claims" / "args.json", {"papers": [{"citekey": k} for k in argv[2:]]})
         elif name == "findings candidates":
-            put(KB / "findings" / "args.json", {"papers": [{"citekey": k, "pairs": 3} for k in argv[2:]]})
+            put(KB / "findings" / "args.json", {"papers": [{"citekey": k, "pairs": 0 if k in self.pairless else 3} for k in argv[2:]]})
         elif name == "topics route":
             only = argv[argv.index("--pages") + 1:] if "--pages" in argv else None
             keys = argv[2:argv.index("--pages")] if only else argv[2:]
@@ -189,6 +191,10 @@ class Stand:
         if name == "lean-ingest":
             keys = [p["citekey"] for p in args["papers"]]
             left = [k for k in keys if k in self.incomplete]
+            for k in keys:
+                (KB / "claims" / "out" / f"{k}.page.md").unlink(missing_ok=True)
+                if (text := self.badpage.get(k, f"---\ntype: source\ncitekey: {k}\n---\n\n# {k}\n")) is not None:
+                    put(KB / "claims" / "out" / f"{k}.page.md", text)
             return {"results": [{"citekey": k, "written": {}, "reviewed": {}} for k in keys if k not in left], "incomplete": left}, summary | {"capped": self.capped}
         if name == "integrate-topics":
             return {"results": [{"page": p["page"], "written": {}, "reviewed": {"problems": 2 if p["page"] in self.not_fixed else 0},
@@ -362,6 +368,99 @@ def test_gone_entries() -> None:
           f"what is still there is read, and the run ends done ({end['why']})")
     check(end["waiting"] == {} and end["left_pages"] == {} and any(n.startswith("gone: ") for n in end["notes"]) and any(n.startswith("renamed: ") for n in end["notes"]),
           "the paper and the page that are gone are dropped, each with a note")
+    w = make_wiki()
+    index("a", "b")
+    goes_on_at("ingest", keys=["a", "gone", "b"], waiting={"gone": 1}, left_pages={"sleep": {"tries": 1, "keys": ["gone", "a"]}})
+    s = Stand(["a", "gone", "b"], {"sleep": ["a", "gone"]})
+    end = go(w, s)
+    check(end["state"] == "done" and s.named("claims", "prepare") == [["claims", "prepare", "a", "b"]] and end["keys"] == ["a", "b"], f"the same for a paper of the batch itself ({end['why']})")
+    check([n for n in end["notes"] if n.startswith("gone: ")] == ["gone: is no paper of the knowledge base any more"], "named once, though it stood in three lists")
+    w = make_wiki()
+    index("a")
+    goes_on_at("topics", keys=["a"], to_publish=["renamed", "sleep"], left_pages={"sleep": {"tries": 1, "keys": ["a"]}, "renamed": {"tries": 1, "keys": ["a"]}})
+    s = Stand(["a"])
+    end = go(w, s)
+    check(end["state"] == "done" and s.named("topics", "publish") == [["topics", "publish", "sleep"]] and len([n for n in end["notes"] if n.startswith("renamed: ")]) == 1,
+          f"and for a page that was to be published ({end['why']})")
+    w = make_wiki()
+    index("a")
+    goes_on_at("topics", left_pages={"sleep": {"tries": 1, "keys": ["gone"]}})
+    s = Stand([])
+    end = go(w, s)
+    check(end["state"] == "done" and not s.named("topics", "route") and end["left_pages"] == {}, f"a left page none of whose papers is there any more is dropped ({end['why']})")
+    w = make_wiki()
+    index("a", "gone")
+    goes_on_at("ingest", keys=["gone"], read={"gone": True})
+    with contextlib.closing(sqlite3.connect(KB / "kb.sqlite")) as conn, conn:
+        conn.execute("DELETE FROM papers WHERE citekey = 'gone'")
+    s = Stand(["gone"])
+    end = go(w, s)
+    check(end["state"] == "done" and end["keys"] == [] and not s.named("batch", "repair") and not s.named("findings") and not s.named("topics", "route"),
+          f"a published paper that is gone is not repaired, linked or routed ({end['why']})")
+
+
+def test_scope_goes_on() -> None:
+    w = make_wiki()
+    first = Stand(["a", "b"], unread={"b": "second"})
+    flow = first.flow
+    first.flow = lambda name, args, usd: ({}, {"capped": False, "paused": {"type": "seven_day"}}) if name == "rejudge-scope" else flow(name, args, usd)
+    end = go(w, first)
+    check(end["state"] == "stopped" and end["why"] == "the plan's limit" and end["first_read"] is True and "scope" not in end["done"], "the second reading is paused, the first is kept")
+    spend(98)
+    spend(2)
+    second = Stand(["a", "b"], unread={"b": "second"})
+    end = go(w, second)
+    check(second.sent == [] and not second.named("batch", "read-args") and second.calls[0][:2] == ["batch", "drafts"], "the next run, without room, starts no reading again")
+    check(end["state"] == "done" and end["waiting"] == {"a": 0}, "and the paper in scope waits, with no try used")
+
+
+def test_page_refused_before_import() -> None:
+    w = make_wiki()
+    s = Stand(["a", "b", "c", "d"], badpage={"b": None, "c": "---\ncitekey: other\n---\n"})
+    put(ROOT / "wiki" / "sources" / "d.md", "---\ncitekey: d\nhuman_reviewed: true\n---\n")
+    end = go(w, s)
+    check(s.named("claims", "import") == [["claims", "import", "a", *M]] and [c[2] for c in s.named("claims", "publish")] == ["a"], "nothing is imported for a page that cannot be published")
+    check(end["waiting"] == {"b": 1, "c": 1, "d": 1}, "the three wait, with one try")
+    check([n for n in end["notes"] if "NOT published" in n] == ["b: NOT published: no b.page.md", "c: NOT published: its frontmatter does not name this citekey",
+                                                                "d: NOT published: its current source page is human-reviewed (--force replaces it)"], "and the notes say why")
+
+
+def test_history_counts_the_run() -> None:
+    w = make_wiki()
+    first = Stand(["a", "b", "c"], {"sleep": ["a"]}, out=("c",), fails={"topics route": (1, "no disk")})
+    end = go(w, first)
+    check(end["why"] == "topics: no disk" and (history()[-1]["papers_ingested"], history()[-1]["papers_excluded"]) == (2, 1), "the run that read them has them")
+    end = go(w, Stand(["a", "b", "c"], {"sleep": ["a"]}, out=("c",)))
+    check(end["state"] == "done" and len(history()) == 2 and (history()[-1]["papers_ingested"], history()[-1]["papers_excluded"]) == (0, 0), "the one that ends the batch has none")
+    text = (ROOT / history()[-1]["digest"]).read_text(encoding="utf-8")
+    check("[[a]]: Title of a" in text and "[[b]]: Title of b" in text and "c: Full text: about fish" in text, "its digest names the batch's papers")
+
+
+def test_links_and_lint() -> None:
+    w = make_wiki()
+    lint = "x lint: 9 pages\n" + "".join(f"\nPROBLEM: kind {i} (1)\n  - wiki/page{i}.md\n" for i in range(7)) + "\nnote: (uncited) markers (1)\n  - z: 1"
+    s = Stand(["a", "b"], pairless=("a",), fails={"lint": (1, lint)})
+    end = go(w, s)
+    check(s.named("findings", "import") == [["findings", "import", "b"]], "links are imported only for the paper that had pairs")
+    check(end["notes"] == ["lint: " + "; ".join(f"PROBLEM: kind {i} (1)" for i in range(5)) + "; 2 more"], "lint's note is its first five problems, and how many more")
+    s = Stand(["c"], pairless=("c",))
+    go(w, s)
+    check(not s.named("flow", "link-findings") and not s.named("findings", "import"), "without any pair nothing is linked")
+
+
+def test_unreadable_input() -> None:
+    w = make_wiki()
+    s = Stand(["a"], {"sleep": ["a"]})
+    tool = s.tool
+
+    def broken(argv):
+        out = tool(argv)
+        if argv[:2] == ["topics", "route"]:
+            put(KB / "topics" / "input" / "sleep.json", "{")
+        return out
+    s.tool = broken
+    end = go(w, s)
+    check(end["state"] == "failed" and end["why"].startswith("topics: sleep: ") and not s.named("flow", "integrate-topics"), "a page whose input cannot be read fails the stage before any agent")
 
 
 def test_no_text_twice() -> None:
@@ -496,12 +595,14 @@ def test_goes_on() -> None:
 
 def test_good_pages_first() -> None:
     w = make_wiki()
+    index("a")
     goes_on_at("topics", keys=["a"], to_publish=["sleep"], left_pages={"sleep": {"tries": 1, "keys": ["a"]}})
     s = Stand(["a"])
     end = go(w, s)
     check(s.calls[:4] == [["topics", step, "sleep"] for step in ("publish", "import", "compile")] + [["topics", "route", "a"]]
           and not end["to_publish"] and not end["left_pages"], "a page found good by a run that was cut off is published before anything is routed")
     w = make_wiki(("sleep", "wake"))
+    index("a")
     goes_on_at("topics", keys=["a"], pages={"sleep": ""})
     s = Stand(["a"], {"sleep": ["a"], "wake": ["a"]})
     end = go(w, s)
@@ -599,6 +700,7 @@ def test_stopped_by_signal() -> None:
     from litwik import pages
     for waits in ("tool", "flow"):
         w, seen = make_wiki(), T / f"seen-{waits}"
+        index("a")
         if waits == "flow":  # a run to go on with, whose next stage starts a workflow
             put(KB / "pages" / "state.json", {"batch": 1, "state": "failed", "done": ["select", "fetch", "scope", "index"], "keys": ["a"]})
             put(KB / "claims" / "args.json", {"papers": [{"citekey": "a"}]})
@@ -629,7 +731,8 @@ def test_stopped_by_signal() -> None:
 
 
 for test in (test_estimate_and_fit, test_whole_run, test_real_commands_exist, test_cap_leaves_rest, test_groups_under_the_cap,
-             test_refused_paper, test_number_taken, test_gone_entries, test_no_text_twice, test_page_left_out, test_unfixed_review,
+             test_refused_paper, test_number_taken, test_gone_entries, test_scope_goes_on, test_page_refused_before_import,
+             test_history_counts_the_run, test_links_and_lint, test_unreadable_input, test_no_text_twice, test_page_left_out, test_unfixed_review,
              test_pages_past_the_room, test_second_run_refused, test_unreadable_state, test_quick_starts, test_goes_on, test_good_pages_first, test_out_of_scope_batch, test_unread_papers_named, test_no_money, test_paused_by_the_plan,
              test_not_ready, test_stopped_by_signal):
     print(f"\n== {test.__name__}")

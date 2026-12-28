@@ -1348,6 +1348,23 @@ def cmd_flagged(conn, citekeys: list[str]) -> int:
     return 0
 
 
+def page_problems(key: str, out_dir: Path, force: bool = False) -> list[str]:
+    """Why a lean paper's page (<out>/<citekey>.page.md) may not become its source page, as far as this shows before its
+    import: the page is missing, does not name its paper, or would replace a human-reviewed one."""
+    page, dest, why = out_dir / f"{key}.page.md", SOURCES / f"{key}.md", []
+    if not page.exists():
+        why.append(f"no {page.name}")
+    else:
+        m = re.match(r"---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n", page.read_text(encoding="utf-8-sig"), re.S)
+        if not m:
+            why.append("the page has no frontmatter")
+        elif not re.search(rf"^citekey:\s*{re.escape(key)}\s*$", m.group(1), re.M):
+            why.append("its frontmatter does not name this citekey")
+    if dest.exists() and not force and re.search(r"^human_reviewed:\s*true\s*$", dest.read_text(encoding="utf-8-sig"), re.M):
+        why.append("its current source page is human-reviewed (--force replaces it)")
+    return why
+
+
 def cmd_publish(citekeys: list[str], out_dir: Path, force: bool) -> int:
     """Install each lean paper's page (<out>/<citekey>.page.md) as its wiki source page.
 
@@ -1359,20 +1376,9 @@ def cmd_publish(citekeys: list[str], out_dir: Path, force: bool) -> int:
     published: list[str] = []
     for key in citekeys:
         page, dest, imported = out_dir / f"{key}.page.md", SOURCES / f"{key}.md", out_dir / f"{key}.imported.json"
-        why = []
-        if not page.exists():
-            why.append(f"no {page.name}")
-        else:
-            m = re.match(r"---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n", page.read_text(encoding="utf-8-sig"), re.S)
-            if not m:
-                why.append("the page has no frontmatter")
-            elif not re.search(rf"^citekey:\s*{re.escape(key)}\s*$", m.group(1), re.M):
-                why.append("its frontmatter does not name this citekey")
-            if not imported.exists() or imported.stat().st_mtime < page.stat().st_mtime:
-                why.append("not imported since the page was written (litwik claims import first)")
-        if dest.exists() and not force and re.search(r"^human_reviewed:\s*true\s*$", dest.read_text(
-                encoding="utf-8-sig"), re.M):
-            why.append("its current source page is human-reviewed (--force replaces it)")
+        why = page_problems(key, out_dir, force)
+        if page.exists() and (not imported.exists() or imported.stat().st_mtime < page.stat().st_mtime):
+            why.append("not imported since the page was written (litwik claims import first)")
         if why:
             print(f"  {key}: NOT published: {'; '.join(why)}")
             code = 1
