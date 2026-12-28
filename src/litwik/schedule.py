@@ -283,5 +283,8 @@ class Scheduler:
             else:
                 mark(wiki, kind, now, tries, why=f"{type(exc).__name__}: {exc}")
             return False
-        mark(wiki, kind, now, tries, run)
+        try:
+            mark(wiki, kind, now, tries, run)
+        except Exception as exc:  # noqa: BLE001 - it has started all the same, so this look must start nothing more
+            print(f"schedule: '{wiki.name}': {kind} started as {run}, which could not be noted: {type(exc).__name__}: {exc}", flush=True)
         return True

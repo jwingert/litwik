@@ -345,6 +345,27 @@ def test_starts_due_library() -> None:
     check(s.look(after(1)) == [("busy", "library")] and on_file(busy)["library"]["tries"] == 1, "and the next look starts it, as the first try")
     s.ended()
 
+    unnoted, other = due_wiki("unnoted"), due_wiki("other")
+    s = Service(SUNDAY, unnoted, other)
+    hold = s.jobs.waits["query"] = threading.Event()
+    real_mark, out = schedule.mark, io.StringIO()
+
+    def no_id(wiki, kind, now, tries, run="", why=""):
+        if run:
+            raise OSError("the disk is full")
+        real_mark(wiki, kind, now, tries, run, why)
+
+    schedule.mark = no_id
+    try:
+        with contextlib.redirect_stdout(out):
+            got = s.look()
+    finally:
+        schedule.mark = real_mark
+    check(got == [("unnoted", "library")] and len(s.starts) == 1, f"a start whose id cannot be noted is still the one start of that look ({got})")
+    check("unnoted" in out.getvalue() and "the disk is full" in out.getvalue(), "and the output says that it was not noted")
+    hold.set()
+    s.ended()
+
 
 def test_search_despite_every_weeks() -> None:
     w = due_wiki("weeks")
