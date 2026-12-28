@@ -9,6 +9,7 @@ always given to the functions, never taken from the clock. Exit code 0 when ever
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import datetime as dt
 import io
 import json
@@ -194,13 +195,20 @@ def test_schedule_settings() -> None:
     check(w.config_path.read_bytes().startswith(original), "every earlier byte of wiki.toml is unchanged")
 
 
+def read_zone() -> None:
+    """Have this process take its local time from TZ as it is now. Windows has no time.tzset: there Python's local time
+    is the C runtime's, whose own _tzset does it. Where neither is there this raises, and the suite fails."""
+    if hasattr(time, "tzset"):
+        time.tzset()
+    else:
+        ctypes.CDLL("ucrtbase")._tzset()
+
+
 def test_clock_change() -> None:
-    if not hasattr(time, "tzset"):
-        print("  (this system cannot change a program's time zone; not checked here)")
-        return
     before = os.environ.get("TZ")
-    os.environ["TZ"] = "America/Los_Angeles"
-    time.tzset()
+    # The C runtime of Windows knows no zone names. This is Los Angeles in its form: it changes the clocks by the US rules.
+    os.environ["TZ"] = "America/Los_Angeles" if hasattr(time, "tzset") else "PST8PDT"
+    read_zone()
     try:
         noon = dt.datetime.fromisoformat("2027-03-14T12:00:00-07:00")
         check(schedule.slot(noon, "sunday", "07:00").isoformat() == "2027-03-14T07:00:00-07:00", "on the day the clocks go forward it is 07:00 by the clock")
@@ -212,7 +220,7 @@ def test_clock_change() -> None:
         os.environ.pop("TZ")
         if before is not None:
             os.environ["TZ"] = before
-        time.tzset()
+        read_zone()
 
 
 for test in (test_first_start_waits, test_missed_start, test_two_weeks, test_day_changed, test_switched_off_owes_nothing, test_search_only_wiki_pages,
