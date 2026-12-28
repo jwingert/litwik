@@ -651,12 +651,38 @@ def test_checklist_new_wiki() -> None:
     path.unlink() if kept is None else path.write_bytes(kept)
 
 
+def test_keys_cut_off() -> None:
+    """`batch keys` that is cut off while it writes leaves no keys.tsv: `litwik pages run` takes the file for finished names."""
+    b, real = batch.bdir("t30"), Path.open
+    batch.save(b / "meta.json", [{**META, "openalex_candidate": "CUT1", "doi": "10.17/cut", "doi_in": "10.17/cut", "cand_pmcid": "PMC17"}])
+
+    def cut(self, mode="r", *args, **more):
+        f = real(self, mode, *args, **more)
+        if "w" in mode and self.name.startswith("keys.tsv"):
+            f.close()
+            raise KeyboardInterrupt
+        return f
+    Path.open = cut
+    try:
+        quiet(batch.cmd_keys, "t30")
+        ended = True
+    except KeyboardInterrupt:
+        ended = False
+    finally:
+        Path.open = real
+    check(not ended and not (b / "keys.tsv").exists(), "names cut off midway leave no keys.tsv")
+    quiet(batch.cmd_keys, "t30")
+    check(len(batch.keys_tsv(b)) == 1 and (b / "keys.tsv").read_bytes().endswith(b"PMC17\n"), "and the next run writes them all")
+
+
 print("\n== 14. test_queued_out_of_scope")
 test_queued_out_of_scope()
 print("\n== 15. test_queued_then_merged")
 test_queued_then_merged()
 print("\n== 16. test_checklist_new_wiki")
 test_checklist_new_wiki()
+print("\n== 17. test_keys_cut_off")
+test_keys_cut_off()
 
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]

@@ -569,7 +569,8 @@ def cmd_keys(batch: str) -> int:
             key = f"{base}-{chr(ord('a') + n)}"
         used.add(key)
         lines.append(f"{key}\t{m['doi'] or m['doi_in']}\t{pmcid}")
-    (b / "keys.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    from .runs import _write_bytes
+    _write_bytes(b / "keys.tsv", ("\n".join(lines) + "\n").encode("utf-8"))  # in one step: `pages run` takes the file for finished names
     print("\n".join(f"  {line.split(chr(9))[0]}" for line in lines))
     print(f"{len(lines)} citekeys; written {b / 'keys.tsv'}")
     return 0

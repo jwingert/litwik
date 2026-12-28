@@ -134,7 +134,11 @@ class Stand:
                 put(b / "read-args.json", {"papers": [{"citekey": k} for k in self.papers if self.unread.get(k) != "text"]})
             elif argv[1] == "drafts":
                 answered = {r["citekey"]: r for r in read(Path(argv[3]))["results"]}
-                put(b / "keys-in.txt", "\n".join(k for k in answered if answered[k]["in_scope"] and k not in self.unread) + "\n")
+                inside = [k for k in answered if answered[k]["in_scope"] and k not in self.unread]
+                put(b / "keys-in.txt", "\n".join(inside) + "\n")
+                for k in inside:
+                    if not (page := ROOT / "wiki" / "sources" / f"{k}.md").exists():
+                        put(page, f"---\ntype: source\ncitekey: {k}\n---\n\n# Title of {k}\n")
                 gone = [{"openalex": f"W{i}", "decision": "exclude", "reason": "Full text: about fish"}
                         for i, k in enumerate(self.papers) if k in answered and not answered[k]["in_scope"]]
                 gone += [{"openalex": f"W{i}", "decision": "include", "reason": "Full text: in scope, and a review, so not read into the wiki"}
@@ -266,6 +270,7 @@ def test_whole_run() -> None:
     check("[[a]]: Title of a" in text and "[[b]]: Title of b" in text and "[[sleep]]" in text and "0.900" in text, "the digest names both papers, the page and the scores")
     check("topics suggest" not in text and end["notes"] == [], "the suggestions could be read, and nothing is noted")
     log = (ROOT / "log.md").read_bytes()
+    check(b"\r\n- Cost: $2.50 (this run's agents).\r\n" in log and "$2.50 (this run's agents)" in text, "the log and the digest give the run's cost")
     check(log.endswith(f"- Digest: `{digest}`.\r\n".encode()) and f"\r\n\r\n## [{dt.date.today()}] ingest | 2 papers read by litwik's schedule\r\n".encode() in log
           and log.count(b"\n") == log.count(b"\r\n"), "one entry at the log's end, with the log's own line ends")
     check(json.loads((KB / "topics" / "proposals.jsonl").read_text(encoding="utf-8"))["title"] == "Naps", "the agents' proposals are kept")
@@ -329,6 +334,39 @@ def test_groups_under_the_cap() -> None:
     end = go(w, second)
     check([ks for name, ks in second.sent if name == "lean-ingest"] == [list("efgh"), list("ij")], "the next run does not read the first group again")
     check(end["keys"] == list("acdefghij") and end["waiting"] == {"b": 1} and end["state"] == "done", "and the batch holds the papers of both runs")
+
+
+def test_not_started() -> None:
+    """The room is used up by somebody else between the group's choice and the start of its workflow."""
+    from litwik import pages
+    w = make_wiki()
+    index("a", "b")
+    goes_on_at("ingest", keys=["b"], waiting={"a": 1})
+    s = Stand(["b"])
+    tool = s.tool
+
+    def late(argv):
+        if argv[:2] == ["claims", "prepare"]:
+            spend(100)
+        return tool(argv)
+    s.tool = late
+    end = go(w, s)
+    check(s.sent == [] and end["state"] == "done" and end["waiting"] == {"a": 1, "b": 0} and end["read"] == {}, f"papers whose workflow was not started use no try ({end['waiting']})")
+    w = make_wiki(("sleep", "wake"))
+    index("a")
+    goes_on_at("topics", keys=["a"], left_pages={"sleep": {"tries": 1, "keys": ["a"]}})
+    s, group = Stand(["a"], {"sleep": ["a"], "wake": ["a"]}), pages.Run.group
+
+    def used_up(self, *args):
+        found = group(self, *args)
+        spend(100)
+        return found
+    pages.Run.group = used_up
+    try:
+        end = go(w, s)
+    finally:
+        pages.Run.group = group
+    check(s.sent == [] and end["left_pages"] == {"sleep": {"tries": 1, "keys": ["a"]}, "wake": {"tries": 0, "keys": ["a"]}}, f"nor do topic pages ({end['left_pages']})")
 
 
 def test_refused_paper() -> None:
@@ -406,6 +444,8 @@ def test_scope_goes_on() -> None:
     first.flow = lambda name, args, usd: ({}, {"capped": False, "paused": {"type": "seven_day"}}) if name == "rejudge-scope" else flow(name, args, usd)
     end = go(w, first)
     check(end["state"] == "stopped" and end["why"] == "the plan's limit" and end["first_read"] is True and "scope" not in end["done"], "the second reading is paused, the first is kept")
+    header = ROOT / "wiki" / "sources" / "a.md"
+    check(header.is_file() and "citekey: a" in header.read_text(encoding="utf-8"), "drafts has written the header of the paper in scope")
     spend(98)
     spend(2)
     second = Stand(["a", "b"], unread={"b": "second"})
@@ -731,7 +771,7 @@ def test_stopped_by_signal() -> None:
 
 
 for test in (test_estimate_and_fit, test_whole_run, test_real_commands_exist, test_cap_leaves_rest, test_groups_under_the_cap,
-             test_refused_paper, test_number_taken, test_gone_entries, test_scope_goes_on, test_page_refused_before_import,
+             test_not_started, test_refused_paper, test_number_taken, test_gone_entries, test_scope_goes_on, test_page_refused_before_import,
              test_history_counts_the_run, test_links_and_lint, test_unreadable_input, test_no_text_twice, test_page_left_out, test_unfixed_review,
              test_pages_past_the_room, test_second_run_refused, test_unreadable_state, test_quick_starts, test_goes_on, test_good_pages_first, test_out_of_scope_batch, test_unread_papers_named, test_no_money, test_paused_by_the_plan,
              test_not_ready, test_stopped_by_signal):

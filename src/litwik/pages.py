@@ -275,6 +275,7 @@ class Run:
         self.stage = ""
         self.digest = ""
         self.capped = False  # the latest workflow was held back by the week's cap
+        self.started = False  # the latest workflow was started: there was room for it
         before = _before(wiki) or {}
         goes_on = bool(before.get("batch")) and before.get("state") != "done"
         fresh = {"done": [], "keys": [], "notes": [], "read": {}, "pages": {}, "fetch_tries": 0, "first_read": False}
@@ -319,8 +320,8 @@ class Run:
     def agents(self, name: str, args: dict) -> Any:
         """A workflow's result; None when no money was left to start it."""
         room = self.room()
-        self.capped = room <= 0
-        if self.capped:
+        self.started, self.capped = room > 0, room <= 0
+        if not self.started:
             print(f"{name}: not started, the week's cap is reached", flush=True)
             return None
         result, summary = self.flow(name, args, room)
@@ -553,6 +554,8 @@ class Run:
         while group := self.group(todo, PAPER_USD):
             self.call("claims", "prepare", *group)
             done = _finished(self.agents("lean-ingest", _load(self.kb / "claims" / "args.json")), "citekey")
+            if not self.started:  # the room went since the group was chosen: no try is used
+                break
             todo = todo[len(group):]
             for key in group:
                 published = key in done and self.publish_paper(key)
@@ -669,6 +672,8 @@ class Run:
         todo.sort(key=lambda p: (p not in s["left_pages"], -pages[p].get("candidates", 0), p))
         while group := self.group(todo, PAGE_USD):
             result = self.agents("integrate-topics", args | {"pages": [pages[p] for p in group]})
+            if not self.started:
+                break
             todo = todo[len(group):]
             proposals = result.get("proposals") or [] if isinstance(result, dict) else []
             if proposals:
@@ -746,8 +751,11 @@ class Run:
             out += [f"## {head}: {len(lines)}", "", *(f"- {line}" for line in lines), *([""] if lines else [])]
         out += ["## Search scores", "", *(scores[table:] or ["Not measured."]), ""]
         out += ["## Notes", "", *([f"- {n}" for n in s["notes"]] or ["None."]), ""]
-        out += ["## Cost", "", f"${flows.spent(self.wiki, _local(self.began)):.2f} (this run's agents)", ""]
+        out += ["## Cost", "", self._cost(), ""]
         return "\n".join(out)
+
+    def _cost(self) -> str:
+        return f"${flows.spent(self.wiki, _local(self.began)):.2f} (this run's agents)"
 
     def _log(self, today: str) -> None:
         """One entry at the end of the wiki's log.md. None without a log.md, or when it names this digest already."""
@@ -764,6 +772,7 @@ class Run:
         lines += [f"- Read: {', '.join(f'[[{k}]]' for k in read)}."] if read else []
         lines += [f"- Out of scope: {', '.join(k for k, _ in out)}."] if out else []
         lines += [f"- Topic pages updated: {', '.join(f'[[{p}]]' for p in updated)}."] if updated else []
+        lines.append(f"- Cost: {self._cost()}.")
         lines.append(f"- Digest: `{self.digest}`.")
         nl = "\r\n" if "\r\n" in text else "\n"
         lead = "" if not text else nl if text.endswith(nl) else nl * 2
