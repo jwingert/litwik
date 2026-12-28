@@ -511,11 +511,12 @@ def worse(old: str, new: str) -> list[str]:
 
 def cmd_check(conn, names: list[str]) -> int:
     """Whether each rewritten page can take the place of the wiki's page: nothing lost (`worse`), and a membership file
-    of which an import would refuse no line and that names no fewer findings than the page has members now, each row of
-    topic_members counted, also one whose finding is no longer verified."""
+    of which an import would refuse no line and that names no fewer findings than the page has members now. A member whose finding is no
+    longer verified does not count: route does not pass it on and an import refuses it."""
     allp = pages()
     known = {(r[0], r[1]) for r in conn.execute("SELECT citekey, gid FROM verified_findings")}
-    held = dict(conn.execute("SELECT page, count(*) FROM topic_members GROUP BY page").fetchall())
+    held = dict(conn.execute("SELECT m.page, count(*) FROM topic_members m JOIN verified_findings f ON f.citekey = m.citekey "
+                             "AND f.gid = m.gid GROUP BY m.page").fetchall())
     code = 0
     for name in names:
         page = allp.get(name)

@@ -826,16 +826,15 @@ def test_check_members() -> None:
                      [("G1",), ("G2",), ("G3",)])
     conn.commit()
     path = topics.WORK / "out" / "held.members.jsonl"
-    for gids, want in (((), "3 fewer members"), ((1, 2), "1 fewer member"), ((1, 2, 4), "ok"), ((1, 2, 3, 4), "ok"),
-                       ((1, 2, 2), "1 fewer member")):  # one finding named twice is one member
-        path.write_text("".join(json.dumps({"citekey": "held-2020-a", "gid": f"G{i}"}) + "\n" for i in gids), encoding="utf-8")
-        code, out = run(topics, ["litwik topics", "check", "held"])
-        check(out == f"held: {want}\n" and code == (want != "ok"), f"3 members, a file naming {gids}: {out.strip()}")
-    conn.execute("UPDATE topic_members SET gid = 'G5' WHERE page = 'held' AND gid = 'G3'")
-    conn.commit()
-    path.write_text("".join(json.dumps({"citekey": "held-2020-a", "gid": g}) + "\n" for g in ("G1", "G2")), encoding="utf-8")
-    code, out = run(topics, ["litwik topics", "check", "held"])
-    check(code == 1 and out == "held: 1 fewer member\n", f"a member that is no longer verified counts too ({out.strip()})")
+    for members in ("3 members", "3 members and one whose finding lost its verification"):
+        for gids, want in (((), "3 fewer members"), ((1, 2), "1 fewer member"), ((1, 2, 4), "ok"), ((1, 2, 3, 4), "ok"),
+                           ((1, 2, 2), "1 fewer member")):  # one finding named twice is one member
+            path.write_text("".join(json.dumps({"citekey": "held-2020-a", "gid": f"G{i}"}) + "\n" for i in gids),
+                            encoding="utf-8")
+            code, out = run(topics, ["litwik topics", "check", "held"])
+            check(out == f"held: {want}\n" and code == (want != "ok"), f"{members}, a file naming {gids}: {out.strip()}")
+        conn.execute("INSERT OR IGNORE INTO topic_members (page, citekey, gid) VALUES ('held', 'held-2020-a', 'G5')")
+        conn.commit()
     conn.execute("DELETE FROM topic_members WHERE page = 'held'")
     conn.commit()
     path.write_text("", encoding="utf-8")
