@@ -231,6 +231,7 @@ class Run:
         self.began = runs._now().replace(microsecond=0)
         self.stage = ""
         self.digest = ""
+        self.capped = False  # the latest workflow was held back by the week's cap
         before = state(wiki)
         lost = before is None and _state_file(wiki).is_file()
         before = before or {}
@@ -277,10 +278,12 @@ class Run:
     def agents(self, name: str, args: dict) -> Any:
         """A workflow's result; None when no money was left to start it."""
         room = self.room()
-        if room <= 0:
+        self.capped = room <= 0
+        if self.capped:
             print(f"{name}: not started, the week's cap is reached", flush=True)
             return None
         result, summary = self.flow(name, args, room)
+        self.capped = bool(summary.get("capped"))
         if summary.get("paused"):
             raise Ended("stopped", "the plan's limit")
         return result
@@ -294,13 +297,18 @@ class Run:
 
     def excluded(self) -> list[tuple[str, str]]:
         """The batch's papers that the full text put out of scope, with the reason."""
-        path = self.kb / "decisions" / f"fulltext-{self.batch}.jsonl"
-        if not path.is_file() or "scope" not in self.state["done"]:
+        if "scope" not in self.state["done"]:
             return []
+        return [(key, r.get("reason", "")) for key, r in self.decisions().items() if r["decision"] == "exclude" and key not in self.state["keys"]]
+
+    def decisions(self) -> dict[str, dict]:
+        """What the full text decided on the batch's papers, by citekey: those out of scope, and the reviews."""
+        path = self.kb / "decisions" / f"fulltext-{self.batch}.jsonl"
+        if not path.is_file():
+            return {}
         keys = {work: key for key, (work, _) in self.papers().items()}
         rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        return [(keys.get(r["openalex"], r["openalex"]), r.get("reason", "")) for r in rows
-                if r["decision"] == "exclude" and keys.get(r["openalex"]) not in self.state["keys"]]
+        return {keys.get(r["openalex"], r["openalex"]): r for r in rows}
 
     def papers(self) -> dict[str, tuple[str, str]]:
         """The batch's papers: citekey -> (the candidate's OpenAlex id, title)."""
@@ -390,15 +398,40 @@ class Run:
         for stale in (again, second):  # of a run that was cut off here: `drafts` would take them for this reading's
             stale.unlink(missing_ok=True)
         self.call("batch", "read-args", self.batch)
-        _save(read, self.agents("read-scope", _load(self.folder / "read-args.json")) or {"results": []})
+        asked = _load(self.folder / "read-args.json")
+        _save(read, self.agents("read-scope", asked) or {"results": []})
+        reading_capped = self.capped
         self.call("batch", "drafts", self.batch, str(read))
         args = _load(again) if again.is_file() else {}
         if args.get("papers"):
             _save(second, self.agents("rejudge-scope", args) or {"results": []})
             self.call("batch", "drafts", self.batch, str(read))
         s["keys"] = (self.folder / "keys-in.txt").read_text(encoding="utf-8").split()
+        self.note_unread({p["citekey"] for p in asked["papers"]}, reading_capped)
         if not (s["keys"] or s["waiting"] or s["left_pages"]):
             self.skip_to("wrap")
+
+    def note_unread(self, asked: set[str], reading_capped: bool) -> None:
+        """A note for every paper of the batch that is neither read further nor excluded, with the reason."""
+        fetched = self.folder / "fetch.json"
+        texts = _load(fetched) if fetched.is_file() else {}
+        answered = {r["citekey"] for r in _load(self.folder / "read-results.json")["results"]}
+        decided = self.decisions()
+        for key in self.papers():
+            row = decided.get(key, {})
+            if key in self.state["keys"] or row.get("decision") == "exclude":
+                continue
+            cap = ""
+            if key not in asked:
+                why = " ".join(texts.get(key, {}).get("note") or [])
+                reason = "no text" + (f" ({why})" if why else "")
+            elif key not in answered:
+                reason, cap = "no reader answered", reading_capped
+            elif row:
+                reason = row.get("reason", "")
+            else:
+                reason, cap = "its second reading is open", self.capped
+            self.note(f"{key}: not read: {reason}" + (" (the week's cap was reached)" if cap else ""))
 
     def index(self) -> None:
         self.call("batch", "build", self.batch)

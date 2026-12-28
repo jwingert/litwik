@@ -83,10 +83,11 @@ class Stand:
     """The tools and the workflows, stood in for. `papers`: what `batch select` picks. `routed`: topic page -> the papers
     routed to it. The other settings say what goes wrong."""
 
-    def __init__(self, papers=(), routed=None, out=(), flagged=(), incomplete=(), capped=False, fails=None, bad=None, not_fixed=(), costs=None):
+    def __init__(self, papers=(), routed=None, out=(), flagged=(), incomplete=(), capped=False, fails=None, bad=None, not_fixed=(), costs=None, unread=None):
         self.papers, self.routed, self.out, self.flagged = list(papers), dict(routed or {}), out, flagged
         self.incomplete, self.capped, self.fails, self.bad = set(incomplete), capped, dict(fails or {}), dict(bad or {})
         self.not_fixed, self.costs = not_fixed, dict(costs or {})
+        self.unread = dict(unread or {})   # paper -> what kept it from being read: "text", "answer", "review" or "second"
         self.calls: list[list[str]] = []   # tools as their arguments, workflows as ["flow", name]
         self.args: dict[str, dict] = {}    # workflow -> the args it was last given
 
@@ -107,13 +108,20 @@ class Stand:
                 put(b / "meta.json", [{"openalex_candidate": f"W{i}", "title": f"Title of {k}"} for i, k in enumerate(self.papers)])
             elif argv[1] == "keys":
                 put(b / "keys.tsv", "".join(f"{k}\t10.1/{k}\tPMC{i}\n" for i, k in enumerate(self.papers)))
+            elif argv[1] == "fetch":
+                put(b / "fetch.json", {k: {"text": False, "note": ["no open copy"]} if self.unread.get(k) == "text" else {"text": True, "note": []}
+                                       for k in self.papers})
             elif argv[1] == "read-args":
-                put(b / "read-args.json", {"papers": [{"citekey": k} for k in self.papers]})
+                put(b / "read-args.json", {"papers": [{"citekey": k} for k in self.papers if self.unread.get(k) != "text"]})
             elif argv[1] == "drafts":
                 answered = {r["citekey"]: r for r in read(Path(argv[3]))["results"]}
-                put(b / "keys-in.txt", "\n".join(k for k in answered if answered[k]["in_scope"]) + "\n")
+                put(b / "keys-in.txt", "\n".join(k for k in answered if answered[k]["in_scope"] and k not in self.unread) + "\n")
                 gone = [{"openalex": f"W{i}", "decision": "exclude", "reason": "Full text: about fish"}
                         for i, k in enumerate(self.papers) if k in answered and not answered[k]["in_scope"]]
+                gone += [{"openalex": f"W{i}", "decision": "include", "reason": "Full text: in scope, and a review, so not read into the wiki"}
+                         for i, k in enumerate(self.papers) if self.unread.get(k) == "review"]
+                if second := [k for k in self.papers if self.unread.get(k) == "second"]:
+                    put(b / "rejudge-args.json", {"papers": second})
                 if gone:
                     put(KB / "decisions" / f"fulltext-{argv[2]}.jsonl", "".join(json.dumps(g) + "\n" for g in gone))
             elif argv[1] == "repair":
@@ -148,7 +156,9 @@ class Stand:
         spend(self.costs.get(name, 0.5))
         summary = {"capped": False, "paused": None}
         if name == "read-scope":
-            return {"results": [{"citekey": p["citekey"], "in_scope": p["citekey"] not in self.out} for p in args["papers"]], "missing": []}, summary
+            keys = [p["citekey"] for p in args["papers"]]
+            left = [k for k in keys if self.unread.get(k) == "answer"]
+            return {"results": [{"citekey": k, "in_scope": k not in self.out} for k in keys if k not in left], "missing": left}, summary | {"capped": self.capped}
         if name == "lean-ingest":
             keys = [p["citekey"] for p in args["papers"]]
             left = [k for k in keys if k in self.incomplete]
@@ -344,6 +354,21 @@ def test_out_of_scope_batch() -> None:
     check("a: Full text: about fish" in (ROOT / history()[-1]["digest"]).read_text(encoding="utf-8"), "the digest gives the reason")
 
 
+def test_unread_papers_named() -> None:
+    w = make_wiki()
+    end = go(w, Stand(list("abcdef"), out=("f",), unread={"b": "answer", "c": "text", "d": "review", "e": "second"}))
+    notes = ["b: not read: no reader answered", "c: not read: no text (no open copy)",
+             "d: not read: Full text: in scope, and a review, so not read into the wiki", "e: not read: its second reading is open"]
+    check(end["keys"] == ["a"] and end["notes"] == notes, f"each paper that is neither read nor excluded is noted with its reason {end['notes'] if end['notes'] != notes else ''}")
+    text = (ROOT / history()[-1]["digest"]).read_text(encoding="utf-8")
+    check(all(f"- {n}\n" in text for n in notes), "and the digest names them")
+    w = make_wiki()
+    end = go(w, Stand(["a", "b"], unread={"a": "answer", "b": "answer"}, capped=True))
+    notes = [f"{k}: not read: no reader answered (the week's cap was reached)" for k in "ab"]
+    check(end["state"] == "done" and end["notes"] == notes and all(n in (ROOT / history()[-1]["digest"]).read_text(encoding="utf-8") for n in notes),
+          "with no answer at all, the digest names every paper, and the cap")
+
+
 def test_no_money() -> None:
     w = make_wiki()
     spend(98)
@@ -433,7 +458,7 @@ def test_stopped_by_signal() -> None:
 
 
 for test in (test_estimate_and_fit, test_whole_run, test_real_commands_exist, test_cap_leaves_rest, test_page_left_out, test_unfixed_review,
-             test_pages_past_the_room, test_second_run_refused, test_goes_on, test_good_pages_first, test_out_of_scope_batch, test_no_money, test_paused_by_the_plan,
+             test_pages_past_the_room, test_second_run_refused, test_goes_on, test_good_pages_first, test_out_of_scope_batch, test_unread_papers_named, test_no_money, test_paused_by_the_plan,
              test_not_ready, test_stopped_by_signal):
     print(f"\n== {test.__name__}")
     try:
