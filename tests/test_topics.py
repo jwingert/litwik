@@ -671,7 +671,7 @@ for hub_nl, index_nl, said in ((b"\r\n", b"\n", "index writes a CRLF hub with CR
             for data, nl in ((HUB.read_bytes(), hub_nl), (topics.INDEX.read_bytes(), index_nl))]
     check(all(kept), f"{said} ({kept})")
 
-print("\n== 7. check a rewritten page, suggest new pages")
+print("\n== 8. check a rewritten page, suggest new pages")
 PROSE = "Running lowers the sound responses of most neurons in this area, and the effect grows with speed."
 TABLE = "\n".join([topics.START.format("findings"), "| Paper | Finding |", "|---|---|",
                    *[f"| [[p{i}]] G1 | Running lowers response {i}. |" for i in range(4)], topics.END])
