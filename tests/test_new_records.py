@@ -36,7 +36,7 @@ for name in ("LITWIK_KB_DIR", "LITWIK_DB"):
     os.environ.pop(name, None)
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 sys.path.insert(0, str(SRC))
-from litwik import common, dedupe, snowball, updates  # noqa: E402
+from litwik import common, dedupe, discover, snowball, updates  # noqa: E402
 
 assert str(common.DB_PATH).startswith(str(T)), common.DB_PATH
 RESULTS: list[tuple[bool, str]] = []
@@ -166,6 +166,27 @@ def test_failed_lookup() -> None:
     links(conn, fails=("2", "4"))
     left = [r[0] for r in conn.execute("SELECT pmid FROM candidates WHERE expanded = 0")]
     check(left == ["4"] and dates(conn)["5"] == ago(0), "a new paper whose lookup failed waits for the next time; the others go on")
+    conn.close()
+
+    # Europe PMC itself: epmc_get gives {} when every try failed, and an answer with no hits still holds its hitCount
+    page = {"hitCount": 1001, "citationList": {"citation": [{"id": str(i), "source": "MED"} for i in range(1000)]}}
+    answers = {"/MED/1/citations": [{}], "/MED/2/citations": [page, {}], "/MED/3/citations": [{"hitCount": 0}],
+               "/MED/4/references": [{}], "/MED/4/citations": [{"hitCount": 0}]}
+    conn = database()
+    papers(conn, {"1": ago(40), "2": None, "3": ago(40)})
+    papers(conn, {"4": None}, expanded=0)
+    real, discover.epmc_get = discover.epmc_get, lambda path, params: answers[path][params["page"] - 1]
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            snowball.cmd_links(conn)
+    finally:
+        discover.epmc_get = real
+    check(dates(conn) == {"1": ago(40), "2": None, "3": ago(0), "4": None},
+          f"no answer, also for a later page, leaves the date; an answer with no hits is a lookup ({dates(conn)})")
+    check(conn.execute("SELECT expanded FROM candidates WHERE pmid = '4'").fetchone()[0] == 0, "a new paper without an answer is still to be followed")
+    check("3 lookups failed" in said.getvalue() and "Europe PMC gave no answer" in said.getvalue(), "and the 3 are counted, with the reason")
+    check(due()[0], "and the step stays due")
     conn.close()
 
 

@@ -366,12 +366,15 @@ def epmc_get(path: str, params: dict) -> dict:
 
 
 def epmc_links(pmid: str, kind: str) -> list[tuple[str, str]]:
-    """(source, id) of a PubMed record's references or citing works, from Europe PMC (free)."""
+    """(source, id) of a PubMed record's references or citing works, from Europe PMC (free). Raises when
+    it does not answer, so that a paper is not taken for one without links (an answer with no hits is never empty)."""
     key, item = ("referenceList", "reference") if kind == "references" else ("citationList", "citation")
     out, page = [], 1
     while True:
-        items = (epmc_get(f"/MED/{pmid}/{kind}", {"format": "json", "pageSize": 1000, "page": page})
-                 .get(key) or {}).get(item) or []
+        res = epmc_get(f"/MED/{pmid}/{kind}", {"format": "json", "pageSize": 1000, "page": page})
+        if not res:
+            raise RuntimeError(f"Europe PMC gave no answer ({kind}, page {page})")
+        items = (res.get(key) or {}).get(item) or []
         out += [(it.get("source"), str(it.get("id"))) for it in items if it.get("id") and it.get("source") in ("MED", "PPR")]
         if len(items) < 1000:
             return out
