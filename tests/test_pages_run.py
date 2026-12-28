@@ -440,6 +440,37 @@ def test_second_run_refused() -> None:
     check(pages.state(w) is None and history() == [], "and nothing is written")
 
 
+def test_unreadable_state() -> None:
+    from litwik import pages
+    w = make_wiki()
+    path = KB / "pages" / "state.json"
+    for text in ('{"batch": 3, "state": "failed", "waiting": {"a"', "[]"):
+        put(path, text)
+        before, s = len(history()), Stand(["b"])
+        try:
+            go(w, s)
+            said = ""
+        except pages.PagesError as exc:
+            said = str(exc)
+        check("state.json" in said and s.calls == [] and path.read_text(encoding="utf-8") == text, "a state file that cannot be read refuses the run, and stays as it is")
+        check(len(history()) == before + 1 and history()[-1]["state"] == "failed" and history()[-1]["stopped_on"] == said, "and the refusal is recorded")
+    check(not (KB / "ingest").exists(), "no batch number is taken")
+
+
+def test_quick_starts() -> None:
+    from litwik import runs
+    w, now = make_wiki(), runs._now
+    spend(98)
+    first = now().replace(microsecond=1000)
+    try:
+        for more in (0, 1000):
+            runs._now = lambda more=more: first + dt.timedelta(microseconds=more)
+            go(w, Stand(["a"]))
+    finally:
+        runs._now = now
+    check([h["state"] for h in history()] == ["stopped", "stopped"], "two runs started in the same second are two lines of the history")
+
+
 def test_goes_on() -> None:
     w = make_wiki()
     first = Stand(["a"], fails={"claims prepare": (1, "  no room on the drive")})
@@ -542,7 +573,13 @@ from pathlib import Path
 from litwik import flows, harness, pages
 where, waits = Path(sys.argv[1]), sys.argv[2]
 harness.harness_for = lambda wiki: None
-child = "import os, sys, time; from pathlib import Path; Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(600)"
+nested = "import signal, time; signal.signal(signal.SIGTERM, lambda *a: (time.sleep(0.5), exit())); print(flush=True); time.sleep(600)"
+child = f"""import os, subprocess, sys, time
+from pathlib import Path
+worker = subprocess.Popen([sys.executable, '-c', {nested!r}], stdout=subprocess.PIPE)
+worker.stdout.readline()
+Path(sys.argv[1]).write_text(f'{{os.getpid()}} {{worker.pid}}')
+time.sleep(600)"""
 pages._command = lambda wiki, argv: [sys.executable, "-c", child, str(where)] if waits == "tool" else [sys.executable, "-c", "pass"]
 async def run_flow(*args, **more):
     where.write_text("0")
@@ -579,19 +616,21 @@ def test_stopped_by_signal() -> None:
         check(process.returncode == 0 and end.get("state") == "stopped" and end.get("why") == "stopped", f"SIGTERM while a {waits} is at work: exits 0, stopped {'' if process.returncode == 0 else out[-600:]}")
         check(len(history()) == 1 and history()[0]["state"] == "stopped", "the history has the run")
         if waits == "tool":
-            try:
-                os.kill(int(seen.read_text()), 0)
-                alive = True
-            except (ProcessLookupError, ValueError):
-                alive = False
-            check(not alive, "the tool at work was ended with it")
+            alive = []
+            for pid in map(int, seen.read_text().split()):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, 0)
+                    alive.append(pid)
+            check(len(seen.read_text().split()) == 2 and not alive, "the tool at work was ended with it, and the process that tool had started")
+            for pid in alive:
+                os.kill(pid, signal.SIGKILL)
         else:
             check(seen.read_text() == "cancelled" and end.get("done") == ["select", "fetch", "scope", "index"], "the workflow was cancelled, its stage not done")
 
 
 for test in (test_estimate_and_fit, test_whole_run, test_real_commands_exist, test_cap_leaves_rest, test_groups_under_the_cap,
              test_refused_paper, test_number_taken, test_gone_entries, test_no_text_twice, test_page_left_out, test_unfixed_review,
-             test_pages_past_the_room, test_second_run_refused, test_goes_on, test_good_pages_first, test_out_of_scope_batch, test_unread_papers_named, test_no_money, test_paused_by_the_plan,
+             test_pages_past_the_room, test_second_run_refused, test_unreadable_state, test_quick_starts, test_goes_on, test_good_pages_first, test_out_of_scope_batch, test_unread_papers_named, test_no_money, test_paused_by_the_plan,
              test_not_ready, test_stopped_by_signal):
     print(f"\n== {test.__name__}")
     try:

@@ -33,6 +33,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -94,13 +95,27 @@ def _state_file(wiki: Wiki) -> Path:
     return wiki.kb_dir / "pages" / "state.json"
 
 
+def _before(wiki: Wiki) -> dict | None:
+    """The latest run as its state file has it; None without one. Raises PagesError when the file is there and cannot be
+    read: what waits is known only there."""
+    path = _state_file(wiki)
+    try:
+        found = _load(path)
+        if not isinstance(found, dict):
+            raise ValueError("not one JSON object")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise PagesError(f"{path} cannot be read ({exc}); mend it, or move it away to begin anew") from None
+    return found
+
+
 def state(wiki: Wiki) -> dict | None:
     """The latest run as its state file has it; None when there is none that can be read."""
     try:
-        found = json.loads(_state_file(wiki).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return _before(wiki)
+    except PagesError:
         return None
-    return found if isinstance(found, dict) else None
 
 
 def _load(path: Path) -> Any:
@@ -163,12 +178,38 @@ def _command(wiki: Wiki, argv: list[str]) -> list[str]:
     return [sys.executable, "-m", "litwik", "--wiki", str(wiki.config_path), *argv]
 
 
+def _end(process: subprocess.Popen) -> None:
+    """End a tool. On POSIX also what it has started itself: the tool leads a process group, and this returns when nobody
+    is left in it."""
+    if os.name == "nt":
+        process.terminate()
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        return
+    gone, until = False, time.monotonic() + 10
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        while time.monotonic() < until:
+            process.poll()  # an ended leader counts as there until it is waited for
+            os.killpg(process.pid, 0)
+            time.sleep(0.05)
+    except ProcessLookupError:
+        gone = True
+    finally:  # also when a second Stop comes meanwhile
+        if not gone:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+
+
 def _tool(wiki: Wiki) -> Tool:
     def tool(argv: list[str]) -> tuple[int, str]:
         print(f"$ litwik {' '.join(argv)}", flush=True)
         process = subprocess.Popen(_command(wiki, argv), cwd=str(wiki.root), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, env=os.environ | {"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"},
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                   process_group=None if os.name == "nt" else 0)
         said = []
         try:
             for line in io.TextIOWrapper(process.stdout, encoding="utf-8", errors="replace", newline=""):
@@ -176,11 +217,7 @@ def _tool(wiki: Wiki) -> Tool:
                 print(line, end="", flush=True)
             return process.wait(), "".join(said)
         except BaseException:
-            process.terminate()
-            try:
-                process.wait(10)
-            except subprocess.TimeoutExpired:
-                process.kill()
+            _end(process)
             raise
     return tool
 
@@ -233,16 +270,13 @@ class Run:
         self.wiki, self.kb = wiki, wiki.kb_dir
         self.tool, self.flow = tool or _tool(wiki), flow or _flow(wiki)
         self.asks_harness = flow is None
-        self.began = runs._now().replace(microsecond=0)
+        self.began = runs._now()  # to the microsecond: the history tells runs apart by their start
         self.stage = ""
         self.digest = ""
         self.capped = False  # the latest workflow was held back by the week's cap
-        before = state(wiki)
-        lost = before is None and _state_file(wiki).is_file()
-        before = before or {}
+        before = _before(wiki) or {}
         goes_on = bool(before.get("batch")) and before.get("state") != "done"
-        fresh = {"done": [], "keys": [], "notes": ["pages/state.json could not be read; what waited in it is not known"] if lost else [],
-                 "read": {}, "pages": {}, "fetch_tries": 0}
+        fresh = {"done": [], "keys": [], "notes": [], "read": {}, "pages": {}, "fetch_tries": 0}
         self.state = {"id": uuid.uuid4().hex[:12], "batch": before["batch"] if goes_on else self._next_batch(),
                       "started": self.began.isoformat(), "ended": "", "state": "running", "why": "",
                       **{k: before.get(k, v) if goes_on else v for k, v in fresh.items()},
@@ -701,9 +735,16 @@ class Run:
 
 def run(wiki: Wiki, tool: Tool | None = None, flow: Flow | None = None) -> dict:
     """Read a batch, or go on with the one that was not finished. Returns the run's state. Raises PagesError, with
-    nothing done, when another run is at work on the wiki."""
+    nothing done, when another run is at work on the wiki, or when the state file cannot be read (this is recorded)."""
     with _lock(wiki):
-        return Run(wiki, tool, flow).go()
+        try:
+            this = Run(wiki, tool, flow)
+        except PagesError as exc:
+            now = runs._now().isoformat()
+            runs.record(wiki, {"started": now, "ended": now, "state": "failed", "by": "litwik", "papers_ingested": 0, "papers_excluded": 0,
+                               "cost_usd": 0.0, "stopped_on": str(exc), "digest": ""}, final=True)
+            raise
+        return this.go()
 
 
 # ---------------------------------------------------------------------------------------------------- the command line
