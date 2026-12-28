@@ -590,8 +590,73 @@ def test_queued_out_of_scope() -> None:
         states.write_text(kept, encoding="utf-8")
 
 
+def test_queued_then_merged() -> None:
+    """A queued record that was merged into another since stands for that one: its page, its exclusion and its state count."""
+    for n in ("1", "2"):
+        cand(f"MERGEDP{n}", f"10.15/pre{n}", None)
+        cand(f"MERGEDK{n}", f"10.15/kept{n}", f"15{n}")
+        conn.execute("UPDATE candidates SET duplicate_of = ? WHERE openalex = ?", (f"MERGEDK{n}", f"MERGEDP{n}"))
+    conn.execute("UPDATE candidates SET citekey = 'merged-2020-running' WHERE openalex = 'MERGEDK1'")
+    conn.commit()
+    page = SOURCES / "merged-2020-running.md"
+    page.write_text("---\ntype: source\n---\n", encoding="utf-8")
+    queue_file, states = T / "kb" / "runs" / "queue.jsonl", T / "kb" / "runs" / "queue-state.json"
+    kept = states.read_text(encoding="utf-8") if states.exists() else None
+    batch.save(states, {})
+
+    def picks(name: str, *added: tuple[str, str]) -> list[str]:
+        queue_file.write_text("".join(json.dumps({"op": "add", "openalex": oa, "when": when}) + "\n" for oa, when in added), encoding="utf-8")
+        quiet(batch.cmd_select, name, 100, ["primary"])
+        return [p["openalex"] for p in batch.load(T / "kb" / "ingest" / name / "selected.json") if p["openalex"] in ("MERGEDK1", "MERGEDK2", "MERGEDP1", "MERGEDP2")]
+    first = "2026-12-13T08:00:00-08:00"
+    both = [("MERGEDP1", first), ("MERGEDP2", first)]
+    check(picks("t23", *both) == ["MERGEDK2"], "of two merged records, only the one whose kept record has no page is picked")
+    check(batch.load(states).get("MERGEDP2", {}).get("state") == "selected" and "MERGEDK2" not in batch.load(states), "its state stands under the queued id")
+    check(picks("t24", *both, ("MERGEDK2", first)) == ["MERGEDK2"], "a work queued under both its records is picked once")
+    queue_file.write_text(json.dumps({"op": "add", "openalex": "MERGEDP2", "when": first}) + "\n", encoding="utf-8")
+    b = batch.bdir("t25")
+    (b / "keys.tsv").write_text("beta-2020-merged\t10.15/kept2\tPMC152\n", encoding="utf-8")
+    batch.save(b / "meta.json", [{**META, "openalex_candidate": "MERGEDK2", "openalex": "MERGEDK2"}])
+    batch.save(b / "read.json", {"results": [{"citekey": "beta-2020-merged", "in_scope": False, "scope_reason": "fish"}]})
+    real, batch.litwik = batch.litwik, lambda *args, **more: subprocess.CompletedProcess(args, 0, "", "")
+    try:
+        quiet(batch.cmd_drafts, "t25", str(b / "read.json"), "2026-12-28")
+    finally:
+        batch.litwik = real
+    check(batch.load(states)["MERGEDP2"]["state"] == "excluded", "drafts notes the exclusion of the kept record under the queued id")
+    check(picks("t26", *both) == [], "and it is not picked again")
+    check(picks("t27", *both, ("MERGEDK2", "2099-01-01T00:00:00-08:00")) == ["MERGEDK2"], "unless somebody queues it again")
+    page.unlink()
+    if kept is not None:
+        states.write_text(kept, encoding="utf-8")
+
+
+def test_checklist_new_wiki() -> None:
+    """The checklist page as `litwik new` writes it has no section yet: the batch's goes at its end."""
+    key, path = "beta-2020-textonly", VAULT / "wiki" / "pdf-checklist.md"
+    (SOURCES / f"{key}.md").write_text(f"---\ntype: source\ncitekey: {key}\ndoi: 10.16/t\npmcid: PMC16\nfigures: none\n---\n", encoding="utf-8")
+    kept = path.read_bytes() if path.exists() else None
+    new = "---\ntype: meta\n---\n\n# PDF checklist\n\nIngested sources still missing a local PDF or figure images.\n"
+    for name in ("t28", "t29"):
+        (batch.bdir(name) / "keys-in.txt").write_text(key + "\n", encoding="utf-8")
+    path.write_text(new, encoding="utf-8")
+    code = quiet(batch.cmd_checklist, "t28", "2026-12-28")
+    text = path.read_text(encoding="utf-8")
+    check(code == 0 and text.startswith(new + "\n### Batch t28 (added 2026-12-28)\n") and f"| [[{key}]] |" in text, "the section is added at the end")
+    path.write_text(text + "\n## Filed from the inbox\n\n- one\n", encoding="utf-8")
+    quiet(batch.cmd_checklist, "t29", "2026-12-28")
+    text = path.read_text(encoding="utf-8")
+    check(text.index("### Batch t28") < text.index("### Batch t29") < text.index("## Filed from the inbox"), "a later one goes before what was filed")
+    (SOURCES / f"{key}.md").unlink()
+    path.unlink() if kept is None else path.write_bytes(kept)
+
+
 print("\n== 14. test_queued_out_of_scope")
 test_queued_out_of_scope()
+print("\n== 15. test_queued_then_merged")
+test_queued_then_merged()
+print("\n== 16. test_checklist_new_wiki")
+test_checklist_new_wiki()
 
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]

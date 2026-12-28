@@ -226,6 +226,16 @@ def queue() -> list[str]:
     return list(queued())
 
 
+def queued_as(conn) -> dict[str, list[str]]:
+    """The queue by work: an openalex id -> the queued ids that stand for it, itself or a record merged into it since."""
+    kept = dict(conn.execute("SELECT openalex, duplicate_of FROM candidates WHERE duplicate_of IS NOT NULL").fetchall())
+    out: dict[str, list[str]] = {}
+    for oa in queue():
+        for work in {oa, kept.get(oa) or oa}:
+            out.setdefault(work, []).append(oa)
+    return out
+
+
 def put_out(added: str, state: dict | None) -> bool:
     """Whether the full-text reader put a queued paper out of scope, and nobody has queued it again since."""
     if not isinstance(state, dict) or state.get("state") != "excluded":
@@ -297,7 +307,7 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
 
     pages = {p.stem for p in SOURCES.glob("*.md")}
 
-    passed, wanted = held(), set(queue())
+    passed, wanted = held(), queued_as(conn)
     def taken(r) -> bool:
         """In the wiki: indexed, or with a source page. A citekey alone doesn't count: a paper removed from the wiki
         keeps its citekey, and is picked again when it is included again (2026-11-23)."""
@@ -313,14 +323,18 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
         r = cand.get(oa)
         if r is None or taken(r):
             continue
-        if r["duplicate_of"]:
+        if r["duplicate_of"]:  # merged into another record since it was queued: that one is read
             r = cand.get(r["duplicate_of"]) or r
-        if put_out(added, states.get(oa)):  # and it has decided
+            if taken(r):
+                continue
+        if put_out(added, states.get(oa)) or put_out(added, states.get(r["openalex"])):  # and it has decided
             refused.add(r["openalex"])
             continue
         if not r["pmcid"]:
             qstate[oa] = {"state": "no-fulltext", "batch": batch, "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                           "why": "no PMC full text; its PDF can't be read yet"}
+            continue
+        if r["openalex"] in why:  # queued under two records of the same work
             continue
         order.append(r)
         why[r["openalex"]] = ("queue", 0, 0.0)
@@ -353,9 +367,8 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
                 src, t, cites = why[r["openalex"]]
                 if not info or not info.get("xml"):
                     if src == "queue":
-                        qstate[r["openalex"]] = {"state": "no-fulltext", "batch": batch,
-                                                 "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                                 "why": "no JATS XML in NCBI's PMC dataset"}
+                        qstate |= {oa: {"state": "no-fulltext", "batch": batch, "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                        "why": "no JATS XML in NCBI's PMC dataset"} for oa in wanted[r["openalex"]]}
                     continue
                 picked.append({"source": src, "tier": t, "cites_per_year": round(cites, 1),
                                "priority": round(score.get(r["openalex"], 0.0), 3), "openalex": r["openalex"],
@@ -364,8 +377,8 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
                                "species": r["species"], "areas": r["areas"], "themes": r["themes"],
                                "first_author": r["first_author"], "reason": r["reason"], "s3": info})
                 if src == "queue":
-                    qstate[r["openalex"]] = {"state": "selected", "batch": batch,
-                                             "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": ""}
+                    qstate |= {oa: {"state": "selected", "batch": batch, "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": ""}
+                               for oa in wanted[r["openalex"]]}
     b = bdir(batch)
     save(b / "selected.json", picked)
     if qstate:
@@ -701,7 +714,7 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
     meta = load(b / "meta.json")
     conn = connect()
     ins, excl, wait, hold, other = [], [], [], [], []
-    again, queued_now, allowed, about = second_reading(b), set(queue()), allowed_tags(), topic()
+    again, queued_now, allowed, about = second_reading(b), queued_as(conn), allowed_tags(), topic()
     for (key, doi, pmcid), m in zip(keys_tsv(b), meta):
         r = res.get(key)
         if r is None:
@@ -791,8 +804,7 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
             qs[m["openalex_candidate"]] = {"state": "ingested", "batch": batch, "when": now, "why": key}
         elif any(e["openalex"] == m["openalex_candidate"] for e in excl):
             qs[m["openalex_candidate"]] = {"state": "excluded", "batch": batch, "when": now, "why": "full text"}
-    asked = set(queue())
-    qs = {k: v for k, v in qs.items() if k in asked}
+    qs = {oa: v for work, v in qs.items() for oa in queued_now.get(work, [])}  # under the ids that stand in the queue
     if qs:
         queue_state(qs)
     print(f"{len(ins)} in scope (keys-in.txt), {len(excl)} excluded" + (f", {len(wait)} waiting for a second reading" if wait else "")
@@ -1511,10 +1523,12 @@ def cmd_checklist(batch: str, date: str) -> int:
     section = (f"{head}\n\nText only from NCBI's dataset; the publishers' PDFs were refused to the script or are not "
                "open.\n\n| Citekey | What's filed | What's missing | Publisher (DOI) | Free copy |\n|---|---|---|---|---|\n"
                + "\n".join(rows) + "\n\n")
-    anchor = "### Figures present, published PDF missing"
-    anchor = anchor if anchor in text else "## Filed automatically"
-    i = text.index(anchor)
-    text = text[:i] + section + text[i:]
+    anchors = ("### Figures present, published PDF missing", "## Filed automatically", "## Filed from the inbox")
+    i = next((text.index(a) for a in anchors if a in text), None)
+    if i is None:  # a page as `litwik new` writes it has none of them
+        text = text.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"
+    else:
+        text = text[:i] + section + text[i:]
     m = re.search(r"^## Still needed \((\d+)\)$", text, re.M)
     if m:
         text = text.replace(m.group(0), f"## Still needed ({int(m.group(1)) + len(rows)})")
