@@ -87,6 +87,7 @@ MODEL_WORK = ("decision = 'include' AND duplicate_of IS NULL AND coalesce(citeke
               "openalex IN (SELECT duplicate_of FROM candidates WHERE decision = 'include' AND screened_by LIKE 'model:%'))) AND openalex NOT IN (SELECT "
               "duplicate_of FROM candidates WHERE duplicate_of IS NOT NULL AND decision IS NOT NULL AND coalesce(screened_by, '') != 'dedupe' AND "
               "coalesce(screened_by, '') NOT LIKE 'model:%')")
+LINKS_AGAIN = dt.timedelta(days=28)  # snowball.cmd_links, again_days: when who cites a paper is looked up again
 DEFAULT_CUT = 0.5  # screen.CUT: the probability at which the model's word takes a paper in, unless the wiki sets its own
 NO_XML = ("no-xml", "mismatch", "failed")  # ahead.py: PMC's XML is not to be had
 # The chain, in order. "screening" is two steps (ask the in-scope question, take the model's word); the others are steps of jobs.STEPS.
@@ -471,7 +472,14 @@ def due(step: str, run: Run) -> tuple[bool, str, dict]:
             return False, f"searched on {d['last_run']}; the next search is due from {nxt.isoformat()} (every {d['every_weeks']} weeks)", {}
         if step == "links":
             n = _one(conn, "SELECT count(*) FROM candidates WHERE decision = 'include' AND expanded = 0 AND pmid != ''") if has else 0
-            return (True, f"{n} included papers whose citations have not been followed", {}) if n else (False, "no included paper is waiting to have its citations followed", {})
+            # and those to look up again, by the rule of snowball.cmd_links; before the dates were kept, every one followed
+            dated = has and any(r[1] == "links_checked" for r in conn.execute("PRAGMA table_info(candidates)"))
+            old = (dt.date.today() - LINKS_AGAIN).isoformat()
+            m = _one(conn, f"SELECT count(*) FROM candidates WHERE {KEPT} AND expanded = 1 AND pmid != ''"
+                     + (" AND (links_checked IS NULL OR links_checked <= ?)" if dated else ""), (old,) if dated else ()) if has else 0
+            if not (n or m):
+                return False, "no included paper is waiting to have its citations followed", {}
+            return True, f"{n} included papers whose citations have not been followed; {m} to look up again", {}
         if step == "fetch":
             return (True, "the works the new citation links name", {}) if run.ran("links") else (False, "no new citation links", {})
         if step == "abstracts":

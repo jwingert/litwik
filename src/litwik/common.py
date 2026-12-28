@@ -37,11 +37,13 @@ CREATE TABLE IF NOT EXISTS candidates (
   venue TEXT, type TEXT, cited_by INTEGER, first_author TEXT, oa_status TEXT, oa_pdf TEXT,
   found_via TEXT, round INTEGER, score REAL, status TEXT, audit INTEGER DEFAULT 0, audit_of TEXT,
   decision TEXT, reason TEXT, themes TEXT, species TEXT, areas TEXT, paper_kind TEXT, screened_by TEXT,
-  expanded INTEGER DEFAULT 0, citekey TEXT, updated TEXT, duplicate_of TEXT, dup_relation TEXT);
+  expanded INTEGER DEFAULT 0, citekey TEXT, updated TEXT, duplicate_of TEXT, dup_relation TEXT, added TEXT, links_checked TEXT);
 CREATE INDEX IF NOT EXISTS candidates_status ON candidates(status);
 """
 # audit = 1 marks a random sample drawn below a screening cut; audit_of names the cut: 'prefilter' (embedding
 # prefilter, discover.py) or 'jev' (Jev in-scope verdict, facets.py shortlist; score holds Jev's probability).
+# added is the day the record came in (set by a trigger, migrate_candidates; '' = before days were kept), links_checked
+# the day its citing works were last looked up (snowball.py links).
 
 # Every author of a candidate record, in the paper's order and as the source spells them (the candidates table itself has
 # room for the first author only). `authors` is a JSON list of names. `source` says where the list is from: openalex,
@@ -78,6 +80,14 @@ def migrate_candidates(conn: sqlite3.Connection) -> None:
     for col in ("duplicate_of", "dup_relation"):
         if col not in have:
             conn.execute(f"ALTER TABLE candidates ADD COLUMN {col} TEXT")
+    if "links_checked" not in have:
+        conn.execute("ALTER TABLE candidates ADD COLUMN links_checked TEXT")
+    if "added" not in have:
+        conn.execute("ALTER TABLE candidates ADD COLUMN added TEXT")
+        # '' and not NULL: a record copied from one of these (dedupe.split_preprint) is then not dated today
+        conn.execute("UPDATE candidates SET added = ''")
+    conn.execute("CREATE TRIGGER IF NOT EXISTS candidates_added AFTER INSERT ON candidates WHEN NEW.added IS NULL "
+                 "BEGIN UPDATE candidates SET added = date('now', 'localtime') WHERE rowid = NEW.rowid; END")
     conn.execute("CREATE INDEX IF NOT EXISTS candidates_duplicate_of ON candidates(duplicate_of)")
     conn.commit()
 

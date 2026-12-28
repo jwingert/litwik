@@ -1,7 +1,8 @@
 """Citation snowballing at scale (CLAUDE.md section 6, Discovery), free via Europe PMC.
 
 Usage (each step resumes where it stopped):
-  litwik snowball links            reference + citation lists of included, unexpanded papers
+  litwik snowball links            reference + citation lists of included, unexpanded papers,
+                                               and the citation lists again after 28 days
   litwik snowball fetch            metadata and abstracts for linked works not yet candidates
   litwik snowball rank [--recall 0.95 | --depth 0.2] [--dry-run]
                                                rank every undecided candidate; above the cut -> pending
@@ -32,6 +33,7 @@ in-scope papers, weighted by inverse sampling probability.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import math
 import random
@@ -43,7 +45,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .common import DISCOVERY, KB_DIR, connect
+from .common import DISCOVERY, KB_DIR, connect, migrate_candidates
 from .discover import BATCH_DIR, add_row, epmc_get, epmc_links, epmc_row, now
 
 THREADS = 8
@@ -72,32 +74,51 @@ def epmc_key(row) -> str | None:
     return None
 
 
-def cmd_links(conn) -> None:
-    todo = [r for r in conn.execute("SELECT openalex, pmid FROM candidates WHERE decision = 'include' "
-                                    "AND expanded = 0 AND pmid != ''").fetchall()]
+def cmd_links(conn, again_days: int = 28, most: int = 1000) -> None:
+    """Both lists of every included paper not followed yet; and who cites the ones followed before, looked up again when
+    the last look is `again_days` old, the oldest first and at most `most` in one call (updates.py counts them by the
+    same rule). A paper whose lookup fails is left as it was, for the next call."""
+    today = dt.date.today()
+    todo = conn.execute("SELECT openalex, pmid FROM candidates WHERE decision = 'include' "
+                        "AND expanded = 0 AND pmid != ''").fetchall()
+    again = conn.execute("SELECT openalex, pmid FROM candidates WHERE decision = 'include' AND expanded = 1 AND pmid != '' "
+                         "AND duplicate_of IS NULL AND (links_checked IS NULL OR links_checked <= ?) "
+                         "ORDER BY links_checked, openalex LIMIT ?",  # (SQLite sorts NULL first)
+                         ((today - dt.timedelta(days=again_days)).isoformat(), most)).fetchall()
     skipped = conn.execute("SELECT count(*) FROM candidates WHERE decision = 'include' AND expanded = 0 "
                            "AND (pmid IS NULL OR pmid = '')").fetchone()[0]
-    print(f"links: {len(todo)} included papers to expand ({skipped} without a PMID are left for OpenAlex)", flush=True)
+    print(f"links: {len(todo)} included papers to expand ({skipped} without a PMID are left for OpenAlex), "
+          f"{len(again)} to look up again", flush=True)
 
-    def fetch(r):
-        return r["openalex"], r["pmid"], epmc_links(r["pmid"], "references"), epmc_links(r["pmid"], "citations")
+    def fetch(r, kinds):
+        return {kind: epmc_links(r["pmid"], kind) for kind in kinds}
 
-    done = edges = 0
+    done = edges = failed = 0
+    total = len(todo) + len(again)
     t0 = time.time()
     with ThreadPoolExecutor(THREADS) as pool:
-        for fut in as_completed(pool.submit(fetch, r) for r in todo):
-            key, pmid, refs, cites = fut.result()
-            me = f"MED:{pmid}"
-            pairs = [(me, f"{s}:{i}") for s, i in refs] + [(f"{s}:{i}", me) for s, i in cites]
+        asked = {pool.submit(fetch, r, ("references", "citations")): r for r in todo}
+        asked |= {pool.submit(fetch, r, ("citations",)): r for r in again}
+        for fut in as_completed(asked):
+            r = asked[fut]
+            try:
+                got = fut.result()
+            except Exception as exc:  # noqa: BLE001  (one paper's lookup; the others go on)
+                failed += 1
+                print(f"  PMID {r['pmid']}: {type(exc).__name__}: {exc}", flush=True)
+                continue
+            me = f"MED:{r['pmid']}"
+            pairs = [(me, f"{s}:{i}") for s, i in got.get("references", [])] + [(f"{s}:{i}", me) for s, i in got["citations"]]
             conn.executemany("INSERT OR IGNORE INTO cite_edges VALUES (?, ?)", pairs)
-            conn.execute("UPDATE candidates SET expanded = 1 WHERE openalex = ?", (key,))
+            conn.execute("UPDATE candidates SET expanded = 1, links_checked = ? WHERE openalex = ?", (today.isoformat(), r["openalex"]))
             conn.commit()
             done += 1
             edges += len(pairs)
             if done % 100 == 0:
                 rate = done / (time.time() - t0)
-                print(f"  {done}/{len(todo)} papers, {edges} edges, ~{(len(todo) - done) / rate / 60:.0f} min left", flush=True)
-    print(f"links: {done} papers expanded, {edges} edges stored", flush=True)
+                print(f"  {done}/{total} papers, {edges} edges, ~{(total - done) / rate / 60:.0f} min left", flush=True)
+    print(f"links: {done} papers looked up, {edges} edges read"
+          + (f"; {failed} lookup{'' if failed == 1 else 's'} failed, to be tried again next time" if failed else ""), flush=True)
 
 
 def cmd_fetch(conn) -> None:
@@ -453,6 +474,7 @@ def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     conn = connect()
     conn.executescript(DDL)
+    migrate_candidates(conn)
     if args.step == "links":
         cmd_links(conn)
     elif args.step == "fetch":
