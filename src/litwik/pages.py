@@ -384,8 +384,9 @@ class Run:
             raise Ended("done", "nothing to read")
 
     def fetch(self) -> None:
-        self.call("batch", "meta", self.batch)
-        self.call("batch", "keys", self.batch)
+        if not (self.folder / "keys.tsv").is_file():  # named once: a second `keys` renames the papers already filed in raw/
+            self.call("batch", "meta", self.batch)
+            self.call("batch", "keys", self.batch)
         code, out = self.tool(["batch", "fetch", self.batch])
         if code == 2:
             raise Ended("stopped", "no room on the drive")

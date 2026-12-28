@@ -333,6 +333,14 @@ def test_goes_on() -> None:
           "the next run goes on with the same batch, from the stage that failed")
     check(again["state"] == "done" and again["waiting"] == {}, "to its end, and the failure used no try")
     check(go(w, Stand(["b"]))["batch"] == 2, "a run after a finished one has the next number")
+    w = make_wiki()
+    check(go(w, Stand(["a"], fails={"batch meta": (1, "no answer")}))["state"] == "failed", "a run that ends before the papers are named")
+    second = Stand(["a"], fails={"batch fetch": (2, "not fetched")})
+    end = go(w, second)
+    check(second.calls == [["batch", step, "1"] for step in ("meta", "keys", "fetch")] and end["why"] == "no room on the drive", "names them when it goes on")
+    third = Stand(["a"])
+    check(go(w, third)["state"] == "done" and third.calls[0] == ["batch", "fetch", "1"] and not third.named("batch", "keys"),
+          "a run that goes on in the download keeps the names, which its filed papers already have")
 
 
 def test_good_pages_first() -> None:
