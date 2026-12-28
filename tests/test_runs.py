@@ -121,14 +121,16 @@ original = w.config_path.read_bytes()
 got = runs.read(w)
 check(got["settings"] == {"runs": {"weekly_cap_percent": 50, "total_ceiling_percent": 90, "weekly_cost_cap_usd": 0, "paused": False,
                                   "queue_requested": 0, "queue_requested_from": ""},
-                          "discovery": {"every_weeks": 4, "last_run": ""}}
-      and got["in_file"] == {"runs": [], "discovery": []} and got["problems"] == [],
+                          "discovery": {"every_weeks": 4, "last_run": ""},
+                          "schedule": {"library": True, "library_weeks": 1, "library_day": "sunday", "library_time": "07:00", "pages_weeks": 1,
+                                       "pages_day": "sunday", "pages_time": "07:00", "pages_cap_usd": 100}}
+      and got["in_file"] == {"runs": [], "discovery": [], "schedule": []} and got["problems"] == [],
       "a wiki.toml without the tables gives the defaults of the contract (50%, 90%, no dollar cap, not paused, every 4 weeks)")
 check(runs.save(w, {}) == [] and w.config_path.read_bytes() == original, "saving no change writes nothing")
 check(runs.save(w, {"runs": {"weekly_cap_percent": 40}}) == ["runs.weekly_cap_percent"], "a change is saved and named")
 after = w.config_path.read_bytes()
 text = after.decode("utf-8")
-check(after.startswith(original) and "[runs]" in text and "[discovery]" in text, "the two tables are added at the end; the lines before are byte for byte the same")
+check(after.startswith(original) and "[runs]" in text and "[discovery]" in text and "[schedule]" in text, "the three tables are added at the end; the lines before are byte for byte the same")
 check("weekly_cap_percent = 40      # share of each week's plan allowance" in text and 'last_run = ""                # written by the run' in text
       and "# how often the weekly run also searches for new sources" in text, "every key is written with its comment, the changed one with its new value")
 check(runs.read(w)["settings"]["runs"]["weekly_cap_percent"] == 40 and runs.read(w)["in_file"]["runs"] == list(runs.SPEC["runs"]),
@@ -187,13 +189,13 @@ got = runs.read(hand)
 check(got["settings"]["runs"]["weekly_cap_percent"] == 50 and got["settings"]["runs"]["paused"] is False and got["settings"]["discovery"]["every_weeks"] == 4
       and len(got["problems"]) == 3 and all("applies until it is fixed" in p for p in got["problems"]),
       "values the run cannot use are reported, and their defaults shown")
-check(got["other_keys"] == {"runs": ["notes"], "discovery": []} and got["settings"]["discovery"]["last_run"] == "2026-11-29",
+check(got["other_keys"] == {"runs": ["notes"], "discovery": [], "schedule": []} and got["settings"]["discovery"]["last_run"] == "2026-11-29",
       "keys the run keeps for itself are listed and left alone; a date written without quotes is read")
 before = hand.config_path.read_bytes()
 runs.save(hand, {"runs": {"weekly_cap_percent": 45}})
 old, added = changed_lines(before, hand.config_path.read_bytes())
-check(old == [b"weekly_cap_percent = 150   # typed by hand\n"] and added == [b"weekly_cap_percent = 45    # typed by hand\n"],
-      "fixing one of them changes its line only, its comment staying in its column; the others stay as typed")
+check(old == [b"weekly_cap_percent = 150   # typed by hand\n"] and added == [b"weekly_cap_percent = 45    # typed by hand\n", *runs.block("schedule").encode().splitlines(keepends=True)],
+      "fixing one of them changes its line only, its comment staying in its column; the others stay as typed, and the table it lacks is added")
 
 crlf = make_wiki("crlf", newline="\r\n")
 runs.save(crlf, {"discovery": {"every_weeks": 3}})

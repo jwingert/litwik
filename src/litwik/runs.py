@@ -1,22 +1,39 @@
-"""The wiki's scheduled weekly run: the limits it keeps to, how often it also looks for new sources, and what it did.
+"""The wiki's run settings, and the outside run: the limits it keeps to, how often it also looks for new sources, and
+what it did.
 
-The run is a Claude desktop scheduled task, Sundays at 07:00 local time (Claude desktop starts it a few minutes
-late on purpose), after the plan's weekly allowance resets. It works through the backlog, ingests the next batch and, every few weeks, searches for new sources. The
-app shows it and sets its limits; it never starts it.
+The outside run is a Claude desktop scheduled task, Sundays at 07:00 local time (Claude desktop starts it a few minutes
+late on purpose), after the plan's weekly allowance resets. It works through the backlog, ingests the next batch and,
+every few weeks, searches for new sources. The app shows it and sets its limits. "The run" below is this one.
 
-The run reads its limits from two tables of the wiki's wiki.toml, which the app's Wiki page writes:
+litwik's own schedule is another matter: while `litwik service` runs, litwik itself updates the wiki's library and
+reads papers into its pages at the times set in [schedule] (schedule.py). The settings of both are tables of the wiki's
+wiki.toml, which the app writes. [runs] and [discovery] are the outside run's:
 
     [runs]
     weekly_cap_percent = 50      # share of each week's plan allowance the wiki's runs may use; past it the run stops and asks the user
     total_ceiling_percent = 90   # a run step is not started if it would take the week's total use past this
     weekly_cost_cap_usd = 0      # optional weekly cap in list-price dollars; 0 = none; whichever limit is reached first applies
-    paused = false               # true: the scheduled run does nothing
+    paused = false               # true: the scheduled run does nothing, and litwik reads no papers into pages
     queue_requested = 0          # the works lab members requested most and the wiki lacks, queued before each batch; 0 = none
     queue_requested_from = ""    # the served wiki whose requests are queued; empty = every served wiki
 
     [discovery]
     every_weeks = 4              # how often the weekly run also searches for new sources (OpenAlex queries, citation snowballing, screening)
     last_run = ""                # written by the run: the day it last searched (YYYY-MM-DD)
+
+and [schedule] is litwik's own:
+
+    [schedule]
+    library = true               # look for new papers and take them into the library; false: only when a person asks
+    library_weeks = 1            # how many weeks from one library update to the next
+    library_day = "sunday"       # the day it starts, monday to sunday
+    library_time = "07:00"       # the time it starts, HH:MM, local time
+    pages_weeks = 1              # how many weeks from one reading of papers into the pages to the next
+    pages_day = "sunday"         # the day it starts, monday to sunday
+    pages_time = "07:00"         # the time it starts, HH:MM, local time
+    pages_cap_usd = 100          # the most litwik's page reading may cost a week, in list-price dollars
+
+`paused` stops the outside run and litwik's page reading, never the library update.
 
 A table or key left out takes the value above. The plan's weekly use is visible to Claude sessions and not to the
 app, so the run records what it measured in <kb dir>/runs/:
@@ -96,7 +113,8 @@ from pathlib import Path
 
 from . import config, tomlfile
 
-TABLES = ("runs", "discovery")
+TABLES = ("runs", "discovery", "schedule")
+DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 SPEC: dict[str, dict[str, dict]] = {
     "runs": {
         "weekly_cap_percent": {"kind": "percent", "default": 50, "min": 0, "max": 100,
@@ -116,9 +134,22 @@ SPEC: dict[str, dict[str, dict]] = {
                         "about": "how often the weekly run also searches for new sources (OpenAlex queries, citation snowballing, screening)"},
         "last_run": {"kind": "date", "default": "", "set_by": "run", "about": "written by the run: the day it last searched (YYYY-MM-DD)"},
     },
+    "schedule": {
+        "library": {"kind": "bool", "default": True, "about": "look for new papers and take them into the library; false: only when a person asks"},
+        "library_weeks": {"kind": "weeks", "default": 1, "min": 1, "max": 52, "about": "how many weeks from one library update to the next"},
+        "library_day": {"kind": "day", "default": "sunday", "about": "the day it starts, monday to sunday"},
+        "library_time": {"kind": "time", "default": "07:00", "about": "the time it starts, HH:MM, local time"},
+        "pages_weeks": {"kind": "weeks", "default": 1, "min": 1, "max": 52,
+                        "about": "how many weeks from one reading of papers into the pages to the next"},
+        "pages_day": {"kind": "day", "default": "sunday", "about": "the day it starts, monday to sunday"},
+        "pages_time": {"kind": "time", "default": "07:00", "about": "the time it starts, HH:MM, local time"},
+        "pages_cap_usd": {"kind": "usd", "default": 100, "min": 1, "max": 100_000,
+                          "about": "the most litwik's page reading may cost a week, in list-price dollars"},
+    },
 }
 HEADS = {"runs": "the scheduled weekly run (a Claude desktop task); the app sets these on its Wiki page",
-         "discovery": "new sources, searched for by the weekly run"}
+         "discovery": "new sources, searched for by the weekly run",
+         "schedule": "when litwik itself updates this wiki; the app sets these"}
 COMMENT_AT = 29  # the column a key's comment starts in, when a table is first written
 
 STATES = ("running", "done", "stopped", "failed", "paused")
@@ -184,8 +215,16 @@ def check(table: str, key: str, value):
         if isinstance(value, str) and (value == "" or re.fullmatch(r"[A-Za-z0-9._-]{1,64}", value)):
             return value
         raise RunsError(f"[{table}] {key}: a served wiki name (letters, digits, . _ -), or empty, not {shown}")
+    if kind == "day":
+        if isinstance(value, str) and value in DAYS:
+            return value
+        raise RunsError(f"[{table}] {key}: a day from monday to sunday, in lower case, not {shown}")
+    if kind == "time":
+        if isinstance(value, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+            return value
+        raise RunsError(f"[{table}] {key}: a time from 00:00 to 23:59, written HH:MM, not {shown}")
     what = {"percent": f"a percentage from {spec['min']} to {spec['max']}",
-            "usd": f"dollars from {spec['min']} to {spec['max']:,} (0 for no cap)",
+            "usd": f"dollars from {spec['min']} to {spec['max']:,}" + (" (0 for no cap)" if spec["min"] == 0 else ""),
             "weeks": f"a whole number of weeks from {spec['min']} to {spec['max']}",
             "papers": f"a whole number of papers from {spec['min']} to {spec['max']}"}[kind]
     number = _number(value)
@@ -291,11 +330,11 @@ def _write_edits(wiki: config.Wiki, edits: list[tuple[str, str, object]]) -> Non
 
 
 def save(wiki: config.Wiki, changes: dict) -> list[str]:
-    """Write changed run settings into wiki.toml. `changes` is {"runs": {...}, "discovery": {...}} holding only the
-    keys that change. Every value is checked before anything is written; a table or a key that is not a run
+    """Write changed run settings into wiki.toml. `changes` is {"runs": {...}, "discovery": {...}, "schedule": {...}}
+    holding only the keys that change. Every value is checked before anything is written; a table or a key that is not a run
     setting, or one the run writes itself (last_run), is refused. Returns the keys written, as "table.key"."""
     if not isinstance(changes, dict):
-        raise RunsError('send the changes as {"runs": {...}, "discovery": {...}}')
+        raise RunsError('send the changes as {"runs": {...}, "discovery": {...}, "schedule": {...}}')
     edits: list[tuple[str, str, object]] = []
     for table, fields in changes.items():
         if table not in SPEC:
