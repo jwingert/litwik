@@ -32,7 +32,7 @@ os.environ.pop("LITWIK_WIKI", None)  # this suite makes its own wikis
 os.environ["LITWIK_HOME"] = str(T / "home")
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
-from litwik import config, jobs as jobs_mod, runs, schedule, service, servicetoken, updates  # noqa: E402
+from litwik import config, jobs as jobs_mod, pages, runs, schedule, service, servicetoken, updates  # noqa: E402
 
 RESULTS: list[tuple[bool, str]] = []
 
@@ -261,7 +261,7 @@ class StandInJobs:
         if job["ended"] is None and (wait is None or wait.is_set() or job["stopped"]):
             job["ended"] = -15 if job["stopped"] else self.codes.get(job["step"], 0)  # how it ended stays, whatever `codes` says later
         code, running = job["ended"], job["ended"] is None
-        return job | {"running": running, "ok": None if running else code == 0, "returncode": code}
+        return job | {"running": running, "ok": None if running else code == 0, "returncode": code, "log": Path(job["log_file"]).read_text(encoding="utf-8")}
 
     def stop(self, job_id: str) -> dict:
         self.jobs[job_id]["stopped"] = True
@@ -508,11 +508,11 @@ def pages_starts(s: Service) -> int:
     return sum(step == "pages" for _, step in s.jobs.called)
 
 
-def ran(w: config.Wiki, state: str, started: dt.datetime) -> None:
+def ran(w: config.Wiki, state: str, started: dt.datetime, why: str = "") -> None:
     """The state file `litwik pages run` leaves."""
     path = w.kb_dir / "pages" / "state.json"
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps({"id": "x", "batch": 1, "state": state, "started": started.isoformat()}), encoding="utf-8")
+    path.write_text(json.dumps({"id": "x", "batch": 1, "state": state, "started": started.isoformat(), "why": why}), encoding="utf-8")
 
 
 def recorded(w: config.Wiki, started: dt.datetime, **more) -> None:
@@ -657,6 +657,25 @@ def test_pages_retry() -> None:
     again = Service(after(59), w)
     check(again.look() == [] and again.look(after(61)) == [("pcut", "pages")] and on_file(w)["pages"]["cut"] is False, "the service started again goes on with it, an hour after its start")
 
+    # Ctrl-C in the terminal, or systemd, reaches the run too: it can have recorded its end before the scheduler is stopped
+    for name, by_person, why, own, expect in (("psignal", False, "stopped", True, True), ("pperson", True, "stopped", True, False),
+                                              ("pcap", False, "$0.10 left this week", True, False), ("plater", False, "stopped", False, False)):
+        w = pages_wiki(name)
+        s = Service(SUNDAY, w)
+        s.look()
+        job = s.jobs.jobs[on_file(w)["pages"]["run"]]
+        job["stopped"] = by_person
+        ran(w, "stopped", after(0.1), why)
+        with open(job["log_file"], "a", encoding="utf-8") as f:  # what `litwik pages run` prints at its end
+            f.write(pages.describe(pages.state(w) if own else {"state": "done", "started": after(0.1).isoformat()}))
+        if not own:  # a later run, by hand, that the person stopped
+            ran(w, "stopped", after(30), why)
+        s.scheduler.stop()
+        said = {"psignal": "ended by the signal that stops the service", "pperson": "stopped by the person", "pcap": "ended at the week's cap",
+                "plater": "done, and a later run stopped by the person"}[name]
+        check(on_file(w)["pages"]["cut"] is expect and Service(after(61), w).look() == ([(name, "pages")] if expect else []),
+              f"a run {said} just before the service stops: {'started again' if expect else 'not started again'}")
+
     for name, state, began, expect in (("gonerun", "running", 0.1, True), ("gonefail", "failed", 0.1, True), ("gonedone", "done", 0.1, False),
                                        ("goneold", "done", -7 * 24 * 60, True), ("gonestop", "stopped", 0.1, False), ("gonenone", "", 0, True)):
         w = pages_wiki(name)
@@ -673,16 +692,23 @@ def test_stop_names_it() -> None:
 
     servicetoken.ensure()
     w = make_wiki("atwork")
-    (w.root / "waits.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8")  # (a step's process runs in the wiki's folder)
-    real = jobs_mod.STEP["pages"]
+    tools = T / "tools"  # on PYTHONPATH: litwik's tools import nothing from the folder they run in
+    tools.mkdir()
+    (tools / "waits.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    path, real = os.environ.get("PYTHONPATH"), jobs_mod.STEP["pages"]
+    os.environ["PYTHONPATH"] = os.pathsep.join([str(tools), *([path] if path else [])])
     jobs_mod.STEP["pages"] = real | {"module": "waits", "argv": []}
     try:
         with TestClient(service.create_app({"atwork": w}), base_url="http://127.0.0.1:8765", headers={"X-Litwik": "1", **servicetoken.header()}) as client:
             started = client.post("/api/wikis/atwork/jobs", json={"step": "pages", "confirmed": True})
+            time.sleep(1)  # a job that could not begin has ended by now
             got = client.post("/api/service/stop", json={})
             job = client.get("/api/wikis/atwork/pipeline").json()["running"]
     finally:
         jobs_mod.STEP["pages"] = real
+        os.environ.pop("PYTHONPATH")
+        if path is not None:
+            os.environ["PYTHONPATH"] = path
     check(started.status_code == 200 and job and job["step"] == "pages", f"a pages job is at work ({started.status_code})")
     check(got.status_code == 409 and any("Read papers into the wiki" in b for b in got.json()["busy"]), f"stopping the service without force is refused and names it ({got.text})")
 

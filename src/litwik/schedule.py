@@ -197,6 +197,15 @@ def pages_job(wiki: Wiki, jobs: Jobs, now: dt.datetime) -> dict | None:
         return None
 
 
+def _ended_by_signal(wiki: Wiki, job: dict) -> bool:
+    """Whether the pages run of this ended job was ended by a signal that is not litwik's Stop. The state file is the latest
+    run's, which can be a later one: it is the job's when the job's log, where a run prints its start, names the same."""
+    from . import pages
+
+    state = pages.state(wiki) or {}
+    return state.get("state") == "stopped" and state.get("why") == "stopped" and str(state.get("started")) in job["log"]
+
+
 def _pages_broke_off(wiki: Wiki, entry: dict, job: dict | None) -> bool:
     """_broke_off for a pages run: by its job, or, when the service has started again since, by the run's own state file."""
     from . import pages
@@ -270,7 +279,8 @@ class Scheduler:
 
     def stop(self) -> None:
         """End the thread, then note which scheduled runs are at work: the service is about to end them, and they are
-        tried again when it runs next. Called before anything is stopped."""
+        tried again when it runs next. Called before anything is stopped. Ctrl-C in the terminal, and systemd, signal the
+        pages run together with the service, so it can have ended by now: that counts as cut off too."""
         self._ending.set()
         if self._thread is not None:
             self._thread.join()
@@ -282,11 +292,11 @@ class Scheduler:
                     entry, state = entries(wiki, now)["library"], self.updates.current(name, wiki)
                     if state and entry["run"] == state["id"]:
                         _put(wiki, "library", entry | {"cut": True}, now)
-                elif (job := self.jobs.running(name)) and not job["stopped"]:
-                    now = self.clock()
-                    entry = entries(wiki, now)["pages"]
-                    if entry["run"] == job["id"]:
-                        _put(wiki, "pages", entry | {"cut": True}, now)
+                    continue
+                now = self.clock()
+                job = pages_job(wiki, self.jobs, now)
+                if job and not job["stopped"] and (job["running"] or _ended_by_signal(wiki, job)):
+                    _put(wiki, "pages", entries(wiki, now)["pages"] | {"cut": True}, now)
             except Exception as exc:  # noqa: BLE001 - the service stops all the same
                 print(f"schedule: '{name}': {type(exc).__name__}: {exc}", flush=True)
 
