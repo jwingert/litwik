@@ -358,12 +358,12 @@ gone = {"prefilter", "calib-sample", "calib-merge", "calib-report", "screen-labe
 check(not gone & set(steps) and all("prefilter" not in s["label"].lower() and "calibration sample" not in s["label"].lower() for s in steps.values())
       and all(call(f"{W}/jobs", {"step": step, "confirmed": True})[0] == 404 for step in sorted(gone)),
       "the prefilter and the calibration sample are not steps of the app any more: nothing lists them and nothing starts them")
-check({k for k, s in steps.items() if s["asks"]} == {"build", "ahead-reindex", "rank", "shortlist", "dedupe-apply", "screen-accept", "screen-rejudge", "ties-apply"}
-      and all(len(steps[k]["asks"]) > 40 for k in ("build", "ahead-reindex", "rank", "shortlist", "dedupe-apply", "screen-accept", "screen-rejudge", "ties-apply"))
+check({k for k, s in steps.items() if s["asks"]} == {"build", "ahead-reindex", "rank", "shortlist", "dedupe-apply", "screen-accept", "screen-rejudge", "ties-apply", "pages"}
+      and all(len(steps[k]["asks"]) > 40 for k in ("build", "ahead-reindex", "rank", "shortlist", "dedupe-apply", "screen-accept", "screen-rejudge", "ties-apply", "pages"))
       and steps["screen-accept"]["dry"] == "dry" and steps["ties-apply"]["dry"] == "dry" and steps["screen-rejudge"]["dry"] == "dry"
       and steps["screen-rejudge-ask"]["paid"] and steps["screen-rejudge-ask"]["command"] == "litwik facets ask --set screen --sample model",
       "the steps that rewrite a lot say what they rewrite: build, indexing every fetched paper again, rank, the shortlist, the merge of duplicate records, "
-      "taking the model's word (the first time and again), and parking what is out of focus")
+      "taking the model's word (the first time and again), and parking what is out of focus, and reading papers into the wiki")
 asked_first = {step: call(f"{W}/jobs", {"step": step}) for step in ("build", "rank", "shortlist", "dedupe-apply", "screen-accept", "screen", "dedupe-score", "tags-ask")}
 check(all(status == 428 and "yes first" in body["error"] for status, body in asked_first.values()) and call(f"{W}/pipeline")[1]["recent"] == []
       and "rebuilds" in asked_first["build"][1]["error"] and "bills" in asked_first["screen"][1]["error"],
@@ -1038,9 +1038,9 @@ check(s0["settings"]["layers"] == {"wiki": True, "chosen": True} and p0["builds_
 check(layer_of == {"find": "scope", "screen": "scope", "search": "search", "wiki": "wiki", "check": ""},
       "every line belongs to one layer: finding and screening to the scope, making searchable to the search, reading to the wiki")
 steps0 = by_line(p0)
-check(steps0["search"] == ["ahead-plan", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "ahead-reindex", "build", "cutoff", "status"] and steps0["wiki"] == ["wikiindex"] and steps0["check"] == ["report", "eval", "lint"]
+check(steps0["search"] == ["ahead-plan", "ahead-fetch", "ahead-pdf", "ahead-index", "ahead-tidy", "ahead-reindex", "build", "cutoff", "status"] and steps0["wiki"] == ["pages", "wikiindex"] and steps0["check"] == ["report", "eval", "lint"]
       and all(layer["about"] and layer["shows"] and layer["cost"] and layer["numbers"] for layer in p0["layers"]),
-      "fetching and indexing ahead of the wiki, rebuilding the index, setting the cutoff and writing the status are search steps, indexing the pages a wiki step; each layer says what it holds, shows and costs")
+      "fetching and indexing ahead of the wiki, rebuilding the index, setting the cutoff and writing the status are search steps, reading papers in and indexing the pages wiki steps; each layer says what it holds, shows and costs")
 status, off = call(f"{W}/builder/settings", {"wiki_layer": False}, "PUT")
 status, p1 = call(f"{W}/pipeline")
 status, listed1 = call("/api/wikis")
