@@ -6,7 +6,8 @@ Each batch lives in <kb dir>/ingest/<batch>/: selected.json, meta.json, keys.tsv
 text/ (readable text for the readers), read-args.json, keys-in.txt (papers in scope, one per line), repair-<round>.json.
 
 Selection (adopted 2026-11-22, the human's choice: the most on-topic and essential works first, working outwards):
-  1. the user's queue (<kb dir>/runs/queue.jsonl, written by `litwik runs queue` and the app), in queue order;
+  1. the user's queue (<kb dir>/runs/queue.jsonl, written by `litwik runs queue` and the app), in queue order, without
+     the papers whose full text was out of scope, unless queued again since;
   2. new papers (`is_new`: added after the wiki's first week, and published last year or later), best first;
   3. the other kept primary articles with PMC full text. The AC wiki (a scope file without a topic) scores papers by
      `priority`: focus on the wiki's question (animal auditory physiology
@@ -202,11 +203,12 @@ def kind_of(row: dict) -> str:
     return row["paper_kind"] or ("review" if row["type"] == "review" else "primary")
 
 
-def queue() -> list[str]:
-    """The user's ingest queue: openalex ids added and not removed since, oldest first (a re-add moves to the end)."""
+def queued() -> dict[str, str]:
+    """The user's ingest queue: openalex ids added and not removed since, oldest first (a re-add moves to the end), each
+    with the time it was added."""
     path, order = RUNS / "queue.jsonl", {}
     if not path.exists():
-        return []
+        return {}
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
             e = json.loads(line)
@@ -216,7 +218,21 @@ def queue() -> list[str]:
         order.pop(oa, None)
         if e.get("op") == "add" and oa:
             order[oa] = e.get("when", "")
-    return list(order)
+    return order
+
+
+def queue() -> list[str]:
+    """The ids of the ingest queue, in its order."""
+    return list(queued())
+
+
+def put_out(added: str, state: dict | None) -> bool:
+    """Whether the full-text reader put a queued paper out of scope, and nobody has queued it again since."""
+    if not isinstance(state, dict) or state.get("state") != "excluded":
+        return False
+    from .runs import _when
+    since, then = _when(added), _when(state.get("when"))
+    return not (since and then and since > then)
 
 
 def queue_state(updates: dict[str, dict]) -> None:
@@ -291,13 +307,17 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
         return bool(ids & done) or (r["openalex"] in passed and r["openalex"] not in wanted) or (r["citekey"] or "") in pages
 
     year_now = int(time.strftime("%Y"))
-    order, why, qstate = [], {}, {}
-    for oa in queue():  # the user's queue first, whatever the screening said: the full-text reader decides
+    order, why, qstate, refused = [], {}, {}, set()
+    states = load(RUNS / "queue-state.json") if (RUNS / "queue-state.json").exists() else {}
+    for oa, added in queued().items():  # the user's queue first, whatever the screening said: the full-text reader decides
         r = cand.get(oa)
         if r is None or taken(r):
             continue
         if r["duplicate_of"]:
             r = cand.get(r["duplicate_of"]) or r
+        if put_out(added, states.get(oa)):  # and it has decided
+            refused.add(r["openalex"])
+            continue
         if not r["pmcid"]:
             qstate[oa] = {"state": "no-fulltext", "batch": batch, "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                           "why": "no PMC full text; its PDF can't be read yet"}
@@ -307,7 +327,7 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
     outside = ties.out_of_focus(conn)  # what the wiki's focus leaves out (ties.py); a paper the user queued is taken all the same
     pool = [r for r in cand.values() if r["decision"] == "include" and not r["duplicate_of"] and r["pmcid"]
             and kind_of(r) in kinds and (r["type"] in (None, "", "article", "review")) and not taken(r)
-            and r["openalex"] not in why and r["openalex"] not in outside]
+            and r["openalex"] not in why and r["openalex"] not in outside and r["openalex"] not in refused]
     score, general = {}, bool(topic())
     for r in pool:
         cites = (r["cited_by"] or 0) / max(1, year_now + 1 - (r["year"] or year_now))
@@ -765,14 +785,14 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
         dec.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in excl + other), encoding="utf-8", newline="\n")
         r = litwik("discover", "import", str(dec))
         print(f"  decisions recorded from {dec}: exit {r.returncode} {(r.stdout or '').strip()[-200:]}")
-    qs = {}
+    qs, now = {}, time.strftime("%Y-%m-%dT%H:%M:%S%z")  # to the second: select asks whether a paper was queued again after it
     for (key, *_), m in zip(keys_tsv(b), meta):
         if key in ins:
-            qs[m["openalex_candidate"]] = {"state": "ingested", "batch": batch, "when": date, "why": key}
+            qs[m["openalex_candidate"]] = {"state": "ingested", "batch": batch, "when": now, "why": key}
         elif any(e["openalex"] == m["openalex_candidate"] for e in excl):
-            qs[m["openalex_candidate"]] = {"state": "excluded", "batch": batch, "when": date, "why": "full text"}
-    queued = set(queue())
-    qs = {k: v for k, v in qs.items() if k in queued}
+            qs[m["openalex_candidate"]] = {"state": "excluded", "batch": batch, "when": now, "why": "full text"}
+    asked = set(queue())
+    qs = {k: v for k, v in qs.items() if k in asked}
     if qs:
         queue_state(qs)
     print(f"{len(ins)} in scope (keys-in.txt), {len(excl)} excluded" + (f", {len(wait)} waiting for a second reading" if wait else "")

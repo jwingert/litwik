@@ -236,7 +236,7 @@ STEPS: list[dict] = [
               "the status live; this is for queries, agents and the other tools."},
     # ------------------------------------------------------------------------------------------ read them into the wiki
     {"id": "pages", "line": "wiki", "layer": "wiki", "label": "Read papers into the wiki", "argv": ["pages", "run"],
-     "calls": [EPMC, "PMC (AWS)", "the wiki builder's model"],
+     "calls": [OPENALEX, "PubMed", "PMC", "the sites of open PDFs", "the wiki builder's model"],
      "asks": "Agents read papers in full and rewrite topic pages, until the week's cap ([schedule] pages_cap_usd) is reached.",
      "about": "Picks the next papers in scope, as many as the week's cap has room for, reads each in full, writes its source page and "
               "updates the topic pages it bears on. A run that was cut off goes on where it was. The digest is under discovery/."},

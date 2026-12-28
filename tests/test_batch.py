@@ -14,6 +14,7 @@ import json
 import math
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -553,6 +554,44 @@ check("queued from lab requests: 1" in said.getvalue(), f"select says how many i
 check(chosen and chosen[0]["openalex"] == "R1" and chosen[0]["source"] == "queue", "the requested work is selected first")
 check("W2" not in {item["openalex"] for item in chosen}, "a paper already in the wiki is still not selected")
 common.WIKI = real_wiki
+
+
+def test_queued_out_of_scope() -> None:
+    """A queued paper that its full text put out of scope is not picked again, unless somebody queues it again."""
+    cand("Q1", "10.14/out", "141", decision="exclude")
+    conn.commit()
+    queue_file, states = T / "kb" / "runs" / "queue.jsonl", T / "kb" / "runs" / "queue-state.json"
+    kept = states.read_text(encoding="utf-8") if states.exists() else None
+
+    def picks(name: str, *added: str) -> int:
+        queue_file.write_text("".join(json.dumps({"op": "add", "openalex": "Q1", "when": when}) + "\n" for when in added), encoding="utf-8")
+        quiet(batch.cmd_select, name, 100, ["primary"])
+        return sum(p["openalex"] == "Q1" for p in batch.load(T / "kb" / "ingest" / name / "selected.json"))
+    batch.save(states, {"Q1": {"state": "excluded", "batch": "1", "when": "2026-12-20T09:00:00-0800", "why": "full text"}})
+    first = "2026-12-13T08:00:00-08:00"
+    check(picks("t19", first) == 0, "a queued paper that the full-text reader put out of scope is not picked again")
+    conn.execute("UPDATE candidates SET decision = 'include' WHERE openalex = 'Q1'")
+    conn.commit()
+    check(picks("t20", first) == 0, "nor through the rest of the pool")
+    check(picks("t21", first, "2026-12-20T10:00:00-08:00") == 1, "queued again later, the same day too, it is")
+    queue_file.write_text(json.dumps({"op": "add", "openalex": "Q1", "when": first}) + "\n", encoding="utf-8")
+    b = batch.bdir("t22")
+    (b / "keys.tsv").write_text("beta-2020-out\t10.14/out\tPMC141\n", encoding="utf-8")
+    batch.save(b / "meta.json", [{**META, "openalex_candidate": "Q1", "openalex": "Q1"}])
+    batch.save(b / "read.json", {"results": [{"citekey": "beta-2020-out", "in_scope": False, "scope_reason": "fish"}]})
+    real, batch.litwik = batch.litwik, lambda *args, **more: subprocess.CompletedProcess(args, 0, "", "")
+    try:
+        quiet(batch.cmd_drafts, "t22", str(b / "read.json"), "2026-12-28")
+    finally:
+        batch.litwik = real
+    state = batch.load(states)["Q1"]
+    check(state["state"] == "excluded" and runs_mod._when(state["when"]) and "T" in state["when"], "drafts notes the exclusion with its time")
+    if kept is not None:
+        states.write_text(kept, encoding="utf-8")
+
+
+print("\n== 14. test_queued_out_of_scope")
+test_queued_out_of_scope()
 
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]

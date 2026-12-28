@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -79,14 +80,30 @@ def spend(usd: float) -> None:
         f.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "usd": usd}) + "\n")
 
 
+def index(*keys: str) -> None:
+    """The papers are in the knowledge base."""
+    with contextlib.closing(sqlite3.connect(KB / "kb.sqlite")) as conn, conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS papers (citekey TEXT PRIMARY KEY)")
+        conn.executemany("INSERT OR IGNORE INTO papers (citekey) VALUES (?)", [(k,) for k in keys])
+
+
+def indexed() -> set[str]:
+    index()
+    with contextlib.closing(sqlite3.connect(KB / "kb.sqlite")) as conn:
+        return {k for k, in conn.execute("SELECT citekey FROM papers")}
+
+
 class Stand:
     """The tools and the workflows, stood in for. `papers`: what `batch select` picks. `routed`: topic page -> the papers
     routed to it. The other settings say what goes wrong."""
 
-    def __init__(self, papers=(), routed=None, out=(), flagged=(), incomplete=(), capped=False, fails=None, bad=None, not_fixed=(), costs=None, unread=None):
+    def __init__(self, papers=(), routed=None, out=(), flagged=(), incomplete=(), capped=False, fails=None, bad=None, not_fixed=(), costs=None, unread=None, refuse=None, each=None):
         self.papers, self.routed, self.out, self.flagged = list(papers), dict(routed or {}), out, flagged
         self.incomplete, self.capped, self.fails, self.bad = set(incomplete), capped, dict(fails or {}), dict(bad or {})
         self.not_fixed, self.costs = not_fixed, dict(costs or {})
+        self.each = dict(each or {})       # workflow -> what each of its papers or pages costs
+        self.refuse = dict(refuse or {})   # paper -> which of its `claims import` calls is refused, 1 for the first
+        self.sent: list[tuple[str, list[str]]] = []  # each workflow started, with its papers or pages
         self.unread = dict(unread or {})   # paper -> what kept it from being read: "text", "answer", "review" or "second"
         self.calls: list[list[str]] = []   # tools as their arguments, workflows as ["flow", name]
         self.args: dict[str, dict] = {}    # workflow -> the args it was last given
@@ -128,13 +145,21 @@ class Stand:
                 papers = [{"citekey": k} for k in argv[argv.index("--keys") + 1:] if k in self.flagged]
                 put(b / "repair-r2.json", papers)
                 put(b / "repair-r2-args.json", {"from": "repair", "papers": papers})
+            elif argv[1] == "build":
+                index(*(b / "keys-in.txt").read_text(encoding="utf-8").split())
+        elif name == "claims import" and len(self.named("claims", "import", argv[2])) == self.refuse.get(argv[2]):
+            return 1, f"  {argv[2]}: NOT imported: line 3 is not JSON\n"
         elif name == "claims prepare":
+            if gone := [k for k in argv[2:] if k not in indexed()]:
+                return 1, f"not in the knowledge base (build them first: litwik build <citekey>): {', '.join(gone)}\n"
             put(KB / "claims" / "args.json", {"papers": [{"citekey": k} for k in argv[2:]]})
         elif name == "findings candidates":
             put(KB / "findings" / "args.json", {"papers": [{"citekey": k, "pairs": 3} for k in argv[2:]]})
         elif name == "topics route":
             only = argv[argv.index("--pages") + 1:] if "--pages" in argv else None
             keys = argv[2:argv.index("--pages")] if only else argv[2:]
+            if gone := [p for p in only or [] if not topic_page(p).is_file()]:
+                return 1, f"not topic pages: {', '.join(gone)}\n"
             items = []
             for page, theirs in self.routed.items():
                 mine = [k for k in theirs if k in keys]
@@ -153,7 +178,9 @@ class Stand:
     def flow(self, name: str, args: dict, max_usd: float) -> tuple[object, dict]:
         self.calls.append(["flow", name])
         self.args[name] = args | {"max_usd": max_usd}
-        spend(self.costs.get(name, 0.5))
+        items = [p if isinstance(p, str) else p.get("citekey") or p.get("page") for p in args.get("papers") or args.get("pages") or []]
+        self.sent.append((name, items))
+        spend(self.each[name] * len(items) if name in self.each else self.costs.get(name, 0.5))
         summary = {"capped": False, "paused": None}
         if name == "read-scope":
             keys = [p["citekey"] for p in args["papers"]]
@@ -176,6 +203,12 @@ def go(wiki, stand: Stand) -> dict:
         return pages.run(wiki, stand.tool, stand.flow)
 
 
+def goes_on_at(stage: str, **more) -> None:
+    """The state file of a run of batch 1 that was cut off before this stage."""
+    from litwik import pages
+    put(KB / "pages" / "state.json", {"batch": 1, "state": "running", "done": list(pages.STAGES[:pages.STAGES.index(stage)])} | more)
+
+
 def history() -> list[dict]:
     path = KB / "runs" / "history.jsonl"
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.is_file() else []
@@ -190,8 +223,8 @@ def whole(b: str = "1") -> list[list[str]]:
     return [["batch", "select", b, "--n", "12"], ["batch", "meta", b], ["batch", "keys", b], ["batch", "fetch", b],
             ["batch", "read-args", b], ["flow", "read-scope"], ["batch", "drafts", b, results],
             ["batch", "build", b], ["calibrate"], ["eval", "--md"],
-            ["claims", "prepare", "a", "b"], ["flow", "lean-ingest"], ["claims", "import", "a", "b", *M], ["claims", "publish", "a", "b"],
-            ["status", "sync"], ["ahead", "tidy"],
+            ["claims", "prepare", "a", "b"], ["flow", "lean-ingest"], ["claims", "import", "a", *M], ["claims", "publish", "a"],
+            ["claims", "import", "b", *M], ["claims", "publish", "b"], ["status", "sync"], ["ahead", "tidy"],
             ["batch", "repair", b, "--round", "r2", "--keys", "a", "b"], ["flow", "lean-ingest"], ["batch", "merge", b, "--round", "r2"],
             ["claims", "import", "b", *M], ["claims", "publish", "b"], ["status", "sync"],
             ["findings", "candidates", "a", "b"], ["flow", "link-findings"], ["findings", "import", "a", "b"],
@@ -262,8 +295,90 @@ def test_cap_leaves_rest() -> None:
     check("[[b]]: Title of b (tries: 1" in (ROOT / history()[-1]["digest"]).read_text(encoding="utf-8"), "the digest names it")
     second = Stand(["c"], incomplete=["b"])
     end = go(w, second)
-    check(second.named("claims", "prepare") == [["claims", "prepare", "c", "b"]], "the next run prepares it with its own paper")
+    check(second.named("claims", "prepare") == [["claims", "prepare", "b", "c"]], "the next run prepares it, before its own paper")
     check(end["waiting"] == {} and any(n.startswith("b: ") for n in end["notes"]), "a second try in vain: given up, and named in the notes")
+
+
+def test_groups_under_the_cap() -> None:
+    papers = list("abcdefghij")
+    for cap, groups in ((40, ["abcd", "efgh"]), (30, ["abcd", "e"])):
+        w = make_wiki(cap=cap)
+        index(*papers)
+        goes_on_at("ingest", keys=papers)
+        s = Stand(papers, each={"lean-ingest": 6})
+        end = go(w, s)
+        read = "".join(groups)
+        check([ks for name, ks in s.sent if name == "lean-ingest"] == [list(g) for g in groups] and [c[2:] for c in s.named("claims", "prepare")] == [list(g) for g in groups],
+              f"${cap} of room and $6 a paper: groups of {' and '.join(str(len(g)) for g in groups)}, then none")
+        check([c[2] for c in s.named("claims", "publish")] == list(read) and end["keys"] == list(read) and history()[-1]["papers_ingested"] == len(read), "every paper read is published")
+        check(end["state"] == "done" and end["waiting"] == {k: 0 for k in papers if k not in read}, "the others wait, with no try used")
+    w = make_wiki()
+    index(*papers)
+    goes_on_at("ingest", keys=papers)
+    first = Stand(papers, incomplete=["b"])
+    tool, first.tool = first.tool, lambda argv: (1, "no disk") if argv[:3] == ["claims", "prepare", "e"] else tool(argv)
+    end = go(w, first)
+    check(end["state"] == "failed" and end["why"] == "ingest: no disk" and history()[-1]["papers_ingested"] == 3 and end["waiting"] == {"b": 1}, "a run cut off in its second group")
+    second = Stand(papers)
+    end = go(w, second)
+    check([ks for name, ks in second.sent if name == "lean-ingest"] == [list("efgh"), list("ij")], "the next run does not read the first group again")
+    check(end["keys"] == list("acdefghij") and end["waiting"] == {"b": 1} and end["state"] == "done", "and the batch holds the papers of both runs")
+
+
+def test_refused_paper() -> None:
+    w = make_wiki()
+    s = Stand(["a", "b", "c"], refuse={"b": 1})
+    end = go(w, s)
+    check([c[2] for c in s.named("claims", "publish")] == ["a", "c"] and end["keys"] == ["a", "c"] and end["state"] == "done", "the other two are published in the same run")
+    check(end["waiting"] == {"b": 1} and "b: NOT imported: line 3 is not JSON" in end["notes"], "the refused one waits with one try, and its line is noted")
+    w = make_wiki()
+    s = Stand(["a", "b"], flagged=("a", "b"), refuse={"a": 2})
+    end = go(w, s)
+    check([c[2] for c in s.named("claims", "publish")] == ["a", "b", "b"] and end["keys"] == ["a", "b"] and not end["waiting"]
+          and "a: NOT imported: line 3 is not JSON" in end["notes"], "a paper refused after its repair keeps what was published, and is noted")
+
+
+def test_number_taken() -> None:
+    w = make_wiki()
+    spend(98)
+    end = go(w, Stand(["a"]))
+    taken = [int(p.name) for p in (KB / "ingest").iterdir()]
+    check(end["batch"] == 1 and taken == [1], "a run that ends with no money left has taken its number")
+    (KB / "ingest" / str(max(taken) + 1)).mkdir()  # an outside session's batch
+    (KB / "builder" / "pieces.jsonl").unlink()
+    s = Stand(["a"])
+    end = go(w, s)
+    check(end["batch"] == 1 and s.named("batch", "select")[0][2] == "1" and not list((KB / "ingest" / "2").iterdir()), "the next run works in 1, not in the other's 2")
+
+
+def test_gone_entries() -> None:
+    w = make_wiki()
+    index("here")
+    put(KB / "pages" / "state.json", {"batch": 1, "state": "done", "waiting": {"gone": 1, "here": 0},
+                                      "left_pages": {"renamed": {"tries": 1, "keys": ["here"]}, "sleep": {"tries": 0, "keys": ["here"]}}})
+    s = Stand([], {"sleep": ["here"]})
+    end = go(w, s)
+    check(end["state"] == "done" and s.named("claims", "prepare") == [["claims", "prepare", "here"]] and s.sent[-1] == ("integrate-topics", ["sleep"]),
+          f"what is still there is read, and the run ends done ({end['why']})")
+    check(end["waiting"] == {} and end["left_pages"] == {} and any(n.startswith("gone: ") for n in end["notes"]) and any(n.startswith("renamed: ") for n in end["notes"]),
+          "the paper and the page that are gone are dropped, each with a note")
+
+
+def test_no_text_twice() -> None:
+    w = make_wiki()
+    none = {"batch fetch": (1, "0 of 2 with text")}
+    end = go(w, Stand(["a", "b"], fails=none))
+    check(end["state"] == "failed" and end["why"] == "fetch: 0 of 2 with text", "the first time, the run fails")
+    s = Stand(["a", "b"], fails=none)
+    end = go(w, s)
+    check(end["state"] == "done" and end["batch"] == 1 and s.calls == [["batch", "fetch", "1"]], "the second time it goes on, and is done")
+    check([n.split(":")[0] for n in end["notes"]] == ["a", "b"] and all("no text" in n for n in end["notes"]), "with the papers in the notes")
+    w = make_wiki()
+    index("w")
+    goes_on_at("fetch", waiting={"w": 0}, fetch_tries=1)
+    s = Stand(["a"], fails=none)
+    end = go(w, s)
+    check(end["state"] == "done" and end["keys"] == ["w"] and ["claims", "prepare", "w"] in s.calls, "with a paper waiting, that one is read")
 
 
 def test_page_left_out() -> None:
@@ -277,7 +392,8 @@ def test_page_left_out() -> None:
     check("[[wake]]: heading lost: ## Evidence" in (ROOT / history()[-1]["digest"]).read_text(encoding="utf-8"), "the digest names what it lost")
     second = Stand([], {"sleep": ["a"], "wake": ["a"]}, bad=lost)
     end = go(w, second)
-    check(second.named("topics", "route") == [["topics", "route", "a", "--pages", "wake"]] and not second.named("topics", "publish"), "the next run tries it again")
+    check(second.named("topics", "route") == [["topics", "route", "a", "--pages", "wake"]] and not second.named("topics", "publish") and not second.named("batch", "checklist"),
+          "the next run tries it again, and has no checklist without papers of its own")
     check(end["left_pages"] == {} and any("wake" in n and "heading lost" in n for n in end["notes"]) and topic_page("wake").read_bytes() == old,
           "after the second failure it is given up, and named in the notes")
 
@@ -293,7 +409,7 @@ def test_pages_past_the_room() -> None:
     names = tuple("pqrst")
     w = make_wiki(names)
     routed = {p: ["a", "b"] if p in "st" else ["a"] for p in names}
-    first = Stand(["a", "b"], routed, costs={"read-scope": 88, "integrate-topics": 0})  # $100, less 88 and two at 0.50: room for 2 pages
+    first = Stand(["a", "b"], routed, costs={"read-scope": 88}, each={"integrate-topics": 4})  # $100, less 88 and two at 0.50: room for 2 pages
     end = go(w, first)
     check([p["page"] for p in first.args["integrate-topics"]["pages"]] == ["s", "t"], "two pages go to the agents, those with most candidates")
     check(end["left_pages"] == {p: {"tries": 0, "keys": ["a"]} for p in "pqr"}, "the other three wait, with no try used")
@@ -302,6 +418,10 @@ def test_pages_past_the_room() -> None:
     end = go(w, second)
     check([p["page"] for p in second.args["integrate-topics"]["pages"]] == ["p", "q", "r"] and end["left_pages"] == {} and end["state"] == "done"
           and not second.named("claims"), "the next run, with no new paper, sends them")
+    w = make_wiki(names)
+    first = Stand(["a"], {p: ["a"] for p in names})
+    go(w, first)
+    check([ps for name, ps in first.sent if name == "integrate-topics"] == [list("pqrs"), ["t"]] and len(first.named("topics", "publish")) == 5, "with room for all, four go at a time")
 
 
 def test_second_run_refused() -> None:
@@ -322,9 +442,9 @@ def test_second_run_refused() -> None:
 
 def test_goes_on() -> None:
     w = make_wiki()
-    first = Stand(["a"], fails={"claims import": (1, "  a: NOT imported: no claims")})
+    first = Stand(["a"], fails={"claims prepare": (1, "  no room on the drive")})
     end = go(w, first)
-    check(end["state"] == "failed" and end["why"] == "ingest: a: NOT imported: no claims" and end["done"] == ["select", "fetch", "scope", "index"],
+    check(end["state"] == "failed" and end["why"] == "ingest: no room on the drive" and end["done"] == ["select", "fetch", "scope", "index"],
           "a tool that fails ends the run, with the stage and its last line")
     check(history()[-1]["state"] == "failed" and history()[-1]["stopped_on"] == end["why"] and history()[-1]["papers_ingested"] == 0, "and is recorded")
     second = Stand(["a"])
@@ -345,12 +465,16 @@ def test_goes_on() -> None:
 
 def test_good_pages_first() -> None:
     w = make_wiki()
-    put(KB / "pages" / "state.json", {"batch": 1, "state": "running", "done": ["select", "fetch", "scope", "index", "ingest", "repair", "link"],
-                                      "keys": ["a"], "to_publish": ["sleep"], "left_pages": {"sleep": {"tries": 1, "keys": ["a"]}}})
+    goes_on_at("topics", keys=["a"], to_publish=["sleep"], left_pages={"sleep": {"tries": 1, "keys": ["a"]}})
     s = Stand(["a"])
     end = go(w, s)
     check(s.calls[:4] == [["topics", step, "sleep"] for step in ("publish", "import", "compile")] + [["topics", "route", "a"]]
           and not end["to_publish"] and not end["left_pages"], "a page found good by a run that was cut off is published before anything is routed")
+    w = make_wiki(("sleep", "wake"))
+    goes_on_at("topics", keys=["a"], pages={"sleep": ""})
+    s = Stand(["a"], {"sleep": ["a"], "wake": ["a"]})
+    end = go(w, s)
+    check(s.sent == [("integrate-topics", ["wake"])] and end["pages"] == {"sleep": "", "wake": ""}, "a page this batch has updated is not rewritten again")
 
 
 def test_out_of_scope_batch() -> None:
@@ -465,7 +589,8 @@ def test_stopped_by_signal() -> None:
             check(seen.read_text() == "cancelled" and end.get("done") == ["select", "fetch", "scope", "index"], "the workflow was cancelled, its stage not done")
 
 
-for test in (test_estimate_and_fit, test_whole_run, test_real_commands_exist, test_cap_leaves_rest, test_page_left_out, test_unfixed_review,
+for test in (test_estimate_and_fit, test_whole_run, test_real_commands_exist, test_cap_leaves_rest, test_groups_under_the_cap,
+             test_refused_paper, test_number_taken, test_gone_entries, test_no_text_twice, test_page_left_out, test_unfixed_review,
              test_pages_past_the_room, test_second_run_refused, test_goes_on, test_good_pages_first, test_out_of_scope_batch, test_unread_papers_named, test_no_money, test_paused_by_the_plan,
              test_not_ready, test_stopped_by_signal):
     print(f"\n== {test.__name__}")
