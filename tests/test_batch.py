@@ -675,6 +675,26 @@ def test_keys_cut_off() -> None:
     check(len(batch.keys_tsv(b)) == 1 and (b / "keys.tsv").read_bytes().endswith(b"PMC17\n"), "and the next run writes them all")
 
 
+def test_no_year() -> None:
+    """A paper whose lookups give no year takes the candidate's; one without any goes through every step."""
+    b = batch.bdir("t31")
+    (b / "text").mkdir(exist_ok=True)
+    picked = {"doi": "", "pmid": None, "pmcid": None, "source": "best", "tier": 1}  # no DOI, no PubMed ID: nothing is looked up
+    batch.save(b / "selected.json", [{**picked, "openalex": "Y1", "title": "Dated whiskers", "year": 2019},
+                                     {**picked, "openalex": "Y2", "title": "Undated whiskers", "year": None}])
+    quiet(batch.cmd_meta, "t31")
+    check([m["year"] for m in batch.load(b / "meta.json")] == [2019, None], "meta falls back to the candidate's own year")
+    quiet(batch.cmd_keys, "t31")
+    keys = [k for k, *_ in batch.keys_tsv(b)]
+    for k in keys:
+        (b / "text" / f"{k}.txt").write_text("text", encoding="utf-8")
+    quiet(batch.cmd_read_args, "t31")
+    check([p["year"] for p in batch.load(b / "read-args.json")["papers"]] == [2019, 0], "read-args takes a paper without a year")
+    batch.save(b / "read.json", [{"citekey": k, "in_scope": True, "source_kind": "primary", "tags": []} for k in keys])
+    quiet(batch.cmd_drafts, "t31", str(b / "read.json"), "2026-12-28")
+    check(batch.keys_in(b) == keys and all((SOURCES / f"{k}.md").is_file() for k in keys), "and drafts writes its page")
+
+
 print("\n== 14. test_queued_out_of_scope")
 test_queued_out_of_scope()
 print("\n== 15. test_queued_then_merged")
@@ -683,6 +703,8 @@ print("\n== 16. test_checklist_new_wiki")
 test_checklist_new_wiki()
 print("\n== 17. test_keys_cut_off")
 test_keys_cut_off()
+print("\n== 18. test_no_year")
+test_no_year()
 
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]

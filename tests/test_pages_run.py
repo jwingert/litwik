@@ -97,7 +97,7 @@ class Stand:
     """The tools and the workflows, stood in for. `papers`: what `batch select` picks. `routed`: topic page -> the papers
     routed to it. The other settings say what goes wrong."""
 
-    def __init__(self, papers=(), routed=None, out=(), flagged=(), incomplete=(), capped=False, fails=None, bad=None, not_fixed=(), costs=None, unread=None, refuse=None, each=None, badpage=None, pairless=()):
+    def __init__(self, papers=(), routed=None, out=(), flagged=(), incomplete=(), capped=False, fails=None, bad=None, not_fixed=(), costs=None, unread=None, refuse=None, each=None, badpage=None, pairless=(), second=None):
         self.papers, self.routed, self.out, self.flagged = list(papers), dict(routed or {}), out, flagged
         self.incomplete, self.capped, self.fails, self.bad = set(incomplete), capped, dict(fails or {}), dict(bad or {})
         self.not_fixed, self.costs = not_fixed, dict(costs or {})
@@ -107,6 +107,7 @@ class Stand:
         self.pairless = pairless           # papers without candidate pairs
         self.sent: list[tuple[str, list[str]]] = []  # each workflow started, with its papers or pages
         self.unread = dict(unread or {})   # paper -> what kept it from being read: "text", "answer", "review" or "second"
+        self.second = dict(second or {})   # paper with unread "second" -> its verdict in the second reading
         self.calls: list[list[str]] = []   # tools as their arguments, workflows as ["flow", name]
         self.args: dict[str, dict] = {}    # workflow -> the args it was last given
 
@@ -134,7 +135,9 @@ class Stand:
                 put(b / "read-args.json", {"papers": [{"citekey": k} for k in self.papers if self.unread.get(k) != "text"]})
             elif argv[1] == "drafts":
                 answered = {r["citekey"]: r for r in read(Path(argv[3]))["results"]}
-                inside = [k for k in answered if answered[k]["in_scope"] and k not in self.unread]
+                again = b / "rejudge-results.json"
+                verdicts = {r["citekey"]: r["verdict"] for r in read(again)["results"]} if again.is_file() else {}
+                inside = [k for k in answered if answered[k]["in_scope"] and (k not in self.unread or verdicts.get(k) == "in")]
                 put(b / "keys-in.txt", "\n".join(inside) + "\n")
                 for k in inside:
                     if not (page := ROOT / "wiki" / "sources" / f"{k}.md").exists():
@@ -143,7 +146,7 @@ class Stand:
                         for i, k in enumerate(self.papers) if k in answered and not answered[k]["in_scope"]]
                 gone += [{"openalex": f"W{i}", "decision": "include", "reason": "Full text: in scope, and a review, so not read into the wiki"}
                          for i, k in enumerate(self.papers) if self.unread.get(k) == "review"]
-                if second := [k for k in self.papers if self.unread.get(k) == "second"]:
+                if second := [k for k in self.papers if self.unread.get(k) == "second" and k not in verdicts]:
                     put(b / "rejudge-args.json", {"papers": second})
                 if gone:
                     put(KB / "decisions" / f"fulltext-{argv[2]}.jsonl", "".join(json.dumps(g) + "\n" for g in gone))
@@ -204,6 +207,8 @@ class Stand:
             return {"results": [{"page": p["page"], "written": {}, "reviewed": {"problems": 2 if p["page"] in self.not_fixed else 0},
                                  "fixed": {"fixed": 1, "not_fixed": 1} if p["page"] in self.not_fixed else None} for p in args["pages"]],
                     "proposals": [{"title": "Naps", "tags": ["state/nap"], "why": "three papers"}], "incomplete": []}, summary
+        if name == "rejudge-scope":
+            return {"results": [{"citekey": k, "verdict": self.second[k]} for k in items if k in self.second]}, summary
         return {"results": [], "missing": []}, summary
 
 
@@ -452,6 +457,29 @@ def test_scope_goes_on() -> None:
     end = go(w, second)
     check(second.sent == [] and not second.named("batch", "read-args") and second.calls[0][:2] == ["batch", "drafts"], "the next run, without room, starts no reading again")
     check(end["state"] == "done" and end["waiting"] == {"a": 0}, "and the paper in scope waits, with no try used")
+    for left in (False, True):  # cut off after the second `drafts`, before the stage is done: without room for the next run, and with it
+        w = make_wiki()
+        settings = {"unread": {"b": "second", "c": "second"}}
+        first = Stand(["a", "b", "c"], second={"b": "in"}, **settings)
+        tool = first.tool
+
+        def cut(argv):
+            out = tool(argv)
+            if len(first.named("batch", "drafts")) == 2:
+                raise KeyboardInterrupt
+            return out
+        first.tool = cut
+        end = go(w, first)
+        check(end["state"] == "stopped" and "scope" not in end["done"] and (ROOT / "wiki" / "sources" / "b.md").is_file(), "cut off when the second reading's page is written")
+        if not left:
+            spend(100)
+        second = Stand(["a", "b", "c"], second={"b": "out", "c": "in"}, **settings)
+        end = go(w, second)
+        if left:
+            check([x for x in second.sent if x[0] == "rejudge-scope"] == [("rejudge-scope", ["c"])] and end["keys"] == ["a", "b", "c"],
+                  "the next run asks only for the paper without a verdict, and adds it to the others")
+        else:
+            check(second.sent == [] and end["waiting"] == {"a": 0, "b": 0}, "the next run, without room, keeps the borderline paper that has its page")
 
 
 def test_page_refused_before_import() -> None:

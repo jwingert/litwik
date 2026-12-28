@@ -453,9 +453,9 @@ class Run:
     def scope(self) -> None:
         s = self.state
         again, second, read = (self.folder / f"{name}.json" for name in ("rejudge-args", "rejudge-results", "read-results"))
-        for stale in (again, second):  # of a run that was cut off here: `drafts` would take them for this reading's
-            stale.unlink(missing_ok=True)
+        again.unlink(missing_ok=True)  # of a run that was cut off here: `drafts` lists the papers still without a verdict
         if not s["first_read"]:  # else a run that was cut off here has it: `drafts` may have written pages from it
+            second.unlink(missing_ok=True)  # it belongs to a reading that was not kept
             self.call("batch", "read-args", self.batch)
             _save(read, self.agents("read-scope", _load(self.folder / "read-args.json")) or {"results": []})
             s["first_read"] = True
@@ -465,7 +465,9 @@ class Run:
         self.call("batch", "drafts", self.batch, str(read))
         args = _load(again) if again.is_file() else {}
         if args.get("papers"):
-            _save(second, self.agents("rejudge-scope", args) or {"results": []})
+            kept = _load(second)["results"] if second.is_file() else []  # what a run that was cut off here was told already
+            told = (self.agents("rejudge-scope", args) or {"results": []})["results"]
+            _save(second, {"results": list({r["citekey"]: r for r in kept + told}.values())})
             self.call("batch", "drafts", self.batch, str(read))
         s["keys"] = (self.folder / "keys-in.txt").read_text(encoding="utf-8").split()
         self.note_unread({p["citekey"] for p in asked["papers"]}, reading_capped)

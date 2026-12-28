@@ -419,7 +419,7 @@ def cmd_meta(batch: str) -> int:
         ids = w.get("ids") or {}
         out.append({"doi_in": o["doi"], "openalex": (w.get("id") or "").rsplit("/", 1)[-1] or None,
                     "openalex_candidate": o["openalex"], "doi": (w.get("doi") or "").replace("https://doi.org/", ""),
-                    "title": w.get("display_name") or w.get("title") or o["title"], "year": w.get("publication_year"),
+                    "title": w.get("display_name") or w.get("title") or o["title"], "year": w.get("publication_year") or o["year"],
                     "type": w.get("type"),
                     "journal": ((w.get("primary_location") or {}).get("source") or {}).get("display_name"),
                     "pmid": (ids.get("pmid") or "").rsplit("/", 1)[-1] or None,
@@ -648,7 +648,7 @@ def cmd_read_args(batch: str) -> int:
         t = (tags.get(cand) or tags.get(m["openalex"]) or {}).get("tags", {})
         t = t if isinstance(t, dict) else {x: 1.0 for x in t}
         supp = sorted(p for p in (VAULT / "raw" / "papers").glob(f"{key}-supp-*") if p.is_file())
-        papers.append({"citekey": key, "title": m["title"], "year": int(m["pm_year"] or m["year"]),
+        papers.append({"citekey": key, "title": m["title"], "year": int(m["pm_year"] or m["year"] or 0),
                        "journal": m["journal"], "first_author": first_author(m),
                        "text": str(text), "supp": [p.name for p in supp], "suppText": supplement_texts(b, supp),
                        "reason": row[0] if row else "",
@@ -764,7 +764,7 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
         imgs = sorted(p.name for p in assets.glob(f"{key}-*")) if assets.exists() else []
         figs = "images" if imgs else ("pdf-only" if (VAULT / "raw" / "papers" / f"{key}.pdf").exists() else "none")
         authors = m["pm_authors"] or m["oa_authors"]
-        year = int(m["pm_year"] or m["year"])
+        year = int(m["pm_year"] or m["year"] or 0)
         title = (m["title"] or "").rstrip(".")
         qtitle = json.dumps(title, ensure_ascii=False) if any(ch in title for ch in ":#[]{}") or title.startswith(
             ("'", '"')) else title
