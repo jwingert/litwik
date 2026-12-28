@@ -12,6 +12,7 @@ Exit code 0 when every check passes.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import os
 import shutil
@@ -364,6 +365,78 @@ check(set(w.write) == {f"kb:claims/out/alpha-2020.{x}" for x in ("claims.jsonl",
 rv = next(p for p in dry.pieces if p.name == "review:alpha-2020")
 check(set(rv.write) == {f"kb:claims/out/alpha-2020.{x}" for x in ("verdicts.jsonl", "gverdicts.jsonl", "page-review.json")} and "litwik" not in rv.tools,
       "its reviewer writes only its three verdict files and runs nothing")
+
+print("\nA dollar cap on a run")
+TEN = """export const meta = { name: 'ten', description: 'ten agents at $0.02 each' }
+""" + GUARD + """const results = await parallel(Array.from({ length: 10 }, (_, i) => () => agent(`Piece ${i}.`, { label: `piece:${i}`, maxTurns: 2 })))
+return { finished: results.filter(Boolean).length, asked: results.length }
+"""
+
+
+def test_cap_stops_new_agents() -> None:
+    result, summary, folder, stand_in = run(TEN, {}, parallel=1, max_usd=0.05)
+    lines = [json.loads(line) for line in (folder / "pieces.jsonl").read_text(encoding="utf-8").splitlines()]
+    capped = [x for x in lines if x.get("stopped") == "cap"]
+    check(len(stand_in.pieces) == 3 and summary["done"] == 3, "a cap of $0.05 and agents at $0.02: 3 run")
+    check(len(lines) == 10 and len(capped) == 7 and summary["not_done"] == {"cap": 7}
+          and all(x["ok"] is False and x["error"] == "the run's dollar cap is reached" for x in capped),
+          "the other 7 are not started, and the record says why of each")
+    check(summary["capped"] is True and summary["usd"] == 0.06, "the summary says that the cap was reached")
+    check(result == {"finished": 3, "asked": 10}, "the script gets null for them and still returns its result")
+
+
+def test_no_cap() -> None:
+    result, summary, _, stand_in = run(TEN, {}, parallel=1)
+    check(len(stand_in.pieces) == 10 and summary["done"] == 10 and summary["capped"] is False and result["finished"] == 10,
+          "without a cap all 10 run")
+
+
+def test_spent() -> None:
+    since = dt.datetime(2026, 12, 21, 7, 0, 0)
+    before = {"at": "2026-12-21 06:59:59", "piece": "write:a", "usd": 1.5}
+    after = [{"at": "2026-12-21 07:00:00", "piece": "write:b", "usd": 2.0}, {"at": "2026-12-23 09:30:00", "piece": "wiki builder", "usd": 0.25}]
+    others = [{"at": "2026-12-22 08:00:00", "usd": usd} for usd in (float("nan"), float("inf"), -1.0, None, True, "3", 10 ** 400)]
+    builder_log, flow_log = KBDIR / "builder" / "pieces.jsonl", KBDIR / "flows" / "20261222-080000-spent" / "pieces.jsonl"
+    check(not builder_log.exists() and flows.spent(WIKI, since) == 0, "no agent has run yet: nothing spent")
+    text = "".join(json.dumps(x) + "\n" for x in [before, *after, *others])
+    for path in (builder_log, flow_log):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + '[1, 2]\n{"usd": 9}\n{"at": "soon", "usd": 9}\n{"at": "2026-12-22 08:00:00", "usd": 7', encoding="utf-8")
+    check(flows.spent(WIKI, since) == 2.25, "spent: the dollars from `since` on, each agent once; a broken line and a NaN count 0")
+    builder_log.unlink()
+    builder_log.mkdir()
+    try:
+        flows.spent(WIKI, since)
+        check(False, "a record that is there and cannot be read raises")
+    except OSError:
+        check(True, "a record that is there and cannot be read raises")
+    builder_log.rmdir()
+
+
+def test_cap_exit_code() -> None:
+    script, given = SCRIPTS / "ten.js", SCRIPTS / "ten.json"
+    script.write_text(TEN, encoding="utf-8")
+    given.write_text("{}", encoding="utf-8")
+    real, stand_in = harness.harness_for, StandIn()
+    harness.harness_for = lambda wiki, seat=None: stand_in
+    command = ["run", str(script), str(given), "--parallel", "1", "--max-usd"]
+    try:
+        check(flows.main([*command, "0.05"]) == 6, "flows run --max-usd: exit 6 when the cap was reached")
+        check(flows.main([*command, "5"]) == 0, "and 0 when it was not")
+        stand_in.paused = {"status": "allowed_warning"}
+        check(flows.main([*command, "0.05"]) == 4, "a paused run says so first: exit 4")
+        for wrong in ("0", "-1", "nan", "inf", "x"):
+            try:
+                code = flows.main([*command[:-1], f"--max-usd={wrong}"])
+            except SystemExit as exc:
+                code = exc.code
+            check(code == 2, f"--max-usd {wrong} is refused")
+    finally:
+        harness.harness_for = real
+
+
+for test in (test_cap_stops_new_agents, test_no_cap, test_spent, test_cap_exit_code):
+    test()
 
 failed = [msg for ok, msg in RESULTS if not ok]
 print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} checks passed")

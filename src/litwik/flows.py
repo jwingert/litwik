@@ -8,7 +8,8 @@ work of the wiki builder: a model with no shell and no web, that reads and write
 only the litwik commands it names, and stops after a number of turns. The limits are held in code (worktools.py),
 whatever a paper's text tells the model.
 
-    litwik flows run <workflow> <args.json> [--parallel N] [--out FILE] [--weekly --allowance-now P] [--warn-at P] [--dry-run]
+    litwik flows run <workflow> <args.json> [--parallel N] [--out FILE] [--weekly --allowance-now P] [--warn-at P]
+                     [--max-usd USD] [--dry-run]
     litwik flows list
     litwik flows check [<workflow> ...]
 
@@ -49,7 +50,9 @@ or more (default: the wiki's total_ceiling_percent, [runs] of wiki.toml), and at
 comes back as null, and the run says so (exit 4). --weekly: the run is part of the scheduled weekly run, which gives
 the week's total use now (--allowance-now; exit 2 without it). It is refused (exit 3) while the scheduled run is
 paused, and when `runs.gate` says the caps or the ceiling leave no room. (The batch's size is set by `batch select`,
-which counts a whole run's points a paper.) Exit 5: no agent finished.
+which counts a whole run's points a paper.) --max-usd: once the run's agents have cost this many dollars (billed, or the
+estimate on a plan), no further agent is started: those at work finish, the rest come back as null (exit 6). Exit 5: no
+agent finished.
 
 Node.js 20 or later runs the scripts: the first `node` on PATH (never the current folder's), the usual install
 folders, or LITWIK_NODE. It is run from an empty folder, with only the host, the script and the run's context
@@ -63,6 +66,7 @@ import asyncio
 import contextlib
 import datetime as dt
 import json
+import math
 import os
 import re
 import shutil
@@ -251,7 +255,7 @@ class Run:
     """One workflow script, run once. `harness` is the wiki builder's harness (a test hands in a stand-in)."""
 
     def __init__(self, wiki: Wiki, script: Path, args: Any, parallel: int = PARALLEL, harness_: Any = None, warn_at: float | None = None,
-                 piece_timeout: float = PIECE_TIMEOUT_S, echo: bool = True):
+                 piece_timeout: float = PIECE_TIMEOUT_S, echo: bool = True, max_usd: float | None = None):
         self.wiki, self.script, self.args = wiki, script, args
         self.harness = harness_ if harness_ is not None else harness.harness_for(wiki)
         if warn_at is not None:
@@ -260,7 +264,7 @@ class Run:
         self.parallel = max(1, int(parallel))
         self.slots = asyncio.Semaphore(self.parallel)
         self.limits = worktools.Limits(wiki)
-        self.piece_timeout, self.echo = piece_timeout, echo
+        self.piece_timeout, self.echo, self.max_usd = piece_timeout, echo, max_usd
         contract = wiki.root / "CLAUDE.md"
         self.contract = contract.read_text(encoding="utf-8-sig") if contract.is_file() else ""
         self.records: list[Record] = []
@@ -382,17 +386,21 @@ class Run:
             if self._stopping:
                 record.outcome = {"piece": piece.name, "ok": False, "stopped": "stopped", "error": "the run was stopped"}
                 return {"result": None}
-            for source, dest in copies:
-                if not dest.exists() and not isinstance(self.harness, DryHarness):
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(source, dest)
-            self.say(f"start {piece.name}" + (f" ({record.phase})" if record.phase else ""))
-            try:
-                outcome = await asyncio.wait_for(self.harness.run(piece), timeout=self.piece_timeout)
-                record.outcome = outcome.record()
-            except asyncio.TimeoutError:
-                record.outcome = {"piece": piece.name, "ok": False, "stopped": "failed", "error": f"stopped after {self.piece_timeout:.0f} seconds"}
+            if self.max_usd is not None and self.usd() >= self.max_usd:
+                record.outcome = {"piece": piece.name, "ok": False, "stopped": "cap", "error": "the run's dollar cap is reached"}
                 outcome = None
+            else:
+                for source, dest in copies:
+                    if not dest.exists() and not isinstance(self.harness, DryHarness):
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source, dest)
+                self.say(f"start {piece.name}" + (f" ({record.phase})" if record.phase else ""))
+                try:
+                    outcome = await asyncio.wait_for(self.harness.run(piece), timeout=self.piece_timeout)
+                    record.outcome = outcome.record()
+                except asyncio.TimeoutError:
+                    record.outcome = {"piece": piece.name, "ok": False, "stopped": "failed", "error": f"stopped after {self.piece_timeout:.0f} seconds"}
+                    outcome = None
         o = record.outcome
         cost = f", ${o['usd']:.2f}" + (" estimated" if o.get("estimate") else "") if isinstance(o.get("usd"), (int, float)) else ""
         refusals = f", {len(o.get('refused') or [])} refused" if o.get("refused") else ""
@@ -522,9 +530,12 @@ class Run:
                 raise FlowError(f"the workflow failed: {outcome.get('message')}\n{outcome.get('stack', '')}".strip())
             return outcome.get("result")
 
+    def usd(self) -> float:
+        """What the run's agents have cost so far, in dollars (billed, or the estimate on a plan)."""
+        return round(sum(r.outcome["usd"] for r in self.records if isinstance(r.outcome.get("usd"), (int, float))), 6)
+
     def summary(self) -> dict:
         outcomes = [r.outcome for r in self.records]
-        usd = [o.get("usd") for o in outcomes if isinstance(o.get("usd"), (int, float))]
         stopped: dict[str, int] = {}
         for o in outcomes:
             if not o.get("ok"):
@@ -532,10 +543,10 @@ class Run:
         return {"agents": len(outcomes), "done": sum(1 for o in outcomes if o.get("ok")), "not_done": stopped,
                 "input_tokens": sum(int(o.get("input_tokens") or 0) for o in outcomes),
                 "output_tokens": sum(int(o.get("output_tokens") or 0) for o in outcomes),
-                "usd": round(sum(usd), 4), "usd_is": "estimate" if any(o.get("estimate") for o in outcomes) else "billed or free",
+                "usd": round(self.usd(), 4), "usd_is": "estimate" if any(o.get("estimate") for o in outcomes) else "billed or free",
                 "refused_calls": sum(len(o.get("refused") or []) for o in outcomes),
                 "agents_refused": list(self.refused_agents), "default_turns": list(self.default_turns),
-                "paused": getattr(self.harness, "paused", None)}
+                "capped": any(o.get("stopped") == "cap" for o in outcomes), "paused": getattr(self.harness, "paused", None)}
 
     def close(self) -> None:
         with contextlib.suppress(Exception):
@@ -543,9 +554,10 @@ class Run:
 
 
 async def run_flow(wiki: Wiki, name: str, args: Any, parallel: int = PARALLEL, warn_at: float | None = None, harness_: Any = None,
-                   out: Path | None = None, echo: bool = True) -> tuple[Any, dict, Path]:
-    """Run a workflow on a wiki. Returns (what the script returned, the run's summary, the run's folder)."""
-    flow = Run(wiki, script_path(name), args, parallel=parallel, harness_=harness_, warn_at=warn_at, echo=echo)
+                   out: Path | None = None, echo: bool = True, max_usd: float | None = None) -> tuple[Any, dict, Path]:
+    """Run a workflow on a wiki. Returns (what the script returned, the run's summary, the run's folder). Once its
+    agents have cost `max_usd` dollars, no further one is started."""
+    flow = Run(wiki, script_path(name), args, parallel=parallel, harness_=harness_, warn_at=warn_at, echo=echo, max_usd=max_usd)
     try:
         try:
             result = await flow.go()
@@ -562,10 +574,32 @@ async def run_flow(wiki: Wiki, name: str, args: Any, parallel: int = PARALLEL, w
         flow.say(f"{flow.script.stem}: {summary['done']} of {summary['agents']} agents done; {summary['input_tokens']:,} tokens in, "
                  f"{summary['output_tokens']:,} out; ${summary['usd']:.2f} ({summary['usd_is']}); {summary['refused_calls']} tool calls refused"
                  + (f"; not done: {summary['not_done']}" if summary["not_done"] else "")
+                 + (f"; CAPPED at ${max_usd:.2f}" if summary["capped"] else "")
                  + (f"; PAUSED at a rate-limit warning: {summary['paused']}" if summary["paused"] else ""))
         return result, summary, flow.folder
     finally:
         flow.close()
+
+
+def spent(wiki: Wiki, since: dt.datetime) -> float:
+    """What the wiki's agents have cost since a time (local, without a zone), in dollars, by the record the harness
+    keeps of every agent when it ends (<kb dir>/builder/pieces.jsonl): a workflow's and the wiki builder's, each once,
+    and those of a run that was cut off. A line that is broken or gives no usable time or dollars counts 0. Raises
+    OSError when the record is there and cannot be read."""
+    total = 0.0
+    try:
+        with (wiki.kb_dir / "builder" / "pieces.jsonl").open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    piece = json.loads(line)
+                    usd, at = piece["usd"], dt.datetime.fromisoformat(piece["at"])
+                    if not isinstance(usd, bool) and math.isfinite(usd) and usd >= 0 and at >= since:
+                        total += usd
+                except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                    continue
+    except FileNotFoundError:
+        return 0.0
+    return round(total, 6)
 
 
 # ---------------------------------------------------------------------------------------------- the static check
@@ -611,6 +645,8 @@ def main(argv: list[str] | None = None) -> int:
                                                        "would be given (its tools, what it may read and write, its commands and turns)")
     p.add_argument("--warn-at", type=float, help="pause at a rate-limit warning about a window used this many percent or more "
                                                  "(default: the wiki's total_ceiling_percent)")
+    p.add_argument("--max-usd", type=float, metavar="USD", help="start no further agent once the run's agents have cost this many dollars; "
+                                                 "those at work finish (exit 6)")
     sub.add_parser("list", help="the workflows and what each is for")
     p = sub.add_parser("check", help="check that the scripts are fit to run here: no shell wording, no machine paths, a turn cap, compiled")
     p.add_argument("workflows", nargs="*")
@@ -633,6 +669,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{name}: " + ("passes" if not problems else "; ".join(problems)))
         return 1 if bad else 0
 
+    if args.max_usd is not None and not (math.isfinite(args.max_usd) and args.max_usd > 0):
+        print("--max-usd is a number of dollars above 0", file=sys.stderr)
+        return 2
     wiki = config.active()
     try:
         given = json.load(sys.stdin) if args.args == "-" else json.loads(Path(args.args).read_text(encoding="utf-8-sig"))
@@ -655,7 +694,8 @@ def main(argv: list[str] | None = None) -> int:
     warn_at = (args.warn_at if args.warn_at is not None else settings["total_ceiling_percent"]) / 100
     try:
         dry = DryHarness(harness.seat_of(wiki, check=False).route) if args.dry_run else None
-        result, summary, folder = asyncio.run(run_flow(wiki, args.workflow, given, parallel=args.parallel, warn_at=warn_at, out=args.out, harness_=dry))
+        result, summary, folder = asyncio.run(run_flow(wiki, args.workflow, given, parallel=args.parallel, warn_at=warn_at, out=args.out, harness_=dry,
+                                                       max_usd=args.max_usd))
         if dry is not None:
             for piece in dry.pieces:
                 print(f"{piece.name}: tools {', '.join(piece.tools) or 'none'}; turns {piece.max_rounds}"
@@ -671,6 +711,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"result: {args.out or folder / 'result.json'}")
     if summary["paused"]:
         return 4
+    if summary["capped"]:
+        return 6
     return 5 if summary["agents"] and not summary["done"] else 0
 
 
