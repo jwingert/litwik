@@ -7,7 +7,7 @@ theirs in `hub_tags`. This module writes only between `<!-- litwik:generated sta
   affected page's input for the integrate-topics workflow (the page's members so far, the new candidates, and the
   links among them). A page listing both state and area tags gets only findings that match one of each (`offered`).
 - `check` compares each page the workflow rewrote with the wiki's page, and reads its membership file, before either is
-  used: it names what the rewrite lost and each line an import would refuse.
+  used: it names what the rewrite lost, each line an import would refuse, and how many members an import would lose.
 - `import` stores the workflow's membership decisions (the topic_members table).
 - `publish` installs the pages the workflow rewrote, then compiles them.
 - `compile` regenerates each topic page's evidence table from its verified members: one row per general finding.
@@ -511,9 +511,14 @@ def worse(old: str, new: str) -> list[str]:
 
 def cmd_check(conn, names: list[str]) -> int:
     """Whether each rewritten page can take the place of the wiki's page: nothing lost (`worse`), and a membership file
-    of which an import would refuse no line."""
+    of which an import would refuse no line and that names no fewer findings than the page has members. Members whose
+    finding is no longer verified do not count: `route` does not pass them on, and an import would refuse them."""
     allp = pages()
     known = {(r[0], r[1]) for r in conn.execute("SELECT citekey, gid FROM verified_findings")}
+    held: dict[str, set] = {}
+    for r in conn.execute("SELECT page, citekey, gid FROM topic_members"):
+        if (r[1], r[2]) in known:
+            held.setdefault(r[0], set()).add((r[1], r[2]))
     code = 0
     for name in names:
         page = allp.get(name)
@@ -525,7 +530,13 @@ def cmd_check(conn, names: list[str]) -> int:
         else:
             problems = worse(read_page(page["path"])[0], text)
             try:
-                problems += read_members(members, known)[1] if members.exists() else [f"no {members.name}"]
+                if members.exists():
+                    rows, bad = read_members(members, known)
+                    problems += bad
+                    if (lost := len(held.get(name, ())) - len({row[:2] for row in rows})) > 0:
+                        problems.append(_n(lost, "fewer member"))
+                else:
+                    problems.append(f"no {members.name}")
             except ValueError as e:
                 problems.append(str(e))
         print(f"{name}: {'; '.join(problems) or 'ok'}")

@@ -816,6 +816,29 @@ def test_check_command() -> None:
     real_wiki()
 
 
+def test_check_members() -> None:
+    root = small_wiki("held")
+    add_findings("held-2020-a", 4)
+    add_findings("held-2020-a", 1, first=5, verified=0)  # was a member before a re-read; no file can name it now
+    (root / "concepts" / "held.md").write_text(OLD, encoding="utf-8")
+    (topics.WORK / "out" / "held.md").write_text(OLD, encoding="utf-8")
+    conn.executemany("INSERT INTO topic_members (page, citekey, gid) VALUES ('held', 'held-2020-a', ?)",
+                     [("G1",), ("G2",), ("G3",), ("G5",)])
+    conn.commit()
+    path = topics.WORK / "out" / "held.members.jsonl"
+    for gids, want in (((), "3 fewer members"), ((1, 2), "1 fewer member"), ((1, 2, 4), "ok"), ((1, 2, 3, 4), "ok"),
+                       ((1, 2, 2), "1 fewer member")):  # one finding named twice is one member
+        path.write_text("".join(json.dumps({"citekey": "held-2020-a", "gid": f"G{i}"}) + "\n" for i in gids), encoding="utf-8")
+        code, out = run(topics, ["litwik topics", "check", "held"])
+        check(out == f"held: {want}\n" and code == (want != "ok"), f"3 members, a file naming {gids}: {out.strip()}")
+    conn.execute("DELETE FROM topic_members WHERE page = 'held'")
+    conn.commit()
+    path.write_text("", encoding="utf-8")
+    code, out = run(topics, ["litwik topics", "check", "held"])
+    check(code == 0 and out == "held: ok\n", f"a page without members passes with an empty file ({out.strip()})")
+    real_wiki()
+
+
 def test_suggestions() -> None:
     root = small_wiki("suggested")
     for tag, counts in (("state/first", (4, 2, 2)), ("state/two-papers", (4, 4)), ("state/seven", (3, 2, 2)),
@@ -840,6 +863,7 @@ def test_suggestions() -> None:
 test_worse_each_loss()
 test_worse_ignores_table()
 test_check_command()
+test_check_members()
 test_suggestions()
 
 conn.close()
