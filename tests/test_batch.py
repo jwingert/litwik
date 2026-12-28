@@ -590,6 +590,26 @@ def test_queued_out_of_scope() -> None:
         states.write_text(kept, encoding="utf-8")
 
 
+def test_select_without_answer() -> None:
+    """NCBI does not answer: that is a failure, not a wiki with nothing to read, and no paper is marked for it."""
+    cand("QUIET", "10.16/quiet", "161")
+    conn.commit()
+    queue_file, states = T / "kb" / "runs" / "queue.jsonl", T / "kb" / "runs" / "queue-state.json"
+    queue_file.write_text(json.dumps({"op": "add", "openalex": "QUIET", "when": "2026-12-20T08:00:00-08:00"}) + "\n", encoding="utf-8")
+    real, before = batch.s3_listing, states.read_bytes() if states.exists() else None
+    try:
+        batch.s3_listing = lambda pmcid: (pmcid, None)
+        check(quiet(batch.cmd_select, "t23", 100, ["primary"]) == 1, "no answer for any paper is exit 1")
+        check((states.read_bytes() if states.exists() else None) == before, "and the queue's states stay as they are")
+        batch.s3_listing = lambda pmcid: (pmcid, {})
+        check(quiet(batch.cmd_select, "t24", 100, ["primary"]) == 0, "papers without XML are no failure")
+        check(batch.load(states)["QUIET"]["state"] == "no-fulltext", "a queued one is marked")
+        batch.s3_listing = lambda pmcid: (pmcid, None if pmcid.endswith("161") else {"xml": True, "pdf": False, "imgs": 0})
+        check(quiet(batch.cmd_select, "t25", 100, ["primary"]) == 0, "nor is an answer for some of them")
+    finally:
+        batch.s3_listing = real
+
+
 def test_queued_then_merged() -> None:
     """A queued record that was merged into another since stands for that one: its page, its exclusion and its state count."""
     for n in ("1", "2"):
@@ -705,6 +725,8 @@ print("\n== 17. test_keys_cut_off")
 test_keys_cut_off()
 print("\n== 18. test_no_year")
 test_no_year()
+print("\n== 19. test_select_without_answer")
+test_select_without_answer()
 
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]

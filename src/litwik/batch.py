@@ -356,7 +356,7 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
         return score[oa], 0.5 if r["score"] is None else r["score"], len(oa), oa
     order += sorted((r for r in pool if why[r["openalex"]][0] == "new"), key=newest, reverse=True)
     order += sorted((r for r in pool if why[r["openalex"]][0] == "priority"), key=lambda r: -score[r["openalex"]])
-    picked, i = [], 0
+    picked, i, silent = [], 0, 0
     with ThreadPoolExecutor(8) as ex:
         while len(picked) < n and i < len(order):
             window = order[i:i + max(16, 2 * (n - len(picked)))]
@@ -364,6 +364,9 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
             for r, (_, info) in zip(window, ex.map(lambda r: s3_listing(r["pmcid"]), window)):
                 if len(picked) >= n:
                     break
+                if info is None:  # no answer says nothing about the paper: its place in the queue stays as it is
+                    silent += 1
+                    continue
                 src, t, cites = why[r["openalex"]]
                 if not info or not info.get("xml"):
                     if src == "queue":
@@ -387,7 +390,9 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
     print(f"{len(picked)} picked: {collections.Counter((p['source'], p['tier']) for p in picked).most_common()}; "
           f"eligible before this batch by tier: {sorted(left.items())}; with PDF: {sum(p['s3']['pdf'] for p in picked)}"
           f", with images: {sum(p['s3']['imgs'] > 0 for p in picked)}; written {b / 'selected.json'}")
-    return 0
+    if silent:
+        print(f"NCBI's PMC dataset did not answer for {silent} papers")
+    return 1 if silent and not picked else 0
 
 
 # ------------------------------------------------------------------------------------------------------------ meta
