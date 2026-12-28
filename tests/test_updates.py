@@ -378,7 +378,7 @@ check(rec3["left"] == [{"state": "no-pdf", "n": 1, "why": "no open PDF could be 
       "the full text's record says which works are not searchable, and what was tried")
 
 print("\n== 3. The next updates: the follow-ups that became due, and then nothing")
-plan(DB, links={"sql": ["UPDATE candidates SET expanded = 1 WHERE openalex = 'W1'"]},
+plan(DB, links={"sql": ["UPDATE candidates SET expanded = 1, links_checked = date('now', 'localtime') WHERE openalex = 'W1'"]},
      authors={"sql": ["CREATE TABLE IF NOT EXISTS work_authors (openalex TEXT PRIMARY KEY, authors TEXT NOT NULL, source TEXT, updated TEXT)",
                       "INSERT OR REPLACE INTO work_authors SELECT openalex, '[]', 'none', '' FROM candidates WHERE decision = 'include'"]})
 status, page = update()
