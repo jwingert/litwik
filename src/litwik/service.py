@@ -18,7 +18,8 @@ It serves, on this computer only (127.0.0.1):
 The wikis are the ones registered in ~/.litwik/wikis.toml, plus the one the command was started in. Models are
 loaded once and shared by the wikis that use them; a search then costs the query alone, not a 13 s start.
 Batch tools (build, discover, dedupe, facets) stay separate commands: they change one wiki and run to an end.
-Each wiki's library is updated at its set times while the service runs (schedule.py); `--no-schedule` starts nothing.
+Each wiki's library is updated, and papers are read into its pages, at its set times while the service runs (schedule.py);
+`--no-schedule` starts nothing.
 
 Every request must show the service's token (servicetoken.py): other accounts on the same computer can reach
 127.0.0.1 too. litwik's own clients send it as `Authorization: Bearer ...`; the browser is given it as a cookie by the
@@ -2026,7 +2027,7 @@ def main() -> int:
     parser.add_argument("--no-filing", action="store_true",
                         help="leave PDFs that land in a wiki's raw/inbox/ where they are (default: file them as they arrive)")
     parser.add_argument("--no-schedule", action="store_true",
-                        help="start no updates at the wikis' set times (default: each wiki is updated on its schedule)")
+                        help="start no updates at the wikis' set times (default: each wiki's library and pages are updated on their schedules)")
     args = parser.parse_args()
     wikis = served_wikis(args.only, none_is_fine=not args.only)
     STAY_ONLINE[0] = args.online

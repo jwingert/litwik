@@ -16,6 +16,7 @@ import contextlib
 import ctypes
 import datetime as dt
 import io
+import itertools
 import json
 import os
 import sys
@@ -31,7 +32,7 @@ os.environ.pop("LITWIK_WIKI", None)  # this suite makes its own wikis
 os.environ["LITWIK_HOME"] = str(T / "home")
 os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
-from litwik import config, runs, schedule, service, updates  # noqa: E402
+from litwik import config, jobs as jobs_mod, runs, schedule, service, servicetoken, updates  # noqa: E402
 
 RESULTS: list[tuple[bool, str]] = []
 
@@ -232,9 +233,11 @@ def test_clock_change() -> None:
 class StandInJobs:
     """What an update asks of jobs.Jobs, with no process: a step ends at once with the exit code in `codes` (0 when it
     has none there), or, when it is in `waits`, once it is let go or stopped."""
+    ids = itertools.count(1)
 
     def __init__(self):
         self.held, self.jobs, self.called = {}, {}, []
+        self.ids = StandInJobs.ids  # (a job's id is never used again, as with jobs.Jobs)
         self.codes: dict[str, int] = {}
         self.waits: dict[str, threading.Event] = {}
 
@@ -245,15 +248,19 @@ class StandInJobs:
         self.called.append((name, step))
         log = wiki.kb_dir / f"{len(self.jobs)}.log"
         log.write_text(f"$ {step}\n{step}: done\n", encoding="utf-8")
-        job = {"id": str(len(self.jobs)), "wiki": name, "step": step, "log_file": str(log), "stopped": False}
+        job = {"id": f"{next(self.ids)}", "wiki": name, "step": step, "log_file": str(log), "stopped": False, "by": by, "confirmed": confirmed,
+               "ended": None}
         self.jobs[job["id"]] = job
         return self.get(job["id"])
 
     def get(self, job_id: str) -> dict:
+        if job_id not in self.jobs:
+            raise jobs_mod.JobError("no such job", 404)
         job = self.jobs[job_id]
         wait = self.waits.get(job["step"])
-        running = wait is not None and not wait.is_set() and not job["stopped"]
-        code = None if running else -15 if job["stopped"] else self.codes.get(job["step"], 0)
+        if job["ended"] is None and (wait is None or wait.is_set() or job["stopped"]):
+            job["ended"] = -15 if job["stopped"] else self.codes.get(job["step"], 0)  # how it ended stays, whatever `codes` says later
+        code, running = job["ended"], job["ended"] is None
         return job | {"running": running, "ok": None if running else code == 0, "returncode": code}
 
     def stop(self, job_id: str) -> dict:
@@ -488,6 +495,198 @@ def test_interrupted_goes_on() -> None:
     s.ended()
 
 
+# ---------------------------------------------------------------- papers into the pages
+def pages_wiki(name: str, library: bool = False) -> config.Wiki:
+    """A wiki whose pages are due on SUNDAY, and its library too when asked (else it was dealt with at that slot)."""
+    w = make_wiki(name)
+    write_entry(w, "library", local(2027, 1, 3, 7, 0) if library else SUNDAY)
+    write_entry(w, "pages", local(2027, 1, 3, 7, 0))
+    return w
+
+
+def pages_starts(s: Service) -> int:
+    return sum(step == "pages" for _, step in s.jobs.called)
+
+
+def ran(w: config.Wiki, state: str, started: dt.datetime) -> None:
+    """The state file `litwik pages run` leaves."""
+    path = w.kb_dir / "pages" / "state.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"id": "x", "batch": 1, "state": state, "started": started.isoformat()}), encoding="utf-8")
+
+
+def recorded(w: config.Wiki, started: dt.datetime, **more) -> None:
+    path = w.kb_dir / "runs" / "history.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"started": started.isoformat(), "ended": started.isoformat(), "state": "done"} | more) + "\n")
+
+
+def shown_at(now: dt.datetime, w: config.Wiki, jobs=None) -> dict:
+    real = runs._now
+    runs._now = lambda: now
+    try:
+        return updates.schedule(w, jobs=jobs)["pages"]
+    finally:
+        runs._now = real
+
+
+def test_library_then_pages() -> None:
+    w = pages_wiki("both", library=True)
+    s = Service(SUNDAY, w)
+    hold, reading = threading.Event(), threading.Event()
+    s.jobs.waits |= {"query": hold, "pages": reading}
+    check(s.look() == [("both", "library")] and s.look() == [] and pages_starts(s) == 0, "both due: the library is started, and the pages wait while it runs")
+    hold.set()
+    s.ended()
+    check(s.look() == [("both", "pages")], "when it has ended the pages are started")
+    job, entry = s.jobs.running("both"), on_file(w)["pages"]
+    check(job["step"] == "pages" and job["by"] == "schedule" and job["confirmed"] is True, "as the step of litwik's pages run, by the schedule")
+    check((entry["slot"], entry["tries"], entry["run"], entry["why"]) == (SUNDAY.isoformat(), 1, job["id"], ""), "the entry holds the first try and the job's id")
+    check(s.look(after(120)) == [] and pages_starts(s) == 1, "while it is at work nothing is started")
+    check(shown_at(after(120), w, s.jobs)["next"] == local(2027, 1, 17, 7, 0).isoformat(), "and the page is told the next set day, not a second try")
+    reading.set()
+    check([s.look(after(m)) for m in (180, 240)] == [[], []], "it ended well: nothing more that week")
+
+    w = pages_wiki("libbusy", library=True)
+    s = Service(SUNDAY, w)
+
+    def refuse(*args, **options):
+        raise updates.UpdateError("busy", 409)
+
+    s.updates.start = refuse
+    check(s.look() == [] and pages_starts(s) == 0, "while the library is due and cannot start, the pages are not started")
+
+    w = pages_wiki("pagesbusy")
+    s = Service(SUNDAY, w)
+    before, real = on_file(w)["pages"], s.jobs.start
+
+    def busy(*args, **options):
+        raise jobs_mod.JobError("a step is already running on this wiki", 409)
+
+    s.jobs.start = busy
+    check(s.look() == [] and on_file(w)["pages"] == before, "pages refused because the wiki is busy: the entry is put back")
+    s.jobs.start = real
+    check(s.look(after(1)) == [("pagesbusy", "pages")] and on_file(w)["pages"]["tries"] == 1, "and the next look starts them, as the first try")
+
+
+def test_outside_run_first() -> None:
+    w = pages_wiki("outside13")
+    recorded(w, SUNDAY - dt.timedelta(days=30))
+    recorded(w, SUNDAY - dt.timedelta(days=13))
+    recorded(w, SUNDAY - dt.timedelta(days=2), by="litwik")
+    s = Service(SUNDAY, w)
+    entry_day = f"{(SUNDAY - dt.timedelta(days=13)).date()}"
+    check(s.look() == [] and pages_starts(s) == 0, "an outside run 13 days ago: no pages are started")
+    entry = on_file(w)["pages"]
+    check(entry["why"] == f"outside run on {entry_day}" and entry["tries"] == 0 and entry["slot"] == SUNDAY.isoformat(), f"the slot is passed over with its reason ({entry['why']})")
+    shown = shown_at(after(1), w)
+    check(shown["outside"] == entry_day and shown["why"] == entry["why"], "the page is told the day of the outside run")
+    write_entry(w, "library", local(2027, 1, 17, 7, 0))  # its library is dealt with that week
+    check(s.look(after(7 * 24 * 60)) == [("outside13", "pages")], "a week later, 20 days after it, they are started")
+
+    w = pages_wiki("outside14")
+    recorded(w, SUNDAY - dt.timedelta(days=14))
+    check(schedule.outside_run(w, SUNDAY) == "" and Service(SUNDAY, w).look() == [("outside14", "pages")], "an outside run 14 days ago holds nothing back")
+    w = pages_wiki("ownrun")
+    recorded(w, SUNDAY - dt.timedelta(days=2), by="litwik")
+    check(shown_at(SUNDAY, w)["outside"] == "" and Service(SUNDAY, w).look() == [("ownrun", "pages")], "nor does litwik's own run 2 days ago")
+
+    w = pages_wiki("outsidelater")
+    s = Service(SUNDAY, w)
+    s.jobs.codes["pages"] = 1
+    s.look()
+    runs.record(w, {"started": after(30).isoformat(), "state": "running"})
+    check(s.look(after(61)) == [] and pages_starts(s) == 1 and on_file(w)["pages"]["why"].startswith("outside run on"),
+          "an outside run begun after a failed start holds back the second try too")
+
+
+def test_paused_pages() -> None:
+    w, other = pages_wiki("paused", library=True), pages_wiki("paused2", library=True)
+    for x in (w, other):
+        runs.save(x, {"runs": {"paused": True}})
+    s = Service(SUNDAY, w, other)
+    hold = s.jobs.waits["query"] = threading.Event()
+    check(s.look() == [("paused", "library")], "paused: the library is started")
+    for x in (w, other):  # Resume, while the first library update is still at work
+        runs.save(x, {"runs": {"paused": False}})
+    hold.set()
+    s.ended()
+    check(s.look(after(3 * 24 * 60)) == [("paused2", "library")], "then the other wiki's library")
+    s.ended()
+    days = [s.look(after(m)) for m in range(3 * 24 * 60, 7 * 24 * 60, 6 * 60)]
+    check(not any(days) and pages_starts(s) == 0, "after Resume on a Wednesday no pages are started before the next Sunday")
+    s.jobs.waits["pages"] = threading.Event()
+    got = [s.look(after(7 * 24 * 60)), s.ended(), s.look()]
+    check(got == [[("paused", "library")], None, [("paused", "pages")]], "that Sunday they are, after the library")
+
+
+def test_pages_retry() -> None:
+    w = pages_wiki("pfail")
+    s = Service(SUNDAY, w)
+    s.jobs.codes["pages"] = 1
+    s.look()
+    ran(w, "failed", after(0.1))
+    check(shown_at(after(30), w, s.jobs)["next"] == after(60).isoformat(), "the page is told of the second try")
+    check(s.look(after(59)) == [] and s.look(after(61)) == [("pfail", "pages")] and on_file(w)["pages"]["tries"] == 2, "a failed run is started again after 61 minutes")
+    check(s.look(after(121)) == [("pfail", "pages")] and [s.look(after(60 * h)) for h in (4, 24, 100)] == [[], [], []], "up to three starts in the week")
+
+    w = pages_wiki("pnever")
+    s = Service(SUNDAY, w)
+    s.jobs.codes["pages"] = 1
+    s.look()
+    check(not (w.kb_dir / "pages" / "state.json").exists() and s.look(after(61)) == [("pnever", "pages")], "a job that failed at once, with no state file, is started again")
+
+    w = pages_wiki("pstop")
+    s = Service(SUNDAY, w)
+    s.jobs.waits["pages"] = threading.Event()
+    s.look()
+    s.jobs.stop(on_file(w)["pages"]["run"])
+    ran(w, "stopped", after(0.1))
+    s.scheduler.stop()
+    check([s.look(after(m)) for m in (61, 24 * 60)] == [[], []] and on_file(w)["pages"]["cut"] is False, "one the person stopped is not started again")
+    check(Service(after(61), w).look() == [], "nor by the service started again")
+
+    w = pages_wiki("pcut")
+    s = Service(SUNDAY, w)
+    s.jobs.waits["pages"] = threading.Event()
+    s.look()
+    s.scheduler.stop()
+    ran(w, "stopped", after(0.1))
+    check(on_file(w)["pages"]["cut"] is True, "a run at work when the service stops is marked as cut off")
+    again = Service(after(59), w)
+    check(again.look() == [] and again.look(after(61)) == [("pcut", "pages")] and on_file(w)["pages"]["cut"] is False, "the service started again goes on with it, an hour after its start")
+
+    for name, state, began, expect in (("gonerun", "running", 0.1, True), ("gonefail", "failed", 0.1, True), ("gonedone", "done", 0.1, False),
+                                       ("goneold", "done", -7 * 24 * 60, True), ("gonestop", "stopped", 0.1, False), ("gonenone", "", 0, True)):
+        w = pages_wiki(name)
+        Service(SUNDAY, w).look()
+        if state:
+            ran(w, state, after(began))
+        got = Service(after(61), w).look()
+        check(got == ([(name, "pages")] if expect else []), f"the service restarted, state file {state or 'missing'}{' of an earlier run' if began < 0 else ''}: "
+              f"{'started again' if expect else 'not started again'}")
+
+
+def test_stop_names_it() -> None:
+    from starlette.testclient import TestClient
+
+    servicetoken.ensure()
+    w = make_wiki("atwork")
+    (w.root / "waits.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8")  # (a step's process runs in the wiki's folder)
+    real = jobs_mod.STEP["pages"]
+    jobs_mod.STEP["pages"] = real | {"module": "waits", "argv": []}
+    try:
+        with TestClient(service.create_app({"atwork": w}), base_url="http://127.0.0.1:8765", headers={"X-Litwik": "1", **servicetoken.header()}) as client:
+            started = client.post("/api/wikis/atwork/jobs", json={"step": "pages", "confirmed": True})
+            got = client.post("/api/service/stop", json={})
+            job = client.get("/api/wikis/atwork/pipeline").json()["running"]
+    finally:
+        jobs_mod.STEP["pages"] = real
+    check(started.status_code == 200 and job and job["step"] == "pages", f"a pages job is at work ({started.status_code})")
+    check(got.status_code == 409 and any("Read papers into the wiki" in b for b in got.json()["busy"]), f"stopping the service without force is refused and names it ({got.text})")
+
+
 def scheduler_threads() -> int:
     return sum(t.name == "litwik-schedule" for t in threading.enumerate())
 
@@ -532,7 +731,8 @@ def test_scheduler_thread() -> None:
 
 for test in (test_first_start_waits, test_missed_start, test_two_weeks, test_day_changed, test_switched_off_owes_nothing, test_search_only_wiki_pages,
              test_schedule_settings, test_clock_change, test_starts_due_library, test_search_despite_every_weeks, test_retry_rules, test_service_stopped,
-             test_start_error, test_interrupted_goes_on, test_scheduler_thread, test_only_the_real_service):
+             test_start_error, test_interrupted_goes_on, test_library_then_pages, test_outside_run_first, test_paused_pages, test_pages_retry,
+             test_stop_names_it, test_scheduler_thread, test_only_the_real_service):
     print(f"\n== {test.__name__}")
     test()
 

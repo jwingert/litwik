@@ -22,8 +22,10 @@ A kind with no entry yet gets one at the present slot, so a wiki's first start i
 that is off, or that the wiki cannot take, so that switching it on later owes nothing.
 
 A start that failed, or that was cut off when litwik stopped, is tried again an hour after it, up to three starts at
-one slot. One the person stopped is not. The Scheduler looks every minute and makes at most one start at a time over all
-the wikis it serves; the start is noted before it is made, so none is lost or repeated when litwik ends in between.
+one slot. One the person stopped is not. A wiki's library comes before its pages. No papers are read into the pages of a
+wiki with an outside run (runs.py) in the last 14 days, since both would write the same pages: the slot is passed over,
+with that as its reason. The Scheduler looks every minute and makes at most one start at a time over all the wikis it
+serves; the start is noted before it is made, so none is lost or repeated when litwik ends in between.
 
 Standard library only.
 """
@@ -39,6 +41,7 @@ from typing import TYPE_CHECKING
 
 from . import builder, runs
 from .config import Wiki
+from .jobs import JobError
 
 if TYPE_CHECKING:  # (updates.py imports this module)
     from .jobs import Jobs
@@ -47,6 +50,7 @@ if TYPE_CHECKING:  # (updates.py imports this module)
 KINDS = ("library", "pages")
 TRIES = 3  # starts at one slot, the first one counted
 RETRY_AFTER = dt.timedelta(hours=1)  # from one start to the next try
+OUTSIDE = dt.timedelta(days=14)  # how long after an outside run litwik leaves the wiki's pages alone
 
 
 # ---------------------------------------------------------------------------------------- set times
@@ -177,34 +181,70 @@ def next_start(wiki: Wiki, kind: str, now: dt.datetime) -> dt.datetime | None:
     return at
 
 
-def _broke_off(entry: dict, state: dict | None) -> bool:
+def outside_run(wiki: Wiki, now: dt.datetime) -> str:
+    """When the latest run that is not litwik's own began, in local time, if that is less than 14 days before `now`; else ""."""
+    begun = [runs._when(run.get("started")) for run in runs.status(wiki, now)["history"] if run.get("by") != "litwik"]
+    latest = max((when for when in begun if when is not None), default=None)
+    return latest.astimezone().isoformat() if latest is not None and now - latest < OUTSIDE else ""
+
+
+def pages_job(wiki: Wiki, jobs: Jobs, now: dt.datetime) -> dict | None:
+    """The job the pages entry names, as this run of the service knows it; None when it does not."""
+    run = entries(wiki, now)["pages"]["run"]
+    try:
+        return jobs.get(run) if run else None
+    except JobError:
+        return None
+
+
+def _pages_broke_off(wiki: Wiki, entry: dict, job: dict | None) -> bool:
+    """_broke_off for a pages run: by its job, or, when the service has started again since, by the run's own state file."""
+    from . import pages
+
+    if job:
+        return not job["running"] and not job["ok"] and not job["stopped"]
+    state = pages.state(wiki)
+    if state is None or state.get("state") in ("failed", "running"):
+        return True
+    began, at = runs._when(state.get("started")), runs._when(entry["at"])
+    if began is None or (at is not None and began < at):  # an earlier run's: this one ended before it wrote its own
+        return True
+    return state.get("state") == "stopped" and entry["cut"] is True
+
+
+def _broke_off(wiki: Wiki, kind: str, entry: dict, state: dict | None) -> bool:
     """Whether what the entry started did not end by itself or by the person: it failed, it was cut off, or it never got
-    as far as a run. `state` is the wiki's latest update (Updates.current)."""
+    as far as a run. `state` is the wiki's latest update (Updates.current), or for the pages the entry's job (pages_job)."""
     if not entry["run"]:
         return True
+    if kind == "pages":
+        return _pages_broke_off(wiki, entry, state)
     if not state or state.get("id") != entry["run"]:
         return False
     return state.get("state") in ("failed", "interrupted") or (state.get("state") == "stopped" and entry["cut"] is True)
 
 
 def second_try(wiki: Wiki, kind: str, now: dt.datetime, state: dict | None) -> dt.datetime | None:
-    """When the start made at the present slot is tried again (this can be past), or None when no try is owed."""
+    """When the start made at the present slot is tried again (this can be past), or None when no try is owed. `state`:
+    as in _broke_off."""
     settings = runs.read(wiki)["settings"]
     if _not_possible(wiki, kind, settings):
         return None
     entry = _entries(wiki, settings, now)[kind]
-    if runs._when(entry["slot"]) != _present(settings, kind, now) or not 1 <= entry["tries"] < TRIES or not _broke_off(entry, state):
+    if runs._when(entry["slot"]) != _present(settings, kind, now) or not 1 <= entry["tries"] < TRIES or not _broke_off(wiki, kind, entry, state):
         return None
     return (runs._when(entry["at"]) or runs._when(entry["slot"])) + RETRY_AFTER
 
 
 def shown(wiki: Wiki, kind: str, now: dt.datetime, state: dict | None) -> dict:
-    """What the app shows of one schedule: whether it is on, when it starts next, and why it does not or did not."""
+    """What the app shows of one schedule: whether it is on, when it starts next, why it does not or did not, and for the
+    pages the day of the outside run that holds them back. `state`: as in _broke_off."""
     settings = runs.read(wiki)["settings"]
     on = settings["schedule"]["library"] if kind == "library" else not settings["runs"]["paused"]
     why = _not_possible(wiki, kind, settings)
-    at = None if why else (second_try(wiki, kind, now, state) if kind == "library" else None) or next_start(wiki, kind, now)
-    return {"on": on, "next": at.isoformat() if at else None, "why": why or entries(wiki, now)[kind]["why"], "outside": ""}
+    at = None if why else second_try(wiki, kind, now, state) or next_start(wiki, kind, now)
+    return {"on": on, "next": at.isoformat() if at else None, "why": why or entries(wiki, now)[kind]["why"],
+            "outside": outside_run(wiki, now)[:10] if kind == "pages" else ""}
 
 
 # ---------------------------------------------------------------------------------------- the scheduler
@@ -242,19 +282,33 @@ class Scheduler:
                     entry, state = entries(wiki, now)["library"], self.updates.current(name, wiki)
                     if state and entry["run"] == state["id"]:
                         _put(wiki, "library", entry | {"cut": True}, now)
+                elif (job := self.jobs.running(name)) and not job["stopped"]:
+                    now = self.clock()
+                    entry = entries(wiki, now)["pages"]
+                    if entry["run"] == job["id"]:
+                        _put(wiki, "pages", entry | {"cut": True}, now)
             except Exception as exc:  # noqa: BLE001 - the service stops all the same
                 print(f"schedule: '{name}': {type(exc).__name__}: {exc}", flush=True)
 
     def look(self) -> list[tuple[str, str]]:
         """Make the first start that is owed, and return it as [(wiki name, kind)]; [] when none is, or while a run or
-        a step is at work on any wiki served."""
-        served = list(self.wikis.items())  # (wikis are added and forgotten while this runs)
-        if any(self.updates.running(name) or self.jobs.running(name) for name, _ in served):
+        a step is at work on any wiki served. A wiki's pages wait while its library is due."""
+        served = []
+        for name, wiki in list(self.wikis.items()):  # (wikis are added and forgotten while this runs)
+            try:
+                due(wiki, "pages", self.clock())  # also while something runs: a paused wiki's slot is passed over, so Resume owes nothing
+                served.append((name, wiki))
+            except Exception as exc:  # noqa: BLE001 - the other wikis are still looked at
+                print(f"schedule: '{name}': {type(exc).__name__}: {exc}", flush=True)
+        if any(self.updates.running(name) or self.jobs.running(name) for name in list(self.wikis)):
             return []
         for name, wiki in served:
             try:
-                if self._library(name, wiki, self.clock()):
+                now = self.clock()
+                if self._library(name, wiki, now):
                     return [(name, "library")]
+                if not due(wiki, "library", now)[0] and self._pages(name, wiki, now):
+                    return [(name, "pages")]
             except Exception as exc:  # noqa: BLE001 - the other wikis are still looked at
                 print(f"schedule: '{name}': {type(exc).__name__}: {exc}", flush=True)
         return []
@@ -269,6 +323,18 @@ class Scheduler:
         resume = not first and bool(entries(wiki, now)["library"]["run"])
         return self._begin(wiki, "library", now, first, lambda: self.updates.start(name, wiki, resume=resume, search=True)["id"])
 
+    def _pages(self, name: str, wiki: Wiki, now: dt.datetime) -> bool:
+        """Start reading papers into the wiki's pages when a first or a further try of it is owed (`litwik pages run` goes on by
+        itself with a run that was cut off). With an outside run in the last 14 days the slot is passed over instead."""
+        first = due(wiki, "pages", now)[0]
+        again = None if first else second_try(wiki, "pages", now, pages_job(wiki, self.jobs, now))
+        if not first and (again is None or now < again):
+            return False
+        if outside := outside_run(wiki, now):
+            mark(wiki, "pages", now, tries=0, why=f"outside run on {outside[:10]}")
+            return False
+        return self._begin(wiki, "pages", now, first, lambda: self.jobs.start(name, wiki, "pages", confirmed=True, by="schedule")["id"])
+
     def _begin(self, wiki: Wiki, kind: str, now: dt.datetime, first: bool, start: Callable[[], str]) -> bool:
         """One start, noted before it is made (`start` returns the run's id). Refused because the wiki is busy: the entry
         is put back, and the next look tries again. Any other error is a try used, with the error as its reason."""
@@ -280,7 +346,7 @@ class Scheduler:
         try:
             run = start()
         except Exception as exc:  # noqa: BLE001 - whatever it was, it goes into the wiki's record
-            if isinstance(exc, UpdateError) and exc.status == 409:
+            if isinstance(exc, (UpdateError, JobError)) and exc.status == 409:
                 _put(wiki, kind, before, now)
             else:
                 mark(wiki, kind, now, tries, why=f"{type(exc).__name__}: {exc}")

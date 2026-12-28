@@ -430,6 +430,22 @@ env = os.environ | {"LITWIK_WIKI": str(g.config_path), "PYTHONPATH": str(SRC), "
 # The two commands run as of the test's Wednesday, so that the week they count is the test's own: on the real clock
 # this check failed from the weekly reset of Sunday 2026-11-29 on, when the made-up runs fell into last week.
 PIN = "import datetime as dt, sys; import litwik.runs as r; when = dt.datetime.fromisoformat(sys.argv.pop(1)); r._now = lambda: when; "
+def test_gate_while_litwik_reads() -> None:
+    r = make_wiki("reads")
+    own = {"started": (WED - dt.timedelta(hours=1)).isoformat(), "state": "running", "by": "litwik"}
+    before = runs.gate(r, now=WED)
+    runs.record(r, own)
+    held = runs.gate(r, now=WED, weekly=True)
+    check(held["ok"] is False and held["why"] == "litwik is reading papers into this wiki", f"while litwik reads papers the scheduled run is refused ({held['why']})")
+    check(runs.gate(r, now=WED) == before and before["ok"], "and work asked for by hand is not")
+    check(runs.gate(r, now=WED + dt.timedelta(hours=24), weekly=True)["ok"], "a run still marked running after more than 24 hours holds nothing back")
+    runs.record(r, own | {"state": "done", "ended": WED.isoformat()}, final=True)
+    check(runs.gate(r, now=WED, weekly=True)["ok"], "nor one that has ended")
+    runs.record(r, {"started": WED.isoformat(), "state": "running"})
+    check(runs.gate(r, now=WED, weekly=True)["ok"], "nor the scheduled run's own status")
+
+
+test_gate_while_litwik_reads()
 said = subprocess.run([sys.executable, "-c", PIN + "sys.exit(r.main(sys.argv[1:]))", WED.isoformat(), "gate", "--json"],
                       env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
 picked = subprocess.run([sys.executable, "-c", PIN + "import litwik.batch as b; sys.exit(b.main())", WED.isoformat(), "select", "99", "--n", "10"],

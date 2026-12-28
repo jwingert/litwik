@@ -67,6 +67,8 @@ does not know are kept and shown as they are.
                                         and `litwik flows run --weekly` before it starts: no batch is handed out past
                                         the caps. `paused` stops only the scheduled run (--weekly), not a batch asked
                                         for by hand; a step of the scheduled run gives --weekly --allowance-now.
+                                        --weekly is also refused while litwik's own run reads papers into the wiki
+                                        (the latest status, by "litwik", is running): both write the same pages.
 
 The gate holds the caps in code, as far as they are measured: the week's use is what the runs recorded (a run still
 going counts with the allowance_after of its latest step, or of the run, and with what its steps cost, so a run
@@ -490,7 +492,7 @@ def week(runs: list[dict], settings: dict, now: dt.datetime) -> dict:
 def gate(wiki: config.Wiki, allowance_now: float | None = None, now: dt.datetime | None = None, weekly: bool = False) -> dict:
     """Whether the wiki's runs may take on more work this week, as far as it is measured: {"ok", "why", "points_used",
     "points_left", "usd_left", "papers_max", ...}. Not when the scheduled run is paused (`weekly`: the work is the
-    scheduled run's; work asked for by hand is not held back by the pause); when the week's runs have used the weekly
+    scheduled run's; work asked for by hand is not held back by the pause), or while litwik itself reads papers into the wiki; when the week's runs have used the weekly
     cap (a run still going counts with what it has recorded, and with the use since its start when `allowance_now`, the
     week's total use in percent now, is given); when the dollar cap is reached; or when the week's total use is at the
     ceiling. papers_max is what the caps leave at the measured points (and dollars) a paper."""
@@ -521,7 +523,9 @@ def gate(wiki: config.Wiki, allowance_now: float | None = None, now: dt.datetime
     if usd_left is not None:
         papers = min(papers, fit(usd_left, rates["usd_per_paper"]))
     why = ""
-    if weekly and limits["paused"]:
+    if weekly and latest and latest.get("by") == "litwik" and latest["state"] == "running" and not latest["stale"]:
+        why = "litwik is reading papers into this wiki"
+    elif weekly and limits["paused"]:
         why = "the scheduled run is paused ([runs] paused in wiki.toml)"
     elif allowance_now is not None and allowance_now >= ceiling:
         why = f"the week's total use is {allowance_now:g}%, at or past the ceiling of {ceiling:g}%"
