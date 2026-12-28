@@ -461,6 +461,36 @@ def cmd_publish(conn, names: list[str]) -> int:
     return code
 
 
+def _headings(doc: _Doc) -> Counter:
+    """How often each heading stands on a page, written as '## text'. Unlike _Doc.heads, which holds the lines a split may
+    name, this takes every form of a Markdown heading: also indented up to three spaces, closed with #s, or underlined
+    with = or -. The evidence table and code fences have none."""
+    out: Counter = Counter()
+    fence = ""
+    para: list[str] | None = []  # the paragraph so far, which an underline makes a heading; None in a list, quote or table
+    for i, line in enumerate(doc.lines):
+        if doc.in_region(i):
+            para = []
+        elif fence:
+            if re.fullmatch(rf"[ \t]*{re.escape(fence)}{fence[0]}*[ \t]*", line):
+                fence = ""
+        elif m := re.match(r"[ \t]*(`{3,}(?=[^`]*$)|~{3,})", line):
+            fence, para = m.group(1), []
+        elif m := re.match(r" {0,3}(#{1,6})[ \t]+(\S.*?)(?:[ \t]+#+)?[ \t]*$", line):
+            out[f"{m.group(1)} {' '.join(m.group(2).split())}"] += 1
+            para = []
+        elif para and (m := re.match(r" {0,3}(=+|-+)[ \t]*$", line)):
+            out[f"{'#' if m.group(1)[0] == '=' else '##'} {' '.join(' '.join(para).split())}"] += 1
+            para = []
+        elif not line.strip() or re.match(r" {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$", line):  # blank, or a rule
+            para = []
+        elif re.match(r" {0,3}(?:[>|<]|(?:[-*+]|\d{1,9}[.)])[ \t])", line):
+            para = None
+        elif para or (para is not None and not re.match(r" {0,3}\t| {4}", line)):  # an indented first line is code
+            para.append(line)
+    return out
+
+
 def worse(old: str, new: str) -> list[str]:
     """What a rewritten page lost against the page it replaces, one line per loss: another type, fewer words, fewer
     Contradiction callouts or Open question callouts, and each heading that is gone. The evidence table does not count:
@@ -475,8 +505,7 @@ def worse(old: str, new: str) -> list[str]:
                         ("Open question callout", lambda t: len(OPEN_QUESTION.findall(t)))):
         if (lost := count(prose) - count(rewritten)) > 0:
             out.append(_n(lost, f"fewer {word}"))
-    heads, kept = (Counter(f"{'#' * level} {' '.join(text.split())}" for _, level, text in d.heads) for d in (a, b))
-    out += [f"heading lost: {h}" for h in (heads - kept).elements()]
+    out += [f"heading lost: {h}" for h in (_headings(a) - _headings(b)).elements()]
     return out
 
 

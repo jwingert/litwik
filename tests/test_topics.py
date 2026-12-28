@@ -751,6 +751,19 @@ def test_worse_each_loss() -> None:
     check(topics.worse(OLD, ten) == ["10 fewer words"], f"ten words fewer ({topics.worse(OLD, ten)})")
     twice = OLD.replace("## Related", "### In layer 2/3\n\n## Related")
     check(topics.worse(twice, more) == ["heading lost: ### In layer 2/3"], "one of two equal headings lost: one line")
+    for what, head, want in (("an indented", "  ## Layers", "## Layers"), ("a closed", "## Layers ##", "## Layers"),
+                             ("an underlined", "Layers\n------", "## Layers"),
+                             ("a two-line underlined", "Layers and\ncells\n===", "# Layers and cells")):
+        with_head = OLD.replace("## Related", f"{head}\n\n## Related")
+        got = topics.worse(with_head, more)
+        check(got == [f"heading lost: {want}"], f"{what} heading lost: one line ({got})")
+        check(topics.worse(with_head, more.replace("## Related", f"{want}\n\n## Related")) == [],
+              f"{what} heading written as '{want}' is no loss")
+    for what, text in (("a rule after a blank line", "Text.\n\n---"), ("a rule after a list", "- one\ntwo\n---"),
+                       ("a rule after a callout", "> one\n---"), ("a rule after a table", "| a |\n|---|\n| b |\n---"),
+                       ("code", "```\n## Not one\n~~~\nNor this\n---\n```"), ("indented code", "    ## Not one")):
+        got = topics.worse(OLD.replace("## Related", f"{text}\n\n## Related"), more)
+        check(got == [], f"{what} is no heading ({got})")
     notes = "\n".join([topics.START.format("notes"), "## Notes", PROSE, topics.END, ""])
     got = topics.worse(OLD.replace("## Related", notes + "\n## Related"), OLD)
     check(len(got) == 2 and "fewer words" in got[0] and got[1] == "heading lost: ## Notes",
