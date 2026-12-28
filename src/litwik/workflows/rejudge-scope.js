@@ -1,7 +1,7 @@
 export const meta = {
   name: 'rejudge-scope',
   description: 'Judge blind, from the full text, whether papers the first reader called borderline are in scope; a paper judged out gets a second independent judge',
-  whenToUse: 'CLAUDE.md section 6, Borderline papers, after a batch: args { vault, textDir, papers: [citekey, ...], model?, effort? }',
+  whenToUse: 'CLAUDE.md section 6, Borderline papers, after a batch: args { vault, textDir, papers: [citekey, ...], topic?, model?, effort? }',
   phases: [
     { title: 'Judge', detail: 'one blind judge per paper' },
     { title: 'Second judge', detail: 'another blind judge for every paper the first put out of scope' },
@@ -32,6 +32,9 @@ const JUDGED = {
   required: ['citekey', 'in_scope', 'confidence', 'rule', 'reason', 'quote'],
 }
 
+// The AC wiki's rules (no args.topic) set conditions worth naming; another wiki's rules speak for themselves.
+const CONDITIONS = args.topic ? '' : ' (for a non-auditory area: active or moving behavior, or arousal during behavior; for part 3: brainwide state or movement signals that bear on sensory cortex, or a measurement method central to this literature)'
+
 const prompt = (p) => `You are deciding whether one scientific paper belongs in a research wiki, from its full text and the wiki's scope rules. This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only. Write no files.
 
 Paper: ${p.citekey}.
@@ -39,7 +42,7 @@ Full text with every figure legend: ${p.text} (read it in parts if a read stops 
 The scope rules are the "rules" string in ${RULES}. Read them first, word by word; they are the only standard.
 
 1. Read the abstract, the Methods, and enough of the Results and legends to know what was recorded, manipulated and measured, in which species and areas, and under which behavioral or state conditions.
-2. Decide. Judge what the study itself manipulates or measures, not what its topic is near to, and not what its Discussion or Introduction mentions. Ask which numbered part of the rules it falls under and whether each condition that part sets is met (for a non-auditory area: active or moving behavior, or arousal during behavior; for part 3: brainwide state or movement signals that bear on sensory cortex, or a measurement method central to this literature). Then ask whether any line of OUT OF SCOPE applies.
+2. Decide. Judge what the study itself manipulates or measures, not what its topic is near to, and not what its Discussion or Introduction mentions. Ask which numbered part of the rules it falls under and whether each condition that part sets is met${CONDITIONS}. Then ask whether any line of OUT OF SCOPE applies.
    A paper is in scope when a part of the rules covers what it measured, even if that is not the paper's main point. It is out of scope when no part does. When the rules leave it open, decide for the reading you find better supported and say "low" confidence.
 3. Return: the citekey; in_scope; confidence (high: the rules settle it; medium: a reasonable reader could differ on one condition; low: the rules leave it open); "rule" (the part of the rules that decides it, in a few words); "reason" (at most 40 words: what the study measured and why that meets or fails the rule); "quote" (the full-text sentence that settles it, verbatim, at most 40 words).
 

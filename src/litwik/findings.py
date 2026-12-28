@@ -34,6 +34,7 @@ import sys
 import time
 from pathlib import Path
 
+from .builder import scope
 from .common import KB_DIR, WIKI, connect
 
 WORK = KB_DIR / "findings"
@@ -186,6 +187,8 @@ def cmd_candidates(conn, citekeys: list[str], k: int) -> int:
                        "pairs": pairs})
         print(f"  {key}: {len(fs)} general findings, {pairs} candidate pairs")
     args = {"claimsInput": str(KB_DIR / "claims" / "input"), "findingsRoot": str(WORK), "papers": papers}
+    if topic := scope(WIKI)["topic"]:  # the AC wiki has none, and keeps its own prompt
+        args["topic"] = topic
     (WORK / "args.json").write_text(json.dumps(args, indent=1), encoding="utf-8")
     print(f"wrote {len(papers)} candidate files under {WORK / 'input'}; workflow args in {WORK / 'args.json'}")
     return 1 if missing else 0

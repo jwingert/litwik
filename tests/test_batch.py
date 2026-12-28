@@ -8,12 +8,15 @@ in the real wiki or its knowledge base is read or written. Exit code 0 when ever
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
+import math
 import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -30,6 +33,9 @@ SOURCES = VAULT / "wiki" / "sources"
 for d in (SOURCES, VAULT / "raw" / "papers", VAULT / "discovery", T / "kb"):
     d.mkdir(parents=True, exist_ok=True)
 batch.VAULT, batch.SOURCES = VAULT, SOURCES
+# a scope file without a topic, as the AC wiki's, whichever wiki LITWIK_WIKI names
+(T / "scope.json").write_text(json.dumps({"rules": "Running and tones."}), encoding="utf-8")
+common.WIKI = dataclasses.replace(common.WIKI, files={**common.WIKI.files, "scope": T / "scope.json"})
 batch.WORK, batch.RUNS = T / "kb" / "ingest", T / "kb" / "runs"
 batch.s3_listing = lambda pmcid: (pmcid, {"xml": True, "pdf": False, "imgs": 0})  # no network
 RESULTS: list[tuple[bool, str]] = []
@@ -79,6 +85,30 @@ check(sorted(picked) == ["W1", "W3"], f"a new paper and a removed one included a
 check("W2" not in picked, "an indexed paper is not picked")
 check("W5" not in picked, "nor a paper with a source page, indexed or not")
 check("W4" not in picked, "nor a removed paper that is still excluded")
+
+
+
+def test_ac_unchanged() -> None:
+    """A wiki without a topic keeps its way of scoring papers and its readers' args."""
+    cites = 10 / (int(time.strftime("%Y")) + 1 - 2020)
+    want = round(0.9 ** 3 * math.log1p(cites), 3)
+    got = [(p["source"], p["priority"]) for p in batch.load(T / "kb" / "ingest" / "t1" / "selected.json")]
+    check(got == [("priority", want)] * 2, f"the scores are those of `priority`, as before ({got}, {want})")
+    b = batch.bdir("t1")
+    (b / "text").mkdir()
+    (b / "text" / "beta-2020-tones.txt").write_text("Running.", encoding="utf-8")
+    (b / "keys.tsv").write_text("beta-2020-tones\t10.1/new\tPMC1\n", encoding="utf-8")
+    batch.save(b / "meta.json", [{"openalex_candidate": "W1", "openalex": "W1", "title": "Tones", "year": 2020, "pm_year": "2020", "journal": "J",
+                                  "pm_authors": ["Beta B"], "oa_authors": []}])
+    quiet(batch.cmd_read_args, "t1")
+    paper = {"citekey": "beta-2020-tones", "title": "Tones", "year": 2020, "journal": "J", "first_author": "Beta",
+             "text": str(b / "text" / "beta-2020-tones.txt"), "supp": [], "suppText": [], "reason": None, "jev": "none"}
+    check(batch.load(b / "read-args.json") == {"vault": str(VAULT), "papers": [paper]}, "the read args are as before, with no topic or tags")
+    check(batch.allowed_tags() == batch.ALLOWED, "and the tags are the vocabulary's")
+
+
+print("\n== 1b. test_ac_unchanged")
+test_ac_unchanged()
 
 print("\n== 2. select: the user's queue")
 (T / "kb" / "runs").mkdir(parents=True, exist_ok=True)
@@ -492,8 +522,6 @@ check([(d["openalex"], d["decision"], d["paper_kind"], d["screened_by"]) for d i
       and any(a[:2] == ("discover", "import") for a in imports), "it stays in scope with its kind, so it is listed and searchable, and not picked again")
 
 print("\n== 13. test_select_queues_requested")
-import dataclasses  # noqa: E402
-
 from litwik import runs as runs_mod  # noqa: E402
 from litwik import usage as usage_mod  # noqa: E402
 

@@ -15,7 +15,7 @@ if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('inte
 
 // args (litwik topics route writes them to <kb dir>/topics/args.json):
 //   { pages: [{ page, input, wikiPage, outPage, outMembers, review, members, candidates }], claimsInput, topicsRoot,
-//     sources, index, date, effort?, maxTurns?, model? }
+//     sources, index, date, topic?, effort?, maxTurns?, model? }
 const EFFORT = { rewrite: 'medium', review: 'medium', fix: 'medium', ...(args.effort || {}) }
 const TURNS = { rewrite: 120, review: 80, fix: 80, ...(args.maxTurns || {}) }
 // Named, so that the writers are the same whoever runs the script. Left out, these agents took the model of the session
@@ -43,8 +43,11 @@ const FIXED = {
   required: ['page', 'fixed', 'not_fixed'],
 }
 
+// The AC wiki's scope file has no topic: its prompt keeps its words.
+const SUBJECT = args.topic ? `a research wiki on ${args.topic}` : 'a research wiki on how behavioural state, movement, task engagement and context shape sensory processing'
+
 function rewritePrompt(p) {
-  return `You are integrating newly ingested papers into one topic page of a research wiki on how behavioural state, movement, task engagement and context shape sensory processing. ${ONE_STEP}
+  return `You are integrating newly ingested papers into one topic page of ${SUBJECT}. ${ONE_STEP}
 
 The page: ${p.wikiPage} (read it whole; do not edit it). Its input: ${p.input}, a JSON object with the page's current members (the verified general findings already assigned to it), the new candidates routed to it by their tags (${p.candidates}), and the links that involve a new candidate (replicates, extends, qualifies, conflicts, with a confidence and a note). Every finding gives its paper (citekey), its scope (species, area, layer, cell type, state variable, direction) and what the paper did about the other state variables. New candidates also give up to two evidence items: the exact sentence each quotes (span), with its passage id and figure. Current members give no quotes, because those were checked when they joined the page; if you need a member's exact wording, its paper's text is in ${args.claimsInput}/<citekey>.txt. The wiki's rules are in its CLAUDE.md (sections 2, 3 and 5): follow them.
 

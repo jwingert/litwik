@@ -7,10 +7,13 @@ text/ (readable text for the readers), read-args.json, keys-in.txt (papers in sc
 
 Selection (adopted 2026-11-22, the human's choice: the most on-topic and essential works first, working outwards):
   1. the user's queue (<kb dir>/runs/queue.jsonl, written by `litwik runs queue` and the app), in queue order;
-  2. kept primary articles with PMC full text, by `priority`: focus on the wiki's question (animal auditory physiology
+  2. new papers (`is_new`: added after the wiki's first week, and published last year or later), best first;
+  3. the other kept primary articles with PMC full text. The AC wiki (a scope file without a topic) scores papers by
+     `priority`: focus on the wiki's question (animal auditory physiology
      first, then human auditory and animal other-sense work together, then the rest; animal physiology above human-only; awake above anesthetized) times importance (citations
      per year, and links to the corpus's own citation network). `tier` (1 = auditory x state x neural data, 2 = other
-     senses or methods, 3 = the rest) is reported, not used to order.
+     senses or methods, 3 = the rest) is reported, not used to order. Every other wiki scores them by
+     `general_priority`: the screening's probability times that importance.
   Only papers whose JATS XML is in NCBI's PMC dataset on AWS are taken (the ingest reads XML).
 
 Usage, from inside the wiki:
@@ -49,8 +52,10 @@ from __future__ import annotations
 
 import argparse
 import collections
+import datetime as dt
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -64,7 +69,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import ties
-from .common import KB_DIR, SOURCES, VAULT, connect
+from .common import KB_DIR, SOURCES, VAULT, connect, migrate_candidates
 
 WORK = KB_DIR / "ingest"
 RUNS = KB_DIR / "runs"
@@ -84,6 +89,33 @@ VOCAB = {  # CLAUDE.md section 4; status/ tags are not the reader's to set
     "method": "ephys two-photon widefield whole-cell optogenetics chemogenetics photometry-miniscope inactivation "
               "pupillometry face-video encoding-model eeg-meg fmri intracranial"}
 ALLOWED = {f"{k}/{v}" for k, vs in VOCAB.items() for v in vs.split()}
+
+
+def topic() -> str:
+    """What the wiki is about, from its scope file; '' for the AC wiki, which keeps its own prompts, tags and scores."""
+    from .builder import scope
+    from .common import WIKI
+    return scope(WIKI)["topic"]
+
+
+def allowed_tags() -> set[str]:
+    """The tags a reader may set: the AC wiki's vocabulary, or the tags of the wiki's own facets file (its tag_map).
+    status/ tags are not the reader's to set."""
+    if not topic():
+        return ALLOWED
+    from .common import WIKI
+    path = WIKI.file("facets")
+    tag_map = load(path).get("tag_map") if path.is_file() else None
+    return {t for t in tag_map or {} if not t.startswith("status/")}
+
+
+def facet_rows() -> dict[str, dict]:
+    """OpenAlex id -> its line of discovery/facet-tags.jsonl. A wiki without that file has no tags there."""
+    path = VAULT / "discovery" / "facet-tags.jsonl"
+    if not path.is_file():
+        return {}
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return {d["openalex"]: d for d in rows}
 
 
 def bdir(batch: str) -> Path:
@@ -145,8 +177,23 @@ def priority(f: dict, cites_per_year: float, links: int) -> float:
     focus = max(focus, 0.3 * max(g("state_measurement_method"), g("method_pupillometry"), g("method_face_video")))
     focus *= (0.6 if g("humans_only") >= 0.5 else 1.0) * (1.0 if g("awake_behaving") >= 0.5 else 0.8)
     focus *= 0.5 if g("clinical_focus") >= 0.5 else 1.0
-    import math
     return focus * math.log1p(max(0.0, cites_per_year)) * (1 + 0.25 * links)
+
+
+def general_priority(probability: float | None, cites_per_year: float, links: int) -> float:
+    """`priority` for a wiki with a topic of its own: the screening's probability that the paper is in scope (0.5 when it
+    has none) times the same importance."""
+    p = 0.5 if probability is None else probability
+    return p * math.log1p(max(0.0, cites_per_year)) * (1 + 0.25 * links)
+
+
+def is_new(row: dict, first: str, year_now: int) -> bool:
+    """Whether a candidate is a new paper, read before the backlog: published last year or later (journals date some
+    papers a year ahead), and added more than 7 days after `first`, the day of the wiki's first record. `first` is ''
+    when the wiki has records from before days were kept: then every record with a day came after its start."""
+    if not row["added"] or (row["year"] or 0) < year_now - 1:
+        return False
+    return not first or (dt.date.fromisoformat(row["added"]) - dt.date.fromisoformat(first)).days > 7
 
 
 def queue() -> list[str]:
@@ -213,19 +260,18 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
         served = run_settings["queue_requested_from"]  # empty: every served wiki
         print(f"queued from lab requests: {len(usage.queue_top(WIKI, requested, served=served))}")
     conn = connect()
-    fac = {}
-    for line in (VAULT / "discovery" / "facet-tags.jsonl").read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            d = json.loads(line)
-            fac[d["openalex"]] = d.get("facets") or {}
+    migrate_candidates(conn)
+    fac = {oa: d.get("facets") or {} for oa, d in facet_rows().items()}
     done = set()
     # a paper indexed ahead of the wiki (litwik ahead) has no source page: it is still to be ingested
     paged = " WHERE coalesce(source_page, '') != ''" if "source_page" in {r[1] for r in conn.execute("PRAGMA table_info(papers)")} else ""
     for doi, pmcid, oa in conn.execute(f"SELECT doi, pmcid, openalex FROM papers{paged}"):
         done |= {(doi or "").lower(), (pmcid or "").upper(), (oa or "").upper()} - {""}
     cols = "openalex, doi, pmid, pmcid, title, year, venue, cited_by, species, areas, themes, first_author, reason, " \
-           "paper_kind, type, decision, citekey, duplicate_of, found_via"
+           "paper_kind, type, decision, citekey, duplicate_of, found_via, added, score"
     cand = {r["openalex"]: dict(r) for r in conn.execute(f"SELECT {cols} FROM candidates")}
+    days = [r["added"] or "" for r in cand.values()]
+    first = min(days, default="")  # '' when any record has no day
 
     pages = {p.stem for p in SOURCES.glob("*.md")}
 
@@ -256,14 +302,20 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
     pool = [r for r in cand.values() if r["decision"] == "include" and not r["duplicate_of"] and r["pmcid"]
             and r["paper_kind"] in kinds and (r["type"] in (None, "", "article", "review")) and not taken(r)
             and r["openalex"] not in why and r["openalex"] not in outside]
-    score = {}
+    score, general = {}, bool(topic())
     for r in pool:
         cites = (r["cited_by"] or 0) / max(1, year_now + 1 - (r["year"] or year_now))
         f = fac.get(r["openalex"], {})
         links = len(set(re.findall(r"(?:cites|refs):(W\d+)", r["found_via"] or "")))
-        why[r["openalex"]] = ("priority", tier(f), cites)
-        score[r["openalex"]] = priority(f, cites, links)
-    order += sorted(pool, key=lambda r: -score[r["openalex"]])
+        why[r["openalex"]] = ("new" if is_new(r, first, year_now) else "priority", tier(f), cites)
+        score[r["openalex"]] = general_priority(r["score"], cites, links) if general else priority(f, cites, links)
+
+    def newest(r) -> tuple:
+        """New papers have few citations or none, so many score 0: the probability orders those, then the later id."""
+        oa = r["openalex"]
+        return score[oa], 0.5 if r["score"] is None else r["score"], len(oa), oa
+    order += sorted((r for r in pool if why[r["openalex"]][0] == "new"), key=newest, reverse=True)
+    order += sorted((r for r in pool if why[r["openalex"]][0] == "priority"), key=lambda r: -score[r["openalex"]])
     picked, i = [], 0
     with ThreadPoolExecutor(8) as ex:
         while len(picked) < n and i < len(order):
@@ -543,11 +595,7 @@ def supplement_texts(b: Path, files: list[Path]) -> list[str]:
 def cmd_read_args(batch: str) -> int:
     b = bdir(batch)
     meta = load(b / "meta.json")
-    tags = {}
-    for line in (VAULT / "discovery" / "facet-tags.jsonl").read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            d = json.loads(line)
-            tags[d["openalex"]] = d
+    tags = facet_rows()
     conn = connect()
     papers, missing = [], []
     for (key, doi, pmcid), m in zip(keys_tsv(b), meta):
@@ -566,6 +614,8 @@ def cmd_read_args(batch: str) -> int:
                        "reason": row[0] if row else "",
                        "jev": ", ".join(f"{k} {v:.2f}" for k, v in sorted(t.items(), key=lambda kv: -kv[1])) or "none"})
     args = {"vault": str(VAULT), "papers": papers}
+    if about := topic():
+        args |= {"topic": about, "tags": sorted(allowed_tags())}
     save(b / "read-args.json", args)
     print(f"{len(papers)} papers with text; missing text: {missing}; written {b / 'read-args.json'}")
     return 0
@@ -625,7 +675,7 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
     meta = load(b / "meta.json")
     conn = connect()
     ins, excl, wait, hold, other = [], [], [], [], []
-    again, queued_now = second_reading(b), set(queue())
+    again, queued_now, allowed, about = second_reading(b), set(queue()), allowed_tags(), topic()
     for (key, doi, pmcid), m in zip(keys_tsv(b), meta):
         r = res.get(key)
         if r is None:
@@ -650,10 +700,10 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
                 hold.append({"openalex": m["openalex_candidate"], "citekey": key, "title": m.get("title") or "", "why": why,
                              "batch": batch, "when": date})
                 continue
-        bad = [t for t in r.get("tags", []) if t not in ALLOWED]
+        bad = [t for t in r.get("tags", []) if t not in allowed]
         if bad:
             print(f"  {key}: tags outside the vocabulary dropped: {bad}")
-        r["tags"] = [t for t in dict.fromkeys(r.get("tags", [])) if t in ALLOWED]
+        r["tags"] = [t for t in dict.fromkeys(r.get("tags", [])) if t in allowed]
         if not r.get("in_scope"):
             cand = conn.execute("SELECT themes, species, areas, paper_kind FROM candidates WHERE openalex = ?",
                                 (m["openalex_candidate"],)).fetchone()
@@ -693,7 +743,7 @@ def cmd_drafts(batch: str, results: str, date: str) -> int:
         print(f"  {key}: written ({figs}, {len(imgs)} images)")
     (b / "keys-in.txt").write_text("\n".join(ins) + "\n", encoding="utf-8", newline="\n")
     if wait:
-        save(b / "rejudge-args.json", {"vault": str(VAULT), "textDir": str(b / "text"), "papers": wait})
+        save(b / "rejudge-args.json", {"vault": str(VAULT), "textDir": str(b / "text"), "papers": wait} | ({"topic": about} if about else {}))
         print(f"  {len(wait)} borderline papers wait for a second reading: rejudge-scope.js with {b / 'rejudge-args.json'}, its "
               f"result saved as {b / 'rejudge-results.json'}, then drafts again: {', '.join(wait)}")
     new = [h for h in hold if h["openalex"] not in held()]
@@ -1520,7 +1570,7 @@ def cmd_cost(dirs: list[str]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(prog="litwik batch", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("select", help="the next papers: the user's queue, then priority tiers")
+    p = sub.add_parser("select", help="the next papers: the user's queue, new papers, then the rest by priority")
     p.add_argument("batch")
     p.add_argument("--n", type=int, default=100)
     p.add_argument("--kinds", default="primary", help="paper kinds, comma-separated (primary, review, methods)")

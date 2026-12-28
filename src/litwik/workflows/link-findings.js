@@ -10,7 +10,7 @@ export const meta = {
 if (typeof host === 'undefined' || host.name !== 'litwik') throw new Error('link-findings runs under litwik: litwik flows run link-findings <args.json>')
 
 // args (litwik findings candidates writes them to <kb dir>/findings/args.json):
-//   { claimsInput, findingsRoot, papers: [{ citekey, input, out, pairs }], effort?, maxTurns?, model? }
+//   { claimsInput, findingsRoot, papers: [{ citekey, input, out, pairs }], topic?, effort?, maxTurns?, model? }
 const LINKED = {
   type: 'object',
   properties: {
@@ -25,8 +25,11 @@ const TURNS = args.maxTurns || 60
 // that ran them: Opus for batches 1 to 3 (CLAUDE.md: linking runs on Opus), and whatever a later session happened to be.
 const MODEL = args.model || 'opus'
 
+// The AC wiki's scope file has no topic: its prompt keeps its words.
+const SUBJECT = args.topic ? `a research wiki on ${args.topic}` : 'a research wiki on how behavioural state, movement, task engagement and context shape sensory processing'
+
 function linkPrompt(p) {
-  return `You are linking one paper's results to results of other papers, for a research wiki on how behavioural state, movement, task engagement and context shape sensory processing. This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only.
+  return `You are linking one paper's results to results of other papers, for ${SUBJECT}. This is one step of a larger run. The main session answers the user's questions; your part is this one paper and this step only.
 
 The JSON file ${p.input} holds this paper's general findings (citekey ${p.citekey}). Each has its scope (species, area, layer, cell type, state variable, direction), what the paper did about the other state variables ("other_states"), its main evidence (claims, each with the exact sentence it quotes), and candidate findings of other papers in the same form. There are ${p.pairs} pairs.
 

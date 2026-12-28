@@ -39,6 +39,7 @@ import sys
 import time
 from pathlib import Path
 
+from .builder import scope
 from .common import KB_DIR, SOURCES, VAULT, WIKI, connect, frontmatter, short_cite
 from .findings import families
 
@@ -246,6 +247,8 @@ def cmd_route(conn, citekeys: list[str], only: list[str] | None = None, allow: s
         print(f"    {name}: {len(cur)} members, {len(fs)} new candidates, {len(links)} links among them")
     args = {"pages": items, "claimsInput": str(KB_DIR / "claims" / "input"), "topicsRoot": str(WORK),
             "sources": str(SOURCES), "index": str(INDEX), "date": time.strftime("%Y-%m-%d")}
+    if topic := scope(WIKI)["topic"]:  # the AC wiki has none, and keeps its own prompt
+        args["topic"] = topic
     (WORK / "args.json").write_text(json.dumps(args, indent=1), encoding="utf-8")
     print(f"wrote {len(items)} page inputs under {WORK / 'input'}; workflow args in {WORK / 'args.json'}")
     return 0
