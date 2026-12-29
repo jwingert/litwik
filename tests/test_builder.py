@@ -254,7 +254,7 @@ check(json.loads(facets5.read_text(encoding="utf-8"))["questions"]["holistic_in_
       "a question someone worded themselves is never reworded")
 call("/api/builder/wikis/reword", method="DELETE")
 
-print("\n== 5b. The wiki's focus: a core topic and a number of ties, set from the Database page")
+print("\n== 5b. The wiki's focus: a core topic and a number of ties, set on Build")
 status, none = call(f"{W}/builder/focus")
 check(status == 200 and none == {"on": False, "core": "", "tags": [], "ties": 0, "questions": 0, "words": False, "keep": 0},
       "a wiki without a focus says so")

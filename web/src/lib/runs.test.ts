@@ -274,6 +274,7 @@ describe("litwik's own schedules", () => {
     expect(why('no knowledge base yet', null)).toBe('no knowledge base yet');
     expect(why('OSError: the disk is full')).toBe('OSError: the disk is full');
     expect(why('outside run on 2027-01-02', next, '2027-01-02')).toBe('');
+    expect(why('outside run on 2027-01-02')).toBe('');
     expect(why('paused', null, '', false)).toBe('');
     expect(whyText(undefined)).toBe('');
   });

@@ -168,7 +168,7 @@ and `/api/spend`.
     pages_time = "07:00"
     pages_cap_usd = 100          # the most page reading may cost a week, in list-price dollars
     [runs]
-    paused = false               # true: no papers are read into the pages, by litwik or by the outside run
+    paused = false               # true: no scheduled reading into the pages, by litwik or by the outside run
     ```
   - *Times.* A schedule starts on its day at its time, by the local clock. One thing runs at a time over all the wikis
     served, and a wiki's library comes before its pages. The first start is the next set day, never the moment litwik
@@ -187,6 +187,7 @@ and `/api/spend`.
     calls borderline gets a second, blind reading in the same run: two judges against it leave it out, otherwise it is
     read. A rewritten topic page that lost something the old one had, or kept a problem its review found, is not
     published; it is tried once more, then named in the digest. New topic pages are suggested on Manage, not made.
+    Reviews and commentaries stay in scope and searchable, and are read only when requested.
   - *Two limits*, both set under Spending on Manage:
     - **Wiki pages**, a week, for each wiki ($100 to begin with): what every agent litwik ran on that wiki has cost since the
       week's set time, at list prices, also when your Claude plan covers it and nothing is billed. Agents at work when
@@ -197,7 +198,7 @@ and `/api/spend`.
     - litwik works both out from tokens and list prices. A provider's own limit on a key is the firm one: set it there too.
   - *The outside run* is the other way to have papers read ("The outside run", below). litwik reads no papers into the
     pages of a wiki where one was recorded in the last 14 days, since both would write the same pages: Manage shows its
-    day in place of the next start. Library updates go on.
+    day in place of the next start. Library updates go on. This and `paused` hold only scheduled starts: **Run now** reads at once.
   - *The record.* `<kb dir>/schedule.json` holds the set time last dealt with, the starts made at it and why one failed
     or was passed over; `<kb dir>/pages/state.json` how far the latest reading has come. A reading that was cut off is
     gone on with by the next one.

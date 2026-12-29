@@ -100,7 +100,7 @@ first-run page), and gives the URL (`http://hyena:8766`), a name (`lab-ac`) and 
 
 - [Install](docs/install.md): the download, other programs, a checkout, Linux, the weekly run.
 - [Wikis and the command line](docs/wikis.md): what a wiki is, starting one, running the tools.
-- [Build, Database and Wiki](docs/build.md): making a wiki and keeping it up to date.
+- [Build, Manage and Wiki](docs/build.md): making a wiki and keeping it up to date.
 - [The app](docs/app.md): Library, Search, Reader, Write, Agents.
 - [The local service](docs/service.md): its routes, the chat's limits, the MCP server.
 - [The lab server](docs/lan-server.md): serving a wiki to the lab, adding members, connecting.

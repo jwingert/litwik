@@ -85,7 +85,7 @@ export function PagesRow({ wiki, u, runs }: RowProps): JSX.Element {
           </button>
         )
       }
-      last={last && !job ? <Last when={last.ended || last.started || ''} text={r.runText(last)} badge={last.state === 'done' ? null : r.stateBadge(last)} note={last.stopped_on} /> : null}
+      last={last && !job ? <Last when={last.ended || last.started || ''} text={r.runText(last)} badge={last.state === 'done' ? null : r.stateBadge(last)} note={/^\$.* left this week$/.test(last.stopped_on ?? '') ? 'Weekly limit' : last.stopped_on} /> : null}
     >
       {job ? (
         <div className="lean__progress">

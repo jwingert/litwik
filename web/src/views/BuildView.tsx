@@ -251,7 +251,7 @@ export function BuildView(): JSX.Element {
         ) : null}
         {changes?.any && !active ? (
           <>
-            <button type="button" className="btn" disabled={saving || problem !== ''} title="Keep the changes without building now. The next build or refresh applies them." onClick={() => void act(saveScope)}>
+            <button type="button" className="btn" disabled={saving || problem !== ''} title="Keep the changes without building now. The next build or library update applies them." onClick={() => void act(saveScope)}>
               Save
             </button>
             <button

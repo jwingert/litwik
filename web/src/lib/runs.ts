@@ -137,7 +137,7 @@ const PASSED = ['switched off', 'paused', 'no searches in its scope', 'no knowle
     run stands in the next start's place, and when the reason no longer holds. */
 export function whyText(plan: { on: boolean; next: string | null; why: string; outside: string } | undefined): string {
   if (!plan?.on || plan.outside) return '';
-  return plan.next && PASSED.includes(plan.why) ? '' : plan.why;
+  return plan.next && (PASSED.includes(plan.why) || plan.why.startsWith('outside run on')) ? '' : plan.why;
 }
 
 export function scheduleFormOf(kind: ScheduleKind, saved: ScheduleSettings): ScheduleForm {

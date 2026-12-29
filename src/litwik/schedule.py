@@ -320,7 +320,8 @@ class Scheduler:
         served = []
         for name, wiki in list(self.wikis.items()):  # (wikis are added and forgotten while this runs)
             try:
-                due(wiki, "pages", self.clock())  # also while something runs: a paused wiki's slot is passed over, so Resume owes nothing
+                for kind in KINDS:  # also while something runs: the slot of a kind that is off is passed over, so switching it on owes nothing
+                    due(wiki, kind, self.clock())
                 note_stopped(wiki, self.jobs, self.clock())
                 served.append((name, wiki))
             except Exception as exc:  # noqa: BLE001 - the other wikis are still looked at

@@ -621,6 +621,18 @@ def test_paused_pages() -> None:
     check(got == [[("paused", "library")], None, [("paused", "pages")]], "that Sunday they are, after the library")
 
 
+def test_library_switched_on_during_a_run() -> None:
+    w, off = due_wiki("working"), due_wiki("offwiki")
+    runs.save(off, {"schedule": {"library": False}})
+    s = Service(SUNDAY, w, off)
+    hold = s.jobs.waits["query"] = threading.Event()
+    check(s.look() == [("working", "library")] and s.look(after(60)) == [], "one wiki's update is at work over the set time of a library that is off")
+    runs.save(off, {"schedule": {"library": True}})
+    hold.set()
+    s.ended()
+    check(s.look(after(121)) == [] and s.look(after(7 * 24 * 60 - 1)) == [], "switched on before that update ends, the library owes nothing")
+
+
 def test_pages_retry() -> None:
     w = pages_wiki("pfail")
     s = Service(SUNDAY, w)
@@ -766,7 +778,8 @@ def test_scheduler_thread() -> None:
 
 for test in (test_first_start_waits, test_missed_start, test_two_weeks, test_day_changed, test_switched_off_owes_nothing, test_search_only_wiki_pages,
              test_schedule_settings, test_clock_change, test_starts_due_library, test_search_despite_every_weeks, test_retry_rules, test_service_stopped,
-             test_start_error, test_interrupted_goes_on, test_library_then_pages, test_outside_run_first, test_paused_pages, test_pages_retry,
+             test_start_error, test_interrupted_goes_on, test_library_then_pages, test_outside_run_first, test_paused_pages,
+             test_library_switched_on_during_a_run, test_pages_retry,
              test_stop_names_it, test_scheduler_thread, test_only_the_real_service):
     print(f"\n== {test.__name__}")
     test()

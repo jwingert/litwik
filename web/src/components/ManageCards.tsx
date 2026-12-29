@@ -104,12 +104,13 @@ export function NeedsCard({ wiki, page, runs, ahead, reload }: { wiki: string; p
 
 /** Papers the full-text readers could not place: left out, and one click takes one in. */
 function HeldLine({ wiki, held, reload }: { wiki: string; held: Held[]; reload: () => Promise<void> }): JSX.Element {
+  const queryClient = useQueryClient();
   const [error, setError] = useState('');
   const take = (openalex: string): void => {
     setError('');
     updatesApi
       .takeIn(wiki, openalex)
-      .then(reload)
+      .then(() => Promise.all([reload(), queryClient.invalidateQueries({ queryKey: aheadKey(wiki) })]))
       .catch((e: unknown) => setError(messageOf(e)));
   };
   return (
@@ -192,6 +193,7 @@ export function QueueCard({ wiki, ahead, error }: { wiki: string; ahead: Ahead |
       {ahead ? (
         <>
           {ahead.problem ? <div className="flag">{ahead.problem}</div> : null}
+          {ahead.papers.length || ahead.problem ? null : <p className="muted">Empty</p>}
           {ahead.papers.map((paper) => {
             const title = paper.title || paper.openalex;
             const source = SOURCES[paper.source];
@@ -246,7 +248,8 @@ function FieldRow({
   const [typed, setTyped] = useState(saved);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const changed = typed.trim() !== saved;
+  const number = mode !== 'text' ? r.parseNumber(typed) : null;
+  const changed = number === null ? typed.trim() !== saved : number !== Number(saved);
   const problem = changed ? check(typed.trim()) : '';
   const submit = (event: FormEvent): void => {
     event.preventDefault();

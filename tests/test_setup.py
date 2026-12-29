@@ -502,7 +502,7 @@ check(status == 200 and page["summary"] is None and not page["drafted"] and not 
       "a wiki just made has nothing on its start page yet")
 check(call(f"{W2}/builder/start/begin", {})[0] == 409, "and it cannot be started: no search is saved")
 check({w["name"]: w["started"] for w in call("/api/wikis")[1]}[W2.rsplit("/", 1)[-1]] is False,
-      "the app is told that its build has not started: it shows no Database or Wiki page for it yet")
+      "the app is told that its build has not started: it shows neither Manage nor a Wiki page for it yet")
 check(agents.mode_of(True) == "edit" and agents.mode_of(False) == "read" and agents.mode_of("setup") == "setup" and agents.mode_of("anything") == "read",
       "a chat reads, makes changes that are put to the person, or drafts a setup; anything else reads")
 RULES2 = ("IN SCOPE: recordings from the auditory thalamus in any species, and reviews of them. Borderline, in: thalamic slices. "
