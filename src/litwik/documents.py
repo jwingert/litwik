@@ -2014,10 +2014,10 @@ class Documents:
             node = _block_equations(path[-1])[item["index"]]
             node.attrs["data-math-display" if richdoc.is_display_math(node) else "data-math"] = item["revised"]
         else:
-            was = richdoc.serialize(target)
+            was, before = richdoc.serialize(target), review.content(target)
             skipped = review.merge_inline(target, item["sent"], item["revised"])
             left = cls._unplaced(skipped)
-            if skipped and richdoc.inline_text(target) == text:
+            if skipped and review.content(target) == before:  # not by the text: a footnote reads as nothing in it
                 return False, left, "by hand", {}
             note = ". ".join(x for x in (f"left for you: {left}" if left else "", "" if ours else since) if x)
             outcome, kept = "in part" if skipped else "accepted", {"applied": True, "was": was, "now": richdoc.serialize(target)}
@@ -2028,8 +2028,8 @@ class Documents:
     @staticmethod
     def _undo(root: richdoc.Node, item: dict, decision: dict, left_as: dict[str, str]) -> str:
         """Take the change of an accepted item back out of the draft's tree, and return a note. An edit's paragraph
-        becomes what it was when it still is as the edit left it; otherwise the edit is undone word by word. An undo
-        with no certain place is refused. `left_as` is the copy's "left" (see _apply)."""
+        becomes what it was when it still is as the edit left it (but for spaces the editor drops when it saves);
+        otherwise the edit is undone word by word. An undo with no certain place is refused. `left_as` is the copy's "left" (see _apply)."""
         changed = DocumentError("the paragraph has changed since: undo this by hand", 409)
         if item["kind"] in ("removed", "equation"):
             raise DocumentError("restore it from Versions", 409)
@@ -2046,9 +2046,11 @@ class Documents:
             richdoc.remove(path)
             return ""
         note = ""
-        if "now" in decision and richdoc.serialize(target) == decision["now"]:
-            target.children = richdoc.parse(f"<p>{decision['was']}</p>").children[0].children  # in a <p>: parse drops a lone space at its root
-        elif decision["outcome"] != "accepted" or review.merge_inline(target, item["revised"], item["sent"]):
+        # in a <p>: parse drops a lone space at its root
+        was, now = (richdoc.parse(f"<p>{decision[k]}</p>").children[0] if k in decision else None for k in ("was", "now"))
+        if now and review.content(target) == review.content(now):
+            target.children = was.children
+        elif decision["outcome"] != "accepted" or review.merge_inline(target, *(review.without_lost_spaces(item[k]) for k in ("revised", "sent"))):
             raise changed
         else:
             note = "put back word by word: check its formatting"

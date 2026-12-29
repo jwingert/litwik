@@ -430,6 +430,19 @@ def test_drawn_is_applied() -> None:
     check(review.spots(held, "He sat. ", "He sat. More.")[0] == [{"from": 7, "to": 7, "new": " More."}], "a space at the end does before new words")
 
 
+def test_two_changes_at_one_place() -> None:
+    whole = "In this study we recorded from the auditory cortex."
+    d, doc, _ = received(f'<p data-id="p1">{whole}</p>\n', split(whole, "auditory cortex", gone("auditory cortex") + ins("left primary auditory field")))
+    d.save(doc, text_of(d, doc).replace("auditory ", ""))  # the word the reviewer kept between the two
+    mark = d.marks(doc, 1, 0)["marks"]["i0"]
+    want = "".join(drawn(units_of(text_of(d, doc), "p1"), mark))
+    got = d.decide(doc, 1, 0, "i0", "accept")["html"]
+    check([r["from"] for r in mark["runs"]] == [35, 35] and "from the left primary field." in want and want in got,
+          f"words put in and words replaced at one place are both drawn and both applied ({mark}, {got})")
+    text, skipped = review.merge_parts("the cortex.", "the auditory cortex.", "the left primary auditory field.")
+    check((text, skipped) == ("the left primary field.", []), f"in Markdown too ({text})")
+
+
 def test_marks_follow_the_draft() -> None:
     d, doc, items = received('<p data-id="p1">The cat sat.</p>\n<p data-id="p2">Two.</p>\n', split("The cat sat.", "cat", gone("cat") + ins("dog")))
     at = lambda: d.marks(doc, 1, 0)["marks"]["i0"]  # noqa: E731
@@ -525,6 +538,55 @@ def test_in_part() -> None:
             check(refused(lambda: d.decide(doc, 1, 0, "i0", "reopen"))[0] == 409, "with the paragraph changed it is not undone")
             d.save(doc, text_of(d, doc).replace("slept", "sat"))
         check(d.decide(doc, 1, 0, "i0", "reopen")["html"] == draft, "with the paragraph as it was left, it is")
+
+
+def edited(draft: str, sent: str, revised: str) -> tuple[documents.Documents, str]:
+    """A document with one returned edit of the block p1, from `sent` to `revised` as Word shows them."""
+    d, doc, _ = received(draft)
+    state = record(d, doc)
+    state["returned"][0]["items"] = [{"id": "i0", "kind": "edit", "unit": "p1", "sent": sent, "revised": revised, "author": "A", "date": "", "untracked": False}]
+    (d.folder(doc) / "reviews" / "round-1" / "round.json").write_text(json.dumps(state), encoding="utf-8")
+    return d, doc
+
+
+def test_footnote_alone_is_in_part() -> None:
+    draft = ('<p data-id="p1">Mice hear well<span data-footnote="true" data-id="f1">A note.</span> <span data-cite="schneider-2014"></span> in noise.</p>\n')
+    said = f"Mice hear well{review.NOTE_MARK} (Schneider & Mooney 2014) in noise."
+    d, doc = edited(draft, said, "Mice hear well (Schneider & Mooney 2015) in noise.")
+    mark = d.marks(doc, 1, 0)["marks"]["i0"]
+    got = d.decide(doc, 1, 0, "i0", "accept")
+    check(mark["runs"] == [{"from": 14, "to": 15, "new": ""}] and got["outcome"] == "in part" and "data-footnote" not in got["html"]
+          and '"2014" changed to "2015"' in got["why"], f"a footnote taken out, with the rest left to the author, is in part ({mark}, {got})")
+    check(d.decide(doc, 1, 0, "i0", "reopen")["html"] == draft, "and is undone")
+    d, doc = edited(draft, said, said.replace("well", f"well{review.NOTE_MARK}"))
+    check(d.decide(doc, 1, 0, "i0", "accept")["outcome"] == "by hand", "a footnote added, which has no place, is by hand")
+
+
+def test_undo_after_the_editor_dropped_a_space() -> None:
+    one, two = "We recorded from ferrets.", "They were awake."
+    cases = ((f"{one} {two}", f"{one} "), (f"{one} {two}", f" {two}"), (f"{one} {two}", f"{one} {two} So it was. "),
+             (f"{one} {two}", f"{one}  Often  {two}"))
+    for sent, revised in cases:
+        for more in (False, True):  # with a change of the author's own in the paragraph, it goes word by word
+            draft = f'<p data-id="p1">{sent}</p>\n<p data-id="p2">Other.</p>\n'
+            d, doc = edited(draft, sent, revised)
+            html = d.decide(doc, 1, 0, "i0", "accept")["html"].replace("Other.", "Another.")
+            text = " ".join(html.split("</p>")[0].partition(">")[2].split())  # as the editor writes it back
+            draft = draft.replace("Other.", "Another.")
+            if more:
+                old, new = ("recorded", "measured") if "recorded" in text else ("awake", "asleep")
+                text, draft = text.replace(old, new), draft.replace(old, new)
+            d.save(doc, f'<p data-id="p1">{text}</p>\n<p data-id="p2">Another.</p>\n')
+            try:
+                got = d.decide(doc, 1, 0, "i0", "reopen")
+            except documents.DocumentError as exc:
+                got = {"html": str(exc), "why": ""}
+            check(got["html"] == draft and bool(got["why"]) == more, f"{revised!r} is undone after the editor saved it ({got['html']})")
+    d, doc = edited('<p data-id="p1">One <em>two</em> three.</p>\n', "One two three.", "One two three. ")
+    d.decide(doc, 1, 0, "i0", "accept")
+    d.save(doc, '<p data-id="p1">One <strong>two</strong> three.</p>\n')
+    got = d.decide(doc, 1, 0, "i0", "reopen")
+    check("<strong>two</strong>" in got["html"] and got["why"], f"formatting the author changed is not put back without a word ({got})")
 
 
 def test_undo_gives_the_paragraph_back() -> None:
@@ -634,8 +696,9 @@ if __name__ == "__main__":
     for test in (test_two_edits_two_items, test_word_replaced_is_one_edit, test_space_of_a_deletion, test_untracked_edit_apart, test_no_join_across_untracked,
                  test_note_only_when_the_author_edited, test_repeat_left_out,
                  test_edits_rebuild_the_text, test_deleted_inside_untracked, test_comment_by_position, test_deletion_inside_insertion,
-                 test_untracked_flags, test_drawn_is_applied, test_marks_follow_the_draft, test_marks_of_comments_and_equations,
-                 test_edit_on_a_citation_has_no_place, test_accept_twice_refused, test_in_part, test_undo_gives_the_paragraph_back,
+                 test_untracked_flags, test_drawn_is_applied, test_two_changes_at_one_place, test_marks_follow_the_draft, test_marks_of_comments_and_equations,
+                 test_edit_on_a_citation_has_no_place, test_accept_twice_refused, test_in_part, test_footnote_alone_is_in_part,
+                 test_undo_after_the_editor_dropped_a_space, test_undo_gives_the_paragraph_back,
                  test_undo_first_of_two, test_undo_refused_when_changed, test_failed_save_changes_nothing,
                  test_added_paragraphs_keep_their_order, test_reopen_removed_refused, test_old_record_still_works):
         try:

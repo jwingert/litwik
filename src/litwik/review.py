@@ -458,7 +458,8 @@ def plan(have: list[str], a: list[str], b: list[str]) -> tuple[list[tuple[int, i
     """Where a reviewer's changes go. `have` is the text as the draft holds it, in tokens (something Word shows
     differently, such as a citation, is one token that matches nothing); `a` and `b` are the paragraph's plain text
     in Word before and after the review. Returns the edits, each (start, end, new tokens) on `have`, and the
-    changes that have no certain place there, named. A change is never guessed at."""
+    changes that have no certain place there, named. A change is never guessed at. The edits are in order; two can have
+    one start (words put in, then words replaced), so they are made from the last to the first."""
     to_have = _aligned(tuple(a), tuple(have))
     edits, skipped = [], []
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
@@ -488,7 +489,7 @@ def merge_parts(text: str, sent: str, revised: str) -> tuple[str, list[str]]:
     Citations ([@key]), link addresses, attributes, code and maths are left as they are."""
     have = _md_tokens(text)
     edits, skipped = plan(have, TOKEN.findall(sent), TOKEN.findall(revised))
-    for start, end, new in sorted(edits, key=lambda e: e[0], reverse=True):
+    for start, end, new in reversed(edits):
         have[start:end] = new
     return "".join(have), skipped
 
@@ -515,7 +516,7 @@ def _changes(held: list[tuple], sent: str, revised: str) -> tuple[list[tuple[int
     in an edit's new tokens is a footnote of the words it replaces."""
     edits, skipped = plan([c[0] for c in held], TOKEN.findall(sent), TOKEN.findall(revised))
     out = []
-    for start, end, new in sorted(edits, key=lambda e: e[0], reverse=True):
+    for start, end, new in reversed(edits):
         kept = sum(1 for c in held[start:end] if c[0] == NOTE_MARK and c[2] is not None)
         fresh = []
         for token in new:
@@ -564,6 +565,30 @@ def edges(held: list[tuple]) -> list[int]:
                 drop = blank
         out.append(n)
     return [min(x, n - last) for x in out]
+
+
+def content(holder) -> list[tuple]:
+    """What a block of the draft holds, to compare: its text and its citations, footnotes and the like, each with the
+    formatting around it, without the spaces that count nothing (see edges)."""
+    from . import richdoc
+
+    held, out = cells(holder), []
+    at = edges(held)
+    for k, (token, marks, atom) in enumerate(held):
+        if at[k] == at[k + 1]:
+            continue
+        if atom is not None:
+            out.append((richdoc.serialize(atom, inner=False), marks, True))
+        elif out and out[-1][1:] == (marks, False):
+            out[-1] = (out[-1][0] + token, marks, False)
+        else:
+            out.append((token, marks, False))
+    return out
+
+
+def without_lost_spaces(text: str) -> str:
+    """A paragraph's text in Word without the spaces that count nothing in the draft (see edges); line breaks stay."""
+    return re.sub(r"(^|\n) ", r"\1", re.sub(r"[ \t\r]+", " ", text)).rstrip(" ")
 
 
 def spots(held: list[tuple], sent: str, revised: str) -> tuple[list[dict], list[str]]:
