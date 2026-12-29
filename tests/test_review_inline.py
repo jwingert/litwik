@@ -467,6 +467,21 @@ def test_marks_follow_the_draft() -> None:
           "a comment's place is where its words are; an empty one is a point; words that are not there give none")
 
 
+def test_dropped_spaces_are_no_edit() -> None:
+    first, second = "One here.  Two here. ", "The cat  sat. "
+    as_word = lambda text: text.replace("  ", " ")  # noqa: E731  (the sent file has one space for two)
+    d, doc, items = received(f'<p data-id="p1">Start.</p>\n<p data-id="p2">{first}</p>\n<p data-id="p3">{second}</p>\n',
+                             split(as_word(first), as_word(first), gone(as_word(first))), split(as_word(second), "cat", gone("cat") + ins("dog")))
+    ids = {i["kind"]: i["id"] for i in items}
+    # as the editor writes the draft back after a word typed in the first paragraph
+    d.save(doc, '<p data-id="p1">Start now.</p>\n<p data-id="p2">One here. Two here.</p>\n<p data-id="p3">The cat sat.</p>\n')
+    mark = d.marks(doc, 1, 0)["marks"][ids["removed"]]
+    check(mark["whole"] and mark["why"] == "", f"a paragraph the editor only dropped spaces from is not edited ({mark})")
+    got = [d.decide(doc, 1, 0, ids[kind], "accept") for kind in ("removed", "edit")]
+    check([(g["outcome"], g["why"]) for g in got] == [("accepted", "")] * 2 and "Two here" not in got[1]["html"] and "The dog sat." in got[1]["html"],
+          f"so its removal is accepted, and an edit in one has no note ({got})")
+
+
 def test_marks_of_comments_and_equations() -> None:
     d, doc, items = received(RICH + '<div data-id="q1" data-math-display="x"></div>\n')
     here = d.folder(doc) / "reviews" / "round-1"
@@ -773,7 +788,8 @@ if __name__ == "__main__":
     for test in (test_two_edits_two_items, test_word_replaced_is_one_edit, test_space_of_a_deletion, test_untracked_edit_apart, test_no_join_across_untracked,
                  test_note_only_when_the_author_edited, test_repeat_left_out,
                  test_edits_rebuild_the_text, test_deleted_inside_untracked, test_comment_by_position, test_deletion_inside_insertion,
-                 test_untracked_flags, test_drawn_is_applied, test_two_changes_at_one_place, test_marks_follow_the_draft, test_marks_of_comments_and_equations,
+                 test_untracked_flags, test_drawn_is_applied, test_two_changes_at_one_place, test_marks_follow_the_draft, test_dropped_spaces_are_no_edit,
+                 test_marks_of_comments_and_equations,
                  test_edit_on_a_citation_has_no_place, test_accept_twice_refused, test_in_part, test_footnote_alone_is_in_part,
                  test_undo_after_the_editor_dropped_a_space, test_undo_gives_the_paragraph_back,
                  test_undo_first_of_two, test_undo_refused_when_changed, test_undo_after_an_earlier_version,

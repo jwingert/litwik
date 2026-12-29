@@ -1938,9 +1938,10 @@ class Documents:
 
     @staticmethod
     def _unedited(path: list[richdoc.Node], as_sent: richdoc.Node | None, unit: str) -> bool:
-        """Whether the block at the end of `path` has the text it was sent with."""
+        """Whether the block at the end of `path` has the text it was sent with, but for spaces the editor drops when it saves."""
         before = richdoc.path_to(as_sent, unit) if as_sent is not None else None
-        return before is None or richdoc.inline_text(richdoc.text_holder(before[-1])) == richdoc.inline_text(richdoc.text_holder(path[-1]))
+        reads = lambda block: " ".join(richdoc.inline_text(richdoc.text_holder(block)).split())  # noqa: E731
+        return before is None or reads(before[-1]) == reads(path[-1])
 
     @staticmethod
     def _sibling(root: richdoc.Node, item: dict, back: dict) -> list[richdoc.Node] | None:

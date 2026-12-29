@@ -124,7 +124,7 @@ that are refused; and, when Word is installed, a file Word itself saved.
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
 
-`tests/test_review_inline.py` covers the review over the draft (168 checks) in a temp folder, so it needs no wiki and no
+`tests/test_review_inline.py` covers the review over the draft (170 checks) in a temp folder, so it needs no wiki and no
 Word: a returned copy split into single edits, changes without tracking, repeated endings, where each item is drawn,
 and each accept and undo with its refusals.
 
