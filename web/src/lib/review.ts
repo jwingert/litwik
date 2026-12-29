@@ -18,14 +18,16 @@ export function openCount(copy: ReturnedCopy): number {
   return copy.items.filter((item) => isOpen(copy, item)).length;
 }
 
-/** Made without change tracking, and found by comparing with what was sent. */
+/** Made without change tracking, and found by comparing with what was sent. A changed equation always counts as one. */
 export function isUntracked(item: Pick<ReviewItem, 'kind' | 'untracked' | 'tracked'>): boolean {
-  return item.untracked === true || (item.kind === 'removed' && item.tracked === false);
+  return item.untracked === true || item.kind === 'equation' || (item.kind === 'removed' && item.tracked === false);
 }
 
-/** Changes that "accept all" takes: undecided and tracked in Word (comments are read, not accepted). */
+/** Changes that "accept all" takes: undecided and tracked in Word (comments are read, not accepted). A copy read by an
+    older litwik does not say whether a new paragraph was tracked, so it is left out. */
 export function acceptable(copy: ReturnedCopy): ReviewItem[] {
-  return copy.items.filter((item) => item.kind !== 'comment' && !copy.decisions[item.id] && !isUntracked(item));
+  const unsure = (item: ReviewItem): boolean => item.kind === 'added' && item.untracked === undefined;
+  return copy.items.filter((item) => item.kind !== 'comment' && !copy.decisions[item.id] && !isUntracked(item) && !unsure(item));
 }
 
 /**

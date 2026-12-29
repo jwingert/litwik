@@ -2427,6 +2427,11 @@ mark {
   --paper: #e4e4e4; /* turned over: #1b1b1b, the dark ground's surface */
 }
 
+/* while the tools of a selection show, the sheet stands above a review's cards: the tools reach past the paper */
+:root[data-theme='dark'] .sheet:has(.bubble) {
+  z-index: 5;
+}
+
 :root[data-theme='dark'] .sheet::after {
   content: '';
   position: absolute;

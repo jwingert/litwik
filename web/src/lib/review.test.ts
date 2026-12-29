@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Decided, ReturnedCopy, ReviewItem } from '../documentsApi';
-import { acceptable, isOpen, kindLabel, NOTE_MARK, openCount, stack, type TakeIn, takeIn, unfinished, withNoteMarks } from './review';
+import { acceptable, isOpen, isUntracked, kindLabel, NOTE_MARK, openCount, stack, type TakeIn, takeIn, unfinished, withNoteMarks } from './review';
 
 const item = (id: string, kind: ReviewItem['kind'], more: Partial<ReviewItem> = {}): ReviewItem => ({ id, kind, author: 'A', date: '2026-11-21', where: '', ...more });
 
@@ -9,7 +9,7 @@ const copy: ReturnedCopy = {
   file: 'returned-1.docx',
   name: 'from A.docx',
   received: '2026-11-21 10:00',
-  items: [item('i0', 'edit', { unit: 'lwb1' }), item('i1', 'comment'), item('i2', 'added'), item('i3', 'removed', { unit: 'lwb3' }), item('i4', 'edit', { unit: null })],
+  items: [item('i0', 'edit', { unit: 'lwb1' }), item('i1', 'comment'), item('i2', 'added', { untracked: false }), item('i3', 'removed', { unit: 'lwb3' }), item('i4', 'edit', { unit: null })],
   decisions: {
     i0: { outcome: 'accepted', why: '', at: '' },
     i4: { outcome: 'by hand', why: 'in a table', at: '' },
@@ -41,6 +41,11 @@ describe('what is open in a returned copy', () => {
       item('i5', 'edit'),
     ];
     expect(acceptable({ ...copy, items, decisions: { i5: { outcome: 'rejected', why: '', at: '' } } }).map((i) => i.id)).toEqual(['i0', 'i3']);
+  });
+  it('leaves out what an older copy does not know to be tracked', () => {
+    const items = [item('i0', 'equation'), item('i1', 'added'), item('i2', 'added', { untracked: false }), item('i3', 'edit')];
+    expect(acceptable({ ...copy, items, decisions: {} }).map((i) => i.id)).toEqual(['i2', 'i3']);
+    expect(items.map(isUntracked)).toEqual([true, false, false, false]);
   });
 });
 
