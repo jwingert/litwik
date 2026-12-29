@@ -1,5 +1,5 @@
 import { Check, X } from 'lucide-react';
-import { type JSX, useEffect, useLayoutEffect, useRef } from 'react';
+import { type JSX, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 import type { Decision, Mark, ReturnedCopy, ReviewItem } from '../documentsApi';
 import { isOpen, isUntracked, kindLabel, stack, withNoteMarks } from '../lib/review';
@@ -26,8 +26,9 @@ const GAP = 8;
 /** Scroll to an element when it is not wholly in view. */
 function bring(el: Element, desk: Element): void {
   const [is, seen] = [el.getBoundingClientRect(), desk.getBoundingClientRect()];
-  if (is.top >= seen.top && is.bottom <= seen.bottom) return;
-  el.scrollIntoView({ block: is.height < seen.height ? 'center' : 'start', inline: 'nearest' });
+  const upright = is.top >= seen.top && is.bottom <= seen.bottom;
+  if (upright && is.left >= seen.left && is.right <= seen.right) return;
+  el.scrollIntoView({ block: upright ? 'nearest' : is.height < seen.height ? 'center' : 'start', inline: 'nearest' });
 }
 
 /** The cards of a returned copy's edits and comments, each beside its place in the text. */
@@ -52,7 +53,9 @@ export function ReviewMargin({ copy, marks, lost, active, showDecided, busy, onP
     return out;
   };
 
-  /** Put each card where it belongs. (Written on the elements: this runs as often as the text moves.) */
+  const wanted = useRef<Active | null>(null); // the item just picked, until it is brought into view
+
+  /** Put each card where it belongs, then bring the item just picked into view. (Written on the elements: this runs as often as the text moves.) */
   const layout = (): void => {
     const box = column.current;
     if (!box) return;
@@ -76,25 +79,46 @@ export function ReviewMargin({ copy, marks, lost, active, showDecided, busy, onP
     const tops = stack(list, active?.id ?? null, GAP);
     for (const { id } of list) cards.get(id)?.style.setProperty('top', `${tops[id] ?? 0}px`);
     box.style.height = `${Math.max(0, ...list.map(({ id, height }) => (tops[id] ?? 0) + height))}px`;
+
+    // its mark when the card was picked, its card when the mark was
+    const picked = wanted.current;
+    wanted.current = null;
+    const desk = box.closest('.desk');
+    if (!picked || !desk) return;
+    const card = cards.get(picked.id);
+    const el = picked.from === 'card' ? (at.get(picked.id) ?? card) : card;
+    if (el) bring(el, desk);
   };
   const latest = useRef(layout);
   latest.current = layout;
 
-  // the cards changed: placed before they are seen
-  useLayoutEffect(() => latest.current(), [copy, marks, lost, active, showDecided]);
+  /** Lay out at the next frame: the one way to it, so that it runs at most once a frame. */
+  const frame = useRef(0);
+  const soon = useCallback((): void => {
+    frame.current ||= requestAnimationFrame(() => {
+      frame.current = 0;
+      latest.current();
+    });
+  }, []);
+  useLayoutEffect(
+    () => () => {
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+    },
+    [],
+  );
 
-  // the text, the marks, the zoom, the pages or a card's height changed: placed again at the next frame
+  useLayoutEffect(() => {
+    wanted.current = active;
+  }, [active]);
+  // the cards changed (asked before the paint, so they are placed before they are seen)
+  useLayoutEffect(soon, [soon, copy, marks, lost, active, showDecided]);
+
+  // the text, the marks, the zoom, the pages or a card's height changed
   const ids = shown.map((item) => item.id).join(' ');
   useEffect(() => {
     const box = column.current;
     const sheet = box?.closest('.desk')?.querySelector('.sheet');
-    let frame = 0;
-    const soon = (): void => {
-      frame ||= requestAnimationFrame(() => {
-        frame = 0;
-        latest.current();
-      });
-    };
     const text = new MutationObserver(soon);
     const sizes = new ResizeObserver(soon);
     if (sheet) {
@@ -103,21 +127,10 @@ export function ReviewMargin({ copy, marks, lost, active, showDecided, busy, onP
     }
     for (const card of box?.children ?? []) sizes.observe(card);
     return () => {
-      cancelAnimationFrame(frame);
       text.disconnect();
       sizes.disconnect();
     };
-  }, [ids]);
-
-  // the item in hand is brought into view: its mark when the card was picked, its card when the mark was
-  useLayoutEffect(() => {
-    const desk = column.current?.closest('.desk');
-    if (!active || !desk) return;
-    const card = column.current?.querySelector(`[data-card="${active.id}"]`);
-    const el = active.from === 'card' ? (places().get(active.id) ?? card) : card;
-    if (el) bring(el, desk);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
+  }, [soon, ids]);
 
   return (
     <div className="margin" ref={column} aria-label="Edits and comments">

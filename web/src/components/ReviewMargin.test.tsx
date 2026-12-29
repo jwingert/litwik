@@ -32,7 +32,19 @@ const card = (id: string): HTMLElement => {
 };
 const labels = (id: string): string[] => within(card(id)).queryAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent ?? '');
 
+/** what waits for the next frame, and that frame */
+let waiting = new Map<number, FrameRequestCallback>();
+const frame = (): void => {
+  const due = waiting;
+  waiting = new Map();
+  due.forEach((run) => run(0));
+};
+
 beforeEach(() => {
+  let asked = 0;
+  waiting = new Map();
+  vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => (waiting.set(++asked, run), asked));
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => void waiting.delete(id));
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -114,9 +126,79 @@ describe('cards in the margin', () => {
     render(<ReviewMargin {...base} copy={copy} marks={{ i0: mark({ block: 'p2' }), i1: mark(), i2: mark(), i3: mark({ block: null, why: 'gone' }) }} onOrder={onOrder} />, {
       container: sheet.querySelector<HTMLElement>('#here') ?? sheet,
     });
+    frame();
     expect(onOrder.mock.lastCall).toEqual([['i3', 'i1', 'i2', 'i0']]);
     expect(['i3', 'i1', 'i2', 'i0'].map((id) => card(id).style.top)).toEqual(['0px', '100px', '165px', '420px']);
     sheet.remove();
+  });
+
+  /** a desk 500 x 400 px with the mark of `i0` and its card, each where `at` says */
+  const desk = (at: { mark: [left: number, top: number]; card: [left: number, top: number] }) => {
+    const page = document.createElement('div');
+    page.innerHTML = '<div class="desk"><div class="sheet"><p data-id="p1"><span data-review="i0">x</span></p></div><div id="here"></div></div>';
+    document.body.append(page);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.className === 'desk') return new DOMRect(0, 0, 500, 400);
+      if (this.dataset.review) return new DOMRect(...at.mark, 40, 20);
+      return this.dataset.card ? new DOMRect(...at.card, 280, 57) : new DOMRect(0, 0, 0, 0);
+    });
+    const brought = vi.fn();
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, how) {
+      brought(this.dataset.card ? 'card' : 'mark', how);
+    };
+    const onOrder = vi.fn();
+    const at0 = { ...base, copy: copyOf([EDIT]), marks: { i0: mark() }, onOrder };
+    const { rerender, unmount } = render(<ReviewMargin {...at0} />, { container: page.querySelector<HTMLElement>('#here') ?? page });
+    const end = (): void => {
+      unmount();
+      page.remove();
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    };
+    return { at0, brought, onOrder, rerender, end };
+  };
+
+  it('brings a mark or card into view that is hidden to the side', () => {
+    const { at0, brought, rerender, end } = desk({ mark: [-200, 100], card: [600, 100] });
+    rerender(<ReviewMargin {...at0} active={{ id: 'i0', from: 'mark', n: 1 }} />);
+    frame();
+    rerender(<ReviewMargin {...at0} active={{ id: 'i0', from: 'card', n: 2 }} />);
+    frame();
+    // (up and down it is in view already, and stays where it is)
+    expect(brought.mock.calls).toEqual([
+      ['card', { block: 'nearest', inline: 'nearest' }],
+      ['mark', { block: 'nearest', inline: 'nearest' }],
+    ]);
+    end();
+  });
+
+  it('scrolls up or down to a hidden mark, and not to one in view', () => {
+    const { at0, brought, rerender, end } = desk({ mark: [100, 900], card: [210, 100] });
+    rerender(<ReviewMargin {...at0} active={{ id: 'i0', from: 'mark', n: 1 }} />);
+    frame();
+    expect(brought).not.toHaveBeenCalled();
+    rerender(<ReviewMargin {...at0} active={{ id: 'i0', from: 'card', n: 2 }} />);
+    frame();
+    expect(brought.mock.calls).toEqual([['mark', { block: 'center', inline: 'nearest' }]]);
+    end();
+  });
+
+  it('places the cards once a frame, whatever changed, and scrolls after that', async () => {
+    const { at0, brought, onOrder, rerender, end } = desk({ mark: [100, 100], card: [600, 100] });
+    rerender(<ReviewMargin {...at0} marks={{ i0: mark({ size: 13 }) }} />);
+    rerender(<ReviewMargin {...at0} lost={new Set(['i0'])} />);
+    // a new list of cards in the same commit as the pick: what waits is not lost
+    rerender(<ReviewMargin {...at0} copy={copyOf([EDIT, COMMENT])} active={{ id: 'i0', from: 'mark', n: 1 }} />);
+    document.querySelector('.sheet p')?.append('typed');
+    await act(async () => undefined); // (the observer of the text has its say)
+    expect(onOrder).not.toHaveBeenCalled();
+    expect(brought).not.toHaveBeenCalled();
+    expect(waiting.size).toBe(1);
+    frame();
+    expect(onOrder).toHaveBeenCalledTimes(1);
+    expect(brought).toHaveBeenCalledTimes(1);
+    expect(onOrder.mock.invocationCallOrder[0]).toBeLessThan(brought.mock.invocationCallOrder[0] ?? 0);
+    end();
+    expect(waiting.size).toBe(0);
   });
 });
 
