@@ -428,9 +428,11 @@ the .docx XML directly):
   is accepted is not decided again (409).
 - **Undo.** `reopen` opens a decided item again. An accepted edit is taken back out of its paragraph and the rest of the
   paragraph kept, and an accepted new paragraph is removed. It is refused (409), and nothing changes, when the
-  paragraph has changed so that the edit has no certain place in it, when a new paragraph's text is no longer the
-  reviewer's, and for a removed paragraph or an equation, which come back through Versions. When the change is no
-  longer in the draft, after an earlier version was restored, say, the item is opened and the draft left as it is.
+  paragraph has changed so that the edit has no certain place in it, when an edit's paragraph is no longer in the
+  draft, when an edit was applied only in part and its paragraph has changed at all since, when a new paragraph's text
+  is no longer the reviewer's, and for a removed paragraph or an equation, which come back through Versions. When the
+  change is no longer in the draft, after an earlier version was restored, say, the item is opened and the draft left as
+  it is; for an edit, only while its paragraph is still in the draft.
 
 Tracked revisions need Microsoft Word.
 

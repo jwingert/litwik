@@ -92,7 +92,8 @@ What it has so far:
   steps through the open ones and has **Accept all … tracked**, which asks once more and leaves comments and the changes
   that were not tracked for you to decide. **Decided** shows the cards of what you have decided too: **Undo** on an
   accepted edit or new paragraph takes it back out of the draft, **Reopen** on a rejected or resolved one opens it
-  again (an accepted removal of a paragraph, or an accepted equation, comes back through Versions). **Repeats** lists
+  again (an accepted removal of a paragraph, or an accepted equation, comes back through Versions; an edit that went in
+  only in part has neither button, also after **Done by hand**). **Repeats** lists
   the paragraph endings that came back twice in the file; they are left out and need no decision. While a copy is
   reviewed in a window under 1500 px wide, the side panel slides over the page as in a narrow window.
   Each round sent from now on is also written once to the document's `share/` folder as `<doc>-round-N.docx`, for a
