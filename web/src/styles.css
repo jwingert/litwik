@@ -865,6 +865,7 @@ body.is-resizing iframe {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  container: write / inline-size; /* the room beside the rail, which can be put away: the review's layout goes by it */
 }
 
 .write__bar {
@@ -4628,8 +4629,14 @@ mark {
   }
 }
 
-/* While a returned copy is reviewed its cards take the side panel's room: the panel is a drawer already below 1500px */
-@media (max-width: 1499px) {
+/* While a returned copy is reviewed the page and its cards need 1175px: the desk's sides 48, the page 816, the gap 16,
+   the cards 280 and a scrollbar 15. The side panel has what is left, also when it was dragged wider; where that is less
+   than its own 430px it is a drawer */
+.write__body--page.write__body--marking {
+  --side: min(var(--pane-write, 430px), calc(100% - 1175px));
+}
+
+@container write (max-width: 1604px) {
   .write__body--page.write__body--marking {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -95,7 +95,8 @@ What it has so far:
   again (an accepted removal of a paragraph, or an accepted equation, comes back through Versions; an edit that went in
   only in part has neither button, also after **Done by hand**). **Repeats** lists
   the paragraph endings that came back twice in the file; they are left out and need no decision. While a copy is
-  reviewed in a window under 1500 px wide, the side panel slides over the page as in a narrow window.
+  reviewed and the page, its cards and the side panel do not fit beside each other (under 1605 px of room, the left menu
+  not counted), the side panel slides over the page as in a narrow window.
   Each round sent from now on is also written once to the document's `share/` folder as `<doc>-round-N.docx`, for a
   co-author to edit in place (in Word Online through a synced folder); "Check shared copy" takes in a changed copy
   that a sync tool brought back, each changed snapshot once, never the same bytes twice.
