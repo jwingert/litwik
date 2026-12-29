@@ -128,13 +128,14 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
 
         def walk(node, state: tuple[str, str, str] | None) -> None:
             tag = node.tag
-            if tag in (f"{W}ins", f"{W}moveTo"):
+            lost = state is not None and state[0] == "gone"  # whatever is tracked inside text that is gone is gone with it
+            if tag in (f"{W}ins", f"{W}moveTo") and not lost:
                 state = None if _attr(node, "author") in accept else ("ins", _attr(node, "author"), _attr(node, "date")[:10])
-            elif tag in (f"{W}del", f"{W}moveFrom"):
+            elif tag in (f"{W}del", f"{W}moveFrom") and not lost:
                 if _attr(node, "author") in accept:
                     return  # an accepted deletion: this text is no longer part of the document
                 # put in by one person and taken out by another: no text of it is read, but a comment in it is
-                state = ("gone" if state and state[0] in ("ins", "gone") else "del", _attr(node, "author"), _attr(node, "date")[:10])
+                state = ("gone" if state and state[0] == "ins" else "del", _attr(node, "author"), _attr(node, "date")[:10])
             elif tag == f"{W}pPr":
                 # a tracked paragraph mark lives here; the text runs tell us what changed, except for one case:
                 # a deleted mark with the text on both sides kept means two paragraphs were joined
@@ -162,7 +163,7 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
                     last = para["changes"][-1] if para["changes"] else None
                     at = len(para["original"])
                     if last and last["kind"] == kind and last["author"] == state[1] and last["at"] + (len(last["text"]) if kind == "del" else 0) == at:
-                        last["text"] += text
+                        last["text"], last["date"] = last["text"] + text, max(last["date"], state[2])
                     else:
                         para["changes"].append({"kind": kind, "text": text, "author": state[1] if state else "", "date": state[2] if state else "", "at": at})
                 if kind != "ins":
@@ -297,12 +298,15 @@ def hunks(sent: str, kept: str, changes: list[dict]) -> tuple[list[dict], str, C
         ended = x + (len(c["text"]) if c["kind"] == "del" else 0)
         edits.append(before)
     edits = sorted((e for e in edits if e["new"] != sent[e["start"]:e["end"]]), key=lambda e: (e["start"], e["end"]))
-    # words taken out from between two spaces take one of them along, unless another edit touches them: the two
-    # together could then join words
+    # words taken out from between two spaces take the one after them along, unless the next edit starts there, or the
+    # edits before leave no space in front of them ("dog" put in just before): the words around would then be joined
+    left, done = "", 0  # the text in front of an edit with the edits before it made, and how far in `sent` it goes
     for e in edits:
+        left += sent[done:e["start"]]
         if not e["new"] and e["start"] and sent[e["start"] - 1] == " " == sent[e["end"]:e["end"] + 1] \
-                and not any(o is not e and (o["start"] == e["end"] or o["end"] == e["start"]) for o in edits):
+                and left[-1:] == " " and not any(o is not e and o["start"] == e["end"] for o in edits):
             e["end"] += 1
+        left, done = left + e["new"], max(done, e["end"])
     return edits, kept[cut:], at
 
 
@@ -384,10 +388,11 @@ def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[di
         if p["joined"] and not p["deleted"] and not p["inserted"]:
             items.append({"kind": "comment", "unit": unit or last, "author": p["joined"]["author"], "date": p["joined"]["date"],
                           "text": "This paragraph was joined with the one after it (a tracked change to the paragraph break).",
-                          "quote": "", "start": close, "end": close, "structural": True})
+                          "quote": "", "start": close, "end": close, "structural": True} | note)
     for unit in (u["id"] for u in units if u["id"] not in found):
         if sent_text.get(unit, "").strip():
-            items.append({"kind": "removed", "unit": unit, "sent": sent_text[unit], "tracked": False, "untracked": True, "author": "", "date": ""})
+            items.append({"kind": "removed", "unit": unit, "sent": sent_text[unit], "tracked": False, "untracked": True, "author": "", "date": ""}
+                         | ({"note": True} if sent_note[unit] else {}))
     for i, item in enumerate(items):
         item["id"] = f"i{i}"
     return items

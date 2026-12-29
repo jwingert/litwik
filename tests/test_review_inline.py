@@ -135,6 +135,17 @@ def test_word_replaced_is_one_edit() -> None:
     check([(i["old"], i["new"]) for i in items] == [("se", "zed")], f"two changes inside one word are one edit ({items})")
     items = items_of(["The cat sat."], [para(run("The ") + gone("cat") + ins("dog", "B") + run(" sat."))])
     check([(i["old"], i["new"], i["author"]) for i in items] == [("cat", "", "A"), ("", "dog", "B")], f"two people's changes stay apart ({items})")
+    items = items_of(["The cat sat."], [para(run("The ") + ins("big ", day=1) + ins("old ", day=3) + run("cat sat."))])
+    check([(i["new"], i["date"]) for i in items] == [("big old ", "2026-12-03")], f"words put in on two days are one edit, of the later date ({items})")
+    items = items_of(["The big cat sat."], [para(run("The ") + gone("big ", day=3) + gone("cat ", day=1) + run("sat."))])
+    check([(i["old"], i["date"]) for i in items] == [("big cat ", "2026-12-03")], f"and so are words taken out on two days ({items})")
+
+
+def test_space_of_a_deletion() -> None:
+    for put, end, theirs in (("big ", 8, "The big sat."), ("dog", 7, "The dog sat.")):
+        items = items_of(["The cat sat."], [para(run("The ") + ins(put, "B") + gone("cat") + run(" sat."))])
+        check([(i["start"], i["end"]) for i in items] == [(4, 4), (4, end)] and applied("The cat sat.", items) == theirs,
+              f"a word taken out after {put!r} takes the space after it only when no words are joined ({items})")
 
 
 def test_untracked_edit_apart() -> None:
@@ -281,6 +292,9 @@ def test_deletion_inside_insertion() -> None:
     check(got["original"] == "The cat sat." and got["revised"] == "The big old cat sat.", f"text one put in and another took out is in neither text ({got})")
     items = items_of(["The cat sat."], [back])
     check([(i["kind"], i["new"], i["author"]) for i in items] == [("edit", "big old ", "A")], f"and the insertion is one edit ({items})")
+    deep = gone("very ", "B", 2).replace("</w:del>", ins("so ", "C", 3) + "</w:del>")
+    items = items_of(["The cat sat."], [para(run("The ") + ins("big ", inner=deep) + run("cat sat."))])
+    check([(i["kind"], i["new"]) for i in items] == [("edit", "big ")], f"an insertion inside the text taken out does not come back ({items})")
     lost = gone("very ", "B", 2).replace("</w:del>", '<w:r><w:commentReference w:id="7"/></w:r></w:del>')
     items = items_of(["The cat sat."], [para(run("The ") + ins("big ", inner=lost) + run("cat sat."))], (7,))
     check([i["kind"] for i in items] == ["edit", "comment"], f"a comment whose mark is in the text taken out is still read ({items})")
@@ -289,12 +303,18 @@ def test_deletion_inside_insertion() -> None:
 def test_untracked_flags() -> None:
     items = items_of(["One stays here.", "Two is lost on the way."], [para(run("One stays here.")), para(run("Typed in with no tracking at all."), "")])
     check([(i["kind"], i["untracked"]) for i in items] == [("added", True), ("removed", True)], f"a paragraph typed, and one missing, without tracking ({items})")
+    was = [{"anchor": a, "original": t, "revised": t, "changes": [], "comments": [], "inserted": False, "deleted": False, "joined": None,
+            "note": n, "equations": []} for a, t, n in (("p1", "One stays here.", False), ("f1", "A footnote.", True), ("f2", "Another one.", True))]
+    back = [dict(was[0]), dict(was[1], joined={"author": "A", "date": "2026-12-01"})]
+    items = review.review(was, back, [{"id": p["anchor"]} for p in was])
+    check([(i["kind"], i["unit"], i.get("note")) for i in items] == [("comment", "f1", True), ("removed", "f2", True)],
+          f"a footnote joined with the next, and one missing, are marked as footnotes ({items})")
     items = items_of(["One stays here.", "Two is taken out."], [para(run("One stays here.")), para(ins("A tracked one."), ""), para(gone("Two is taken out."), "p2")])
     check([(i["kind"], i["untracked"]) for i in items] == [("added", False), ("removed", False)], f"and the same with tracking ({items})")
 
 
 if __name__ == "__main__":
-    for test in (test_two_edits_two_items, test_word_replaced_is_one_edit, test_untracked_edit_apart, test_no_join_across_untracked,
+    for test in (test_two_edits_two_items, test_word_replaced_is_one_edit, test_space_of_a_deletion, test_untracked_edit_apart, test_no_join_across_untracked,
                  test_note_only_when_the_author_edited, test_repeat_left_out,
                  test_edits_rebuild_the_text, test_deleted_inside_untracked, test_comment_by_position, test_deletion_inside_insertion,
                  test_untracked_flags):
