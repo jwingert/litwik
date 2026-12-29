@@ -1,3 +1,4 @@
+import { cleanup } from '@testing-library/react';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -31,6 +32,7 @@ function at(editor: Editor, text: string): number {
 const block = (editor: Editor, id: string): Element | null => editor.view.dom.querySelector(`[data-id="${id}"]`);
 
 afterEach(() => {
+  cleanup();
   open?.destroy();
   open = null;
 });
@@ -75,7 +77,7 @@ describe('a new version of the draft in the editor', () => {
       '<p data-id="p1">A claim.<span data-id="n1" data-footnote="true">A <em>small</em> note with <span data-math="x^2"></span>.</span> More <span data-math="y"></span> text.</p>' +
       '<div data-id="e1" data-math-display="z"></div><p data-id="p2">The end.</p>';
     const editor = make(draft);
-    const next = editor.getHTML().replace('small', 'long');
+    const next = draft.replace('small', 'long');
     expect(next).toContain('<em>long</em>');
     replaceDraft(editor, next, false);
     expect(editor.getHTML()).toBe(next);
@@ -88,5 +90,37 @@ describe('a new version of the draft in the editor', () => {
     replaceDraft(editor, editor.getHTML().replace('cat', 'dog'), false);
     expect(editor.getHTML()).toBe(CHANGED.replace('one.', 'one. '));
     expect(block(editor, 'p2')).toBe(second);
+  });
+
+  it('keeps the spaces of the paragraph the change is in, and takes in a change of spaces', () => {
+    const editor = make('<p data-id="p1">The cat sat on</p>');
+    editor.commands.insertContentAt(at(editor, ' on') + 3, ' ');
+    replaceDraft(editor, '<p data-id="p1">The dog sat on </p>', false);
+    editor.commands.insertContentAt(at(editor, ' on') + 4, 'mat');
+    expect(editor.getHTML()).toBe('<p data-id="p1">The dog sat on mat</p>');
+    replaceDraft(editor, '<p data-id="p1">The dog  sat on mat </p>', false);
+    expect(editor.getHTML()).toBe('<p data-id="p1">The dog  sat on mat </p>');
+    replaceDraft(editor, '<p data-id="p1">The dog sat on mat</p>', false);
+    expect(editor.getHTML()).toBe('<p data-id="p1">The dog sat on mat</p>');
+  });
+
+  it('reads a paragraph broken over lines in the file as one line', () => {
+    const editor = make(DRAFT);
+    replaceDraft(editor, CHANGED.replace('dog sat', 'dog\n   sat'), false);
+    expect(editor.getHTML()).toBe(CHANGED);
+  });
+
+  it.each([
+    ['changed on both sides', (html: string) => html.replace('cat', 'dog').replace('Third', 'Last')],
+    ['added before and removed after', (html: string) => `<p data-id="p0">New.</p>${html.slice(0, html.indexOf('<p data-id="p3">'))}`],
+  ])('keeps what was typed between two changes in the undo history: %s', (_what, change) => {
+    const editor = make(DRAFT);
+    editor.commands.insertContentAt(at(editor, 'Second'), 'abc');
+    const second = block(editor, 'p2');
+    replaceDraft(editor, change(editor.getHTML()), false);
+    expect(editor.getHTML()).toBe(change(DRAFT.replace('Second', 'abcSecond')));
+    expect(block(editor, 'p2')).toBe(second);
+    editor.commands.undo();
+    expect(editor.getHTML()).toBe(change(DRAFT));
   });
 });

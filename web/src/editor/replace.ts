@@ -1,6 +1,6 @@
 /* A new version of the draft (a reviewer's change taken in, an agent's edit) put in the open editor.
 
-   Only the part that differs is replaced. What stands outside it is left alone: the cursor, the undo history, the
+   Only the parts that differ are replaced. What stands outside them is left alone: the cursor, the undo history, the
    blocks on screen and with them the scroll position. */
 
 import { createDocument, type Editor } from '@tiptap/core';
@@ -9,41 +9,77 @@ import { closeHistory } from '@tiptap/pm/history';
 
 const blocksOf = (doc: ProseNode): ProseNode[] => Array.from({ length: doc.childCount }, (_, i) => doc.child(i));
 
+/** The nodes in a block that are not text. */
+function nodesIn(block: ProseNode): number {
+  let count = 0;
+  block.descendants((node) => void (count += node.isText ? 0 : 1));
+  return count;
+}
+
 /**
- * The document `html` describes. Reading HTML drops some spaces an open document can hold (one just typed at the end
- * of a paragraph), so a block that is the same but for those is taken as it stands in the editor.
+ * The document `html` describes, with its spaces as they stand: read the usual way, a space just typed at the end of a
+ * paragraph is dropped. A block whose source is broken over lines is read the usual way (kept, its line ends would
+ * become line breaks).
  */
 function read(editor: Editor, html: string): ProseNode {
-  const now = blocksOf(editor.state.doc);
-  const shown = blocksOf(createDocument(editor.getHTML(), editor.schema) as ProseNode);
-  const next = createDocument(html, editor.schema) as ProseNode;
-  if (shown.length !== now.length) return next;
-  let from = 0;
-  const blocks = blocksOf(next).map((block) => {
-    const at = shown.findIndex((one, i) => i >= from && one.eq(block));
-    if (at < 0) return block;
-    from = at + 1;
-    return now[at] ?? block;
-  });
-  return next.copy(Fragment.fromArray(blocks));
+  const usual = createDocument(html, editor.schema);
+  const exact = createDocument(html, editor.schema, { preserveWhitespace: true });
+  if (exact.childCount !== usual.childCount) return usual;
+  return usual.copy(Fragment.fromArray(blocksOf(usual).map((block, i) => (nodesIn(exact.child(i)) === nodesIn(block) ? exact.child(i) : block))));
+}
+
+/** Whether two blocks are the same one, edited or not. */
+const same = (a: ProseNode, b: ProseNode): boolean => a.eq(b) || (a.type === b.type && Boolean(a.attrs.id) && a.attrs.id === b.attrs.id);
+
+/** How many blocks to pass over in each list to come to the next block that is in both. */
+function toNext(old: ProseNode[], next: ProseNode[]): [number, number] {
+  for (let sum = 0; sum <= old.length + next.length; sum += 1) {
+    for (let a = Math.max(0, sum - next.length); a <= Math.min(sum, old.length); a += 1) {
+      const [one, other] = [old[a], next[sum - a]];
+      if (one && other && same(one, other)) return [a, sum - a];
+    }
+  }
+  return [old.length, next.length];
+}
+
+interface Change {
+  from: number;
+  to: number;
+  /** the range in the new document that takes its place */
+  nextFrom: number;
+  nextTo: number;
+}
+
+/** The ranges that differ, block by block, so that a block between two changed ones is left alone. */
+function changes(doc: ProseNode, next: ProseNode): Change[] {
+  const out: Change[] = [];
+  let [old, rest] = [blocksOf(doc), blocksOf(next)];
+  let [pos, nextPos] = [0, 0];
+  while (old.length || rest.length) {
+    let [a, b] = toNext(old, rest);
+    if (a === b) a = b = 1; // the same block, or one block in the place of another
+    const [was, now] = [Fragment.fromArray(old.slice(0, a)), Fragment.fromArray(rest.slice(0, b))];
+    const start = now.findDiffStart(was);
+    const end = start === null ? null : now.findDiffEnd(was);
+    if (start !== null && end) {
+      const overlap = Math.max(0, start - Math.min(end.a, end.b));
+      out.push({ from: pos + start, to: pos + end.b + overlap, nextFrom: nextPos + start, nextTo: nextPos + end.a + overlap });
+    }
+    [old, rest] = [old.slice(a), rest.slice(b)];
+    [pos, nextPos] = [pos + was.size, nextPos + now.size];
+  }
+  return out;
 }
 
 /** Show `html` in the editor without reporting it as typing. `undoable`: whether Ctrl+Z takes it back. */
 export function replaceDraft(editor: Editor, html: string, undoable: boolean): void {
   const { doc, tr } = editor.state;
   const next = read(editor, html);
-  const start = next.content.findDiffStart(doc.content);
-  const end = start === null ? null : next.content.findDiffEnd(doc.content);
-  if (start === null || !end) return;
-  let { a: endNext, b: endDoc } = end;
-  const overlap = start - Math.min(endNext, endDoc);
-  if (overlap > 0) {
-    endNext += overlap;
-    endDoc += overlap;
-  }
-  tr.replace(start, endDoc, next.slice(start, endNext));
+  const parts = changes(doc, next);
+  if (!parts.length) return;
+  for (const part of parts.reverse()) tr.replace(part.from, part.to, next.slice(part.nextFrom, part.nextTo)); // (from the end: the positions before stay)
   if (!tr.doc.eq(next)) {
-    editor.chain().setMeta('addToHistory', undoable).setContent(html, { emitUpdate: false }).run();
+    editor.chain().setMeta('addToHistory', undoable).setContent(next, { emitUpdate: false }).run();
     return;
   }
   tr.setMeta('preventUpdate', true).setMeta('addToHistory', undoable);
