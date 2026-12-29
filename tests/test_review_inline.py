@@ -322,6 +322,9 @@ def test_untracked_flags() -> None:
           f"a footnote joined with the next, and one missing, are marked as footnotes ({items})")
     items = items_of(["One stays here.", "Two is taken out."], [para(run("One stays here.")), para(ins("A tracked one."), ""), para(gone("Two is taken out."), "p2")])
     check([(i["kind"], i["untracked"]) for i in items] == [("added", False), ("removed", False)], f"and the same with tracking ({items})")
+    items = items_of(["One stays here.", ""], [para(run("One stays here.")), para(run("Typed in later."), "p2")])
+    check([(i["kind"], i["unit"], i["new"], i["untracked"]) for i in items] == [("edit", "p2", "Typed in later.", True)],
+          f"words typed without tracking into a paragraph that was sent empty are an edit ({items})")
 
 
 if __name__ == "__main__":

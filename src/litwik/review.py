@@ -376,7 +376,7 @@ def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[di
         placed: list[tuple[int, int, dict]] = []  # (where it is in the paragraph, edits before comments, the item)
         at = None
         if unit or p["loose"]:
-            was = sent_text.get(unit, p["original"])
+            was = sent_text.get(unit, "") if unit else p["original"]  # a paragraph sent empty is not in sent_text
             edits, p["repeat"], at = hunks(was, p["original"], p["changes"])
             if unit and p["deleted"]:
                 items.append({"kind": "removed", "unit": unit, "sent": was, "tracked": True, "untracked": False} | who)
