@@ -176,7 +176,7 @@ export interface ReviewItem {
   after?: string | null;
   author: string;
   date: string;
-  /** the paragraph the item is at, as it was sent: used to find it in the draft */
+  /** the paragraph the item is at, as it was sent (its place in the draft comes from `marks`) */
   where: string;
   /** an equation item's LaTeX: null when there is none (index null) or, for revised, when Word's equation could not be read */
   sent?: string | null;
