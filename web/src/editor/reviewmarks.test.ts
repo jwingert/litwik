@@ -94,6 +94,7 @@ describe('a review drawn over the draft', () => {
   it('test_wrong_size_is_not_drawn', () => {
     const editor = make(CAT);
     expect(reviewMarks(editor).show([mark('i0', { size: 11, ...run(4, 7, 'dog') })])).toEqual(['i0']);
+    expect(all(editor, '[data-review]')).toHaveLength(0);
     expect(reviewMarks(editor).show([mark('i0', { block: 'gone', ...run(4, 7, 'dog') })])).toEqual(['i0']);
     expect(all(editor, '[data-review]')).toHaveLength(0);
   });
