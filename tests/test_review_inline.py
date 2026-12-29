@@ -185,6 +185,10 @@ def test_note_only_when_the_author_edited() -> None:
     d.save(doc, first["html"].replace("slept", "dozed"))
     got = [d.decide(doc, 1, 0, f"i{k}", "accept") for k in (1, 2)]
     check(first["why"] == "" and all("edited since it was sent" in g["why"] for g in got), f"a paragraph the author changed himself says so at each accept ({got})")
+    doc = start()
+    d.receive(doc, 1, "again.docx", back)
+    got = [d.decide(doc, 1, k, "i0", "accept") for k in (0, 1)]
+    check(got[0]["why"] == "" and "edited since it was sent" in got[1]["why"], f"the same edit accepted from a second copy says so too ({got})")
 
 
 def test_repeat_left_out() -> None:
@@ -202,6 +206,24 @@ def test_repeat_left_out() -> None:
     check(all("old" not in i and "new" not in i for i in got["items"]), "what is kept of an edit is its diff")
     items = items_of([sent], [para(run(sent) + run(" It ") + gone("slept") + ins("sat") + run(" all day."))])
     check([(i["old"], i["new"]) for i in items] == [("slept", "sat")], f"an edit made in the repeat is an edit of the ending as sent ({items})")
+    for was, now in (("10", "100"), ("5", "55"), ("0.3", "0.33"), ("Layer 2", "Layer 22")):
+        edits, repeat, _ = review.hunks(was, now, [])
+        check([e["untracked"] for e in edits] == [True] and applied(was, edits) == now and repeat == "",
+              f"{was} changed to {now} without tracking is an edit, not a repeat ({edits}, {repeat!r})")
+    edits, repeat, _ = review.hunks("Methods", "MethodsMethods", [])
+    check(edits == [] and repeat == "Methods", f"a heading that stands twice is a repeat ({edits}, {repeat!r})")
+    end = " It slept all day."
+    first = gone(end) + run(end)  # the first of two equal endings is deleted with tracking, the second one left
+    got = d.receive(doc, 1, "back.docx", docx("first", para(run(sent[:-len(end)]) + first)).read_bytes())["returned"][-1]
+    check(got["items"] == [] and got["repeats"] == [{"unit": "p1", "text": end}],
+          f"the first of two endings deleted with tracking gives no item, and the repeat is listed ({got['items']}, {got['repeats']})")
+    for back, theirs in ((run("The cat sat on the ") + gone("mat.") + ins("rug.") + first, "The cat sat on the rug." + end),
+                         (run("The cat sat on the") + gone(" mat." + end) + run(end), "The cat sat on the" + end),
+                         (run("The cat sat on the big ") + gone("mat." + end) + run(end), "The cat sat on the big" + end),
+                         (run("The cat sat on the mat.") + gone(end) + ins(" Then:", "B") + run(end), "The cat sat on the mat. Then:" + end),
+                         (run("The cat sat on the mat.") + gone(end) + gone(end, "B"), "The cat sat on the mat.")):
+        items = items_of([sent], [para(back)])
+        check(flat(applied(sent, items)) == flat(theirs), f"and other edits beside it keep the ending once ({applied(sent, items)!r}, {items})")
 
 
 def test_edits_rebuild_the_text() -> None:

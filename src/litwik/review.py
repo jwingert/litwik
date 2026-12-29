@@ -196,8 +196,13 @@ def without_repeat(sent: str, kept: str) -> int:
     def score(text: str) -> int:
         return min(shared(sent, text) + shared(sent[::-1], text[::-1]), len(sent), len(text)) - abs(len(text) - len(sent))
 
+    def grown(n: int) -> bool:
+        """Only letters or digits added to the last word or number (10 made 100): an edit, unless a whole text that is
+        no number stands twice."""
+        return bool(re.fullmatch(r"\w+", kept[-n:]) and re.match(r"\w", kept[:-n][-1:])) and (kept[:-n] != sent or kept[-n:] != sent or sent.isdigit())
+
     most = shared(sent[::-1], kept[::-1])
-    fits = [n for n in range(1, most + 1) if kept[:-n].endswith(kept[len(kept) - min(n, 10):])]
+    fits = [n for n in range(1, most + 1) if kept[:-n].endswith(kept[len(kept) - min(n, 10):]) and not grown(n)]
     best = max([0, *fits], key=lambda n: (score(kept[:len(kept) - n]), -n))
     return len(kept) - best if kept[len(kept) - best:].strip() else len(kept)
 
@@ -235,13 +240,22 @@ def hunks(sent: str, kept: str, changes: list[dict]) -> tuple[list[dict], str, C
 
     found = [(i1, i2, j1, j2) for op, i1, i2, j1, j2 in ops if op != "equal" and (sent[i1:i2].strip() or kept[j1:j2].strip())]
     gone = [(c["at"], c["at"] + len(c["text"])) for c in changes if c["kind"] == "del"]
+    first = 2 * cut - len(kept)  # where the first of two equal endings starts
+    # that one deleted with tracking and the second one left: the second is the ending as sent, which stays in the draft
+    second = cut < len(kept) and first >= 0 and kept[first:cut] == kept[cut:] \
+        and all(any(x <= i < y for x, y in gone) for i in range(first, cut))
+
+    def place(x: int) -> int:
+        """at(x) for a tracked change."""
+        return min(at(x), len(sent) - (len(kept) - cut)) if second and x <= cut else at(x)
+
     taken: set[int] = set()  # where the tracked deletions start that are part of a region
     grown = []
     for i1, i2, j1, j2 in found:
         for x, y in ((x, min(y, cut)) for x, y in gone):
             if x < j2 and y > j1:
                 taken.add(x)
-                i1, i2, j1, j2 = min(i1, at(x)), max(i2, at(y)), min(j1, x), max(j2, y)
+                i1, i2, j1, j2 = min(i1, place(x)), max(i2, place(y)), min(j1, x), max(j2, y)
         grown.append((i1, i2, j1, j2))
     regions: list[tuple[int, int, int, int]] = []
     for r in sorted(grown, key=lambda r: (r[2], r[0])):
@@ -264,9 +278,9 @@ def hunks(sent: str, kept: str, changes: list[dict]) -> tuple[list[dict], str, C
         x = c["at"]
         if x in taken if c["kind"] == "del" else any(j1 < x < j2 for _, _, j1, j2 in regions):
             continue
-        start = end = at(x)
+        start = end = place(x)
         if c["kind"] == "del":
-            end = at(x + len(c["text"]))
+            end = place(x + len(c["text"]))
             if x == cut and x + len(c["text"]) < len(kept):  # inside the repeated ending: the same words of the ending as sent
                 start = max(0, len(sent) - (len(kept) - x))
             # words taken out without tracking just before these are an edit of their own

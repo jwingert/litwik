@@ -1836,7 +1836,7 @@ class Documents:
         elif decision == "accept" and item["kind"] != "comment":
             root = richdoc.parse(draft.read_text(encoding="utf-8"))
             as_sent = richdoc.parse((here / "sent.html").read_text(encoding="utf-8")) if (here / "sent.html").is_file() else None
-            changed, why, outcome = self._apply(root, as_sent, item, state.setdefault("left", {}))
+            changed, why, outcome = self._apply(root, as_sent, item, back.setdefault("left", {}))
             if changed:
                 self._keep_if_stale(folder, "review", 120)
                 self._write(draft, richdoc.serialize(root))
@@ -1849,8 +1849,8 @@ class Documents:
     def _apply(root: richdoc.Node, as_sent: richdoc.Node | None, item: dict, left_as: dict[str, str]) -> tuple[bool, str, str]:
         """Apply one accepted item to the draft's tree. Returns whether the tree changed, a note, and the outcome:
         "accepted", "in part" or "by hand". A block is found by its id, which stays with it while it is edited.
-        `left_as` is the round's record of the text that its last accepted item left in each block, updated here: a
-        block with that text was changed by the review only, not by its author."""
+        `left_as` is the returned copy's record of the text that its last accepted item left in each block, updated
+        here: a block with that text was changed by this copy only, not by its author or another copy."""
         gone = "this paragraph is no longer in the draft, so the change has no certain place"
         since = "applied to the paragraph as it now stands in the draft, which has been edited since it was sent: check the result"
         if item["kind"] == "added" and item.get("note"):
