@@ -3888,6 +3888,11 @@ mark {
     box-shadow: none;
   }
 
+  /* (around a whole block: a border would move the text) */
+  .sheet .rv-untracked:is(.rv-gone, .rv-below) {
+    outline: 1px dashed var(--rv);
+  }
+
   .sheet .rv-untracked.rv-ins {
     text-decoration: none;
   }
