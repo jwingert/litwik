@@ -9,7 +9,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
 import StarterKit from '@tiptap/starter-kit';
 import { Bold, Bot, Italic, PenLine, ShieldCheck, TextSearch, Underline } from 'lucide-react';
-import { type CSSProperties, forwardRef, type JSX, type MouseEvent as ReactMouseEvent, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { type CSSProperties, forwardRef, type JSX, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
 import { DropLine, dropTarget, figurePlace } from '../editor/dropline';
 import { BlockId, Citation, Figure, findText, KeptSelection, MoveBlock, PageBreak, ParagraphFormat } from '../editor/extensions';
@@ -84,6 +84,10 @@ interface Props {
   onOpenCite?: (cite: Cite) => boolean;
   /** a drawn change or comment of a returned copy was clicked */
   onPickMark?: (id: string) => void;
+  /** a strip between the toolbar and the page */
+  bar?: ReactNode;
+  /** a column beside the sheet, which scrolls with it */
+  margin?: ReactNode;
 }
 
 /** the key that turns a click into following: the command key on a Mac, Ctrl elsewhere */
@@ -123,7 +127,7 @@ const BETWEEN = 14;
 
 /** The document as pages: what you see is what is saved, and what Word will show. */
 export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEditor(
-  { value, page, onChange, onPage, citeLabel, styled, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace, onVerify, onReword, onOpenCite, onPickMark },
+  { value, page, onChange, onPage, citeLabel, styled, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace, onVerify, onReword, onOpenCite, onPickMark, bar, margin },
   ref,
 ): JSX.Element {
   const written = useRef(value); // the HTML this editor last reported or was given
@@ -713,7 +717,8 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
           onCrop={openCrop}
         />
       ) : null}
-      <div className="desk" onMouseDown={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}>
+      {bar}
+      <div className={`desk${margin ? ' desk--margin' : ''}`} onMouseDown={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}>
         <div className="sheet" ref={sheet} style={style} onMouseDownCapture={onSheetDown} onClickCapture={onSheetClick} onMouseOver={onSheetOver} onContextMenu={onSheetMenu}>
           {band('header', bands(page, 0, pages).header)}
           <EditorContent editor={editor} />
@@ -721,6 +726,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
           <div className="sheet__rules" aria-hidden="true" />
           {band('footer', bands(page, pages - 1, pages).footer)}
         </div>
+        {margin}
       </div>
       {editor ? (
         <BubbleMenu

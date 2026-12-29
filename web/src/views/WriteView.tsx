@@ -7,9 +7,12 @@ import { headersFor } from '../lib/request';
 import { api, type WikiInfo } from '../api';
 import { AgentPane } from '../components/AgentPane';
 import { Empty, ErrorNote, Spinner, StatusBadge } from '../components/common';
+import { ReviewBar } from '../components/ReviewBar';
+import { ReviewMargin } from '../components/ReviewMargin';
 import { ReviewPanel } from '../components/ReviewPanel';
 import { RichEditor, type RichEditorHandle } from '../components/RichEditor';
 import { Splitter } from '../components/Splitter';
+import { useReview } from '../components/useReview';
 import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type Imported, type LinkedFile, type LinkedFolder, type Support } from '../documentsApi';
 import { connectDocument, setPlace } from '../lib/bridge';
 import { placeContext, REWORD_REQUEST, VERIFY_REQUEST } from '../lib/chat';
@@ -268,6 +271,12 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     live.current.state = next;
     showState(next);
   }, []);
+  // the stamp of the draft as last saved here, or as read: known at once, and to the page
+  const [stamp, showStamp] = useState('');
+  const setStamp = useCallback((next: string): void => {
+    live.current.stamp = next;
+    showStamp(next);
+  }, []);
   const saving = useRef<Promise<void> | null>(null); // the save in flight
   const holds = useRef(0); // the decisions on review changes being taken into the draft
   /** Whether an answer asked for when the draft had the stamp `asked` can still be shown: nothing typed, saved or decided since. */
@@ -281,9 +290,9 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     setLoaded(d);
     setText(d.html);
     live.current.text = d.html;
-    live.current.stamp = d.stamp;
+    setStamp(d.stamp);
     setState('saved');
-  }, [setState]);
+  }, [setState, setStamp]);
 
   // loaded once per document: another wiki chosen in the switcher keeps the editor's text (the document is the same one)
   useEffect(() => {
@@ -302,7 +311,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           setState('conflict');
           return;
         }
-        live.current.stamp = result.stamp;
+        setStamp(result.stamp);
         setLoaded((d) =>
           d
             ? {
@@ -326,7 +335,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         setState('error');
       }
     },
-    [wiki.name, doc, setState],
+    [wiki.name, doc, setState, setStamp],
   );
   const save = useCallback(
     (...what: Parameters<typeof write>): Promise<void> => {
@@ -448,12 +457,16 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     editor.current?.load(html);
     setText(html);
     live.current.text = html;
-    live.current.stamp = stamp;
-  }, []);
+    setStamp(stamp);
+  }, [setStamp]);
   const hold = useCallback((on: boolean): void => {
     holds.current += on ? 1 : -1;
     editor.current?.hold(holds.current > 0);
   }, []);
+
+  // the returned copy that is reviewed over the draft
+  const onDisk = useCallback((asked: string): boolean => live.current.state === 'saved' && live.current.stamp === asked, []);
+  const review = useReview({ wiki: wiki.name, doc, editor, stamp, saved: state === 'saved', onDisk, draft: { hold, settle, adopt: adoptText } });
 
   const onChange = useCallback((value: string): void => {
     setText(value);
@@ -687,7 +700,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           {exported.warnings.length ? ` · ${plural(exported.warnings.length, 'warning')}: ${exported.warnings.slice(0, 2).join(' ')}` : ''}
         </div>
       ) : null}
-      <div className={`write__body write__body--page${drawer ? ' write__body--drawer' : ''}`}>
+      <div className={`write__body write__body--page${drawer ? ' write__body--drawer' : ''}${review.at ? ' write__body--marking' : ''}`}>
         <RichEditor
           ref={editor}
           value={text}
@@ -719,6 +732,39 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
             window.open(paperPath(from, citekey, cite.pid), '_blank', 'noopener');
             return true;
           }}
+          onPickMark={(id) => review.pick(id, 'mark')}
+          bar={
+            review.at ? (
+              <ReviewBar
+                key={`${review.at.n}-${review.at.returned}`}
+                n={review.at.n}
+                copy={review.copy}
+                busy={review.busy}
+                error={review.error}
+                said={review.said}
+                showDecided={review.showDecided}
+                onShowDecided={review.setShowDecided}
+                onStep={review.step}
+                onAcceptAll={() => void review.acceptAll()}
+                onClose={review.close}
+              />
+            ) : null
+          }
+          margin={
+            review.copy ? (
+              <ReviewMargin
+                copy={review.copy}
+                marks={review.marks}
+                lost={review.lost}
+                active={review.active}
+                showDecided={review.showDecided}
+                busy={review.busy}
+                onPick={(id) => review.pick(id, 'card')}
+                onDecide={(id, decision) => void review.decide(id, decision)}
+                onOrder={review.setOrder}
+              />
+            ) : null
+          }
         />
         <Splitter pane="write" side="right" label="Width of the side panel" />
         <aside className="reader__side write__side">
@@ -731,7 +777,17 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
                 </button>
               </div>
               <div className="scroll">
-                <ReviewPanel wiki={wiki.name} doc={doc} canSend={loaded.can_export.docx} canTrack={loaded.can_export.pdf} beforeAct={flush} draft={{ hold, settle, adopt: adoptText }} onReveal={(t) => editor.current?.reveal(t) ?? false} />
+                <ReviewPanel
+                  wiki={wiki.name}
+                  doc={doc}
+                  canSend={loaded.can_export.docx}
+                  canTrack={loaded.can_export.pdf}
+                  beforeAct={flush}
+                  onOpen={(n, returned) => {
+                    showReview(false); // the tab that was there comes back
+                    review.open(n, returned);
+                  }}
+                />
               </div>
             </>
           ) : (

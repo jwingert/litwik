@@ -1,8 +1,7 @@
-/* Small helpers for the Review panel: what is still open in a returned copy, how to find a paragraph, and the order in
-   which changes are taken into the draft. */
+/* Small helpers for a review: what is still open in a returned copy, where its cards stand beside the page, and the
+   order in which changes are taken into the draft. */
 
 import type { Decided, ReturnedCopy, ReviewItem } from '../documentsApi';
-import { plural } from './text';
 
 /** Accepted, with all or part of the change left for the author to apply by hand. */
 export function unfinished(outcome: string | undefined): boolean {
@@ -19,9 +18,36 @@ export function openCount(copy: ReturnedCopy): number {
   return copy.items.filter((item) => isOpen(copy, item)).length;
 }
 
-/** Changes that "accept all" would try: undecided edits, added and removed paragraphs (comments are read, not accepted). */
+/** Made without change tracking, and found by comparing with what was sent. */
+export function isUntracked(item: Pick<ReviewItem, 'kind' | 'untracked' | 'tracked'>): boolean {
+  return item.untracked === true || (item.kind === 'removed' && item.tracked === false);
+}
+
+/** Changes that "accept all" takes: undecided and tracked in Word (comments are read, not accepted). */
 export function acceptable(copy: ReturnedCopy): ReviewItem[] {
-  return copy.items.filter((item) => item.kind !== 'comment' && !copy.decisions[item.id]);
+  return copy.items.filter((item) => item.kind !== 'comment' && !copy.decisions[item.id] && !isUntracked(item));
+}
+
+/**
+ * Where each card stands in the margin so that none overlaps another: each at its own `top` or as near below it as the
+ * cards before it let it. The active card (else the first) stands at its own top, and the ones before it move up for it.
+ */
+export function stack(cards: { id: string; top: number; height: number }[], active: string | null, gap: number): Record<string, number> {
+  const list = [...cards].sort((a, b) => a.top - b.top);
+  const at = list.map((card) => card.top);
+  const down = (): void => {
+    let free = 0; // the first place that is not taken
+    list.forEach((card, i) => {
+      at[i] = Math.max(at[i] ?? 0, free);
+      free = at[i] + card.height + gap;
+    });
+  };
+  down();
+  const lead = Math.max(0, list.findIndex((card) => card.id === active));
+  for (let i = lead; i < list.length; i += 1) at[i] = list[i]?.top ?? 0;
+  for (let i = lead - 1; i >= 0; i -= 1) at[i] = Math.min(at[i] ?? 0, (at[i + 1] ?? 0) - gap - (list[i]?.height ?? 0));
+  down();
+  return Object.fromEntries(list.map((card, i) => [card.id, at[i] ?? 0]));
 }
 
 /** The sign that stands for a footnote's number in a paragraph's text as the service reads it from Word (review.py). */
@@ -49,39 +75,6 @@ export function kindLabel(item: Pick<ReviewItem, 'kind' | 'unit' | 'structural' 
   if (item.kind === 'added') return 'New paragraph';
   if (item.kind === 'removed') return 'Paragraph removed';
   return item.structural ? 'Paragraphs joined' : 'Comment';
-}
-
-/** "2 edits, 1 new paragraph, 1 comment". */
-export function summary(copy: Pick<ReturnedCopy, 'items'>): string {
-  const count = (kind: ReviewItem['kind']): number => copy.items.filter((i) => i.kind === kind).length;
-  const parts = [
-    count('edit') ? plural(count('edit'), 'edit') : '',
-    count('added') ? plural(count('added'), 'new paragraph') : '',
-    count('removed') ? plural(count('removed'), 'removed paragraph') : '',
-    count('comment') ? plural(count('comment'), 'comment') : '',
-    count('equation') ? plural(count('equation'), 'changed equation') : '',
-  ].filter(Boolean);
-  return parts.length ? parts.join(', ') : 'no changes or comments';
-}
-
-/**
- * Strings to look for in the draft's Markdown to find a paragraph known by its text in Word. The Word text has no
- * markup and shows citations in another form, so short runs of words are tried: the first few, then runs further in.
- */
-export function findable(text: string): string[] {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  const run = (from: number, to: number): string => words.slice(from, to).join(' ');
-  const tries = [run(0, 6), run(0, 4), run(0, 3), run(1, 5), run(2, 6), run(4, 8)];
-  return [...new Set(tries.filter((t) => t.length >= 8))];
-}
-
-/** The text to look for after a decision: the reviewer's wording once accepted, otherwise the paragraph as sent. */
-export function anchorText(item: ReviewItem, accepted: boolean): string {
-  if (item.kind === 'added') return accepted ? (item.text ?? '') : item.where;
-  if (item.kind === 'edit') return accepted ? (item.revised ?? item.where) : (item.sent ?? item.where);
-  if (item.kind === 'comment') return item.quote || item.where;
-  if (item.kind === 'equation') return item.where;
-  return item.sent ?? item.where;
 }
 
 /** What taking changes into the draft needs of the open document. */

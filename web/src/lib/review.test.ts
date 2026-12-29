@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Decided, ReturnedCopy, ReviewItem } from '../documentsApi';
-import { acceptable, anchorText, findable, isOpen, kindLabel, NOTE_MARK, openCount, summary, type TakeIn, takeIn, unfinished, withNoteMarks } from './review';
+import { acceptable, isOpen, kindLabel, NOTE_MARK, openCount, stack, type TakeIn, takeIn, unfinished, withNoteMarks } from './review';
 
 const item = (id: string, kind: ReviewItem['kind'], more: Partial<ReviewItem> = {}): ReviewItem => ({ id, kind, author: 'A', date: '2026-11-21', where: '', ...more });
 
@@ -31,6 +31,17 @@ describe('what is open in a returned copy', () => {
   it('offers only undecided changes to "accept all", never comments', () => {
     expect(acceptable(copy).map((i) => i.id)).toEqual(['i2', 'i3']);
   });
+  it('test_accept_all_takes_tracked_only', () => {
+    const items = [
+      item('i0', 'edit'),
+      item('i1', 'edit', { untracked: true }),
+      item('i2', 'comment'),
+      item('i3', 'removed', { tracked: true }),
+      item('i4', 'removed', { tracked: false }),
+      item('i5', 'edit'),
+    ];
+    expect(acceptable({ ...copy, items, decisions: { i5: { outcome: 'rejected', why: '', at: '' } } }).map((i) => i.id)).toEqual(['i0', 'i3']);
+  });
 });
 
 describe('labels', () => {
@@ -55,28 +66,24 @@ describe('labels', () => {
     expect(withNoteMarks('no note')).toEqual(['no note']);
     expect(withNoteMarks(NOTE_MARK)).toEqual([null]);
   });
-  it('sums a copy up', () => {
-    expect(summary(copy)).toBe('2 edits, 1 new paragraph, 1 removed paragraph, 1 comment');
-    expect(summary({ items: [] })).toBe('no changes or comments');
-  });
 });
 
-describe('finding a paragraph in the draft', () => {
-  it('tries short runs of words, the first ones first', () => {
-    const tries = findable('Movement strongly suppresses tone-evoked responses in mouse auditory cortex (Schneider et al. 2014).');
-    expect(tries[0]).toBe('Movement strongly suppresses tone-evoked responses in');
-    expect(tries).toContain('Movement strongly suppresses');
-    expect(tries).toContain('strongly suppresses tone-evoked responses');
+describe('cards beside the page', () => {
+  it('test_stack_cards', () => {
+    const cards = (last: number): { id: string; top: number; height: number }[] => [10, 20, last].map((top, i) => ({ id: `i${i}`, top, height: 50 }));
+    expect(stack(cards(30), null, 8)).toEqual({ i0: 10, i1: 68, i2: 126 });
+    expect(stack(cards(200), 'i2', 8)).toEqual({ i0: 10, i1: 68, i2: 200 });
+    expect(stack(cards(30), 'i2', 8)).toEqual({ i0: 0, i1: 58, i2: 116 });
   });
-  it('gives nothing for text too short to find safely', () => {
-    expect(findable('Yes.')).toEqual([]);
-  });
-  it('looks for the new wording once an edit is accepted', () => {
-    const edit = item('i0', 'edit', { sent: 'Old words here.', revised: 'New words here.', where: 'Old words here.' });
-    expect(anchorText(edit, true)).toBe('New words here.');
-    expect(anchorText(edit, false)).toBe('Old words here.');
-    expect(anchorText(item('i1', 'added', { text: 'Added.', where: 'The one before.' }), false)).toBe('The one before.');
-    expect(anchorText(item('i2', 'comment', { quote: 'synaptic input', where: 'Whole paragraph.' }), false)).toBe('synaptic input');
+  it('takes the cards in order of their tops, and moves those before the active one no more than they overlap it', () => {
+    const cards = [
+      { id: 'late', top: 400, height: 50 },
+      { id: 'a', top: 100, height: 50 },
+      { id: 'b', top: 200, height: 50 },
+      { id: 'c', top: 210, height: 50 },
+    ];
+    expect(stack(cards, 'c', 8)).toEqual({ a: 94, b: 152, c: 210, late: 400 });
+    expect(stack([], null, 8)).toEqual({});
   });
 });
 
