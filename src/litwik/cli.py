@@ -53,7 +53,7 @@ TOOLS = {
     "dedupe": "group the records of one work and keep one",
     "batch": "ingest batches for the weekly run: select (queue, new papers, then the rest by priority), meta, keys, fetch, read-args, drafts, "
              "build, repair, merge, checklist, cost",
-    "pages": "read papers into the wiki, under the weekly cap (run, status)",
+    "pages": "read papers into the wiki, under the weekly cap (run, status), and what is read next (ahead)",
     "runs": "the scheduled weekly run: its limits, the ingest queue, and what each run recorded (show, record, queue)",
     "flows": "workflow scripts run by litwik: every agent with no shell or web, held to the files it is given (run, list, check)",
     "request_openalex_key": "request your own OpenAlex key (interactive)",

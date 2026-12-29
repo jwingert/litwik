@@ -283,6 +283,21 @@ def test_queue_top_skips_queued() -> None:
     path.write_bytes(before)
 
 
+def test_queue_top_leaves_skipped() -> None:
+    wiki = queue_wiki("qk")
+    u = made("queue-skip")
+    con = sqlite3.connect(u.path)
+    with con:
+        for i in range(3):
+            add_call(con, "2026-12-05", f"m{i}", hits=("Q2",))
+    con.close()
+    runs.queue_skip(wiki, "Q2")
+    check(usage.queue_top(wiki, 1, u) == [], "a paper a person passed over is not queued by the lab's requests")
+    runs.queue_add(wiki, "Q2")
+    runs.queue_remove(wiki, "Q2")
+    check([e["openalex"] for e in usage.queue_top(wiki, 1, u)] == ["Q2"], "a person's own request ends the skip")
+
+
 def test_queue_top_skips_stage_ingested() -> None:
     wiki = queue_wiki("qs", (("Q4", "10.9/q4", "On a page", 2023, "include", None, None),))
     sources = wiki.root / "wiki" / "sources"
@@ -510,7 +525,7 @@ def test_other_listings_skip_usage() -> None:
 
 
 for test in (test_record_round_trip, test_trimmed_keeps_ids_only, test_hits_rule, test_record_never_raises, test_default_file,
-             test_day_summary, test_top_works_order, test_queue_top_skips_queued,
+             test_day_summary, test_top_works_order, test_queue_top_skips_queued, test_queue_top_leaves_skipped,
              test_queue_top_skips_stage_ingested, test_queue_top_from_served, test_cli_bad_from, test_cli_no_file,
              test_cli_prints_day, test_fulltext_lists_scope_only, test_fulltext_order, test_no_usage_file_orders_by_cited,
              test_requests_follow_duplicate, test_requests_from_served, test_requests_not_truncated, test_pmcid_normalized,

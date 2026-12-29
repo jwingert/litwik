@@ -286,18 +286,18 @@ class Usage:
 
 def queue_top(wiki: config.Wiki, n: int, usage: Usage | None = None, served: str = "") -> list[dict]:
     """Add up to n of the most requested works (on the server wiki `served`; empty = every server wiki) to the wiki's
-    ingest queue, skipping those already queued, in the wiki (a citekey, or the stage search or wiki), or not among
-    its candidates. Returns the added events. A file that cannot be read or written (RunsError 500) raises, and the
+    ingest queue, skipping those already queued, passed over by a person (runs.queue_skip), in the wiki (a citekey, or
+    the stage search or wiki), or not among its candidates. Returns the added events. A file that cannot be read or written (RunsError 500) raises, and the
     adds already made stay."""
     added: list[dict] = []
     if n < 1:
         return added
     top = (usage or Usage()).top_works(QUEUE_READ, served)
-    works = None
+    works, skipped = None, set()
     if top:
         from .works import Works  # (works imports common, which reads the active wiki)
 
-        works = Works(wiki)
+        works, skipped = Works(wiki), runs.skipped(wiki)
     for work in top:
         if len(added) >= n:
             break
@@ -307,7 +307,7 @@ def queue_top(wiki: config.Wiki, n: int, usage: Usage | None = None, served: str
             unread = [p for p in queued["problems"] if p.startswith("queue.jsonl cannot be read")]
             if unread:
                 raise runs.RunsError(unread[0], 500)
-            if canonical in {item["openalex"] for item in queued["items"]}:
+            if canonical in skipped or canonical in {item["openalex"] for item in queued["items"]}:
                 continue
             known = works.get(canonical)
             if known is not None and known.get("stage") in ("search", "wiki"):  # in the wiki (as the usage route's ingested)

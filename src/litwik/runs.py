@@ -830,6 +830,19 @@ def queue_add(wiki: config.Wiki, ident: str, note: str = "") -> dict:
     return event
 
 
+def _kept(wiki: config.Wiki, key: str) -> str:
+    """The id of the record kept now for the work queued as `key`; `key` itself when the candidates do not have it."""
+    with contextlib.suppress(RunsError, sqlite3.Error):
+        return resolve(wiki, key)["openalex"]
+    return key
+
+
+def skipped(wiki: config.Wiki) -> set[str]:
+    """The works a person passed over and nobody has queued since, by the record kept now (as batch.skipped has them)."""
+    last = {_kept(wiki, e.get("openalex") or ""): e.get("op") for e in _queue_events(wiki)[0]}
+    return {key for key, op in last.items() if op == "skip"}
+
+
 def queue_remove(wiki: config.Wiki, ident: str) -> dict:
     """Take a paper out of the queue, by the OpenAlex id it was queued under, its DOI, or the id of another record
     of the same work."""
@@ -842,7 +855,7 @@ def queue_remove(wiki: config.Wiki, ident: str) -> dict:
     if found is None and ident:
         with contextlib.suppress(RunsError, sqlite3.Error):
             kept = resolve(wiki, ident)["openalex"]
-            found = next((i for i in items if i["openalex"] == kept), None)
+            found = next((i for i in items if _kept(wiki, i["openalex"]) == kept), None)
     if found is None:
         raise RunsError(f"{ident or 'that paper'} is not in the queue", 404)
     event = {"op": "remove", "openalex": found["openalex"], "doi": found["doi"], "title": found["title"],

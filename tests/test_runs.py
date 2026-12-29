@@ -645,6 +645,9 @@ def test_skip_refused() -> None:
     event = json.loads(runs.queue_file(served).read_text(encoding="utf-8").splitlines()[-1])
     check(event == q["skipped"] and set(event) == {"op", "openalex", "doi", "title", "when", "note"}, "one line in queue.jsonl, with the fields of the others")
     check(batch.queue() == ["W5", "W3"], "and the run's reader has it out of the queue too")
+    with runs.queue_file(served).open("ab") as f:  # queued before its record was merged into W1
+        f.write(b'{"op": "add", "openalex": "W2", "when": ""}\n')
+    check(runs.queue_remove(served, "W1")["openalex"] == "W2" and batch.queue() == ["W5", "W3"], "a paper queued under a record merged since is taken out by the id kept")
 
 
 test_skip_refused()
