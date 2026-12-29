@@ -1902,8 +1902,8 @@ class Documents:
         root, changed, kept = None, False, {}
         if decision == "reopen":
             if applied:
-                root, changed = richdoc.parse(text), True
-                why = self._undo(root, item, old, back.setdefault("left", {}))
+                root = richdoc.parse(text)
+                changed, why = self._undo(root, item, old, back.setdefault("left", {}))
             back["decisions"].pop(item_id, None)
         elif decision == "accept" and item["kind"] != "comment":
             root = richdoc.parse(text)
@@ -2026,10 +2026,12 @@ class Documents:
         return True, note, outcome, kept
 
     @staticmethod
-    def _undo(root: richdoc.Node, item: dict, decision: dict, left_as: dict[str, str]) -> str:
-        """Take the change of an accepted item back out of the draft's tree, and return a note. An edit's paragraph
-        becomes what it was when it still is as the edit left it (but for spaces the editor drops when it saves);
-        otherwise the edit is undone word by word. An undo with no certain place is refused. `left_as` is the copy's "left" (see _apply)."""
+    def _undo(root: richdoc.Node, item: dict, decision: dict, left_as: dict[str, str]) -> tuple[bool, str]:
+        """Take the change of an accepted item back out of the draft's tree. Returns whether the tree changed, and a note.
+        An edit's paragraph becomes what it was when it still is as the edit left it (but for spaces the editor drops
+        when it saves); otherwise the edit is undone word by word. An edit that is no longer in the paragraph (an
+        earlier version was restored, say) leaves the tree as it is, so its words are not put back twice. An undo with
+        no certain place is refused. `left_as` is the copy's "left" (see _apply)."""
         changed = DocumentError("the paragraph has changed since: undo this by hand", 409)
         if item["kind"] in ("removed", "equation"):
             raise DocumentError("restore it from Versions", 409)
@@ -2044,19 +2046,25 @@ class Documents:
             if own or text != " ".join(item["text"].split()):
                 raise changed
             richdoc.remove(path)
-            return ""
+            return True, ""
         note = ""
         # in a <p>: parse drops a lone space at its root
         was, now = (richdoc.parse(f"<p>{decision[k]}</p>").children[0] if k in decision else None for k in ("was", "now"))
         if now and review.content(target) == review.content(now):
             target.children = was.children
-        elif decision["outcome"] != "accepted" or review.merge_inline(target, *(review.without_lost_spaces(item[k]) for k in ("revised", "sent"))):
+        elif decision["outcome"] != "accepted":
             raise changed
         else:
+            sent, revised = (review.without_lost_spaces(item[k]) for k in ("sent", "revised"))
+            reads = review.reads_as(review.cells(target), sent, revised)
+            if reads == "sent" or (was and review.content(target) == review.content(was)):
+                return False, ""
+            if reads == "both" or review.merge_inline(target, revised, sent):
+                raise changed
             note = "put back word by word: check its formatting"
         if left_as.get(item["unit"]) == text:
             left_as[item["unit"]] = " ".join(richdoc.inline_text(target).split())
-        return note
+        return True, note
 
     @staticmethod
     def _pdf_through_word(docx: Path) -> Path:

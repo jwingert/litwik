@@ -633,6 +633,40 @@ def test_undo_refused_when_changed() -> None:
     check(refused(lambda: d.decide(doc, 1, 0, "i0", "reopen"))[0] == 409, "nor with the paragraph gone")
 
 
+def test_undo_after_an_earlier_version() -> None:
+    whole = "The cat sat. It was a warm day. The dog left."
+    draft = f'<p data-id="p1">{whole}</p>\n'
+    for revised in ("The cat sat. The dog left.", "The cat often sat. It was a warm day. The dog left.", "The cat sat. It was a cold day. The dog left.",
+                    whole + " So did we.", "It was a warm day. The dog left.", "The cat sat. It was a warm day."):
+        for more in (False, True):  # with a change of the author's own elsewhere in the paragraph
+            d, doc = edited(draft, whole, revised)
+            shutil.rmtree(d.folder(doc) / "history", ignore_errors=True)  # accept keeps a version when none is recent
+            taken = d.decide(doc, 1, 0, "i0", "accept")["html"]
+            d.restore(doc, next(v["name"] for v in d.history(doc) if v["why"] == "before a review change"))
+            if more:
+                d.save(doc, draft.replace("warm day", "warm, dry day") if "warm day. The" in revised else draft.replace("The cat", "Our cat"))
+            before = text_of(d, doc)
+            try:
+                got = d.decide(doc, 1, 0, "i0", "reopen")
+            except documents.DocumentError as exc:
+                got = {"html": str(exc), "why": ""}
+            check(got["html"] == before and got["why"] == "" and record(d, doc)["returned"][0]["decisions"] == {},
+                  f"{revised!r}, no longer in the draft, is open again and the draft stays ({got})")
+            if not more:
+                check(d.decide(doc, 1, 0, "i0", "accept")["html"] == taken, "and can be accepted again")
+    d, doc, _ = received('<p data-id="p1">We heard it <span data-cite="schneider-2014"></span> often.</p>\n',
+                         split("We heard it ", "it ", run("it ") + ins("clearly ")))
+    d.decide(doc, 1, 0, "i0", "accept")
+    d.save(doc, '<p data-id="p1">So we heard it <span data-cite="schneider-2014"></span> often.</p>\n')
+    check("So we heard it <span" in d.decide(doc, 1, 0, "i0", "reopen")["html"], "also beside a citation")
+    d, doc = edited(draft, whole, "The cat sat. The dog left.")
+    d.decide(doc, 1, 0, "i0", "accept")
+    d.save(doc, draft.replace("It was a warm day.", "Indeed! It was a warm day. Truly!"))
+    before, kept = text_of(d, doc), record(d, doc)
+    got = refused(lambda: d.decide(doc, 1, 0, "i0", "reopen"))
+    check(got[0] == 409 and text_of(d, doc) == before and record(d, doc) == kept, f"words that stand there between other new words are not put in twice ({got})")
+
+
 def test_failed_save_changes_nothing() -> None:
     d, doc = two_edits()
     before, kept = text_of(d, doc), record(d, doc)
@@ -699,7 +733,7 @@ if __name__ == "__main__":
                  test_untracked_flags, test_drawn_is_applied, test_two_changes_at_one_place, test_marks_follow_the_draft, test_marks_of_comments_and_equations,
                  test_edit_on_a_citation_has_no_place, test_accept_twice_refused, test_in_part, test_footnote_alone_is_in_part,
                  test_undo_after_the_editor_dropped_a_space, test_undo_gives_the_paragraph_back,
-                 test_undo_first_of_two, test_undo_refused_when_changed, test_failed_save_changes_nothing,
+                 test_undo_first_of_two, test_undo_refused_when_changed, test_undo_after_an_earlier_version, test_failed_save_changes_nothing,
                  test_added_paragraphs_keep_their_order, test_reopen_removed_refused, test_old_record_still_works):
         try:
             test()

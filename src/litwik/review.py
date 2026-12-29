@@ -546,6 +546,54 @@ def merge_inline(holder, sent: str, revised: str) -> list[str]:
     return skipped
 
 
+def reads_as(held: list[tuple], sent: str, revised: str) -> str:
+    """Which text a block with the cells `held` has at the places where the two differ: "sent" or "revised" when it is
+    that one, and not the other, at every such place; "both" when words that `revised` takes out still stand in the
+    block all the same, and "" when it is unclear. A place is the differing words with the word before and the
+    word after them, side by side. A citation, equation or picture of the draft can stand for that word before or
+    after, and a place with no differing words at the start or end of the text is there in the block too."""
+    def tokens(all_of: list[str]) -> list[str]:  # white space as one space, and none at the start and end
+        out: list[str] = []
+        for token in all_of:
+            blank = not token.strip()
+            if not blank or (out and out[-1] != " "):
+                out.append(" " if blank else token)
+        return out[:-1] if out[-1:] == [" "] else out
+
+    a, b, have = tokens(TOKEN.findall(sent)), tokens(TOKEN.findall(revised)), tokens([c[0] for c in held])
+
+    def stands(words: list[str], i: int, j: int) -> bool:
+        to_have = _aligned(tuple(words), tuple(have))
+        start, end = i - 1, j
+        while start > 0 and words[start] == " ":
+            start -= 1
+        while end < len(words) - 1 and words[end] == " ":
+            end += 1
+        on = [(k, to_have.get(k)) for k in range(max(start, 0), min(end + 1, len(words)))]
+        # the word at either end may be the text of a citation, which matches nothing
+        first = on[0][1] is None and start >= 0 if on else False
+        last = on[-1][1] is None and end < len(words) if on else False
+        inside = [x for k, x in on if not (first and k < i) and not (last and k >= j)]
+        if not inside or None in inside or any(y != x + 1 for x, y in zip(inside, inside[1:])):
+            return not on and not have
+        before, after = [t for t in have[:inside[0]] if t != " "][-1:], [t for t in have[inside[-1] + 1:] if t != " "][:1]
+        if (first and not (before and before[0][0] == "\ue000")) or (last and not (after and after[0][0] == "\ue000")):
+            return False
+        return i < j or ((start >= 0 or not before) and (end < len(words) or not after))
+
+    places = [x[1:] for x in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if x[0] != "equal"]
+    found = [(stands(a, i1, i2), stands(b, j1, j2)) for i1, i2, j1, j2 in places]
+    if set(found) == {(True, False)}:
+        return "sent"
+    in_a = _aligned(tuple(a), tuple(have))
+    for (_, as_revised), (i1, i2, j1, j2) in zip(found, places):
+        left = [in_a.get(k) for k in range(i1, i2) if a[k] != " "]
+        # a single word can match elsewhere in a paragraph that has the change; words only taken out do not, all of them
+        if any(x is not None for x in left) and (not as_revised or (j1 == j2 and None not in left)):
+            return "both"
+    return "revised" if set(found) == {(False, True)} else ""
+
+
 # ------------------------------------------------------------------------------------------ places to draw
 def edges(held: list[tuple]) -> list[int]:
     """How many units of the block come before each of its cells, and its size in units last. A character is one unit,
