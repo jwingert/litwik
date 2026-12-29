@@ -1935,8 +1935,7 @@ mark {
   overflow-wrap: anywhere;
 }
 
-.review__send label,
-.review__actions label {
+.review__send label {
   display: flex;
   gap: 6px;
   align-items: center;
@@ -1982,39 +1981,10 @@ mark {
   border-color: var(--border-strong);
 }
 
-.review__copy[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
 .review__copyname {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.review__item.done {
-  opacity: 0.7;
-}
-
-.review__itemhead {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  justify-content: space-between;
-}
-
-.review__comment {
-  margin: 5px 0;
-  white-space: pre-wrap;
-}
-
-.review__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  margin-top: 7px;
 }
 
 .diff {
@@ -2041,7 +2011,6 @@ mark {
   text-decoration: none;
 }
 
-.review__itemhead .badge,
 .review__copy .badge {
   flex-shrink: 0;
   white-space: nowrap;
@@ -2432,6 +2401,11 @@ mark {
 :root[data-theme='dark'] .sheet {
   z-index: 0; /* (the sheet orders its own layers: the text, the turning layer, the pictures) */
   --paper: #e4e4e4; /* turned over: #1b1b1b, the dark ground's surface */
+}
+
+/* while the tools of a selection show, the sheet stands above a review's cards: the tools reach past the paper */
+:root[data-theme='dark'] .sheet:has(.bubble) {
+  z-index: 5;
 }
 
 :root[data-theme='dark'] .sheet::after {
@@ -3768,7 +3742,7 @@ mark {
 /* A note's number never begins a line and never parts from the number beside it, as in Word. Between two numbers
    the editor keeps a hidden image for the cursor, and the browser may break a line at an image: that image is taken
    out of the line. (The word joiners keep a number with what stands before and after it in any case.) */
-.sheet img.ProseMirror-separator:has(+ .fnref) {
+.sheet img.ProseMirror-separator:has(+ .fnref, + [data-review] .fnref) {
   display: none !important;
 }
 
@@ -3781,6 +3755,348 @@ mark {
 .sheet .fnref--on {
   background: #ffe9d0;
   box-shadow: 0 0 0 1px #ffe9d0;
+}
+
+/* A returned copy's changes and comments over the text (editor/reviewmarks.ts), written for white paper as all of the
+   sheet is. The lines above and below the active one are shadows, so that no line of the text moves; the words taken
+   out and the words put in stand side by side, and their lines meet. On paper there is none of it. */
+@media screen {
+  .sheet [data-review] {
+    --rv: #1a7f4b;
+    --rv-bg: #e2f4e9;
+    --rv-on: #b3dfc4;
+    cursor: pointer;
+  }
+
+  .sheet :is(.rv-del, .rv-gone) {
+    --rv: #b3261e;
+    --rv-bg: #fde8e6;
+    --rv-on: #f6bcb7;
+  }
+
+  .sheet :is(.rv-comment, .rv-point) {
+    --rv: #d4a900;
+    --rv-bg: #fff3b0;
+    --rv-on: #ffdf5e;
+  }
+
+  .sheet .rv-untracked {
+    --rv: #96600a;
+    --rv-bg: #fff3d9;
+    --rv-on: #fbd894;
+  }
+
+  .sheet .rv-active {
+    --rv-bg: var(--rv-on);
+  }
+
+  .sheet :is(.rv-del, .rv-gone, .rv-ins, .rv-comment, .rv-note) {
+    background: var(--rv-bg);
+  }
+
+  .sheet :is(.rv-del, .rv-gone, .rv-ins) {
+    color: var(--rv);
+  }
+
+  .sheet :is(.rv-del, .rv-gone) {
+    text-decoration: line-through;
+  }
+
+  .sheet .rv-ins {
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
+
+  .sheet .rv-added {
+    margin-left: 0.25em;
+  }
+
+  .sheet .rv-comment {
+    box-shadow: 0 2px 0 var(--rv);
+  }
+
+  /* a comment on no words: a small mark where it stands */
+  .sheet .rv-point {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 0.4em;
+    height: 0.8em;
+    margin: 0 1px;
+    border: 1px solid var(--rv);
+    border-radius: 2px;
+    background: var(--rv-bg);
+    vertical-align: -0.05em;
+  }
+
+  /* a new paragraph after a block with no text of its own (a table, an equation): a line under it */
+  .sheet .rv-below {
+    box-shadow: 0 3px 0 var(--rv);
+  }
+
+  /* (a second one there, or one after a block that is taken out: a line of its own, close under the block) */
+  .sheet ins.rv-below {
+    display: block;
+    box-sizing: border-box;
+    height: 8px;
+    margin: calc(-1 * var(--after, 8pt)) 0 var(--after, 8pt);
+    border-bottom: 3px solid var(--rv);
+    box-shadow: none;
+  }
+
+  .sheet .rv-untracked:is(.rv-del, .rv-ins, .rv-comment, .rv-note) {
+    border-bottom: 1.5px dashed var(--rv);
+    box-shadow: none;
+  }
+
+  /* (under each line of a whole paragraph, where a border would be under the last one only; one element has one style
+     for its lines, so the line through the words is dashed too) */
+  .sheet .rv-untracked.rv-gone {
+    text-decoration: underline line-through dashed 1.5px var(--rv);
+    text-underline-offset: 0.18em;
+  }
+
+  /* (around a whole block: a border would move the text) */
+  .sheet .rv-untracked.rv-below {
+    outline: 1px dashed var(--rv);
+  }
+
+  .sheet ins.rv-below.rv-untracked {
+    border-bottom-style: dashed;
+    outline: none;
+  }
+
+  .sheet .rv-untracked.rv-ins {
+    text-decoration: none;
+  }
+
+  .sheet [data-review].rv-active {
+    box-shadow: 0 -2px 0 #c2410c, 0 2px 0 #c2410c;
+  }
+
+  /* a comment on words that are taken out: the change shows through */
+  .sheet .rv-del .rv-comment {
+    background: none;
+  }
+
+  /* (a line through the text does not go into an equation) */
+  .sheet :is(.rv-del .math__body, .rv-del.math .math__body) {
+    background: linear-gradient(var(--rv), var(--rv)) center / 100% 1px no-repeat;
+  }
+}
+
+@media print {
+  .sheet :is(.rv-ins, .rv-point, ins.rv-below),
+  .reviewbar,
+  .margin {
+    display: none;
+  }
+}
+
+/* ---- the review of a returned copy: the bar above the page, and a card beside each change and comment ---- */
+.reviewbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+
+.reviewbar__name {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reviewbar__line {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.reviewbar__line.bad {
+  color: var(--bad);
+}
+
+.reviewbar .pop .reviewbar__repeats {
+  right: 0;
+  left: auto;
+  width: 400px;
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.reviewbar__repeats p {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font-family: var(--font-read);
+  overflow-wrap: anywhere;
+}
+
+.desk--margin {
+  display: grid;
+  grid-template-columns: max-content 280px;
+  gap: 16px;
+  align-items: start;
+  justify-content: safe center;
+}
+
+/* (the cards are placed by ReviewMargin.tsx; the column is as tall as they need. It is above the gap between two pages,
+   3, which is drawn a little wider than the paper and would cut into a card) */
+.margin {
+  position: relative;
+  z-index: 4;
+}
+
+.margin__card {
+  --edge: var(--ok);
+  position: absolute;
+  right: 0;
+  width: 280px;
+  height: 57px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--edge);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.margin__card--del {
+  --edge: var(--bad);
+}
+
+.margin__card--comment {
+  --edge: #d4a900;
+}
+
+.margin__card--warn {
+  --edge: var(--warn);
+}
+
+.margin__card.done {
+  --edge: var(--border-strong);
+  height: 34px;
+  padding-block: 4px;
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+/* the one in hand: open, and a little wider to the page's side */
+.margin__card.open {
+  z-index: 1;
+  width: 288px;
+  height: auto;
+  padding: 8px 12px 10px;
+  border-color: var(--accent) var(--accent) var(--accent) var(--edge);
+  box-shadow: var(--shadow);
+  cursor: auto;
+}
+
+.margin__card.done[aria-current='true'] {
+  border-color: var(--accent) var(--accent) var(--accent) var(--edge);
+}
+
+.margin__head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 24px;
+  white-space: nowrap;
+}
+
+.margin__head > b {
+  min-width: 25px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.margin__who {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+}
+
+.margin__head > :is(.badge, button) {
+  flex: none;
+}
+
+.margin__do {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ok);
+  cursor: pointer;
+}
+
+.margin__do.no {
+  color: var(--bad);
+}
+
+.margin__do:hover {
+  background: var(--surface-2);
+}
+
+.margin__do:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.margin__body {
+  height: 19px;
+  overflow: hidden;
+  line-height: 19px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.margin__body .diff {
+  margin: 0;
+  font-size: 13px;
+  line-height: inherit;
+  white-space: inherit;
+}
+
+.margin__body del + ins {
+  margin-left: 4px;
+}
+
+.margin__why {
+  margin-left: 6px;
+  color: var(--warn);
+}
+
+.margin__card.open .margin__body {
+  height: auto;
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.margin__card.open .margin__why {
+  display: block;
+  margin: 4px 0 0;
+}
+
+.margin__actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 /* Equations (editor/math.ts). One on its own line is centred, with its number at the right of the same line; one in a
@@ -4308,6 +4624,33 @@ mark {
   }
 
   .write__side .sidehead .tabs .write__sideclose {
+    display: inline-flex;
+  }
+}
+
+/* While a returned copy is reviewed its cards take the side panel's room: the panel is a drawer already below 1500px */
+@media (max-width: 1499px) {
+  .write__body--page.write__body--marking {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .write__body--marking > .splitter,
+  .write__body--marking .write__side {
+    display: none;
+  }
+
+  .write__body--marking.write__body--drawer .write__side {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: flex;
+    width: min(400px, 94%);
+    box-shadow: -10px 0 30px rgb(0 0 0 / 35%);
+  }
+
+  .write__body--marking .write__side .sidehead .tabs .write__sideclose {
     display: inline-flex;
   }
 }

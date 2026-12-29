@@ -85,6 +85,7 @@ export class FootnoteView implements NodeView {
     this.node = node;
     this.dom = document.createElement('sup');
     this.dom.className = 'fnref';
+    this.identify();
     this.dom.title = 'Footnote: click to go to its text';
     this.dom.addEventListener('mousedown', (event) => {
       event.preventDefault();
@@ -192,10 +193,17 @@ export class FootnoteView implements NodeView {
     if (change.docChanged) outer.dispatch(change);
   }
 
+  /** the note's id on its number: a review's card finds its place by it */
+  private identify(): void {
+    if (this.node.attrs.id) this.dom.dataset.id = String(this.node.attrs.id);
+    else delete this.dom.dataset.id;
+  }
+
   /** The document changed (typing here, undo, an agent's edit): bring the note's own editor in line with it. */
   update(node: ProseNode): boolean {
     if (node.type !== this.node.type) return false;
     this.node = node;
+    this.identify();
     const state = this.inner.state;
     const start = node.content.findDiffStart(state.doc.content);
     const end = start === null ? null : node.content.findDiffEnd(state.doc.content);

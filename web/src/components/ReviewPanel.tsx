@@ -1,11 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
-import { type JSX, useEffect, useState } from 'react';
+import { type JSX, useState } from 'react';
 
-import { type Decision, documentsApi, type ReturnedCopy, type ReviewItem, type SentRound, type SharedCheck, type SharedRound } from '../documentsApi';
-import { acceptable, anchorText, findable, isOpen, kindLabel, openCount, summary, unfinished, withNoteMarks } from '../lib/review';
+import { documentsApi, type SentRound, type SharedCheck, type SharedRound } from '../documentsApi';
 import { plural } from '../lib/text';
-import { Empty, ErrorNote, Spinner } from './common';
+import { ErrorNote, Spinner } from './common';
 
 interface Props {
   wiki: string;
@@ -14,16 +13,14 @@ interface Props {
   canSend: boolean;
   /** Word is there to compare two rounds */
   canTrack: boolean;
-  /** save what is typed and not saved yet, so a merge works on the text on screen */
+  /** save what is typed and not saved yet, so the copy to share has the text on screen */
   beforeAct: () => Promise<void>;
-  /** the draft as it stands after an accepted change */
-  onDraft: (html: string, stamp: string) => void;
-  /** select this text in the editor; false when it is not found */
-  onReveal: (text: string) => boolean;
+  /** review this returned copy (its round, and its place among that round's copies) over the draft */
+  onOpen: (n: number, returned: number) => void;
 }
 
-/** Rounds of review in Word: write the file to send, take in the copies that come back, decide on each change. */
-export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, onReveal }: Props): JSX.Element {
+/** Rounds of review in Word: write the file to send, take in the copies that come back, open one to review. */
+export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onOpen }: Props): JSX.Element {
   const queryClient = useQueryClient();
   const rounds = useQuery({ queryKey: ['rounds', wiki, doc], queryFn: () => documentsApi.rounds(wiki, doc), staleTime: 0 });
   const [note, setNote] = useState('');
@@ -31,27 +28,11 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
   const [busy, setBusy] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [sent, setSent] = useState<SentRound | null>(null);
-  const [picked, setPicked] = useState<{ n: number; k: number } | null>(null);
   const [checked, setChecked] = useState<SharedCheck | null>(null);
 
   const list = rounds.data ?? [];
   const latest = list.length ? list[list.length - 1] : undefined;
   const anyShared = list.some((r) => r.shared !== '');
-  // open on the copy that still has something to decide, the most recent first
-  const chosen =
-    picked ??
-    [...list]
-      .reverse()
-      .flatMap((r) => r.returned.map((c, k) => ({ n: r.n, k, open: c.open })))
-      .sort((a, b) => Number(b.open > 0) - Number(a.open > 0))[0] ??
-    null;
-  const round = useQuery({
-    queryKey: ['round', wiki, doc, chosen?.n],
-    queryFn: () => documentsApi.round(wiki, doc, chosen?.n ?? 0),
-    enabled: chosen !== null,
-    staleTime: 0,
-  });
-  const copy = chosen ? round.data?.returned[chosen.k] : undefined;
 
   const reload = async (): Promise<void> => {
     await Promise.all([queryClient.invalidateQueries({ queryKey: ['rounds', wiki, doc] }), queryClient.invalidateQueries({ queryKey: ['round', wiki, doc] })]);
@@ -88,8 +69,8 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
     reader.onload = () =>
       void run('upload', async () => {
         const state = await documentsApi.returned(wiki, doc, file.name, String(reader.result).split(',')[1] ?? '');
-        setPicked({ n: state.n, k: state.returned.length - 1 });
         await reload();
+        onOpen(state.n, state.returned.length - 1);
       });
     reader.onerror = () => setError(new Error(`${file.name} could not be read.`));
     reader.readAsDataURL(file);
@@ -102,32 +83,7 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
       await reload();
       const taken = result.rounds.filter((r) => r.state === 'taken');
       const last = taken[taken.length - 1];
-      if (last && last.state === 'taken') setPicked({ n: last.n, k: last.returned });
-    });
-
-  const reveal = (text: string): boolean => findable(text).some((t) => onReveal(t));
-
-  const decide = async (item: ReviewItem, decision: Decision): Promise<string> => {
-    if (!chosen) return '';
-    if (decision === 'accept') await beforeAct();
-    const result = await documentsApi.decide(wiki, doc, chosen.n, chosen.k, item.id, decision);
-    if (decision === 'accept' && (result.outcome === 'accepted' || result.outcome === 'in part')) {
-      onDraft(result.html, result.stamp);
-      window.setTimeout(() => reveal(anchorText(item, true)), 80);
-    }
-    return result.outcome;
-  };
-
-  const one = (item: ReviewItem, decision: Decision): Promise<void> =>
-    run(item.id, async () => {
-      await decide(item, decision);
-      await reload();
-    });
-
-  const all = (items: ReviewItem[]): Promise<void> =>
-    run('all', async () => {
-      for (const item of items) await decide(item, 'accept');
-      await reload();
+      if (last && last.state === 'taken') onOpen(last.n, last.returned);
     });
 
   return (
@@ -211,16 +167,13 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
           {r.note ? <div className="muted small">{r.note}</div> : null}
           {r.returned.length === 0 ? <div className="muted small">Nothing back yet.</div> : null}
           {r.returned.map((c, k) => (
-            <button type="button" className="review__copy" key={k} aria-pressed={chosen?.n === r.n && chosen.k === k} onClick={() => setPicked({ n: r.n, k })}>
+            <button type="button" className="review__copy" key={k} onClick={() => onOpen(r.n, k)}>
               <span className="review__copyname">{c.name}</span>
               <span className={`badge ${c.open ? 'warn' : 'ok'}`}>{c.open ? `${c.open} of ${c.items} open` : c.items ? 'done' : 'no changes'}</span>
             </button>
           ))}
         </div>
       ))}
-
-      {chosen && round.isLoading ? <Spinner /> : null}
-      {copy && chosen ? <Copy key={`${chosen.n}-${chosen.k}`} n={chosen.n} copy={copy} busy={busy} onDecide={one} onAll={all} onReveal={reveal} /> : null}
     </div>
   );
 }
@@ -239,183 +192,4 @@ function sharedLine(r: SharedRound): string {
     case 'unreadable':
       return `could not be read: ${r.why}`;
   }
-}
-
-function Copy({ n, copy, busy, onDecide, onAll, onReveal }: { n: number; copy: ReturnedCopy; busy: string; onDecide: (item: ReviewItem, decision: Decision) => Promise<void>; onAll: (items: ReviewItem[]) => Promise<void>; onReveal: (text: string) => boolean }): JSX.Element {
-  const [sure, setSure] = useState(false);
-  const [openOnly, setOpenOnly] = useState(true);
-  const waiting = acceptable(copy);
-  const open = openCount(copy);
-  useEffect(() => {
-    if (!sure) return;
-    const timer = window.setTimeout(() => setSure(false), 4000);
-    return () => window.clearTimeout(timer);
-  }, [sure]);
-  const shown = copy.items.filter((item) => !openOnly || isOpen(copy, item));
-  return (
-    <>
-      <h4>
-        {copy.name} · round {n}
-      </h4>
-      <p className="small">
-        {summary(copy)}; {open ? `${open} still open` : 'all decided'}. Received {copy.received}.
-      </p>
-      <div className="review__actions" style={{ margin: '0 16px 8px' }}>
-        {waiting.length > 1 ? (
-          <button
-            type="button"
-            className="btn small"
-            disabled={busy !== ''}
-            onClick={() => {
-              if (!sure) return setSure(true);
-              setSure(false);
-              void onAll(waiting);
-            }}
-          >
-            {busy === 'all' ? 'Accepting' : sure ? `Yes, accept ${waiting.length} changes` : `Accept all ${waiting.length} changes`}
-          </button>
-        ) : null}
-        {copy.items.length > 0 ? (
-          <label className="small">
-            <input type="checkbox" checked={openOnly} onChange={(e) => setOpenOnly(e.target.checked)} /> Only what is open
-          </label>
-        ) : null}
-      </div>
-      {copy.items.length === 0 ? <Empty>This copy has no tracked changes, edits or comments.</Empty> : null}
-      {copy.items.length > 0 && shown.length === 0 ? <Empty>Everything in this copy is decided.</Empty> : null}
-      {shown.map((item) => (
-        <Item key={item.id} item={item} copy={copy} busy={busy} onDecide={onDecide} onReveal={onReveal} />
-      ))}
-    </>
-  );
-}
-
-/** A review item's text, with a small mark where a footnote's number stands. */
-function Words({ text }: { text: string }): JSX.Element {
-  return (
-    <>
-      {withNoteMarks(text).map((piece, i) =>
-        piece === null ? (
-          <sup key={i} className="notemark" title="A footnote's number stands here">
-            note
-          </sup>
-        ) : (
-          piece
-        ),
-      )}
-    </>
-  );
-}
-
-function Item({ item, copy, busy, onDecide, onReveal }: { item: ReviewItem; copy: ReturnedCopy; busy: string; onDecide: (item: ReviewItem, decision: Decision) => Promise<void>; onReveal: (text: string) => boolean }): JSX.Element {
-  const decision = copy.decisions[item.id];
-  const [missing, setMissing] = useState(false);
-  const find = (): void => setMissing(!onReveal(anchorText(item, decision?.outcome === 'accepted')) && !onReveal(item.where));
-  const pending = unfinished(decision?.outcome);
-  const act = (label: string, what: Decision, primary = false): JSX.Element => (
-    <button type="button" className={`btn small${primary ? ' primary' : ''}`} disabled={busy !== ''} onClick={() => void onDecide(item, what)}>
-      {busy === item.id ? '…' : label}
-    </button>
-  );
-  return (
-    <div className={`ref review__item${decision && !pending ? ' done' : ''}`}>
-      <div className="review__itemhead">
-        <span>
-          <b>{kindLabel(item)}</b>
-          <span className="muted">
-            {item.author ? ` · ${item.author}` : ''}
-            {item.date ? ` · ${item.date}` : ''}
-          </span>
-        </span>
-        {decision ? (
-          <span className={`badge ${decision.outcome === 'accepted' || decision.outcome === 'resolved' ? 'ok' : pending ? 'warn' : ''}`}>
-            {decision.outcome === 'by hand' ? 'apply by hand' : decision.outcome === 'in part' ? 'applied in part' : decision.outcome}
-          </span>
-        ) : null}
-      </div>
-      {item.kind === 'edit' ? (
-        <div className="diff">
-          {(item.diff ?? []).map((run, i) =>
-            run.op === 'same' ? (
-              <span key={i}>
-                <Words text={run.text} />
-              </span>
-            ) : run.op === 'del' ? (
-              <del key={i}>
-                <Words text={run.text} />
-              </del>
-            ) : (
-              <ins key={i}>
-                <Words text={run.text} />
-              </ins>
-            ),
-          )}
-        </div>
-      ) : null}
-      {item.kind === 'added' ? (
-        <div className="diff">
-          <ins>{item.text}</ins>
-        </div>
-      ) : null}
-      {item.kind === 'removed' ? (
-        <div className="diff">
-          <del>
-            <Words text={item.sent ?? ''} />
-          </del>
-        </div>
-      ) : null}
-      {item.kind === 'equation' ? (
-        <div className="diff">
-          {item.index == null ? (
-            <span className="muted">Equations were added to or removed from this paragraph in Word.</span>
-          ) : (
-            <>
-              <del>
-                <code>{item.sent ?? '(not found in the draft as sent)'}</code>
-              </del>{' '}
-              <ins>
-                <code>{item.revised ?? '(could not be read)'}</code>
-              </ins>
-            </>
-          )}
-        </div>
-      ) : null}
-      {item.kind === 'comment' ? (
-        <>
-          {item.quote ? <div className="quote">{item.quote.length > 220 ? `${item.quote.slice(0, 220)}…` : item.quote}</div> : null}
-          <div className="review__comment">{item.text}</div>
-        </>
-      ) : null}
-      {item.kind === 'added' && item.where ? <div className="muted small">After: {item.where.slice(0, 90)}…</div> : null}
-      {item.kind === 'edit' && item.untracked ? <div className="muted small">Not all of this was tracked in Word; it was found by comparing with what was sent.</div> : null}
-      {item.kind === 'removed' && item.tracked === false ? <div className="muted small">This paragraph is missing from the copy, without a tracked deletion.</div> : null}
-      {decision?.why ? (
-        <div className={pending ? 'flag' : 'muted small'}>
-          {decision.outcome === 'by hand' ? `Not applied: ${decision.why}.` : decision.outcome === 'in part' ? `Applied, with something ${decision.why}.` : `Note: ${decision.why}.`}
-        </div>
-      ) : null}
-      <div className="review__actions">
-        {!decision && item.kind !== 'comment' ? (
-          <>
-            {act('Accept', 'accept', true)}
-            {act('Reject', 'reject')}
-          </>
-        ) : null}
-        {!decision && item.kind === 'comment' ? act('Resolve', 'resolve', true) : null}
-        {pending ? (
-          <>
-            {act('Done by hand', 'resolve', true)}
-            {decision?.outcome === 'by hand' ? act('Reject', 'reject') : null}
-          </>
-        ) : null}
-        {decision && (decision.outcome === 'rejected' || decision.outcome === 'resolved') ? act('Reopen', 'reopen') : null}
-        {item.where || item.kind === 'added' ? (
-          <button type="button" className="btn small" onClick={find}>
-            Find in the draft
-          </button>
-        ) : null}
-        {missing ? <span className="muted small">Not found: the paragraph has changed.</span> : null}
-      </div>
-    </div>
-  );
 }

@@ -83,7 +83,19 @@ What it has so far:
   at the cursor or in place of the selection with one click, or the agent makes the change itself: in Manual each
   one is put to you in words first, in Auto Claude Code's safety check decides. In a narrow window the side panel slides over the page
   from the Chat button. The **Share & review** button of the document's toolbar opens in the side panel's place:
-  it makes a Word copy (a round) for you to send to co-authors, takes in the copies that come back, and shows each tracked change and comment to accept, reject or resolve; accepted changes are merged into the draft.
+  it makes a Word copy (a round) for you to send to co-authors and takes in the copies that come back. A copy you
+  upload there, or click in the list of its round, is drawn over the draft: words taken out are struck, words put in
+  stand beside them, commented words are yellow, and a change made without tracking is amber with a dashed line. None
+  of this is in the draft, a save or an export; you can go on writing meanwhile. Each edit and comment has a card
+  beside its place in the text, with buttons to accept or reject an edit and to resolve a comment; a click on a card or
+  on its mark opens the card. A card marked "No place" says why its change cannot be placed. The bar above the page
+  steps through the open ones and has **Accept all … tracked**, which asks once more and leaves comments and the changes
+  that were not tracked for you to decide. **Decided** shows the cards of what you have decided too: **Undo** on an
+  accepted edit or new paragraph takes it back out of the draft, **Reopen** on a rejected or resolved one opens it
+  again (an accepted removal of a paragraph, or an accepted equation, comes back through Versions; an edit that went in
+  only in part has neither button, also after **Done by hand**). **Repeats** lists
+  the paragraph endings that came back twice in the file; they are left out and need no decision. While a copy is
+  reviewed in a window under 1500 px wide, the side panel slides over the page as in a narrow window.
   Each round sent from now on is also written once to the document's `share/` folder as `<doc>-round-N.docx`, for a
   co-author to edit in place (in Word Online through a synced folder); "Check shared copy" takes in a changed copy
   that a sync tool brought back, each changed snapshot once, never the same bytes twice.

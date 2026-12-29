@@ -56,8 +56,10 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from collections.abc import Mapping
 from pathlib import Path
+from xml.etree import ElementTree
 
 from . import docxcopy, docxread, docxwrite, equations, figsize, linked, remote, review, richdoc, writerkb
 from .dbio import connect, figure_path
@@ -1697,7 +1699,8 @@ class Documents:
 
     @_holding
     def receive(self, doc: str, n: int, name: str, data: bytes, shared: str = "") -> dict:
-        """Read a reviewed copy that came back: its tracked changes, added and removed paragraphs, comments.
+        """Read a reviewed copy that came back: its single edits, added and removed paragraphs, comments. Text at the
+        end of a paragraph that only repeats the paragraph's own ending is left out, and listed in "repeats".
         With n = 0 the copy is filed under the round whose text it starts from (the latest, when they are equal).
         `shared` is the sha256 of a share-file snapshot (check_shared): it is stamped as taken in that round."""
         if not data[:2] == b"PK":
@@ -1728,10 +1731,12 @@ class Documents:
         where = {p["anchor"]: " ".join(p["original"].split()) for p in sent if p["anchor"]}
         for item in items:
             if item["kind"] == "edit":
-                item["diff"] = review.inline_diff(item["sent"], item["revised"])
+                runs = [{"op": "del", "text": item.pop("old")}, {"op": "ins", "text": item.pop("new")}]
+                item["diff"] = [run for run in runs if run["text"]]
             item["where"] = where.get(item.get("unit") or item.get("after") or "", "")[:160]  # the paragraph it is at
         state["returned"].append({"file": saved.name, "name": Path(name).name or saved.name, "received": time.strftime("%Y-%m-%d %H:%M"),
-                                  "items": items, "decisions": {}})
+                                  "items": items, "decisions": {},
+                                  "repeats": [{"unit": p["anchor"], "text": p["repeat"]} for p in back if p.get("repeat")]})
         if shared and "shared" in state:
             state["shared"]["taken"].append(shared)
         self._save_round(here, state)
@@ -1807,15 +1812,75 @@ class Documents:
 
     def review_state(self, doc: str, n: int) -> dict:
         _, state = self._round(doc, n)
+        # the paragraph before and after an accepted edit is kept for its undo only
+        returned = [r | {"decisions": {k: {x: y for x, y in v.items() if x not in ("was", "now")} for k, v in r["decisions"].items()}}
+                    for r in state["returned"]]
         return {"n": state["n"], "sent": state["sent"], "note": state["note"], "file": f"reviews/round-{state['n']}/{state['file']}",
-                "tracked": state["tracked"], "returned": state["returned"]}
+                "tracked": state["tracked"], "returned": returned}
+
+    def marks(self, doc: str, n: int, returned: int) -> dict:
+        """Where each item of a returned copy is in the draft as it stands: {"stamp": the draft's, "marks": {item id:
+        {"block": the block's id or None, "size": its units, "runs": [{"from", "to", "new"}] in units (review.edges),
+        "whole": the block itself is the change, "after": a new paragraph comes after the block (before the first one
+        when "block" is None), "why": why the item, or a part of it, has no certain place}}}. A decided item has its
+        block and no runs. What is drawn is what `decide` would do: both go by _place and review._changes."""
+        folder = self.folder(doc)
+        with lock_for(folder):
+            draft = self.draft(folder)
+            text, stamp = draft.read_text(encoding="utf-8"), self._stamp(draft)
+            here, state = self._round(doc, n)
+        try:
+            back = state["returned"][int(returned)]
+        except (IndexError, ValueError):
+            raise DocumentError("no such returned copy in this round", 404)
+        root = richdoc.parse(text)
+        as_sent = self._as_sent(here)
+        said: dict[str, str] = {}  # each paragraph's text in the Word file sent: a comment's place is in that
+        if any(i["kind"] == "comment" and "start" in i and i["id"] not in back["decisions"] for i in back["items"]):
+            with contextlib.suppress(OSError, KeyError, ValueError, zipfile.BadZipFile, ElementTree.ParseError):  # then it is at its block's end
+                said = {p["anchor"]: p["original"] for p in review.read(here / "sent.docx") if p["anchor"]}
+        held: dict[str, list[tuple]] = {}
+        out = {}
+        for item in back["items"]:
+            path, why = self._place(root, as_sent, item, back)
+            mark = {"block": None, "size": 0, "runs": [], "whole": False, "after": False, "why": why}
+            out[item["id"]] = mark
+            block = path[-1].attrs["data-id"] if path else None
+            if block:
+                if block not in held:
+                    held[block] = review.cells(richdoc.text_holder(path[-1]))
+                mark |= {"block": block, "size": review.edges(held[block])[-1]}
+            if item["id"] in back["decisions"]:
+                mark["why"] = "" if block else why
+            elif why:
+                pass
+            elif item["kind"] == "added":
+                mark["after"] = True
+            elif item["kind"] == "removed":
+                mark["whole"] = True
+            elif item["kind"] == "equation":
+                node = _block_equations(path[-1])[item["index"]]
+                if node is path[-1]:
+                    mark["whole"] = True
+                else:
+                    at, k = review.edges(held[block]), next(k for k, c in enumerate(held[block]) if c[2] is node)
+                    mark["runs"] = [{"from": at[k], "to": at[k + 1], "new": ""}]
+            elif item["kind"] == "comment":
+                place = review.span(held[block], said[block], item["start"], item["end"]) if "start" in item and block in said else None
+                start, end = place or (mark["size"], mark["size"])
+                mark["runs"] = [{"from": start, "to": end, "new": ""}]
+            else:
+                mark["runs"], skipped = review.spots(held[block], item["sent"], item["revised"])
+                mark["why"] = self._unplaced(skipped)
+        return {"stamp": stamp, "marks": out}
 
     @_holding
     def decide(self, doc: str, n: int, returned: int, item_id: str, decision: str) -> dict:
         """Accept or reject one item of a returned copy. Accepting an edit carries it into the draft, word by word,
         keeping the paragraph's formatting. What has no certain place there (a change inside a citation, say) is not
         guessed at: the outcome is then "in part", with the rest named for you to apply by hand, or "by hand" when
-        nothing could be placed and the draft is as it was."""
+        nothing could be placed and the draft is as it was. An item whose change is in the draft is not decided again:
+        `reopen` takes an accepted edit or added paragraph back out of the draft (_undo), or refuses."""
         if decision not in ("accept", "reject", "resolve", "reopen"):
             raise DocumentError("decide accept, reject, resolve or reopen")
         self._readable(self.folder(doc))
@@ -1828,70 +1893,182 @@ class Documents:
         folder = self.folder(doc)
         draft = self.draft(folder)
         outcome, why = {"accept": "accepted", "reject": "rejected", "resolve": "resolved"}.get(decision, ""), ""
+        text = draft.read_text(encoding="utf-8")
+        old = back["decisions"].get(item_id, {})
+        # a record made before "applied" was kept says it by its outcome
+        applied = item["kind"] != "comment" and (old.get("applied", False) or old.get("outcome") in ("accepted", "in part"))
+        if applied and decision != "reopen" and not (decision == "resolve" and old["outcome"] != "accepted"):
+            raise DocumentError("already accepted", 409)
+        root, changed, kept = None, False, {}
         if decision == "reopen":
+            if applied:
+                root = richdoc.parse(text)
+                changed, why = self._undo(root, item, old, back.setdefault("left", {}))
             back["decisions"].pop(item_id, None)
         elif decision == "accept" and item["kind"] != "comment":
-            root = richdoc.parse(draft.read_text(encoding="utf-8"))
-            as_sent = richdoc.parse((here / "sent.html").read_text(encoding="utf-8")) if (here / "sent.html").is_file() else None
-            changed, why, outcome = self._apply(root, as_sent, item)
+            root = richdoc.parse(text)
+            back.setdefault("left", {})
+            changed, why, outcome, kept = self._apply(root, self._as_sent(here), item, back)
+        elif applied:  # what was applied in part is marked done: its change is still in the draft
+            kept = {"applied": True} | {k: old[k] for k in ("was", "now", "block") if k in old}
+        if decision != "reopen":
+            back["decisions"][item_id] = {"outcome": outcome, "why": why, "at": time.strftime("%Y-%m-%d %H:%M")} | kept
+        written = False
+        try:  # the draft and the record change together, or not at all
             if changed:
                 self._keep_if_stale(folder, "review", 120)
                 self._write(draft, richdoc.serialize(root))
-        if decision != "reopen":
-            back["decisions"][item_id] = {"outcome": outcome, "why": why, "at": time.strftime("%Y-%m-%d %H:%M")}
-        self._save_round(here, state)
+                written = True
+            self._save_round(here, state)
+        except OSError as exc:
+            if written:
+                self._write(draft, text)
+            raise DocumentError(f"the decision could not be saved ({exc})", 500)
         return {"item": item_id, "outcome": outcome, "why": why, "stamp": self._stamp(draft), "html": draft.read_text(encoding="utf-8")}
 
     @staticmethod
-    def _apply(root: richdoc.Node, as_sent: richdoc.Node | None, item: dict) -> tuple[bool, str, str]:
-        """Apply one accepted item to the draft's tree. Returns whether the tree changed, a note, and the outcome:
-        "accepted", "in part" or "by hand". A block is found by its id, which stays with it while it is edited."""
+    def _as_sent(here: Path) -> richdoc.Node | None:
+        """The draft as a round sent it, or None for a round that did not keep it."""
+        return richdoc.parse((here / "sent.html").read_text(encoding="utf-8")) if (here / "sent.html").is_file() else None
+
+    @staticmethod
+    def _unplaced(skipped: list[str]) -> str:
+        """The changes that have no certain place in the draft, named, and why; "" when there are none."""
+        return f"{'; '.join(skipped)} ({'these fall' if len(skipped) > 1 else 'this falls'} {review.UNPLACED})" if skipped else ""
+
+    @staticmethod
+    def _unedited(path: list[richdoc.Node], as_sent: richdoc.Node | None, unit: str) -> bool:
+        """Whether the block at the end of `path` has the text it was sent with, but for spaces the editor drops when it saves."""
+        before = richdoc.path_to(as_sent, unit) if as_sent is not None else None
+        reads = lambda block: " ".join(richdoc.inline_text(richdoc.text_holder(block)).split())  # noqa: E731
+        return before is None or reads(before[-1]) == reads(path[-1])
+
+    @staticmethod
+    def _sibling(root: richdoc.Node, item: dict, back: dict) -> list[richdoc.Node] | None:
+        """The path to the paragraph that an added one goes after when the copy `back` has more added at the same place:
+        that of the nearest one before it that is accepted and still in the draft."""
+        before = back["items"][:next(k for k, i in enumerate(back["items"]) if i["id"] == item["id"])]
+        for other in reversed(before):
+            block = back["decisions"].get(other["id"], {}).get("block")
+            if other["kind"] == "added" and other.get("after") == item.get("after") and block and (path := richdoc.path_to(root, block)):
+                return path
+        return None
+
+    @classmethod
+    def _place(cls, root: richdoc.Node, as_sent: richdoc.Node | None, item: dict, back: dict) -> tuple[list[richdoc.Node] | None, str]:
+        """The path to the block an item of the copy `back` is about (for an added paragraph, the one it goes after;
+        None before the first block), and why the item cannot be applied, "" when it can. A block is found by its id, which
+        stays with it while it is edited."""
         gone = "this paragraph is no longer in the draft, so the change has no certain place"
-        since = "applied to the paragraph as it now stands in the draft, which has been edited since it was sent: check the result"
-        if item["kind"] == "added" and item.get("note"):
-            return False, ("this is a new footnote. Its number is marked in the paragraph it was added to; put the note in there "
-                           "yourself (Insert, Footnote) and paste these words"), "by hand"
         if item["kind"] == "added":
-            new = richdoc.Node("p", {"data-id": richdoc.new_id()}, [item["text"]])
-            if not item.get("after"):
-                root.children.insert(0, new)
-                return True, "", "accepted"
-            path = richdoc.path_to(root, item["after"])
-            if path is None:
-                return False, gone, "by hand"
-            richdoc.insert_after(path, new)
-            return True, "", "accepted"
+            path = richdoc.path_to(root, item["after"]) if item.get("after") else None
+            if item.get("note"):
+                return path, ("this is a new footnote. Its number is marked in the paragraph it was added to; put the note in there "
+                              "yourself (Insert, Footnote) and paste these words")
+            path = cls._sibling(root, item, back) or path
+            return path, gone if path is None and item.get("after") else ""
         if not item.get("unit"):
-            return False, "this change is outside the paragraphs of the draft (in the reference list, say), so it is not matched to the draft", "by hand"
+            return None, "this change is outside the paragraphs of the draft (in the reference list, say), so it is not matched to the draft"
         path = richdoc.path_to(root, item["unit"])
         if path is None:
-            return False, gone, "by hand"
-        target = richdoc.text_holder(path[-1])
-        before = richdoc.path_to(as_sent, item["unit"]) if as_sent is not None else None
-        same = before is None or richdoc.inline_text(richdoc.text_holder(before[-1])) == richdoc.inline_text(target)
+            return None, gone
         if item["kind"] == "equation":
             if item.get("index") is None:
-                return False, "equations were added or removed in Word", "by hand"
+                return path, "equations were added or removed in Word"
             held = _block_equations(path[-1])
             if item["index"] >= len(held) or item.get("sent") is None or _math_latex(held[item["index"]]) != item["sent"]:
-                return False, "this equation has changed in the draft since it was sent", "by hand"
+                return path, "this equation has changed in the draft since it was sent"
             if item.get("revised") is None:
-                return False, "the returned equation could not be read", "by hand"
-            node = held[item["index"]]
-            node.attrs["data-math-display" if richdoc.is_display_math(node) else "data-math"] = item["revised"]
-            return True, "", "accepted"
+                return path, "the returned equation could not be read"
+        if item["kind"] == "removed" and not cls._unedited(path, as_sent, item["unit"]):
+            return path, "this paragraph has been edited in the draft since it was sent: remove it by hand if you agree"
+        return path, ""
+
+    @classmethod
+    def _apply(cls, root: richdoc.Node, as_sent: richdoc.Node | None, item: dict, back: dict) -> tuple[bool, str, str, dict]:
+        """Apply one accepted item of the copy `back` to the draft's tree. Returns whether the tree changed, a note, the
+        outcome ("accepted", "in part" or "by hand"), and what the decision keeps for the undo (see _undo).
+        back["left"] is the copy's record of the text that its last accepted item left in each block, updated here: a
+        block with that text was changed by this copy only, not by its author or another copy."""
+        since = "applied to the paragraph as it now stands in the draft, which has been edited since it was sent: check the result"
+        path, refused = cls._place(root, as_sent, item, back)
+        if refused:
+            return False, refused, "by hand", {}
+        if item["kind"] == "added":
+            new = richdoc.Node("p", {"data-id": richdoc.new_id()}, [item["text"]])
+            if path:
+                richdoc.insert_after(path, new)
+            else:
+                root.children.insert(0, new)
+            return True, "", "accepted", {"applied": True, "block": new.attrs["data-id"]}
         if item["kind"] == "removed":
-            if not same:
-                return False, "this paragraph has been edited in the draft since it was sent: remove it by hand if you agree", "by hand"
             richdoc.remove(path)
-            return True, "", "accepted"
-        was = richdoc.inline_text(target)
-        skipped = review.merge_inline(target, item["sent"], item["revised"])
-        left = f"{'; '.join(skipped)} ({'these fall' if len(skipped) > 1 else 'this falls'} {review.UNPLACED})" if skipped else ""
-        if skipped and richdoc.inline_text(target) == was:
-            return False, left, "by hand"
-        note = ". ".join(x for x in (f"left for you: {left}" if left else "", "" if same else since) if x)
-        return True, note, "in part" if skipped else "accepted"
+            return True, "", "accepted", {"applied": True}
+        target = richdoc.text_holder(path[-1])
+        text = richdoc.inline_text(target)
+        ours = cls._unedited(path, as_sent, item["unit"]) or back["left"].get(item["unit"]) == " ".join(text.split())
+        note, outcome, kept = "", "accepted", {"applied": True}
+        if item["kind"] == "equation":
+            node = _block_equations(path[-1])[item["index"]]
+            node.attrs["data-math-display" if richdoc.is_display_math(node) else "data-math"] = item["revised"]
+        else:
+            was, before = richdoc.serialize(target), review.content(target)
+            skipped = review.merge_inline(target, item["sent"], item["revised"])
+            left = cls._unplaced(skipped)
+            if skipped and review.content(target) == before:  # not by the text: a footnote reads as nothing in it
+                return False, left, "by hand", {}
+            note = ". ".join(x for x in (f"left for you: {left}" if left else "", "" if ours else since) if x)
+            outcome, kept = "in part" if skipped else "accepted", {"applied": True, "was": was, "now": richdoc.serialize(target)}
+        if ours:
+            back["left"][item["unit"]] = " ".join(richdoc.inline_text(target).split())
+        return True, note, outcome, kept
+
+    @classmethod
+    def _undo(cls, root: richdoc.Node, item: dict, decision: dict, left_as: dict[str, str]) -> tuple[bool, str]:
+        """Take the change of an accepted item back out of the draft's tree. Returns whether the tree changed, and a note.
+        An edit's paragraph becomes what it was when it still is as the edit left it (but for spaces the editor drops
+        when it saves); otherwise the edit is undone word by word. A change that is no longer in the draft (an earlier
+        version was restored, say) leaves the tree as it is, so no words are put back twice. An undo with no certain
+        place is refused. `left_as` is the copy's "left" (see _apply)."""
+        changed = DocumentError("the paragraph has changed since: undo this by hand", 409)
+        if item["kind"] in ("removed", "equation"):
+            if not cls._place(root, None, item, {})[1]:  # the paragraph is back, or the equation is as it was sent
+                return False, ""
+            raise DocumentError("restore it from Versions", 409)
+        block = decision.get("block") if item["kind"] == "added" else item["unit"]
+        path = richdoc.path_to(root, block) if block else None
+        if path is None:
+            if item["kind"] == "added" and block:
+                return False, ""
+            raise changed
+        target = richdoc.text_holder(path[-1])
+        text = " ".join(richdoc.inline_text(target).split())
+        if item["kind"] == "added":
+            own = any(atom is not None and atom.tag != "br" for _, _, atom in review.cells(target))  # a footnote or picture of the author's
+            if own or text != " ".join(item["text"].split()):
+                raise changed
+            richdoc.remove(path)
+            return True, ""
+        note = ""
+        # in a <p>: parse drops a lone space at its root
+        was, now = (richdoc.parse(f"<p>{decision[k]}</p>").children[0] if k in decision else None for k in ("was", "now"))
+        if now and review.content(target) == review.content(now):
+            target.children = was.children
+        elif was and review.content(target) == review.content(was):
+            return False, ""
+        elif decision["outcome"] != "accepted":
+            raise changed
+        else:
+            sent, revised = (review.without_lost_spaces(item[k]) for k in ("sent", "revised"))
+            reads = review.reads_as(review.cells(target), sent, revised)
+            if reads == "sent":
+                return False, ""
+            if reads == "both" or review.merge_inline(target, revised, sent):
+                raise changed
+            note = "put back word by word: check its formatting"
+        if left_as.get(item["unit"]) == text:
+            left_as[item["unit"]] = " ".join(richdoc.inline_text(target).split())
+        return True, note
 
     @staticmethod
     def _pdf_through_word(docx: Path) -> Path:

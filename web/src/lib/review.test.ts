@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ReturnedCopy, ReviewItem } from '../documentsApi';
-import { acceptable, anchorText, findable, isOpen, kindLabel, NOTE_MARK, openCount, summary, unfinished, withNoteMarks } from './review';
+import type { Decided, ReturnedCopy, ReviewItem } from '../documentsApi';
+import { acceptable, isOpen, isUntracked, kindLabel, NOTE_MARK, openCount, stack, type TakeIn, takeIn, unfinished, withNoteMarks } from './review';
 
 const item = (id: string, kind: ReviewItem['kind'], more: Partial<ReviewItem> = {}): ReviewItem => ({ id, kind, author: 'A', date: '2026-11-21', where: '', ...more });
 
@@ -9,7 +9,7 @@ const copy: ReturnedCopy = {
   file: 'returned-1.docx',
   name: 'from A.docx',
   received: '2026-11-21 10:00',
-  items: [item('i0', 'edit', { unit: 'lwb1' }), item('i1', 'comment'), item('i2', 'added'), item('i3', 'removed', { unit: 'lwb3' }), item('i4', 'edit', { unit: null })],
+  items: [item('i0', 'edit', { unit: 'lwb1' }), item('i1', 'comment'), item('i2', 'added', { untracked: false }), item('i3', 'removed', { unit: 'lwb3' }), item('i4', 'edit', { unit: null })],
   decisions: {
     i0: { outcome: 'accepted', why: '', at: '' },
     i4: { outcome: 'by hand', why: 'in a table', at: '' },
@@ -30,6 +30,22 @@ describe('what is open in a returned copy', () => {
   });
   it('offers only undecided changes to "accept all", never comments', () => {
     expect(acceptable(copy).map((i) => i.id)).toEqual(['i2', 'i3']);
+  });
+  it('test_accept_all_takes_tracked_only', () => {
+    const items = [
+      item('i0', 'edit'),
+      item('i1', 'edit', { untracked: true }),
+      item('i2', 'comment'),
+      item('i3', 'removed', { tracked: true }),
+      item('i4', 'removed', { tracked: false }),
+      item('i5', 'edit'),
+    ];
+    expect(acceptable({ ...copy, items, decisions: { i5: { outcome: 'rejected', why: '', at: '' } } }).map((i) => i.id)).toEqual(['i0', 'i3']);
+  });
+  it('leaves out what an older copy does not know to be tracked', () => {
+    const items = [item('i0', 'equation'), item('i1', 'added'), item('i2', 'added', { untracked: false }), item('i3', 'edit')];
+    expect(acceptable({ ...copy, items, decisions: {} }).map((i) => i.id)).toEqual(['i2', 'i3']);
+    expect(items.map(isUntracked)).toEqual([true, false, false, false]);
   });
 });
 
@@ -55,27 +71,62 @@ describe('labels', () => {
     expect(withNoteMarks('no note')).toEqual(['no note']);
     expect(withNoteMarks(NOTE_MARK)).toEqual([null]);
   });
-  it('sums a copy up', () => {
-    expect(summary(copy)).toBe('2 edits, 1 new paragraph, 1 removed paragraph, 1 comment');
-    expect(summary({ items: [] })).toBe('no changes or comments');
+});
+
+describe('cards beside the page', () => {
+  it('test_stack_cards', () => {
+    const cards = (last: number): { id: string; top: number; height: number }[] => [10, 20, last].map((top, i) => ({ id: `i${i}`, top, height: 50 }));
+    expect(stack(cards(30), null, 8)).toEqual({ i0: 10, i1: 68, i2: 126 });
+    expect(stack(cards(200), 'i2', 8)).toEqual({ i0: 10, i1: 68, i2: 200 });
+    expect(stack(cards(30), 'i2', 8)).toEqual({ i0: 0, i1: 58, i2: 116 });
+  });
+  it('takes the cards in order of their tops, and moves those before the active one no more than they overlap it', () => {
+    const cards = [
+      { id: 'late', top: 400, height: 50 },
+      { id: 'a', top: 100, height: 50 },
+      { id: 'b', top: 200, height: 50 },
+      { id: 'c', top: 210, height: 50 },
+    ];
+    expect(stack(cards, 'c', 8)).toEqual({ a: 94, b: 152, c: 210, late: 400 });
+    expect(stack([], null, 8)).toEqual({});
   });
 });
 
-describe('finding a paragraph in the draft', () => {
-  it('tries short runs of words, the first ones first', () => {
-    const tries = findable('Movement strongly suppresses tone-evoked responses in mouse auditory cortex (Schneider et al. 2014).');
-    expect(tries[0]).toBe('Movement strongly suppresses tone-evoked responses in');
-    expect(tries).toContain('Movement strongly suppresses');
-    expect(tries).toContain('strongly suppresses tone-evoked responses');
+describe('taking changes into the draft', () => {
+  /** what is done, in order; `fails` is the item whose decision is refused */
+  const record = (saved: boolean, fails = ''): { log: string[]; on: TakeIn } => {
+    const log: string[] = [];
+    const on: TakeIn = {
+      hold: (held) => void log.push(`hold ${held}`),
+      settle: async () => {
+        log.push('settle');
+        return saved;
+      },
+      decide: async (id): Promise<Decided> => {
+        log.push(`decide ${id}`);
+        await Promise.resolve();
+        if (id === fails) throw new Error('refused');
+        return { item: id, outcome: 'accepted', why: '', stamp: `stamp ${id}`, html: `text ${id}` };
+      },
+      adopt: (html, stamp) => void log.push(`adopt ${html}, ${stamp}`),
+    };
+    return { log, on };
+  };
+
+  it('test_take_in_waits_for_the_save', async () => {
+    const unsaved = record(false);
+    await expect(takeIn(['i0'], unsaved.on)).rejects.toThrow('The draft is not saved');
+    expect(unsaved.log).toEqual(['hold true', 'settle', 'hold false']);
+
+    const saved = record(true);
+    const done = await takeIn(['i0', 'i1', 'i2'], saved.on);
+    expect(done.map((d) => d.item)).toEqual(['i0', 'i1', 'i2']);
+    expect(saved.log).toEqual(['hold true', 'settle', 'decide i0', 'decide i1', 'decide i2', 'adopt text i2, stamp i2', 'hold false']);
   });
-  it('gives nothing for text too short to find safely', () => {
-    expect(findable('Yes.')).toEqual([]);
-  });
-  it('looks for the new wording once an edit is accepted', () => {
-    const edit = item('i0', 'edit', { sent: 'Old words here.', revised: 'New words here.', where: 'Old words here.' });
-    expect(anchorText(edit, true)).toBe('New words here.');
-    expect(anchorText(edit, false)).toBe('Old words here.');
-    expect(anchorText(item('i1', 'added', { text: 'Added.', where: 'The one before.' }), false)).toBe('The one before.');
-    expect(anchorText(item('i2', 'comment', { quote: 'synaptic input', where: 'Whole paragraph.' }), false)).toBe('synaptic input');
+
+  it('test_take_in_error_part_way', async () => {
+    const { log, on } = record(true, 'i1');
+    await expect(takeIn(['i0', 'i1', 'i2'], on)).rejects.toThrow('refused');
+    expect(log).toEqual(['hold true', 'settle', 'decide i0', 'decide i1', 'adopt text i0, stamp i0', 'hold false']);
   });
 });

@@ -119,9 +119,13 @@ the XML Word writes for what the writer does not make (tracked changes, fields, 
 merged cells, text boxes, endnotes, a table of contents); a document made from a file, exported and read again; files
 that are refused; and, when Word is installed, a file Word itself saved.
 
-`tests/test_review.py` covers the Word round trip (73 checks): the merge into a formatted block, reviewed copies
+`tests/test_review.py` covers the Word round trip (47 checks without Microsoft Word, whose parts it then skips): the merge into a formatted block, reviewed copies
 made by editing the XML as Word records changes and, when Word is installed, by Word itself with change tracking
 on, a revision sent as tracked changes through Word's Compare, and the same for footnotes.
+
+`tests/test_review_inline.py` covers the review over the draft (170 checks) in a temp folder, so it needs no wiki and no
+Word: a returned copy split into single edits, changes without tracking, repeated endings, where each item is drawn,
+and each accept and undo with its refusals.
 
 `tests/test_builder.py` covers the builder (139 checks, the focus and a rule reworded from Build among them) in a temp folder with its own `LITWIK_HOME`, so it needs no
 wiki and touches none: settings files edited with their comments kept, wikis made, added and forgotten through
