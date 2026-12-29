@@ -3965,9 +3965,11 @@ mark {
   justify-content: safe center;
 }
 
-/* (the cards are placed by ReviewMargin.tsx; the column is as tall as they need) */
+/* (the cards are placed by ReviewMargin.tsx; the column is as tall as they need. It is above the gap between two pages,
+   3, which is drawn a little wider than the paper and would cut into a card) */
 .margin {
   position: relative;
+  z-index: 4;
 }
 
 .margin__card {
