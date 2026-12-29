@@ -59,6 +59,8 @@ const KEY = new PluginKey<State>('reviewMarks');
 /** Which of the widgets at one place comes first: words before the first block, a change's new words, a paragraph after
     the block. (Below 0: what is typed there goes after the widget; the new words take the formatting before them.) */
 const SIDE = { before: -2, change: -1, after: 1 };
+/** The side of a line under a block: before the space at a page's end (pages.ts, from -5000), so it stays with the block. */
+const UNDER = -6000;
 
 /**
  * Where each unit of a block starts in its content, and where the last one ends. A character (a code point) is one
@@ -111,8 +113,9 @@ function blocksOf(doc: ProseNode): { byId: Map<string, Found>; first: Found | nu
   return { byId, first };
 }
 
-/** The decorations of one item, or null when it has no place in the text. `order`: its place in the list. */
-function piecesOf(item: DrawnMark, order: number, blocks: ReturnType<typeof blocksOf>): Piece[] | null {
+/** The decorations of one item, or null when it has no place in the text. `order`: its place in the list. `taken`: the
+    blocks that carry the mark of an item themselves. */
+function piecesOf(item: DrawnMark, order: number, blocks: ReturnType<typeof blocksOf>, taken: Set<unknown>): Piece[] | null {
   const { mark, kind } = item;
   const found = mark.block === null ? (mark.after ? blocks.first : null) : blocks.byId.get(mark.block);
   if (!found) return null;
@@ -158,7 +161,12 @@ function piecesOf(item: DrawnMark, order: number, blocks: ReturnType<typeof bloc
   }
   if (mark.whole) return [whole(kind === 'equation' ? 'rv-gone rv-del' : 'rv-gone', found)];
   if (mark.after) {
-    if (!node.inlineContent) return [whole('rv-below', found)];
+    if (!node.inlineContent) {
+      // (a block carries the id of one item: the next ones get a line of their own under it)
+      if (taken.has(node.attrs.id)) return [widget('ins', 'rv-below', pos + node.nodeSize, UNDER, '', '')];
+      taken.add(node.attrs.id);
+      return [whole('rv-below', found)];
+    }
     const start = mark.block === null;
     return [widget('ins', 'rv-ins rv-added', start ? pos + 1 : pos + 1 + node.content.size, start ? SIDE.before : SIDE.after, '¶ ', item.text)];
   }
@@ -246,10 +254,11 @@ export function reviewMarks(editor: Editor): MarksHandle {
       const { doc } = editor.state;
       const { active } = stateOf(editor.state);
       const blocks = blocksOf(doc);
+      const taken = new Set<unknown>(drawn.filter((item) => item.mark.whole).map((item) => item.mark.block));
       const lost: string[] = [];
       const out: Decoration[] = [];
       drawn.forEach((item, order) => {
-        const pieces = piecesOf(item, order, blocks);
+        const pieces = piecesOf(item, order, blocks, taken);
         if (pieces) out.push(...pieces.map((piece) => piece.draw(piece.from, piece.to, item.id === active)));
         else lost.push(item.id);
       });

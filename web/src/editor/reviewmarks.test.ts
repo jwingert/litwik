@@ -132,6 +132,33 @@ describe('a review drawn over the draft', () => {
     expect(all(editor, '.math--display')[0]?.classList.contains('rv-below')).toBe(true); // its words are in the card
   });
 
+  it('keeps each item of one block without text apart', () => {
+    const editor = make('<div data-id="q1" data-math-display="x"></div><div data-id="q2" data-math-display="y"></div><p data-id="p1">The cat sat.</p>');
+    const picked: string[] = [];
+    editor.storage.reviewMarks.onPick = (id) => picked.push(id);
+    const marks = reviewMarks(editor);
+    const added = (id: string, block: string): DrawnMark => mark(id, { block, size: 0, after: true }, { kind: 'added', text: id });
+    const gone = mark('i4', { block: 'q2', size: 0, whole: true }, { kind: 'removed' });
+    expect(marks.show([added('i0', 'q1'), added('i1', 'q1'), added('i2', 'q1'), added('i3', 'q2'), gone])).toEqual([]);
+    const drawn = (selector = '[data-review]'): (string | null)[] => all(editor, selector).map((el) => el.getAttribute('data-review'));
+    expect(drawn()).toEqual(['i0', 'i1', 'i2', 'i4', 'i3']);
+    expect(drawn('.rv-below')).toEqual(['i0', 'i1', 'i2', 'i3']);
+    expect(drawn('.math--display')).toEqual(['i0', 'i4']);
+
+    for (const el of all(editor, '[data-review]')) el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(picked).toEqual(['i0', 'i1', 'i2', 'i4', 'i3']);
+    marks.activate('i0');
+    expect(drawn('.rv-active')).toEqual(['i0']);
+    marks.activate('i1');
+    expect(drawn('.rv-active')).toEqual(['i1']);
+    marks.drop(['i0']);
+    expect(drawn()).toEqual(['i1', 'i2', 'i4', 'i3']);
+
+    // before the first block, when that has no text, and after it
+    expect(marks.show([mark('i5', { block: null, size: 0, after: true }, { kind: 'added' }), added('i6', 'q1')])).toEqual([]);
+    expect(drawn()).toEqual(['i5', 'i6']);
+  });
+
   it('draws comments, equations and footnotes that an edit takes out', () => {
     const editor = make('<p data-id="p1">See <span data-math="x"></span> now.<span data-id="n1" data-footnote="true">Note.</span></p>');
     const at = (from: number, to: number, words = ''): Partial<Mark> => ({ size: 11, ...run(from, to, words) });

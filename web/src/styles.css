@@ -3883,14 +3883,36 @@ mark {
     box-shadow: 0 3px 0 var(--rv);
   }
 
+  /* (a second one there, or one after a block that is taken out: a line of its own, close under the block) */
+  .sheet ins.rv-below {
+    display: block;
+    box-sizing: border-box;
+    height: 8px;
+    margin: calc(-1 * var(--after, 8pt)) 0 var(--after, 8pt);
+    border-bottom: 3px solid var(--rv);
+    box-shadow: none;
+  }
+
   .sheet .rv-untracked:is(.rv-del, .rv-ins, .rv-comment, .rv-note) {
     border-bottom: 1.5px dashed var(--rv);
     box-shadow: none;
   }
 
+  /* (under each line of a whole paragraph, where a border would be under the last one only; one element has one style
+     for its lines, so the line through the words is dashed too) */
+  .sheet .rv-untracked.rv-gone {
+    text-decoration: underline line-through dashed 1.5px var(--rv);
+    text-underline-offset: 0.18em;
+  }
+
   /* (around a whole block: a border would move the text) */
-  .sheet .rv-untracked:is(.rv-gone, .rv-below) {
+  .sheet .rv-untracked.rv-below {
     outline: 1px dashed var(--rv);
+  }
+
+  .sheet ins.rv-below.rv-untracked {
+    border-bottom-style: dashed;
+    outline: none;
   }
 
   .sheet .rv-untracked.rv-ins {
@@ -3913,7 +3935,7 @@ mark {
 }
 
 @media print {
-  .sheet :is(.rv-ins, .rv-point) {
+  .sheet :is(.rv-ins, .rv-point, ins.rv-below) {
     display: none;
   }
 }
