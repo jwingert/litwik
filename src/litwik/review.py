@@ -311,8 +311,9 @@ def hunks(sent: str, kept: str, changes: list[dict]) -> tuple[list[dict], str, C
         ended = x + (len(c["text"]) if c["kind"] == "del" else 0)
         edits.append(before)
     edits = sorted((e for e in edits if e["new"] != sent[e["start"]:e["end"]]), key=lambda e: (e["start"], e["end"]))
-    # words taken out from between two spaces take the one after them along, unless the next edit starts there, or the
-    # edits before leave no space in front of them ("dog" put in just before): the words around would then be joined
+    # Words taken out from between two spaces take the one after them along, unless the next edit starts there. Nor when
+    # the edits before leave no space in front of them ("dog" put in just before "cat" is taken out): all edits made must
+    # give the reviewer's text, "The dog sat.", and not "The dogsat."
     left, done = "", 0  # the text in front of an edit with the edits before it made, and how far in `sent` it goes
     for e in edits:
         left += sent[done:e["start"]]
