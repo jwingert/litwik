@@ -159,14 +159,38 @@ export interface Spend {
   by_tool: Record<string, number>;
   unpriced_calls: number;
   unpriced_tokens: number;
+  /** work done on a plan, at list prices: not money spent, and not counted */
+  estimated_usd?: number;
+  estimated_pieces?: number;
+  free_pieces?: number;
+  estimate_note?: string;
   file: string;
   ledger: string;
   note: string;
   recent?: { day: string; wiki: string; tool: string; provider: string; model: string; calls: number; input_tokens: number; output_tokens: number; usd: number | null }[];
 }
 
+/** One of litwik's own two schedules, as it stands. */
+export interface OwnSchedule {
+  on: boolean;
+  /** when it starts next (ISO 8601); null when it is off or cannot start */
+  next: string | null;
+  /** why it does not start, or why its latest start did not work; '' otherwise */
+  why: string;
+  /** the pages': the day (YYYY-MM-DD) of the outside run that holds them back; '' without one */
+  outside: string;
+}
+
+export interface PagesSchedule extends OwnSchedule {
+  /** the pages job at work, whoever started it, and what it is doing; '' without one */
+  job: string;
+  stage: string;
+  /** what page reading has cost since the week's set time; null when that cannot be read */
+  spent_usd: number | null;
+}
+
 export interface Schedule {
-  /** false: no scheduled run has recorded anything for this wiki, so it has none set up */
+  /** whether the wiki has an outside run: its record holds a run that litwik did not do */
   scheduled: boolean;
   next_run?: { at: string; source: string; schedule: string; running: boolean; paused: boolean } | null;
   paused: boolean;
@@ -174,6 +198,11 @@ export interface Schedule {
   last_search?: string;
   search_due?: boolean;
   problem?: string;
+  /** the latest run, whoever did it */
+  latest?: { started: string | null; ended: string | null; state: string | null; papers_ingested: number | null; stopped_on: string | null } | null;
+  /** litwik's own schedules; absent from a service older than the app */
+  library?: OwnSchedule;
+  pages?: PagesSchedule;
 }
 
 export interface UpdateInfo {
@@ -184,7 +213,7 @@ export interface UpdateInfo {
   /** the update this one went on from */
   resumed: string;
   search: boolean;
-  /** it began by parsing and indexing every paper again (Database, Rebuild from scratch) */
+  /** it began by parsing and indexing every paper again (Manage, Rebuild from scratch) */
   rebuild?: boolean;
   failed: { line: string; line_title: string; step: string; label: string; reason: string } | null;
 }

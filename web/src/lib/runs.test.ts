@@ -1,14 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Estimates, QueueItem, RunRecord, RunsSettings } from '../runsApi';
+import type { Ended } from '../updatesApi';
 import {
   about,
+  activityOf,
   addDays,
   allOf,
   capText,
   ceilingText,
   changesOf,
   costText,
+  dateText,
   dayOf,
   dueOn,
   duration,
@@ -21,6 +24,7 @@ import {
   money,
   nextDiscovery,
   nextSearchText,
+  nextText,
   otherFields,
   pagesOf,
   parseNumber,
@@ -28,16 +32,22 @@ import {
   queuedOf,
   queueState,
   questionsOf,
+  readingParts,
+  scheduleChanges,
+  scheduleProblem,
   settingsMissing,
+  shareText,
   stateBadge,
   timeOf,
   useText,
   weekText,
+  whenText,
 } from './runs';
 
 const saved: RunsSettings = {
   runs: { weekly_cap_percent: 50, total_ceiling_percent: 90, weekly_cost_cap_usd: 0, paused: false, queue_requested: 0, queue_requested_from: '' },
   discovery: { every_weeks: 4, last_run: '' },
+  schedule: { library: true, library_weeks: 1, library_day: 'sunday', library_time: '07:00', pages_weeks: 1, pages_day: 'sunday', pages_time: '07:00', pages_cap_usd: 100 },
 };
 
 const starting: Estimates = {
@@ -88,12 +98,15 @@ describe('the settings form', () => {
       runs: { paused: false, weekly_cap_percent: 50, total_ceiling_percent: 90, weekly_cost_cap_usd: 0 },
       discovery: { every_weeks: 4 },
     });
-    expect(settingsMissing({ runs: [], discovery: [] })).toBe(true);
-    expect(settingsMissing({ runs: ['weekly_cap_percent', 'total_ceiling_percent', 'weekly_cost_cap_usd', 'paused'], discovery: ['last_run'] })).toBe(true);
-    expect(settingsMissing({ runs: ['weekly_cap_percent', 'total_ceiling_percent', 'weekly_cost_cap_usd', 'paused'], discovery: ['every_weeks'] })).toBe(false);
+    const runs = ['weekly_cap_percent', 'total_ceiling_percent', 'weekly_cost_cap_usd', 'paused'];
+    const schedule = Object.keys(saved.schedule);
+    expect(settingsMissing({ runs: [], discovery: [], schedule: [] })).toBe(true);
+    expect(settingsMissing({ runs, discovery: ['last_run'], schedule })).toBe(true);
+    expect(settingsMissing({ runs, discovery: ['every_weeks'], schedule: [] })).toBe(true); // a file without [schedule]
+    expect(settingsMissing({ runs, discovery: ['every_weeks'], schedule })).toBe(false);
   });
   it("takes the limits from the service's spec when it gives them", () => {
-    const spec = { runs: { weekly_cap_percent: { kind: 'percent' as const, default: 50, min: 10, max: 60, about: '' } }, discovery: {} };
+    const spec = { runs: { weekly_cap_percent: { kind: 'percent' as const, default: 50, min: 10, max: 60, about: '' } }, discovery: {}, schedule: {} };
     expect(formErrors({ ...formOf(saved), weekly_cap_percent: '70' }, spec).weekly_cap_percent).toBe('A percentage from 10 to 60.');
   });
 });
@@ -229,5 +242,74 @@ describe('times and runs', () => {
   it("puts a digest's path inside the wiki folder", () => {
     expect(inWiki('G:\\My Drive\\AC_wiki', 'discovery/digest-2026-11-29.md')).toBe('G:\\My Drive\\AC_wiki\\discovery\\digest-2026-11-29.md');
     expect(inWiki('/home/me/wiki/', 'discovery/d.md')).toBe('/home/me/wiki/discovery/d.md');
+  });
+});
+
+describe("litwik's own schedules", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('whenText: the interval, the day and the time', () => {
+    expect(whenText(1, 'sunday', '07:00')).toBe('Every Sunday, 7 am');
+    expect(whenText(2, 'sunday', '07:00')).toBe('Every 2 weeks, Sunday, 7 am');
+    expect(whenText(2, 'friday', '13:30')).toBe('Every 2 weeks, Friday, 1:30 pm');
+    expect(whenText(1, 'monday', '00:00')).toBe('Every Monday, 12 am');
+    expect(whenText(1, 'monday', '12:05')).toBe('Every Monday, 12:05 pm');
+  });
+
+  it("nextText: the next start in the browser's time zone, nothing when off", () => {
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    const next = '2027-01-03T07:00:00-08:00';
+    expect(nextText({ on: true, next, why: '' })).toBe('Next Sun, Jan 3');
+    expect(nextText({ on: false, next, why: 'paused' })).toBe('');
+    expect(nextText({ on: true, next: null, why: 'no searches in its scope' })).toBe('');
+    expect(nextText(undefined)).toBe('');
+  });
+
+  it('scheduleProblem: an empty time, no weeks and a day that is none', () => {
+    const form = { weeks: '1', day: 'sunday', time: '07:00' };
+    expect(scheduleProblem(form)).toBe('');
+    for (const wrong of [{ time: '' }, { weeks: '0' }, { day: 'x' }]) expect(scheduleProblem({ ...form, ...wrong })).not.toBe('');
+  });
+
+  it('scheduleChanges: only what changed', () => {
+    const form = { weeks: '1', day: 'sunday', time: '07:00' };
+    expect(scheduleChanges('library', { ...form, day: 'friday' }, saved.schedule)).toEqual({ schedule: { library_day: 'friday' } });
+    expect(scheduleChanges('pages', { ...form, weeks: '4', time: '09:00' }, saved.schedule)).toEqual({ schedule: { pages_weeks: 4, pages_time: '09:00' } });
+    expect(scheduleChanges('library', form, saved.schedule)).toEqual({});
+  });
+
+  it('readingParts: the four parts of a pages run, the one in hand lit', () => {
+    expect(readingParts('Writing pages').map((s) => s.state)).toEqual(['done', 'done', 'now', 'todo']);
+    expect(readingParts('').map((s) => s.state)).toEqual(['now', 'todo', 'todo', 'todo']); // started, and no stage yet
+  });
+
+  it('dateText: a day as people say it, with its year when that is another one', () => {
+    const now = new Date(2026, 11, 28);
+    expect(dateText('2026-12-27 07:12:00', now)).toBe('Dec 27');
+    expect(dateText('2026-12-20', now)).toBe('Dec 20'); // a day alone is that day in every time zone
+    expect(dateText('2025-12-27 07:12:00', now)).toBe('Dec 27, 2025');
+    expect(dateText('', now)).toBe('');
+  });
+
+  it('shareText: a share in whole percent, and one that is there but small', () => {
+    expect([0, 0.002, 0.054, 1].map(shareText)).toEqual(['0%', '<1%', '5%', '100%']);
+  });
+});
+
+describe('the activity', () => {
+  const update = (id: string, ended: string): Ended => {
+    const none = { candidates: 0, in_scope: 0, searchable: 0, pages: 0 };
+    return { id, ended, state: 'done', moved: none, now: none, lines: [] };
+  };
+  const local = (day: number, hour: number): string => new Date(2026, 11, day, hour).toISOString();
+
+  it('activityOf: updates and runs together, newest first', () => {
+    const got = activityOf([update('b', '2026-12-27 07:12:00'), update('a', '2026-12-20 07:12:00')], [run({ started: local(20, 9), ended: local(20, 11) })]);
+    expect(got.map((a) => (a.kind === 'library' ? a.update.id : 'run'))).toEqual(['b', 'run', 'a']);
+  });
+
+  it('activityOf: a run without an end stands by its start', () => {
+    const got = activityOf([update('b', '2026-12-27 07:12:00'), update('a', '2026-12-20 07:12:00')], [run({ state: 'running', started: local(27, 9) }), run({ started: local(1, 9), ended: local(23, 9) })]);
+    expect(got.map((a) => (a.kind === 'library' ? a.update.id : a.run.state))).toEqual(['running', 'b', 'done', 'a']);
   });
 });

@@ -1085,30 +1085,6 @@ body.is-resizing iframe {
   background: var(--surface);
 }
 
-.stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
-  margin: 18px 0 26px;
-}
-
-.stat {
-  padding: 14px 16px;
-}
-
-.stat b {
-  display: block;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-}
-
-.stat span {
-  color: var(--text-2);
-  font-size: 13px;
-}
-
 .tabs {
   display: flex;
   gap: 2px;
@@ -4640,13 +4616,9 @@ mark {
   border-radius: var(--radius-sm);
 }
 
-/* ------------------------------------------------------------------ the lean pages: Build, Database, the Wiki page's strip */
+/* ------------------------------------------------------------------ the lean pages: Build, the Wiki page's strip */
 .lean {
   max-width: 760px;
-}
-
-.lean--wide {
-  max-width: 920px;
 }
 
 .lean > h1 {
@@ -5363,77 +5335,6 @@ textarea.scope__rules {
   color: var(--text-2);
 }
 
-/* Database: the numbers, the two settings, the record */
-.lean .stats {
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  margin: 14px 0 0;
-}
-
-/* a tile says what it counts in a few words; the one the page is about stands out */
-.stat small {
-  display: block;
-  margin-top: 2px;
-  color: var(--text-3);
-  font-size: 11.5px;
-  line-height: 1.35;
-}
-
-.stat span {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.stat--main {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
-.stat--main b {
-  color: var(--accent-text);
-}
-
-a.stat {
-  color: inherit;
-}
-
-a.stat:hover {
-  border-color: var(--border-strong);
-  text-decoration: none;
-}
-
-.settings {
-  margin-top: 16px;
-  padding: 2px 16px;
-}
-
-.settings__row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 14px;
-  padding: 12px 0;
-}
-
-.settings__row + .settings__row {
-  border-top: 1px solid var(--border);
-}
-
-.settings__row > label {
-  flex: 0 0 116px;
-  font-weight: 600;
-}
-
-.settings__money {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--text-2);
-}
-
-.settings__money .input {
-  width: 84px;
-}
-
 .settings__range {
   display: inline-flex;
   flex: 1 1 220px;
@@ -5458,11 +5359,6 @@ a.stat:hover {
   color: var(--text-2);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
-}
-
-.settings__row .flag {
-  flex-basis: 100%;
-  margin: 0;
 }
 
 .settings__ties {
@@ -5496,6 +5392,338 @@ a.stat:hover {
 
 .meter--full i {
   background: var(--bad);
+}
+
+/* Manage: progress, the two schedules, what needs the person, what is read next, limits, activity */
+.manage {
+  max-width: 1060px;
+}
+
+.manage h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.manage__card {
+  margin-top: 14px;
+  padding: 14px 18px;
+}
+
+.manage__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.manage__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 0 14px;
+  align-items: start;
+}
+
+.manage__grid > div {
+  min-width: 0;
+}
+
+.funnel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px;
+}
+
+.funnel__step {
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  color: inherit;
+}
+
+a.funnel__step:hover {
+  background: var(--surface-2);
+  text-decoration: none;
+}
+
+.funnel__step b {
+  display: block;
+  font-size: 23px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.funnel__step span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.funnel__key {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.funnel__key.is-scope {
+  border: 1px solid var(--border-strong);
+}
+
+.funnel__bar,
+.funnel .is-scope {
+  background: var(--surface-3);
+}
+
+.funnel__bar .is-search,
+.funnel .is-search {
+  background: color-mix(in srgb, var(--accent) 48%, var(--surface-3));
+}
+
+.funnel__bar .is-wiki,
+.funnel .is-wiki {
+  background: var(--accent);
+}
+
+.funnel__bar {
+  position: relative;
+  height: 16px;
+  margin: 12px 8px 6px;
+  overflow: hidden;
+  border-radius: 5px;
+}
+
+.funnel__bar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+}
+
+.funnel__note {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 12px;
+  margin: 0 8px;
+  font-size: 13px;
+}
+
+.manage__scheds {
+  padding-block: 2px;
+}
+
+.sched {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 4px 14px;
+  align-items: center;
+  padding: 14px 0;
+}
+
+.sched + .sched {
+  border-top: 1px solid var(--border);
+}
+
+.sched h2 {
+  font-size: 15px;
+}
+
+.sched__line {
+  grid-column: 2 / -1;
+  min-width: 0;
+}
+
+.sched__run:empty {
+  display: none;
+}
+
+.sched__when,
+.sched__last {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+
+.sched__last {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.sched--off .sched__when,
+.sched--off .sched__last {
+  opacity: 0.7;
+}
+
+.sched .flag {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sched__fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.sched__fields .input {
+  width: auto;
+  max-width: 100%;
+}
+
+.manage__row {
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 8px 0;
+}
+
+.manage__row + .manage__row {
+  border-top: 1px solid var(--border);
+}
+
+.manage__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manage__x {
+  display: inline-flex;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.manage__x:hover {
+  background: var(--surface-2);
+  color: var(--bad);
+}
+
+.manage__field {
+  flex-wrap: wrap;
+}
+
+.manage__name {
+  flex: 1 1 130px;
+  font-weight: 600;
+}
+
+.manage__name .muted {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.manage__field .meter {
+  flex: 0 1 90px;
+  min-width: 40px;
+}
+
+.manage__used {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.manage__input {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+}
+
+.manage__input .input {
+  width: 84px;
+}
+
+.manage__field .flag {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.manage__used + .manage__input {
+  margin-left: -6px;
+}
+
+.manage__lines {
+  margin-top: 6px;
+}
+
+.manage__lines .record__line > summary {
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 8px 4px;
+}
+
+.manage__lines .record__line dl,
+.manage__lines .record__line ul {
+  padding: 2px 4px 10px;
+}
+
+.manage__lines .record__line li > span,
+.manage__lines .record__line dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.manage__lines .record__line li .btn {
+  flex: none;
+}
+
+.manage__lines .record__day {
+  flex: 0 0 auto;
+  min-width: 52px;
+}
+
+.manage__what {
+  flex: 1;
+  min-width: 0;
+}
+
+.manage__cost {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* a line that opens says so with a small arrow */
+.manage__lines .record__line > summary::after,
+.manage__more > summary::after {
+  margin-left: auto;
+  color: var(--text-3);
+  content: '\203a';
+}
+
+.manage__lines .record__line[open] > summary::after,
+.manage__more[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.manage__more > summary {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  cursor: pointer;
+}
+
+.manage__more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.manage__ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .record {
@@ -5564,15 +5792,6 @@ a.stat:hover {
 
 .lean__wait {
   margin: 18px 0 0;
-}
-
-.lean__foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 22px;
-  font-size: 13px;
 }
 
 .lean__ask {
@@ -5733,10 +5952,6 @@ a.stat:hover {
     padding: 18px 14px 48px;
   }
 
-  .lean .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .wikilayout {
     --list: min(var(--pane-wiki, 168px), max(160px, calc(100% - 360px)));
   }
@@ -5759,9 +5974,6 @@ a.stat:hover {
     gap: 0;
   }
 
-  .settings__row > label {
-    flex-basis: 100%;
-  }
 }
 
 /* the Library as a map: a canvas of points, its legend, and the work picked on it */

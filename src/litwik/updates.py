@@ -1265,23 +1265,29 @@ def _pages_at_work(wiki: Wiki, name: str, jobs: jobs_mod.Jobs | None) -> dict:
 
 
 def schedule(wiki: Wiki, state: dict | None = None, jobs: jobs_mod.Jobs | None = None, name: str = "") -> dict:
-    """The wiki's scheduled run, when it has one (a wiki whose runs have recorded nothing has none set up), and litwik's
+    """The wiki's outside run, when it has one (`scheduled`: its record holds a run that litwik did not do), and litwik's
     own two schedules, under "library" and "pages". `state`: the wiki's latest update as Updates.current gives it, which
     knows one that was cut off; without it, the update as it is on disk. `jobs`: the service's, which know whether a pages
     run it started is at work; without them, the run's own state file says how it ended. `name`: the name the wiki is
     served by, when that is not its own. "pages" also has `job`, the id of the pages job at work whoever started it, and
-    `stage`, what that is doing; "" without one."""
-    at_work = _pages_at_work(wiki, name or wiki.name, jobs)
+    `stage`, what that is doing; "" without one; and `spent_usd`, what the weekly cap counts since the present slot (None
+    when that cannot be read)."""
+    from . import flows
+
+    at_work = _pages_at_work(wiki, name or wiki.name, jobs) | {"spent_usd": None}
     try:
         o, at = runs.overview(wiki), runs._now()
         state = state or _read(folder(wiki) / "state.json", None)
         latest = {"library": state if isinstance(state, dict) else None, "pages": schedule_mod.pages_job(wiki, jobs, at) if jobs else None}
         own = {kind: schedule_mod.shown(wiki, kind, at, latest[kind]) for kind in schedule_mod.KINDS}
+        chosen = o["settings"]["schedule"]
+        with contextlib.suppress(OSError):
+            at_work["spent_usd"] = flows.spent(wiki, schedule_mod.slot(at, chosen["pages_day"], chosen["pages_time"]).replace(tzinfo=None))
         own["pages"] |= at_work
     except runs.RunsError as exc:
         return {"scheduled": False, "problem": str(exc), "paused": False,
                 **{kind: {"on": False, "next": None, "why": str(exc), "outside": ""} | (at_work if kind == "pages" else {}) for kind in schedule_mod.KINDS}}
-    scheduled = bool(o["history"])
+    scheduled = any(run.get("by") != "litwik" for run in o["history"])
     return {"scheduled": scheduled, "next_run": o["next_run"] if scheduled else None, "paused": o["settings"]["runs"]["paused"],
             "every_weeks": o["settings"]["discovery"]["every_weeks"], "last_search": o["settings"]["discovery"]["last_run"],
             "search_due": o["discovery"]["due_today"],
@@ -1340,7 +1346,7 @@ def progress(wiki: Wiki, state: dict | None) -> dict:
             "line": ("rebuild" if at["step"] in first else at["line"]) if at else "", "label": at["label"] if at else "", "rebuild": rebuild}
 
 
-def came_in(wiki: Wiki, most: int = 12) -> list[dict]:
+def came_in(wiki: Wiki, most: int = 50) -> list[dict]:
     """The updates that have ended, newest first, each as one line (when, how it ended, what it moved) that opens to
     what each line of the update did."""
     path = folder(wiki) / "history.jsonl"

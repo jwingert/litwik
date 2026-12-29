@@ -191,11 +191,11 @@ export function viewContext(pathname: string, search: string, documentsDir = '')
       + 'make changes, change it with edit_document, not by editing its files; when it may not, give the new text in your answer, which the user can '
       + 'put into the page with one click. In text for it, write citations as [@citekey] or, with the supporting passage, [@citekey#p12].';
   }
-  // The app shows the setup as a few controls only (what the wiki is about, what it builds, its models; the month's
-  // limit and the screening's cut): its scope rules, searches, tags and questions are read and changed through this chat.
+  // The app shows the setup as a few controls only (what the wiki is about, what it builds, its models; its
+  // schedules and spending limits): its scope rules, searches, tags and questions are read and changed through this chat.
   if (view === 'build') return `The user has Build open: what this wiki is about, what it builds and its models. The user starts the build there. ${SETUP_TOOLS}`;
-  if (view === 'database')
-    return `The user has Database open: what was built, as numbers, with Refresh (find, screen and index what is new), the month's spending limit and the screening's cut. ${SETUP_TOOLS}`;
+  if (view === 'manage')
+    return `The user has Manage open: how far the wiki has come (found, in scope, searchable, in the wiki), the schedules of its library updates and its page reading, each with Run now, what needs the user, the papers read next, the spending limits and what past runs did. ${SETUP_TOOLS}`;
   if (view === 'search') {
     // what was searched, as words only: no quotes, no line breaks, no "@" (Claude Code reads "@path" as a file), and short
     const q = (new URLSearchParams(search).get('q') ?? '').replace(/["@\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);

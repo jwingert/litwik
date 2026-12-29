@@ -10,10 +10,10 @@ import { useRefused } from './lib/access';
 import { homeOf } from './lib/layout';
 import { AgentsView } from './views/AgentsView';
 import { BuildView } from './views/BuildView';
-import { DatabaseView } from './views/DatabaseView';
 import { FirstWikiView } from './views/FirstWikiView';
 import { LabServersView } from './views/LabServersView';
 import { LibraryView } from './views/LibraryView';
+import { ManageView } from './views/ManageView';
 import { PaperView } from './views/PaperView';
 import { SearchView } from './views/SearchView';
 import { WikiView } from './views/WikiView';
@@ -21,7 +21,7 @@ import { WorkView } from './views/WorkView';
 import { WriteView } from './views/WriteView';
 
 /**
- * Addresses: /<wiki> then library (with ?pdf=missing: the papers whose PDF is still to get), database, wiki/<page>,
+ * Addresses: /<wiki> then library (with ?pdf=missing: the papers whose PDF is still to get), manage, wiki/<page>,
  * write/<document>, agents, servers, build; search (the top bar's results), paper/<citekey> and work/<id> have no item in the
  * navigation. /<wiki> alone opens the Library, or Build while nothing is built. /_new makes a wiki; /_servers connects a lab server wiki outside any wiki.
  */
@@ -51,7 +51,8 @@ export function App(): JSX.Element {
       >
         <Route index element={<Home />} />
         <Route path="library" element={<LibraryView />} />
-        <Route path="database" element={<DatabaseView />} />
+        <Route path="manage" element={<ManageView />} />
+        <Route path="database" element={<Navigate to="../manage" replace />} />
         <Route path="search" element={<SearchView />} />
         <Route path="paper/:citekey" element={<PaperView />} />
         <Route path="work/:id" element={<WorkView />} />

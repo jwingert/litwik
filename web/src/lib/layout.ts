@@ -6,22 +6,22 @@ import type { Ended, Need, Progress, UpdateInfo } from '../updatesApi';
 import type { DraftProgress } from './build';
 import { switchPath } from './chat';
 
-export type NavItem = 'library' | 'database' | 'wiki' | 'write' | 'agents' | 'servers' | 'build';
+export type NavItem = 'library' | 'manage' | 'wiki' | 'write' | 'agents' | 'servers' | 'build';
 
 /** Whether a wiki's build has begun. A service older than the app does not say: a wiki with candidates has begun. */
 export function hasStarted(wiki: Pick<WikiInfo, 'started' | 'works'>): boolean {
   return wiki.started ?? wiki.works.candidates > 0;
 }
 
-/** The navigation of one wiki. Database exists once a build has begun, and Wiki too for a wiki that builds pages. A lab
-    server wiki has no Build: Library, Database (its numbers, read only) once its build has begun, Wiki when it builds
+/** The navigation of one wiki. Manage exists once a build has begun, and Wiki too for a wiki that builds pages. A lab
+    server wiki has no Build: Library, Manage (its progress, read only) once its build has begun, Wiki when it builds
     pages, Write (the member's own documents, citing the server's wiki) and Agents. Lab servers is in every list. */
 export function navItems(wiki: Pick<WikiInfo, 'started' | 'works' | 'has_wiki' | 'remote'> | undefined): NavItem[] {
   if (!wiki) return ['library', 'write', 'agents', 'servers', 'build'];
   const started = hasStarted(wiki);
   if (wiki.remote === true)
-    return ['library', ...(started ? (['database'] as const) : []), ...(wiki.has_wiki !== false ? (['wiki'] as const) : []), 'write', 'agents', 'servers'];
-  return ['library', ...(started ? (['database'] as const) : []), ...(started && wiki.has_wiki !== false ? (['wiki'] as const) : []), 'write', 'agents', 'servers', 'build'];
+    return ['library', ...(started ? (['manage'] as const) : []), ...(wiki.has_wiki !== false ? (['wiki'] as const) : []), 'write', 'agents', 'servers'];
+  return ['library', ...(started ? (['manage'] as const) : []), ...(started && wiki.has_wiki !== false ? (['wiki'] as const) : []), 'write', 'agents', 'servers', 'build'];
 }
 
 /** Whether a wiki is a lab server wiki, read through the relay: it has no build, PDF or update routes. */
@@ -175,9 +175,9 @@ export function needLink(wiki: string, need: Pick<Need, 'to' | 'kind'>): { to: s
   return null;
 }
 
-/** Which of the things that need the person a page shows: PDFs belong to the Wiki page, money to Database and Build,
-    the rest (keys, a sign-in, missing pieces) to Build and Database. */
-export function needsFor(page: 'build' | 'database' | 'wiki', needs: Need[]): Need[] {
+/** Which of the things that need the person a page shows, beside Manage, which shows them all: PDFs and a sign-in
+    belong to the Wiki page, everything but the PDFs to Build. */
+export function needsFor(page: 'build' | 'wiki', needs: Need[]): Need[] {
   return needs.filter((n) => (page === 'wiki' ? n.kind === 'pdfs' || n.kind === 'sign-in' : n.kind !== 'pdfs'));
 }
 
@@ -200,22 +200,34 @@ export function builtNumbers(lines: { id: string; numbers: { label: string; valu
   ];
 }
 
-/** The Database view's four numbers, which narrow from left to right: each is a part of the one before it. Those that
-    open the Library link to it. A lab server wiki shows the same four, from the server's own wiki entry. */
+/** The numbers of Manage's progress, which narrow from left to right: each is a part of the one before it. All but the
+    first open the Library. A lab server wiki shows the same, from the server's own wiki entry. */
 export interface DatabaseStat {
+  id: 'found' | 'scope' | 'search' | 'wiki';
   value: number;
   label: string;
-  what: string;
   to?: string;
-  main?: boolean;
 }
 
-export function databaseStats(wiki: Pick<WikiInfo, 'name' | 'works' | 'papers' | 'passages'>): DatabaseStat[] {
+type Built = Pick<WikiInfo, 'name' | 'works' | 'papers' | 'has_wiki'>;
+
+/** A wiki that builds no pages has no `In the wiki`. */
+export function databaseStats(wiki: Built): DatabaseStat[] {
   const library = `/${wiki.name}/library`;
   return [
-    { value: wiki.works.candidates, label: 'Found', what: 'records the searches returned' },
-    { value: wiki.works.included, label: 'In scope', what: 'kept by the screening', to: library },
-    { value: wiki.papers ?? 0, label: 'Searchable', what: 'full text indexed', to: `${library}?stage=search`, main: true },
-    { value: wiki.passages ?? 0, label: 'Passages', what: 'paragraphs and legends, embedded' },
+    { id: 'found', value: wiki.works.candidates, label: 'Found' },
+    { id: 'scope', value: wiki.works.included, label: 'In scope', to: library },
+    { id: 'search', value: wiki.papers ?? 0, label: 'Searchable', to: `${library}?stage=search` },
+    ...(wiki.has_wiki !== false ? [{ id: 'wiki' as const, value: wiki.works.stages?.wiki ?? wiki.works.ingested, label: 'In the wiki', to: `${library}?stage=wiki` }] : []),
   ];
+}
+
+/** The parts of the progress bar, whose full length is what is in scope: 0 to 1 each. `wiki` is null without pages. */
+export function barParts(wiki: Built): { searchable: number; wiki: number | null } {
+  const part = (id: DatabaseStat['id']): number | null => {
+    const stat = databaseStats(wiki).find((s) => s.id === id);
+    if (!stat) return null;
+    return wiki.works.included ? Math.min(stat.value / wiki.works.included, 1) : 0;
+  };
+  return { searchable: part('search') ?? 0, wiki: part('wiki') };
 }

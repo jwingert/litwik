@@ -1,7 +1,10 @@
-/* Pure helpers for the scheduled run's part of Build > Updates: the settings form and its checks, the explanations under each field, and
-   the days and times it shows. The limits mirror the service's (runs.py), which checks every value again. */
+/* Pure helpers for the wiki's runs: the settings forms and their checks, litwik's own schedules in words, what past
+   runs and updates did, and the days and times shown. The limits mirror the service's (runs.py), which checks every
+   value again. */
 
-import type { Estimates, KeySpec, QueueItem, RunRecord, RunsChanges, RunsSettings, Table, WeekUse } from '../runsApi';
+import type { Estimates, KeySpec, QueueItem, RunRecord, RunsChanges, RunsSettings, ScheduleSettings, Table, WeekUse } from '../runsApi';
+import type { Ended } from '../updatesApi';
+import type { Stretch } from './layout';
 
 /** The form as typed: numbers stay text until they are saved, so a field can be empty or wrong for a while. */
 export interface RunsForm {
@@ -83,7 +86,92 @@ export function allOf(form: RunsForm): RunsChanges {
 /** Whether wiki.toml leaves out a setting the app sets, so that the defaults stand in for it. */
 export function settingsMissing(inFile: Record<Table, string[]>): boolean {
   const runs = ['weekly_cap_percent', 'total_ceiling_percent', 'weekly_cost_cap_usd', 'paused'];
-  return runs.some((key) => !inFile.runs.includes(key)) || !inFile.discovery.includes('every_weeks');
+  const schedule = ['library', 'pages'].flatMap((kind) => ['weeks', 'day', 'time'].map((key) => `${kind}_${key}`)).concat('library', 'pages_cap_usd');
+  return runs.some((key) => !inFile.runs.includes(key)) || !inFile.discovery.includes('every_weeks') || schedule.some((key) => !inFile.schedule.includes(key));
+}
+
+// ------------------------------------------------------------------------------------------------ litwik's own schedules
+export type ScheduleKind = 'library' | 'pages';
+
+/** One schedule's fields as typed. */
+export interface ScheduleForm {
+  weeks: string;
+  day: string;
+  time: string;
+}
+
+export const WEEK_DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/** A day's name as it is shown: "Sunday". */
+export function dayName(day: string): string {
+  return `${day.slice(0, 1).toUpperCase()}${day.slice(1)}`;
+}
+
+/** An interval: "Every week", "Every 2 weeks". */
+export function weeksText(weeks: number): string {
+  return weeks === 1 ? 'Every week' : `Every ${weeks} weeks`;
+}
+
+/** 07:00 as "7 am", 13:30 as "1:30 pm". */
+function clockText(time: string): string {
+  const [h = 0, m = 0] = time.split(':').map(Number);
+  return `${h % 12 || 12}${m ? `:${two(m)}` : ''} ${h < 12 ? 'am' : 'pm'}`;
+}
+
+/** When a schedule starts: "Every Sunday, 7 am", "Every 2 weeks, Sunday, 7 am". */
+export function whenText(weeks: number, day: string, time: string): string {
+  return `${weeks === 1 ? `Every ${dayName(day)}` : `${weeksText(weeks)}, ${dayName(day)}`}, ${clockText(time)}`;
+}
+
+/** The next start, in the browser's time zone: "Next Sun, Jan 3"; '' when the schedule is off or has none. */
+export function nextText(plan: { on: boolean; next: string | null; why: string } | undefined): string {
+  if (!plan?.on || !plan.next) return '';
+  return `Next ${new Date(plan.next).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}`;
+}
+
+export function scheduleFormOf(kind: ScheduleKind, saved: ScheduleSettings): ScheduleForm {
+  return { weeks: String(saved[`${kind}_weeks`]), day: saved[`${kind}_day`], time: saved[`${kind}_time`] };
+}
+
+/** What is wrong with a schedule's fields, by the limits the service checks; '' when nothing is. */
+export function scheduleProblem(form: ScheduleForm): string {
+  const weeks = parseNumber(form.weeks);
+  if (weeks === null || !Number.isInteger(weeks) || weeks < 1 || weeks > 52) return 'Weeks from 1 to 52';
+  if (!WEEK_DAYS.includes(form.day)) return 'No such day';
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(form.time) ? '' : 'No time set';
+}
+
+/** The fields that differ from the saved ones, as the service takes them: {} when nothing changed. */
+export function scheduleChanges(kind: ScheduleKind, form: ScheduleForm, saved: ScheduleSettings): RunsChanges {
+  const changes: Partial<ScheduleSettings> = {
+    ...(Number(form.weeks) !== saved[`${kind}_weeks`] ? { [`${kind}_weeks`]: Number(form.weeks) } : {}),
+    ...(form.day !== saved[`${kind}_day`] ? { [`${kind}_day`]: form.day } : {}),
+    ...(form.time !== saved[`${kind}_time`] ? { [`${kind}_time`]: form.time } : {}),
+  };
+  return Object.keys(changes).length ? { schedule: changes } : {};
+}
+
+/** What a pages run does, in order, as pages.py names it (STAGE_NAMES). */
+const READING = ['Choosing papers', 'Reading', 'Writing pages', 'Checking'];
+
+/** A pages run's bar: its four parts, those before the stage in hand done. A run with no stage yet is at the first. */
+export function readingParts(stage: string): Stretch[] {
+  const at = Math.max(READING.indexOf(stage), 0);
+  return READING.map((label, i) => ({ id: label, label, weight: 1, part: i < at ? 1 : 0, state: i < at ? 'done' : i === at ? 'now' : 'todo' }));
+}
+
+// ------------------------------------------------------------------------------------------------ what was done
+/** One thing litwik or the outside run did: an update of the library, or a run that read papers. */
+export type Activity = { kind: 'library'; at: string; update: Ended } | { kind: 'pages'; at: string; run: RunRecord };
+
+/** The updates that ended and the runs, newest first by the time they ended; a run without one stands by its start. */
+export function activityOf(updates: Ended[], runs: RunRecord[]): Activity[] {
+  const all: Activity[] = [
+    ...updates.map((update) => ({ kind: 'library' as const, at: update.ended, update })),
+    ...runs.map((run) => ({ kind: 'pages' as const, at: run.ended || run.started || '', run })),
+  ];
+  const time = (a: Activity): number => momentOf(a.at)?.getTime() ?? 0;
+  return all.sort((a, b) => time(b) - time(a));
 }
 
 // ------------------------------------------------------------------------------------------------ words
@@ -99,6 +187,12 @@ export function plural(n: number, word: string): string {
 
 export function pct(n: number): string {
   return `${Number.isInteger(n) ? n : Number(n.toFixed(1))}%`;
+}
+
+/** A part of 1 in whole percent; one that is there but rounds to none is "<1%". */
+export function shareText(part: number): string {
+  const n = Math.round(part * 100);
+  return n === 0 && part > 0 ? '<1%' : `${n}%`;
 }
 
 export function money(n: number): string {
@@ -196,6 +290,18 @@ export function nextDiscovery(lastRun: string, everyWeeks: number, slackDays: nu
 
 const two = (n: number): string => String(n).padStart(2, '0');
 
+/** A recorded time: ISO 8601, "2026-12-27 07:12:00" by the local clock, or a day alone, which is that day here too. */
+function momentOf(when: string): Date | null {
+  const t = new Date(/^\d{4}-\d{2}-\d{2}$/.test(when) ? `${when}T00:00` : when.replace(' ', 'T'));
+  return Number.isNaN(t.getTime()) ? null : t;
+}
+
+/** The day of a recorded time as people say it: "Dec 27", with the year when it is not this one. */
+export function dateText(when: string, now = new Date()): string {
+  const t = momentOf(when);
+  return t?.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(t.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) }) ?? '';
+}
+
 /** A time from ISO 8601, as this computer's clock shows it: "Sun 2026-11-29, 06:00". */
 export function timeOf(iso: string): string {
   const t = new Date(iso);
@@ -254,7 +360,7 @@ export function useText(run: RunRecord): string {
 const KNOWN = new Set([
   'started', 'ended', 'state', 'allowance_before', 'allowance_after', 'cost_usd', 'papers_ingested', 'papers_excluded',
   'pages_created', 'pages_split', 'flagged', 'discovery_ran', 'stopped_on', 'question', 'digest', 'next_run', 'steps',
-  'points_used', 'minutes', 'stale',
+  'points_used', 'minutes', 'stale', 'by',
 ]);
 
 /** Page names a run recorded under one of its list fields; anything that is not a name is left out. */
@@ -273,6 +379,13 @@ export function flaggedText(flagged: unknown): string {
       return `${n.toLocaleString('en-US')} ${n === 1 ? words.replace(/s$/, '') : words}`;
     })
     .join(', ');
+}
+
+/** What a run did, as counts: "3 papers · 2 new pages"; '' when it recorded none. */
+export function runText(run: Pick<RunRecord, 'papers_ingested' | 'pages_created'>): string {
+  const papers = num(run.papers_ingested);
+  const pages = pagesOf(run.pages_created).length;
+  return [papers === null ? '' : plural(papers, 'paper'), pages ? plural(pages, 'new page') : ''].filter(Boolean).join(' · ');
 }
 
 /** What a run asks the user, as a list (it may record one question or several); empty when it asks nothing. */

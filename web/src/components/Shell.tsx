@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Database, FileText, Hammer, Library, type LucideIcon, MessageSquare, PanelLeftClose, PanelLeftOpen, PenLine, Plug, Search, Server } from 'lucide-react';
+import { BookOpen, FileText, Hammer, Library, type LucideIcon, MessageSquare, PanelLeftClose, PanelLeftOpen, PenLine, Plug, Search, Server, SlidersHorizontal } from 'lucide-react';
 import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
@@ -21,7 +21,7 @@ export const SERVERS = '/_servers';
 
 const NAV: Record<NavItem, { label: string; icon: LucideIcon }> = {
   library: { label: 'Library', icon: Library },
-  database: { label: 'Database', icon: Database },
+  manage: { label: 'Manage', icon: SlidersHorizontal },
   wiki: { label: 'Wiki', icon: BookOpen },
   write: { label: 'Write', icon: PenLine },
   agents: { label: 'Agents', icon: Plug },

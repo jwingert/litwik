@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { WikiInfo } from '../api';
 import type { Ended, Need, Progress } from '../updatesApi';
 import type { DraftProgress } from './build';
-import { barState, builtNumbers, chatMoves, chosenPath, databaseStats, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
+import { barParts, barState, builtNumbers, chatMoves, chosenPath, databaseStats, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
 
 const wiki = (over: Partial<Pick<WikiInfo, 'started' | 'has_wiki'>> & { candidates?: number }): Pick<WikiInfo, 'started' | 'works' | 'has_wiki'> => ({
   works: { included: 0, ingested: 0, with_embedding: 0, candidates: over.candidates ?? 0 },
@@ -19,41 +19,57 @@ const info = (over: Partial<WikiInfo> = {}): WikiInfo => ({
 });
 
 describe('the navigation', () => {
-  it('shows Database and Wiki only once a build has started', () => {
+  it('shows Manage and Wiki only once a build has started', () => {
     expect(navItems(wiki({ started: false }))).toEqual(['library', 'write', 'agents', 'servers', 'build']);
-    expect(navItems(wiki({ started: true }))).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'servers', 'build']);
+    expect(navItems(wiki({ started: true }))).toEqual(['library', 'manage', 'wiki', 'write', 'agents', 'servers', 'build']);
     expect(navItems(undefined)).toEqual(['library', 'write', 'agents', 'servers', 'build']);
   });
 
   it('shows no Wiki for a wiki that builds no pages', () => {
-    expect(navItems(wiki({ started: true, has_wiki: false }))).toEqual(['library', 'database', 'write', 'agents', 'servers', 'build']);
+    expect(navItems(wiki({ started: true, has_wiki: false }))).toEqual(['library', 'manage', 'write', 'agents', 'servers', 'build']);
   });
 
   it('navItems remote wiki', () => {
-    expect(navItems({ ...wiki({ started: true }), remote: true })).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'servers']);
+    expect(navItems({ ...wiki({ started: true }), remote: true })).toEqual(['library', 'manage', 'wiki', 'write', 'agents', 'servers']);
   });
 
   it('navItems remote search-only', () => {
     expect(navItems({ ...wiki({ has_wiki: false }), remote: true })).toEqual(['library', 'write', 'agents', 'servers']);
   });
 
-  it('navItems remote search-only, built: Database without Wiki', () => {
-    expect(navItems({ ...wiki({ started: true, has_wiki: false }), remote: true })).toEqual(['library', 'database', 'write', 'agents', 'servers']);
+  it('navItems remote search-only, built: Manage without Wiki', () => {
+    expect(navItems({ ...wiki({ started: true, has_wiki: false }), remote: true })).toEqual(['library', 'manage', 'write', 'agents', 'servers']);
   });
 
-  it('databaseStats: the four numbers, narrowing, with Library links on In scope and Searchable', () => {
-    const stats = databaseStats(info({ name: 'lab-ac', works: { included: 40, ingested: 0, with_embedding: 0, candidates: 900 }, papers: 30, passages: 5000 }));
-    expect(stats.map((s) => [s.label, s.value, s.to])).toEqual([
+  it('navItems: Manage in a local, a remote and a search-only wiki, Database in none', () => {
+    for (const w of [wiki({ started: true }), { ...wiki({ started: true }), remote: true }, wiki({ started: true, has_wiki: false })]) {
+      expect(navItems(w)).toContain('manage');
+      expect(navItems(w)).not.toContain('database');
+    }
+  });
+
+  it('databaseStats: the four numbers, narrowing, with Library links on all but Found', () => {
+    const stages = { scope: 10, fulltext: 0, search: 18, wiki: 12 };
+    const built = info({ name: 'lab-ac', works: { included: 40, ingested: 11, with_embedding: 0, candidates: 900, stages }, papers: 30, passages: 5000 });
+    expect(databaseStats(built).map((s) => [s.label, s.value, s.to])).toEqual([
       ['Found', 900, undefined],
       ['In scope', 40, '/lab-ac/library'],
       ['Searchable', 30, '/lab-ac/library?stage=search'],
-      ['Passages', 5000, undefined],
+      ['In the wiki', 12, '/lab-ac/library?stage=wiki'],
     ]);
-    expect(databaseStats(info()).map((s) => s.value)).toEqual([0, 0, 0, 0]); // a wiki without papers or passages yet
+    expect(databaseStats(info()).map((s) => s.value)).toEqual([0, 0, 0, 0]); // a wiki without papers yet
+    expect(databaseStats({ ...built, has_wiki: false }).map((s) => s.label)).toEqual(['Found', 'In scope', 'Searchable']); // no pages, so nothing is in them
+  });
+
+  it('barParts: the shares of what is in scope, never past it', () => {
+    const works = { included: 40, ingested: 10, with_embedding: 0, candidates: 900 };
+    expect(barParts(info({ works, papers: 30 }))).toEqual({ searchable: 0.75, wiki: 0.25 });
+    expect(barParts(info({ works, papers: 90, has_wiki: false }))).toEqual({ searchable: 1, wiki: null });
+    expect(barParts(info({ works: { ...works, included: 0 }, papers: 30 }))).toEqual({ searchable: 0, wiki: 0 });
   });
 
   it('navItems local unchanged', () => {
-    expect(navItems(wiki({ started: true }))).toEqual(['library', 'database', 'wiki', 'write', 'agents', 'servers', 'build']);
+    expect(navItems(wiki({ started: true }))).toEqual(['library', 'manage', 'wiki', 'write', 'agents', 'servers', 'build']);
   });
 
   it('chatMoves local to local', () => {
@@ -228,7 +244,6 @@ describe('what needs the person', () => {
   it('puts each thing on the page it concerns', () => {
     const all = [need({}), need({ id: 'pdfs', kind: 'pdfs', to: 'library' }), need({ id: 'money', kind: 'money', to: 'limit' }), need({ id: 'sign-in', kind: 'sign-in' })];
     expect(needsFor('build', all).map((n) => n.id)).toEqual(['decision', 'money', 'sign-in']);
-    expect(needsFor('database', all).map((n) => n.id)).toEqual(['decision', 'money', 'sign-in']);
     expect(needsFor('wiki', all).map((n) => n.id)).toEqual(['pdfs', 'sign-in']);
   });
 

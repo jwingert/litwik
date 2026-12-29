@@ -55,6 +55,7 @@ describe('chat state', () => {
     expect(viewContext('/ac/work/PMID%3A123', '')).toContain('the work PMID:123');
     expect(viewContext('/ac/search', '?q=tone')).toBe('The user is looking at search results for "tone".');
     expect(viewContext('/ac/library', '')).toBe('');
+    expect(viewContext('/ac/manage', '')).toContain('Manage');
   });
 
   it('takes from the address only names that look like names, and a short search text with no quotes or @', () => {
@@ -71,7 +72,7 @@ describe('chat state', () => {
 
   it('test_view_openings', () => {
     const openings = /^(The user has |The user is |the document ")/;
-    const views = ['/ac/paper/a-2014-x', '/ac/work/PMID%3A123', '/ac/wiki/overview', '/ac/write/review', '/ac/build', '/ac/database', '/ac/search'];
+    const views = ['/ac/paper/a-2014-x', '/ac/work/PMID%3A123', '/ac/wiki/overview', '/ac/write/review', '/ac/build', '/ac/manage', '/ac/search'];
     for (const path of views) expect(viewContext(path, '?q=tone&p=a-2014-x%23p3', '/docs'), path).toMatch(openings);
     expect(placeContext('review', null)).toMatch(openings);
     expect(placeContext('review', { selected: '', blocks: ['b1'] }, ['Figures'])).toMatch(openings);

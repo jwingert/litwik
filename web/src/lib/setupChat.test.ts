@@ -22,16 +22,16 @@ describe('setting a wiki up with the chat', () => {
     expect(changesSetup('mcp__litwik-docs__edit_document')).toBe(false);
   });
 
-  it('tells the agent that Build or Database is open, and how the setup is read and changed', () => {
+  it('tells the agent that Build or Manage is open, and how the setup is read and changed', () => {
     const build = viewContext('/mgb/build', '');
     expect(build).toContain('Build open');
     expect(build).toContain('setup_status');
     expect(build).toContain('save_scope');
     expect(build).toContain('when it may not, give what you propose in your answer');
     expect(viewContext('/mgb/build', '?tab=scope')).toBe(build); // an address from before the tabs went still opens Build
-    const database = viewContext('/mgb/database', '');
-    expect(database).toContain('Database open');
-    expect(database).toContain('read_questions');
+    const manage = viewContext('/mgb/manage', '');
+    expect(manage).toContain('Manage open');
+    expect(manage).toContain('read_questions');
   });
 
   it('shows a change by its reason when it has nothing shorter to show', () => {

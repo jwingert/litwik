@@ -52,7 +52,7 @@ os.environ["LITWIK_DOCUMENTS"] = str(T / "documents")
 os.environ["PYTHONPATH"] = os.pathsep.join([str(SRC), str(TOOLS), os.environ.get("PYTHONPATH", "")])  # the steps run this checkout's tools
 os.environ["STANDIN_DIR"] = str(TOOLS)
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
-from litwik import builder, config, jobs, service, servicetoken, spend, updates  # noqa: E402
+from litwik import builder, config, jobs, runs, schedule, service, servicetoken, spend, updates  # noqa: E402
 
 RESULTS: list[tuple[bool, str]] = []
 PY = sys.executable
@@ -510,7 +510,7 @@ shorter = json.loads((T / "kb" / "upd" / "updates" / "state.json").read_text(enc
 check(updates.progress(wiki, shorter | {"done": shorter["done"][:5]})["done"] == len(updates.CHAIN)
       and updates.progress(wiki, shorter | {"state": "failed", "done": shorter["done"][:5]})["done"] == 5,
       "an update that ended well is whole, also when the chain has gained entries since it ran; one that failed counts what it finished")
-check([h["id"] for h in page["history"]] == [u["id"] for u in reversed(ended)][:12] and page["history"][0]["state"] == "done"
+check([h["id"] for h in page["history"]] == [u["id"] for u in reversed(ended)][:50] and page["history"][0]["state"] == "done"
       and set(page["history"][0]["moved"]) == {"candidates", "in_scope", "searchable", "pages"} and page["history"][-1]["moved"]["in_scope"] == 3
       and [x["id"] for x in page["history"][-1]["lines"]] == ["find", "screen", "search", "wiki", "check"]
       and page["history"][-1]["lines"][0]["summary"] == "2 new candidates (8 in all)" and any(h["state"] == "failed" for h in page["history"]),
@@ -541,6 +541,45 @@ status, page = update()
 check("build" not in called() and "ahead-reindex" not in called() and page["progress"]["rebuild"] is False and page["progress"]["total"] == len(updates.CHAIN)
       and not any(s["step"] in ("build", "ahead-reindex") for x in page["lines"] for s in x["steps"]),
       "the update after it is an ordinary one: nothing is rebuilt unless it is asked for again")
+
+print("\n== 7c. The runs litwik did not do, and what page reading has cost since its set time")
+
+
+def test_scheduled_outside_only() -> None:
+    folder = T / "kb" / "upd" / "runs"
+    own = {"started": "2026-12-20T07:00:00-08:00", "ended": "2026-12-20T08:00:00-08:00", "state": "done", "by": "litwik", "papers_ingested": 2}
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "history.jsonl").write_text(json.dumps(own) + "\n", encoding="utf-8")
+    alone = updates.schedule(wiki)
+    outside = {"started": "2026-12-13T07:00:00-08:00", "ended": "2026-12-13T08:00:00-08:00", "state": "done", "papers_ingested": 3}
+    (folder / "history.jsonl").write_text(json.dumps(outside) + "\n" + json.dumps(own) + "\n", encoding="utf-8")
+    both = updates.schedule(wiki)
+    (folder / "history.jsonl").unlink()
+    check(alone["scheduled"] is False and alone["next_run"] is None and alone["latest"]["papers_ingested"] == 2 and both["scheduled"] is True
+          and both["next_run"] is not None, "a wiki that only litwik reads papers into has no outside run; one run litwik did not do, and it has")
+
+
+def test_schedule_spent() -> None:
+    pieces = T / "kb" / "upd" / "builder" / "pieces.jsonl"
+    before = pieces.read_bytes() if pieces.is_file() else None
+    chosen = runs.read(wiki)["settings"]["schedule"]
+    slot = schedule.slot(runs._now(), chosen["pages_day"], chosen["pages_time"]).replace(tzinfo=None)
+    pieces.parent.mkdir(parents=True, exist_ok=True)
+    pieces.write_text("".join(json.dumps({"piece": "write:x", "usd": usd, "at": (slot + dt.timedelta(seconds=s)).isoformat()}) + "\n" for usd, s in ((9.0, -60), (3.0, 1))),
+                      encoding="utf-8")
+    got = updates.schedule(wiki)["pages"]
+    pieces.unlink()
+    pieces.mkdir()  # there, and not to be read
+    unread = updates.schedule(wiki)["pages"]
+    pieces.rmdir()
+    if before is not None:
+        pieces.write_bytes(before)
+    check(got["spent_usd"] == 3, "of 9 dollars before the set time and 3 since, the pages' use this week is 3")
+    check(unread["spent_usd"] is None and unread["on"] is got["on"], "a record of the costs that cannot be read leaves the use open, and the schedule as it is")
+
+
+test_scheduled_outside_only()
+test_schedule_spent()
 
 print("\n== 8. The spending limit holds from the command line (the real tool, a decision model with a price)")
 REAL = ("screen", "screen-accept", "screen-rejudge-ask", "screen-rejudge", "screen-next", "screen-status", "report", "ties-apply", "tags-ask", "tags")

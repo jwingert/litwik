@@ -1,6 +1,6 @@
-/* The scheduled weekly run (runs.py): its limits and its discovery schedule, kept in the wiki's wiki.toml, and what
-   each run recorded under <kb dir>/runs/. The run is a Claude desktop scheduled task; the app sets its limits and
-   shows what it did, and never starts it. */
+/* The run settings (runs.py), kept in the wiki's wiki.toml: the limits and the search interval of the outside run, a
+   Claude desktop scheduled task that the app never starts, and litwik's own two schedules (schedule.py). Also what each
+   run recorded under <kb dir>/runs/, the queue, and what is read next (pages.py). */
 
 import { ApiError } from './api';
 import { headersFor } from './lib/request';
@@ -19,6 +19,8 @@ export interface RunStep {
 
 /** One run as it recorded itself, with what the service works out from it. Every recorded field may be missing. */
 export interface RunRecord {
+  /** "litwik" for litwik's own runs; the outside run gives none */
+  by?: string;
   started?: string;
   ended?: string;
   state: RunState;
@@ -51,13 +53,29 @@ export interface RunRecord {
   [other: string]: unknown;
 }
 
+/** When litwik itself updates the wiki. */
+export interface ScheduleSettings {
+  library: boolean;
+  library_weeks: number;
+  /** monday to sunday */
+  library_day: string;
+  /** HH:MM, local time */
+  library_time: string;
+  pages_weeks: number;
+  pages_day: string;
+  pages_time: string;
+  /** the most page reading may cost a week, in list-price dollars */
+  pages_cap_usd: number;
+}
+
 export interface RunsSettings {
   runs: { weekly_cap_percent: number; total_ceiling_percent: number; weekly_cost_cap_usd: number; paused: boolean; queue_requested: number; queue_requested_from: string };
   discovery: { every_weeks: number; last_run: string };
+  schedule: ScheduleSettings;
 }
 
 export interface KeySpec {
-  kind: 'percent' | 'usd' | 'weeks' | 'papers' | 'bool' | 'date' | 'name';
+  kind: 'percent' | 'usd' | 'weeks' | 'papers' | 'bool' | 'date' | 'name' | 'day' | 'time';
   default: number | boolean | string;
   min?: number;
   max?: number;
@@ -112,7 +130,7 @@ export interface DiscoveryPlan {
   slack_days: number;
 }
 
-export type Table = 'runs' | 'discovery';
+export type Table = 'runs' | 'discovery' | 'schedule';
 
 export interface RunsOverview {
   wiki: string;
@@ -124,7 +142,7 @@ export interface RunsOverview {
   settings: RunsSettings;
   /** the keys wiki.toml holds; the others take their defaults */
   in_file: Record<Table, string[]>;
-  /** keys in the two tables that are not settings: left as they are */
+  /** keys in the tables that are not settings: left as they are */
   other_keys: Record<Table, string[]>;
   spec: Record<Table, Record<string, KeySpec>>;
   estimates: Estimates;
@@ -179,6 +197,17 @@ export interface QueueList {
 export interface RunsChanges {
   runs?: Partial<RunsSettings['runs']>;
   discovery?: Partial<Pick<RunsSettings['discovery'], 'every_weeks'>>;
+  schedule?: Partial<ScheduleSettings>;
+}
+
+/** What is read next (`litwik pages ahead`): the first papers of the order a batch is picked in, and how many wait. */
+export interface Ahead {
+  papers: { openalex: string; title: string; year: number | null; source: 'queue' | 'new' | 'priority' }[];
+  total: number;
+  /** tags that no topic page covers and that have the findings for one */
+  suggested: { tag: string; findings: number; papers: number }[];
+  /** why it could not be worked out */
+  problem?: string;
 }
 
 async function send<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -201,8 +230,14 @@ export const runsApi = {
   queue: (wiki: string, signal?: AbortSignal) => send<QueueList>(`${of(wiki)}/queue`, 'GET', undefined, signal),
   /** `id`: a candidate's key, an OpenAlex id or a DOI */
   enqueue: (wiki: string, id: string, note = '') => send<QueueList>(`${of(wiki)}/queue`, 'POST', { id, note }),
+  /** pass a paper over: no run reads it until it is queued again */
+  skip: (wiki: string, id: string) => send<QueueList>(`${of(wiki)}/queue/skip`, 'POST', { id }),
+  ahead: (wiki: string, signal?: AbortSignal) => send<Ahead>(`${of(wiki)}/ahead`, 'GET', undefined, signal),
   dequeue: (wiki: string, key: string) => send<QueueList>(`${of(wiki)}/queue/${encodeURIComponent(key)}`, 'DELETE'),
 };
 
-/** The React Query key of a wiki's ingest queue, shared by the queue buttons and the Updates page. */
+/** The React Query key of what a wiki reads next. */
+export const aheadKey = (wiki: string): string[] => ['runs-ahead', wiki];
+
+/** The React Query key of a wiki's ingest queue, shared by the queue buttons and the Wiki page. */
 export const queueKey = (wiki: string): string[] => ['runs-queue', wiki];
