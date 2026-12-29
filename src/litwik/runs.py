@@ -813,17 +813,45 @@ def _append(path: Path, record: dict) -> None:
             raise RunsError(f"{path} could not be written ({exc})", 500)
 
 
+def in_wiki(conn: sqlite3.Connection, sources: Path):
+    """A test for a candidate's row: is its paper in the wiki, indexed or with a page in `sources`? A citekey alone
+    doesn't count: a paper removed from the wiki keeps its citekey, and is picked again when it is included again
+    (2026-11-23). Nor does a paper indexed ahead of the wiki (litwik ahead), which has no source page."""
+    done, cols = set(), {r[1] for r in conn.execute("PRAGMA table_info(papers)")}
+    if cols:
+        ids = ", ".join(c if c in cols else "NULL" for c in ("doi", "pmcid", "openalex"))
+        paged = " WHERE coalesce(source_page, '') != ''" if "source_page" in cols else ""
+        for doi, pmcid, oa in conn.execute(f"SELECT {ids} FROM papers{paged}"):
+            done |= {(doi or "").lower(), (pmcid or "").upper(), (oa or "").upper()} - {""}
+    pages = {p.stem for p in sources.glob("*.md")}
+
+    def test(r) -> bool:
+        ids = {(r["doi"] or "").lower(), (r["openalex"] or "").upper()}
+        if r["pmcid"]:
+            ids.add("PMC" + re.sub(r"\D", "", r["pmcid"]))
+        return bool(ids & done) or (r["citekey"] or "") in pages
+    return test
+
+
+def _refuse_in_wiki(wiki: config.Wiki, row: dict) -> None:
+    with _candidates(wiki) as conn:
+        if in_wiki(conn, wiki.root / "wiki" / "sources")(row):
+            raise RunsError(f"{row['openalex']} is already in the wiki" + (f", as {row['citekey']}" if row.get("citekey") else ""), 409)
+
+
 def queue_add(wiki: config.Wiki, ident: str, note: str = "") -> dict:
     """Queue a paper for the next run's batch, by OpenAlex id or DOI. The record kept for its work is queued; a
-    paper already in the wiki is refused; a paper already queued moves to the end."""
+    paper already in the wiki is refused, and so is one removed from it and not included again; a paper already
+    queued moves to the end."""
     if not isinstance(note, str):
         raise RunsError("a note is text")
     note = note.strip()
     if len(note) > NOTE_MAX:
         raise RunsError(f"a note is at most {NOTE_MAX} characters")
     row = resolve(wiki, ident)
-    if row.get("citekey"):
-        raise RunsError(f"{row['openalex']} is already in the wiki, as {row['citekey']}", 409)
+    _refuse_in_wiki(wiki, row)
+    if row.get("citekey") and row.get("decision") != "include":
+        raise RunsError(f"{row['openalex']} was removed from the wiki, as {row['citekey']}, and is not included again", 409)
     event = {"op": "add", "openalex": row["openalex"], "doi": row.get("doi") or "", "title": row.get("title") or "",
              "when": _now().isoformat(timespec="seconds"), "note": note}
     _append(queue_file(wiki), event)
@@ -870,8 +898,7 @@ def queue_skip(wiki: config.Wiki, ident: str) -> dict:
     if not isinstance(ident, str):
         raise RunsError("give an OpenAlex id (W...) or a DOI (10....)")
     row = resolve(wiki, ident)
-    if row.get("citekey"):
-        raise RunsError(f"{row['openalex']} is already in the wiki, as {row['citekey']}", 409)
+    _refuse_in_wiki(wiki, row)
     event = {"op": "skip", "openalex": row["openalex"], "doi": row.get("doi") or "", "title": row.get("title") or "",
              "when": _now().isoformat(timespec="seconds"), "note": ""}
     _append(queue_file(wiki), event)

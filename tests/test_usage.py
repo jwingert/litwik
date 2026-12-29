@@ -251,6 +251,8 @@ def queue_wiki(name: str, extra: tuple = ()) -> config.Wiki:
     ])
     db.commit()
     db.close()
+    (wiki.root / "wiki" / "sources").mkdir(parents=True, exist_ok=True)
+    (wiki.root / "wiki" / "sources" / "ingested-2019.md").write_text("---\ntype: source\nopenalex: I1\n---\n", encoding="utf-8")
     runs.queue_add(wiki, "Q1")
     return wiki
 
@@ -301,7 +303,6 @@ def test_queue_top_leaves_skipped() -> None:
 def test_queue_top_skips_stage_ingested() -> None:
     wiki = queue_wiki("qs", (("Q4", "10.9/q4", "On a page", 2023, "include", None, None),))
     sources = wiki.root / "wiki" / "sources"
-    sources.mkdir(parents=True)
     (sources / "page-2023-q4.md").write_text("---\ntype: source\ntitle: On a page\nopenalex: Q4\ndoi: 10.9/q4\n---\n\nBody.\n",
                                              encoding="utf-8")
     from litwik.works import Works
@@ -397,7 +398,7 @@ def fulltext_wiki(name: str, extra: tuple = ()) -> config.Wiki:
     """queue_wiki with I1's source page written: I1 is at stage wiki, and Q1, Q2, Q3 (and `extra`) are the scope works."""
     wiki = queue_wiki(name, extra)
     sources = wiki.root / "wiki" / "sources"
-    sources.mkdir(parents=True)
+    sources.mkdir(parents=True, exist_ok=True)
     (sources / "ingested-2019.md").write_text("---\ntype: source\ntitle: In the wiki\nopenalex: I1\ndoi: 10.9/i1\n---\n\nBody.\n",
                                               encoding="utf-8")
     return wiki

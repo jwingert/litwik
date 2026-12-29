@@ -802,6 +802,34 @@ def test_skip() -> None:
         check(got == [("S2", "queue"), ("S0", "priority")], f"requested afterwards, it is chosen first ({got})")
 
 
+def test_skip_removed() -> None:
+    """A paper removed from the wiki keeps its citekey: included again it waits like any other, and can be skipped and requested."""
+    rows = [{"openalex": oa, "year": 2020, "added": "2026-01-01", "citekey": f"{oa.lower()}-2020-tones"} for oa in ("R1", "R2", "R3")]
+    with small_wiki([*rows[:2], {**rows[2], "decision": "exclude"}]) as (db, select):
+        common.WIKI = dataclasses.replace(common.WIKI, root=batch.SOURCES.parent / "vault")
+        batch.SOURCES = common.WIKI.root / "wiki" / "sources"
+        batch.SOURCES.mkdir(parents=True)
+        (batch.SOURCES / "r2-2020-tones.md").write_text("---\ntype: source\n---\n", encoding="utf-8")
+        db.execute("INSERT INTO papers (citekey, openalex, source_page) VALUES ('r1-2020-tones', 'R1', '')")  # indexed ahead: not in the wiki
+        db.commit()
+        check([p["openalex"] for p in select("waiting")] == ["R1"], "the removed paper waits, the one with a page does not")
+        runs_mod.queue_skip(common.WIKI, "R1")
+        check(select("skipped") == [], "skipped, it is not chosen")
+        runs_mod.queue_add(common.WIKI, "R1")
+        check([(p["openalex"], p["source"]) for p in select("asked")] == [("R1", "queue")], "requested afterwards, it is chosen")
+        db.execute("UPDATE papers SET source_page = 'wiki/sources/r1-2020-tones.md'")
+        db.commit()
+        for what, call in (("a skip of an indexed paper", lambda: runs_mod.queue_skip(common.WIKI, "R1")),
+                           ("a skip of a paper with a page", lambda: runs_mod.queue_skip(common.WIKI, "R2")),
+                           ("a request for a removed paper still excluded", lambda: runs_mod.queue_add(common.WIKI, "R3"))):
+            try:
+                call()
+                status = 0
+            except runs_mod.RunsError as exc:
+                status = exc.status
+            check(status == 409, f"refused: {what} ({status})")
+
+
 def test_skip_merged() -> None:
     """A skip is the work's: it holds when the record is merged into another later, in one step or two."""
     rows = [{"openalex": oa, "year": 2020, "added": "2026-01-01"} for oa in ("P1", "K1", "L1")]
@@ -854,6 +882,7 @@ print("\n== 20. test_order_unchanged")
 test_order_unchanged()
 print("\n== 21. test_skip")
 test_skip()
+test_skip_removed()
 print("\n== 22. test_skip_merged")
 test_skip_merged()
 print("\n== 23. test_order_reads_only")

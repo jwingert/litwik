@@ -337,27 +337,17 @@ class Order(NamedTuple):
 def reading_order(kinds: list[str], conn: sqlite3.Connection | None = None) -> Order:
     """The papers still to be read, next first (the three groups above). Writes nothing and asks no network. `conn`: a
     connection of `read_only`; without one, its own."""
+    from .runs import in_wiki
     with contextlib.nullcontext(conn) if conn else read_only() as conn:
         fac = {oa: d.get("facets") or {} for oa, d in facet_rows().items()}
-        done = set()
-        # a paper indexed ahead of the wiki (litwik ahead) has no source page: it is still to be ingested
-        paged = " WHERE coalesce(source_page, '') != ''" if "source_page" in {r[1] for r in conn.execute("PRAGMA table_info(papers)")} else ""
-        for doi, pmcid, oa in conn.execute(f"SELECT doi, pmcid, openalex FROM papers{paged}"):
-            done |= {(doi or "").lower(), (pmcid or "").upper(), (oa or "").upper()} - {""}
         cand = {r["openalex"]: dict(r) for r in conn.execute(f"SELECT {CAND_COLS} FROM candidates")}
         days = [r["added"] or "" for r in cand.values()]
         first = min(days, default="")  # '' when any record has no day
 
-        pages = {p.stem for p in SOURCES.glob("*.md")}
-
-        passed, wanted, skips = held(), queued_as(conn), skipped(cand)
+        passed, wanted, skips, there = held(), queued_as(conn), skipped(cand), in_wiki(conn, SOURCES)
         def taken(r) -> bool:
-            """In the wiki: indexed, or with a source page. A citekey alone doesn't count: a paper removed from the wiki
-            keeps its citekey, and is picked again when it is included again (2026-11-23)."""
-            ids = {(r["doi"] or "").lower(), (r["openalex"] or "").upper()}
-            if r["pmcid"]:
-                ids.add("PMC" + re.sub(r"\D", "", r["pmcid"]))
-            return bool(ids & done) or (r["openalex"] in passed and r["openalex"] not in wanted) or (r["citekey"] or "") in pages
+            """In the wiki, or held by the full-text readers and not queued."""
+            return there(r) or (r["openalex"] in passed and r["openalex"] not in wanted)
 
         year_now = int(time.strftime("%Y"))
         order, why, without, refused = [], {}, [], set()

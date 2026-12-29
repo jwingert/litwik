@@ -561,6 +561,8 @@ db.executemany("INSERT INTO candidates (openalex, doi, pmcid, title, year, first
 ])
 db.commit()
 db.close()
+(served.root / "wiki" / "sources").mkdir(parents=True, exist_ok=True)
+(served.root / "wiki" / "sources" / "lee-2017-thing.md").write_text("---\ntype: source\n---\n", encoding="utf-8")
 check(runs.queue(served)["items"] == [] and runs.queue(served)["problems"] == [], "the queue starts empty")
 env_served = os.environ | {"LITWIK_WIKI": str(served.config_path), "PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
 done = subprocess.run([sys.executable, "-m", "litwik.runs", "queue", "add", "W5", "--note", "cite in the introduction"], env=env_served,

@@ -286,8 +286,8 @@ class Usage:
 
 def queue_top(wiki: config.Wiki, n: int, usage: Usage | None = None, served: str = "") -> list[dict]:
     """Add up to n of the most requested works (on the server wiki `served`; empty = every server wiki) to the wiki's
-    ingest queue, skipping those already queued, passed over by a person (runs.queue_skip), in the wiki (a citekey, or
-    the stage search or wiki), or not among its candidates. Returns the added events. A file that cannot be read or written (RunsError 500) raises, and the
+    ingest queue, skipping those already queued, passed over by a person (runs.queue_skip), in the wiki (runs.in_wiki, or
+    the stage search or wiki), removed from it and not included again, or not among its candidates. Returns the added events. A file that cannot be read or written (RunsError 500) raises, and the
     adds already made stay."""
     added: list[dict] = []
     if n < 1:
