@@ -408,17 +408,29 @@ the .docx XML directly):
 - **Send.** A round writes `reviews/round-N/sent.docx`, in which every block carries a hidden bookmark
   (`_lw_<block id>`), and keeps what was sent. With `tracked`, Word's own Compare writes `tracked.docx`, which
   shows what changed since the previous round as tracked changes.
-- **Receive.** A copy that comes back is filed under the round it was made from and read into items: an edited
-  paragraph (tracked or not), an added paragraph, a removed one, a comment with the text it is on. Table cells and
+- **Receive.** A copy that comes back is filed under the round it was made from and read into items: one for each
+  edit in a paragraph, an added paragraph, a removed one, a changed equation, a comment with the text it is on. What
+  the reviewer changed without tracking is found by comparing with the text sent, and its item has `untracked`. An
+  ending of a paragraph that came back twice is no item: the copy lists it in `repeats`. Table cells and
   list items are blocks of their own; the reference list has no bookmark and is matched by its text. Footnotes are
   read from `word/footnotes.xml` as blocks of their own, each with its bookmark; a footnote whose bookmark Word's
   Compare dropped is matched by its wording. A footnote's number is not a change. A number the reviewer deleted is
   an edit that takes the footnote out when accepted; a footnote the reviewer added is shown and left for you to
   put in.
+- **Marks.** `GET .../reviews/<n>/marks?returned=<k>` says where each item of a returned copy is in the draft as it
+  stands: `{"stamp", "marks": {item: {"block", "size", "runs", "whole", "after", "why"}}}`. `runs` are places in the
+  block's text with the words that go in there, `why` is the reason when an item, or a part of it, has no certain place,
+  and `stamp` names the draft the places are for. It changes nothing, and what it gives is what accepting would do.
 - **Decide.** Accepting an edit carries it, word by word, from Word's plain text into the block of the draft,
   keeping its formatting and leaving citations as they are. A change with no certain place (inside a formatted
   citation, say) is never guessed at: what can be placed is applied and the rest is named for you, or the block is
-  left alone. A block is found by its id, so it does not matter how much you have edited since sending.
+  left alone. A block is found by its id, so it does not matter how much you have edited since sending. An item that
+  is accepted is not decided again (409).
+- **Undo.** `reopen` opens a decided item again. An accepted edit is taken back out of its paragraph and the rest of the
+  paragraph kept, and an accepted new paragraph is removed. It is refused (409), and nothing changes, when the
+  paragraph has changed so that the edit has no certain place in it, when a new paragraph's text is no longer the
+  reviewer's, and for a removed paragraph or an equation, which come back through Versions. When the change is no
+  longer in the draft, after an earlier version was restored, say, the item is opened and the draft left as it is.
 
 Tracked revisions need Microsoft Word.
 
