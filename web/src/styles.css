@@ -3792,7 +3792,7 @@ mark {
 /* A note's number never begins a line and never parts from the number beside it, as in Word. Between two numbers
    the editor keeps a hidden image for the cursor, and the browser may break a line at an image: that image is taken
    out of the line. (The word joiners keep a number with what stands before and after it in any case.) */
-.sheet img.ProseMirror-separator:has(+ .fnref) {
+.sheet img.ProseMirror-separator:has(+ .fnref, + [data-review] .fnref) {
   display: none !important;
 }
 
@@ -3805,6 +3805,112 @@ mark {
 .sheet .fnref--on {
   background: #ffe9d0;
   box-shadow: 0 0 0 1px #ffe9d0;
+}
+
+/* A returned copy's changes and comments over the text (editor/reviewmarks.ts), written for white paper as all of the
+   sheet is. The lines above and below the active one are shadows, so that no line of the text moves; the words taken
+   out and the words put in stand side by side, and their lines meet. On paper there is none of it. */
+@media screen {
+  .sheet [data-review] {
+    --rv: #1a7f4b;
+    --rv-bg: #e2f4e9;
+    --rv-on: #b3dfc4;
+    cursor: pointer;
+  }
+
+  .sheet :is(.rv-del, .rv-gone) {
+    --rv: #b3261e;
+    --rv-bg: #fde8e6;
+    --rv-on: #f6bcb7;
+  }
+
+  .sheet :is(.rv-comment, .rv-point) {
+    --rv: #d4a900;
+    --rv-bg: #fff3b0;
+    --rv-on: #ffdf5e;
+  }
+
+  .sheet .rv-untracked {
+    --rv: #96600a;
+    --rv-bg: #fff3d9;
+    --rv-on: #fbd894;
+  }
+
+  .sheet .rv-active {
+    --rv-bg: var(--rv-on);
+  }
+
+  .sheet :is(.rv-del, .rv-gone, .rv-ins, .rv-comment, .rv-note) {
+    background: var(--rv-bg);
+  }
+
+  .sheet :is(.rv-del, .rv-gone, .rv-ins) {
+    color: var(--rv);
+  }
+
+  .sheet :is(.rv-del, .rv-gone) {
+    text-decoration: line-through;
+  }
+
+  .sheet .rv-ins {
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
+
+  .sheet .rv-added {
+    margin-left: 0.25em;
+  }
+
+  .sheet .rv-comment {
+    box-shadow: 0 2px 0 var(--rv);
+  }
+
+  /* a comment on no words: a small mark where it stands */
+  .sheet .rv-point {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 0.4em;
+    height: 0.8em;
+    margin: 0 1px;
+    border: 1px solid var(--rv);
+    border-radius: 2px;
+    background: var(--rv-bg);
+    vertical-align: -0.05em;
+  }
+
+  /* a new paragraph after a block with no text of its own (a table, an equation): a line under it */
+  .sheet .rv-below {
+    box-shadow: 0 3px 0 var(--rv);
+  }
+
+  .sheet .rv-untracked:is(.rv-del, .rv-ins, .rv-comment, .rv-note) {
+    border-bottom: 1.5px dashed var(--rv);
+    box-shadow: none;
+  }
+
+  .sheet .rv-untracked.rv-ins {
+    text-decoration: none;
+  }
+
+  .sheet [data-review].rv-active {
+    box-shadow: 0 -2px 0 #c2410c, 0 2px 0 #c2410c;
+  }
+
+  /* a comment on words that are taken out: the change shows through */
+  .sheet .rv-del .rv-comment {
+    background: none;
+  }
+
+  /* (a line through the text does not go into an equation) */
+  .sheet :is(.rv-del .math__body, .rv-del.math .math__body) {
+    background: linear-gradient(var(--rv), var(--rv)) center / 100% 1px no-repeat;
+  }
+}
+
+@media print {
+  .sheet :is(.rv-ins, .rv-point) {
+    display: none;
+  }
 }
 
 /* Equations (editor/math.ts). One on its own line is centred, with its number at the right of the same line; one in a

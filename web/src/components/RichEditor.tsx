@@ -18,6 +18,7 @@ import { MathDisplay, MathInline, MathView } from '../editor/math';
 import { Pages } from '../editor/pages';
 import { References } from '../editor/references';
 import { replaceDraft } from '../editor/replace';
+import { type DrawnMark, reviewMarks, ReviewMarks } from '../editor/reviewmarks';
 import { BoxedDocument, TextBox, type TextBoxAttrs } from '../editor/textbox';
 import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
@@ -52,6 +53,8 @@ export interface RichEditorHandle {
   load: (html: string) => void;
   /** keep the text and the toolbar from being used, or let them go; the text gets the focus back if it had it */
   hold: (on: boolean) => void;
+  /** a returned copy's changes and comments, drawn over the text (editor/reviewmarks.ts); none of it is in the document */
+  marks: { show: (drawn: DrawnMark[]) => string[]; drop: (ids: string[]) => void; activate: (id: string | null) => void };
 }
 
 interface Props {
@@ -79,6 +82,8 @@ interface Props {
   onReword: () => void;
   /** the user followed a citation (Ctrl+click) to this work: open it, and say whether there was something to open */
   onOpenCite?: (cite: Cite) => boolean;
+  /** a drawn change or comment of a returned copy was clicked */
+  onPickMark?: (id: string) => void;
 }
 
 /** the key that turns a click into following: the command key on a Mac, Ctrl elsewhere */
@@ -118,7 +123,7 @@ const BETWEEN = 14;
 
 /** The document as pages: what you see is what is saved, and what Word will show. */
 export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEditor(
-  { value, page, onChange, onPage, citeLabel, styled, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace, onVerify, onReword, onOpenCite },
+  { value, page, onChange, onPage, citeLabel, styled, resolveFile, onFindCitation, onWantFigure, onPicture, onPlace, onVerify, onReword, onOpenCite, onPickMark },
   ref,
 ): JSX.Element {
   const written = useRef(value); // the HTML this editor last reported or was given
@@ -139,6 +144,8 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   const keys = useRef<(event: KeyboardEvent) => boolean>(() => false); // the bubble's actions by key (set below)
   const openCite = useRef(onOpenCite);
   openCite.current = onOpenCite;
+  const pickMark = useRef(onPickMark);
+  pickMark.current = onPickMark;
 
   const editor = useEditor({
     extensions: [
@@ -166,6 +173,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       // a footnote's text can hold equations too
       Footnote.extend({ content: '(text | citation | mathInline)*' }),
       Pages,
+      ReviewMarks,
       DropLine,
     ],
     content: value,
@@ -226,6 +234,10 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     claim.current = null;
     replaceDraft(editor, value, true);
   }, [editor, value]);
+
+  useEffect(() => {
+    if (editor) editor.storage.reviewMarks.onPick = (id) => pickMark.current?.(id);
+  }, [editor]);
 
   // the footnotes' rows go in the notes area at the foot of the sheet
   useEffect(() => {
@@ -455,6 +467,11 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
         if (inNote) inNote.inner.focus();
         else if (was !== editor.view.dom && was.isConnected) was.focus({ preventScroll: true });
         else editor.view.focus();
+      },
+      marks: {
+        show: (drawn) => (editor ? reviewMarks(editor).show(drawn) : drawn.map((one) => one.id)),
+        drop: (ids) => editor && reviewMarks(editor).drop(ids),
+        activate: (id) => editor && reviewMarks(editor).activate(id),
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps

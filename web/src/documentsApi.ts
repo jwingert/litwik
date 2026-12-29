@@ -190,12 +190,33 @@ export interface ReviewItem {
   structural?: boolean;
   /** the item is about a footnote's text */
   note?: boolean;
+  /** a comment: the part of its paragraph's text, as it was sent, that it is on (missing in older records) */
+  start?: number;
+  end?: number;
+}
+
+/** Where an item of a returned copy is in the draft as it stands. Places are counted in units of the block's text (see
+    editor/reviewmarks.ts). */
+export interface Mark {
+  /** the block's id; null when it has none (or, with `after`, before the first block) */
+  block: string | null;
+  /** how many units the block has */
+  size: number;
+  runs: { from: number; to: number; new: string }[];
+  /** the block itself is the change */
+  whole: boolean;
+  /** a new paragraph comes after the block */
+  after: boolean;
+  /** why the item, or a part of it, has no certain place */
+  why: string;
 }
 
 export interface ReviewDecision {
   outcome: Outcome;
   why: string;
   at: string;
+  /** its change is in the draft */
+  applied?: boolean;
 }
 
 export interface ReturnedCopy {
@@ -204,6 +225,8 @@ export interface ReturnedCopy {
   received: string;
   items: ReviewItem[];
   decisions: Record<string, ReviewDecision>;
+  /** words at a paragraph's end that only repeat its own ending: left out of the items */
+  repeats?: { unit: string; text: string }[];
 }
 
 export interface ReviewRound {
@@ -310,6 +333,8 @@ export const documentsApi = {
   returned: (wiki: string, doc: string, name: string, data: string) => send<ReviewRound>(`${one(wiki, doc)}/reviews/returned`, 'POST', { name, data }),
   /** Take in each shared copy that changed since it was sent and was not taken in before. */
   checkShared: (wiki: string, doc: string) => send<SharedCheck>(`${one(wiki, doc)}/reviews/shared`, 'POST', {}),
+  /** Where each item of a returned copy is in the draft as saved, and that draft's stamp. */
+  marks: (wiki: string, doc: string, n: number, returned: number) => send<{ stamp: string; marks: Record<string, Mark> }>(`${one(wiki, doc)}/reviews/${n}/marks?returned=${returned}`),
   decide: (wiki: string, doc: string, n: number, returned: number, item: string, decision: Decision) =>
     send<Decided>(`${one(wiki, doc)}/reviews/${n}/decide`, 'POST', { returned, item, decision }),
   roundUrl: (wiki: string, doc: string, round: { n: number; file: string }) =>
