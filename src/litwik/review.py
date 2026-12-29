@@ -250,13 +250,26 @@ def hunks(sent: str, kept: str, changes: list[dict]) -> tuple[list[dict], str, C
         """at(x) for a tracked change."""
         return min(at(x), len(sent) - (len(kept) - cut)) if second and x <= cut else at(x)
 
+    # A deletion that runs over the start of the repeat, and ends on earlier words of the ending than it starts on, has
+    # no single place in `sent`: it is two, one up to the end of the text and one from the start of its ending.
+    parts = []
+    for c in changes:
+        x, y = c["at"], c["at"] + len(c["text"])
+        if c["kind"] == "del" and x < cut < y and place(y) < place(x):
+            parts += [c | {"text": c["text"][:cut - x]}, c | {"text": c["text"][cut - x:], "at": cut}]
+        else:
+            parts.append(c)
+    changes = parts
+    gone = [(c["at"], c["at"] + len(c["text"])) for c in changes if c["kind"] == "del"]
+
     taken: set[int] = set()  # where the tracked deletions start that are part of a region
     grown = []
     for i1, i2, j1, j2 in found:
-        for x, y in ((x, min(y, cut)) for x, y in gone):
+        for x, y in gone:
             if x < j2 and y > j1:
                 taken.add(x)
-                i1, i2, j1, j2 = min(i1, place(x)), max(i2, place(y)), min(j1, x), max(j2, y)
+                i1, j1, j2 = min(i1, place(x)), min(j1, x), max(j2, y)
+                i2 = place(y) if y > cut else max(i2, place(y))  # past the start of the repeat: what follows it there stays
         grown.append((i1, i2, j1, j2))
     regions: list[tuple[int, int, int, int]] = []
     for r in sorted(grown, key=lambda r: (r[2], r[0])):

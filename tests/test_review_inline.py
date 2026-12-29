@@ -235,6 +235,17 @@ def test_repeat_left_out() -> None:
                          (run("The cat sat on the mat.") + gone(end) + gone(end, "B"), "The cat sat on the mat.")):
         items = items_of([sent], [para(back)])
         check(flat(applied(sent, items)) == flat(theirs), f"and other edits beside it keep the ending once ({applied(sent, items)!r}, {items})")
+    # one deletion that runs from the ending into its repeat (`big`: put in without tracking after "It ")
+    for big, took, want in (("", "day. It ", [(" It ", "", False), ("day.", "", False)]),  # each part on the same words of the ending as sent
+                            ("", "slept all day. It slept all ", [("slept all ", "", False)]),
+                            ("", "all day. It slept ", []),  # what is left reads as sent
+                            ("big ", "big slept all day. It slept ", [("slept ", "", True)]),
+                            ("big ", "mat. It big slept all day. ", [("mat. ", "", True)]),
+                            ("big ", "big slept all day. It", [(" It", "", False), ("slept all day.", "", True)])):
+        whole = sent.replace("It ", "It " + big) + end
+        x = whole.index(took)
+        items = items_of([sent], [para(run(whole[:x]) + gone(took) + run(whole[x + len(took):]))])
+        check([(i["old"], i["new"], i["untracked"]) for i in items] == want, f"{took!r} deleted across the start of the repeat is not lost ({items})")
 
 
 def test_edits_rebuild_the_text() -> None:
