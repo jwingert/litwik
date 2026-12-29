@@ -77,8 +77,8 @@ and `/api/spend`.
     starts (a click opens the interval, the day and the time), its next start, its last result, and **Run now**, which
     is **Stop** while it runs. After a library update that failed it is **Try again**.
   - *Needs you*, only while something does: a missing key or sign-in, a limit reached, PDFs only you can get, a
-    question the last run asked, the papers the full-text readers could not place (each with **Take it in**), and the
-    topic pages worth starting (**Ask** puts the request into the chat).
+    question the last run asked, the papers set aside before 2026-11-30 as able to go either way (each with
+    **Take it in**), and the topic pages worth starting (**Ask** puts the request into the chat).
   - *Reading queue*: the papers read next, each marked Requested, New or Backlog, and how many wait. **×** takes a
     requested paper off the queue, and passes any other one over ("Schedules", below).
   - *Spending*: the one place where the limits are set, each with what is used of it.
@@ -183,9 +183,10 @@ and `/api/spend`.
   - *Skipping.* **×** on a paper that nobody requested passes it over: litwik does not pick it again, it stays in
     scope, and **Ingest first** brings it back. The requests of lab members do not.
   - *What is left out.* Papers with no full text in PubMed Central are not read: they stay in the Library, under
-    **Missing full text** while only their abstract is known. A paper the reader finds out of scope is not taken in; one that could go either way waits on Manage. A rewritten topic
-    page that lost something the old one had, or kept a problem its review found, is not published; it is tried once more, then
-    named in the digest. New topic pages are suggested on Manage, not made.
+    **Missing full text** while only their abstract is known. A paper the reader finds out of scope is not taken in. One it
+    calls borderline gets a second, blind reading in the same run: two judges against it leave it out, otherwise it is
+    read. A rewritten topic page that lost something the old one had, or kept a problem its review found, is not
+    published; it is tried once more, then named in the digest. New topic pages are suggested on Manage, not made.
   - *Two limits*, both set under Spending on Manage:
     - **Wiki pages**, a week, for each wiki ($100 to begin with): what every agent litwik ran on that wiki has cost since the
       week's set time, at list prices, also when your Claude plan covers it and nothing is billed. Agents at work when
@@ -270,9 +271,10 @@ and `/api/spend`.
       only records them, so a wiki screened earlier is not asked again by surprise.
   - **It does not ask.** Every judgement is made by rule and recorded with its reason. What only you can supply
     (a missing key or sign-in, a piece missing on this computer, PDFs only you can get, money past the limit)
-    never stops an update: the steps that need it are skipped or do part, and the rest goes on. Papers the
-    full-text readers could not place (`<kb dir>/ingest/held.jsonl`) are left out and listed on Manage,
-    each with **Take it in**, which queues the paper for the next run as your own choice.
+    never stops an update: the steps that need it are skipped or do part, and the rest goes on. No paper
+    is held for your decision ("What is left out", above). The ones set aside before 2026-11-30
+    (`<kb dir>/ingest/held.jsonl`) are still listed on Manage, each with **Take it in**, which queues the paper
+    for the next run as your own choice.
   - **A failure** stops the update. The page names the stretch and the reason in words ("the knowledge
     base was busy: another program was writing to it"), and **Try again** goes on from that step; what was done
     before it is not done again. An update cut off by a restart of the service is picked up the same way.
