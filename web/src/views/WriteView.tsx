@@ -236,7 +236,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const [imported, setImported] = useState<Imported | null>(() => importNote(doc));
   const [loadError, setLoadError] = useState<unknown>(null);
   const [text, setText] = useState('');
-  const [state, setState] = useState<SaveState>('saved');
+  const [state, showState] = useState<SaveState>('saved');
   const [panel, showPanel] = useState<Panel>(keptPanel);
   // in a narrow window the side panel slides over the page when it is called for, and is put away again
   const [drawer, setDrawer] = useState(false);
@@ -263,7 +263,15 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const [problem, setProblem] = useState<unknown>(null);
   const live = useRef({ text: '', stamp: '', state: 'saved' as SaveState });
   live.current.text = text;
-  live.current.state = state;
+  /** The save state, for the page and at once for what asks before the page is drawn again. */
+  const setState = useCallback((next: SaveState): void => {
+    live.current.state = next;
+    showState(next);
+  }, []);
+  const saving = useRef<Promise<void> | null>(null); // the save in flight
+  const holds = useRef(0); // the decisions on review changes being taken into the draft
+  /** Whether an answer asked for when the draft had the stamp `asked` can still be shown: nothing typed, saved or decided since. */
+  const fresh = useCallback((asked: string): boolean => live.current.state === 'saved' && live.current.stamp === asked && holds.current === 0, []);
 
   const papers = useQuery({ queryKey: ['papers', wiki.name], queryFn: ({ signal }) => api.papers(wiki.name, signal), staleTime: 60_000 });
   const rounds = useQuery({ queryKey: ['rounds', wiki.name, doc], queryFn: () => documentsApi.rounds(wiki.name, doc), staleTime: 0 });
@@ -275,7 +283,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     live.current.text = d.html;
     live.current.stamp = d.stamp;
     setState('saved');
-  }, []);
+  }, [setState]);
 
   // loaded once per document: another wiki chosen in the switcher keeps the editor's text (the document is the same one)
   useEffect(() => {
@@ -283,7 +291,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, adopt]);
 
-  const save = useCallback(
+  const write = useCallback(
     async (changes: { title?: string; style?: string; page?: PageSetup; docx_copy?: boolean } = {}, force = false): Promise<void> => {
       const settingsOnly = Object.keys(changes).length > 0 && live.current.state === 'saved';
       if (!settingsOnly) setState('saving');
@@ -318,8 +326,23 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         setState('error');
       }
     },
-    [wiki.name, doc],
+    [wiki.name, doc, setState],
   );
+  const save = useCallback(
+    (...what: Parameters<typeof write>): Promise<void> => {
+      const mine: Promise<void> = Promise.all([saving.current, write(...what)]).then(() => {
+        if (saving.current === mine) saving.current = null;
+      });
+      saving.current = mine;
+      return mine;
+    },
+    [write],
+  );
+  /** Wait until nothing is being saved or left to save; whether the draft on disk is then the one on screen. */
+  const settle = useCallback(async (): Promise<boolean> => {
+    while (saving.current || live.current.state === 'unsaved') await (saving.current ?? save());
+    return live.current.state === 'saved';
+  }, [save]);
 
   // autosave: a moment after the last change
   useEffect(() => {
@@ -355,12 +378,14 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   // pick up changes made on disk (by the agent, or in another window) while nothing here is unsaved
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (live.current.state !== 'saved') return;
+      const asked = live.current.stamp;
+      if (!fresh(asked)) return;
       documentsApi
         .get(wiki.name, doc)
         .then((d) => {
-          if (live.current.state === 'saved' && d.stamp !== live.current.stamp) adopt(d);
-          else if (live.current.state === 'saved')
+          if (!fresh(asked)) return;
+          if (d.stamp !== asked) adopt(d);
+          else
             setLoaded((old) =>
               old
                 ? {
@@ -377,7 +402,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         .catch(() => undefined);
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [wiki.name, doc, adopt]);
+  }, [wiki.name, doc, adopt, fresh]);
 
   // text offered by the chat (the button under an answer): it goes in at the cursor, or takes the selection's place
   useEffect(() => {
@@ -416,19 +441,25 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     [doc, queryClient],
   );
 
-  // the draft after a reviewer's change was merged into it on disk
+  // the draft after a reviewer's change was merged into it on disk. With something unsaved here nothing is done: the
+  // next save then finds the draft changed on disk, and says so.
   const adoptText = useCallback((html: string, stamp: string): void => {
+    if (live.current.state !== 'saved') return;
+    editor.current?.load(html);
     setText(html);
     live.current.text = html;
     live.current.stamp = stamp;
-    setState('saved');
+  }, []);
+  const hold = useCallback((on: boolean): void => {
+    holds.current += on ? 1 : -1;
+    editor.current?.hold(holds.current > 0);
   }, []);
 
   const onChange = useCallback((value: string): void => {
     setText(value);
     live.current.text = value;
-    setState((s) => (s === 'conflict' ? s : 'unsaved'));
-  }, []);
+    if (live.current.state !== 'conflict') setState('unsaved');
+  }, [setState]);
 
   const refresh = async (): Promise<void> => {
     const d = await documentsApi.get(wiki.name, doc);
@@ -489,15 +520,16 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
         flush: () => (live.current.state === 'unsaved' ? save() : Promise.resolve()),
         changed: () => {
           if (live.current.state === 'unsaved') return; // typing wins; the notice about a change on disk follows
+          const asked = live.current.stamp;
           void documentsApi
             .get(wiki.name, doc)
-            .then((d) => d.stamp !== live.current.stamp && adopt(d))
+            .then((d) => fresh(asked) && d.stamp !== asked && adopt(d))
             .catch(() => undefined);
         },
         context: () => placeContext(doc, editor.current?.place() ?? null, linkedNames.current),
         refresh: () => setPlace(editor.current?.place() ?? { selected: '', blocks: [] }),
       }),
-    [wiki.name, doc, save, adopt],
+    [wiki.name, doc, save, adopt, fresh],
   );
 
   const addPicture = async (file: File): Promise<{ file: string; width?: number } | null> => {
@@ -699,7 +731,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
                 </button>
               </div>
               <div className="scroll">
-                <ReviewPanel wiki={wiki.name} doc={doc} canSend={loaded.can_export.docx} canTrack={loaded.can_export.pdf} beforeAct={flush} onDraft={adoptText} onReveal={(t) => editor.current?.reveal(t) ?? false} />
+                <ReviewPanel wiki={wiki.name} doc={doc} canSend={loaded.can_export.docx} canTrack={loaded.can_export.pdf} beforeAct={flush} draft={{ hold, settle, adopt: adoptText }} onReveal={(t) => editor.current?.reveal(t) ?? false} />
               </div>
             </>
           ) : (

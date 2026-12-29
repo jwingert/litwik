@@ -17,6 +17,7 @@ import { Footnote, type FootnoteView } from '../editor/footnote';
 import { MathDisplay, MathInline, MathView } from '../editor/math';
 import { Pages } from '../editor/pages';
 import { References } from '../editor/references';
+import { replaceDraft } from '../editor/replace';
 import { BoxedDocument, TextBox, type TextBoxAttrs } from '../editor/textbox';
 import type { DocumentPlace } from '../lib/bridge';
 import { hotkeyAction, type KeyAction } from '../lib/chat';
@@ -47,6 +48,10 @@ export interface RichEditorHandle {
   selection: () => string;
   /** the selected text and the ids of the blocks it is in, or of the one the cursor is in */
   place: () => DocumentPlace;
+  /** show this text, a change that was decided on elsewhere: it is not reported by onChange, and Ctrl+Z does not take it back */
+  load: (html: string) => void;
+  /** keep the text and the toolbar from being used, or let them go; the text gets the focus back if it had it */
+  hold: (on: boolean) => void;
 }
 
 interface Props {
@@ -127,7 +132,9 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   fileOf.current = resolveFile;
   const [zoom, setZoom] = useState(() => Number(localStorage.getItem('litwik.write.zoom')) || 1);
   const [pages, setPages] = useState(1);
+  const writer = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
+  const heldFocus = useRef<HTMLElement | null>(null); // what in the sheet had the focus when it was held
   const notes = useRef<HTMLDivElement>(null); // the notes area: each footnote puts its row here (editor/footnote.ts)
   const keys = useRef<(event: KeyboardEvent) => boolean>(() => false); // the bubble's actions by key (set below)
   const openCite = useRef(onOpenCite);
@@ -178,7 +185,9 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     },
     onTransaction: ({ transaction }) => {
       if (claim.current && transaction.docChanged) {
-        claim.current = { from: transaction.mapping.map(claim.current.from), to: transaction.mapping.map(claim.current.to, -1) };
+        const from = transaction.mapping.map(claim.current.from);
+        const to = transaction.mapping.map(claim.current.to, -1);
+        claim.current = from < to ? { from, to } : null; // (null: its words are gone)
       }
     },
   });
@@ -210,12 +219,12 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
     editor.storage.references.show(styled?.title ?? 'References', styled?.bibliography ?? []);
   }, [editor, styled]);
 
-  // text that changed on disk (the agent wrote it, a review change was merged) replaces what is shown
+  // text that changed on disk (the agent wrote it, an earlier version was restored): its changed part is replaced
   useEffect(() => {
     if (!editor || value === written.current) return;
     written.current = value;
     claim.current = null;
-    editor.commands.setContent(value, { emitUpdate: false });
+    replaceDraft(editor, value, true);
   }, [editor, value]);
 
   // the footnotes' rows go in the notes area at the foot of the sheet
@@ -425,6 +434,28 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
       },
       selection: selected,
       place,
+      load: (html) => {
+        if (!editor) return;
+        written.current = html;
+        replaceDraft(editor, html, false);
+      },
+      hold: (on) => {
+        const focused = document.activeElement;
+        const inSheet = focused instanceof HTMLElement && Boolean(sheet.current?.contains(focused));
+        if (on && inSheet) {
+          heldFocus.current = focused;
+          focused.blur(); // now, not when the browser sees the text is inert: an equation being written goes into the draft
+        }
+        for (const el of [writer.current?.querySelector<HTMLElement>('.ribbon'), sheet.current]) if (el) el.inert = on;
+        if (on) return;
+        const was = heldFocus.current;
+        heldFocus.current = null;
+        if (!was || !editor || (focused && focused !== document.body && !inSheet)) return; // (the user went elsewhere)
+        const inNote = [...editor.storage.footnote.views].find((one) => one.inner.dom === was);
+        if (inNote) inNote.inner.focus();
+        else if (was !== editor.view.dom && was.isConnected) was.focus({ preventScroll: true });
+        else editor.view.focus();
+      },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [editor],
@@ -648,7 +679,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
   } as CSSProperties;
 
   return (
-    <div className="writer">
+    <div className="writer" ref={writer}>
       {editor ? (
         <EditorToolbar
           editor={editor}

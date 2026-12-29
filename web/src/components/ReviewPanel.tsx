@@ -2,8 +2,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { type JSX, useEffect, useState } from 'react';
 
-import { type Decision, documentsApi, type ReturnedCopy, type ReviewItem, type SentRound, type SharedCheck, type SharedRound } from '../documentsApi';
-import { acceptable, anchorText, findable, isOpen, kindLabel, openCount, summary, unfinished, withNoteMarks } from '../lib/review';
+import { type Decided, type Decision, documentsApi, type ReturnedCopy, type ReviewItem, type SentRound, type SharedCheck, type SharedRound } from '../documentsApi';
+import { acceptable, anchorText, findable, isOpen, kindLabel, openCount, summary, type TakeIn, takeIn, unfinished, withNoteMarks } from '../lib/review';
 import { plural } from '../lib/text';
 import { Empty, ErrorNote, Spinner } from './common';
 
@@ -14,16 +14,16 @@ interface Props {
   canSend: boolean;
   /** Word is there to compare two rounds */
   canTrack: boolean;
-  /** save what is typed and not saved yet, so a merge works on the text on screen */
+  /** save what is typed and not saved yet, so the copy to share has the text on screen */
   beforeAct: () => Promise<void>;
-  /** the draft as it stands after an accepted change */
-  onDraft: (html: string, stamp: string) => void;
+  /** the open document's side of taking a change into the draft */
+  draft: Omit<TakeIn, 'decide'>;
   /** select this text in the editor; false when it is not found */
   onReveal: (text: string) => boolean;
 }
 
 /** Rounds of review in Word: write the file to send, take in the copies that come back, decide on each change. */
-export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, onReveal }: Props): JSX.Element {
+export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, draft, onReveal }: Props): JSX.Element {
   const queryClient = useQueryClient();
   const rounds = useQuery({ queryKey: ['rounds', wiki, doc], queryFn: () => documentsApi.rounds(wiki, doc), staleTime: 0 });
   const [note, setNote] = useState('');
@@ -107,28 +107,21 @@ export function ReviewPanel({ wiki, doc, canSend, canTrack, beforeAct, onDraft, 
 
   const reveal = (text: string): boolean => findable(text).some((t) => onReveal(t));
 
-  const decide = async (item: ReviewItem, decision: Decision): Promise<string> => {
-    if (!chosen) return '';
-    if (decision === 'accept') await beforeAct();
-    const result = await documentsApi.decide(wiki, doc, chosen.n, chosen.k, item.id, decision);
-    if (decision === 'accept' && (result.outcome === 'accepted' || result.outcome === 'in part')) {
-      onDraft(result.html, result.stamp);
-      window.setTimeout(() => reveal(anchorText(item, true)), 80);
+  /** Decide on items of the chosen copy. Accept and Reopen can change the draft, so they go through takeIn. */
+  const decide = async (items: ReviewItem[], decision: Decision): Promise<void> => {
+    if (!chosen) return;
+    const one = (id: string): Promise<Decided> => documentsApi.decide(wiki, doc, chosen.n, chosen.k, id, decision);
+    const ids = items.map((item) => item.id);
+    try {
+      if (decision === 'accept' || decision === 'reopen') await takeIn(ids, { ...draft, decide: one });
+      else for (const id of ids) await one(id);
+    } finally {
+      await reload(); // (also after an error part way: the items before it are decided)
     }
-    return result.outcome;
   };
 
-  const one = (item: ReviewItem, decision: Decision): Promise<void> =>
-    run(item.id, async () => {
-      await decide(item, decision);
-      await reload();
-    });
-
-  const all = (items: ReviewItem[]): Promise<void> =>
-    run('all', async () => {
-      for (const item of items) await decide(item, 'accept');
-      await reload();
-    });
+  const one = (item: ReviewItem, decision: Decision): Promise<void> => run(item.id, () => decide([item], decision));
+  const all = (items: ReviewItem[]): Promise<void> => run('all', () => decide(items, 'accept'));
 
   return (
     <div className="panel">

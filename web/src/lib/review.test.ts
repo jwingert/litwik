@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ReturnedCopy, ReviewItem } from '../documentsApi';
-import { acceptable, anchorText, findable, isOpen, kindLabel, NOTE_MARK, openCount, summary, unfinished, withNoteMarks } from './review';
+import type { Decided, ReturnedCopy, ReviewItem } from '../documentsApi';
+import { acceptable, anchorText, findable, isOpen, kindLabel, NOTE_MARK, openCount, summary, type TakeIn, takeIn, unfinished, withNoteMarks } from './review';
 
 const item = (id: string, kind: ReviewItem['kind'], more: Partial<ReviewItem> = {}): ReviewItem => ({ id, kind, author: 'A', date: '2026-11-21', where: '', ...more });
 
@@ -77,5 +77,44 @@ describe('finding a paragraph in the draft', () => {
     expect(anchorText(edit, false)).toBe('Old words here.');
     expect(anchorText(item('i1', 'added', { text: 'Added.', where: 'The one before.' }), false)).toBe('The one before.');
     expect(anchorText(item('i2', 'comment', { quote: 'synaptic input', where: 'Whole paragraph.' }), false)).toBe('synaptic input');
+  });
+});
+
+describe('taking changes into the draft', () => {
+  /** what is done, in order; `fails` is the item whose decision is refused */
+  const record = (saved: boolean, fails = ''): { log: string[]; on: TakeIn } => {
+    const log: string[] = [];
+    const on: TakeIn = {
+      hold: (held) => void log.push(`hold ${held}`),
+      settle: async () => {
+        log.push('settle');
+        return saved;
+      },
+      decide: async (id): Promise<Decided> => {
+        log.push(`decide ${id}`);
+        await Promise.resolve();
+        if (id === fails) throw new Error('refused');
+        return { item: id, outcome: 'accepted', why: '', stamp: `stamp ${id}`, html: `text ${id}` };
+      },
+      adopt: (html, stamp) => void log.push(`adopt ${html}, ${stamp}`),
+    };
+    return { log, on };
+  };
+
+  it('test_take_in_waits_for_the_save', async () => {
+    const unsaved = record(false);
+    await expect(takeIn(['i0'], unsaved.on)).rejects.toThrow('The draft is not saved');
+    expect(unsaved.log).toEqual(['hold true', 'settle', 'hold false']);
+
+    const saved = record(true);
+    const done = await takeIn(['i0', 'i1', 'i2'], saved.on);
+    expect(done.map((d) => d.item)).toEqual(['i0', 'i1', 'i2']);
+    expect(saved.log).toEqual(['hold true', 'settle', 'decide i0', 'decide i1', 'decide i2', 'adopt text i2, stamp i2', 'hold false']);
+  });
+
+  it('test_take_in_error_part_way', async () => {
+    const { log, on } = record(true, 'i1');
+    await expect(takeIn(['i0', 'i1', 'i2'], on)).rejects.toThrow('refused');
+    expect(log).toEqual(['hold true', 'settle', 'decide i0', 'decide i1', 'adopt text i0, stamp i0', 'hold false']);
   });
 });

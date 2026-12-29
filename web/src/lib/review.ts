@@ -1,6 +1,7 @@
-/* Small pure helpers for the Review panel: what is still open in a returned copy, and how to find a paragraph. */
+/* Small helpers for the Review panel: what is still open in a returned copy, how to find a paragraph, and the order in
+   which changes are taken into the draft. */
 
-import type { ReturnedCopy, ReviewItem } from '../documentsApi';
+import type { Decided, ReturnedCopy, ReviewItem } from '../documentsApi';
 import { plural } from './text';
 
 /** Accepted, with all or part of the change left for the author to apply by hand. */
@@ -81,4 +82,36 @@ export function anchorText(item: ReviewItem, accepted: boolean): string {
   if (item.kind === 'comment') return item.quote || item.where;
   if (item.kind === 'equation') return item.where;
   return item.sent ?? item.where;
+}
+
+/** What taking changes into the draft needs of the open document. */
+export type TakeIn = {
+  /** keep the text from being typed in, or let it go */
+  hold: (on: boolean) => void;
+  /** save what is not saved yet; false when it could not be saved */
+  settle: () => Promise<boolean>;
+  decide: (id: string) => Promise<Decided>;
+  /** show the draft as it now is on disk */
+  adopt: (html: string, stamp: string) => void;
+};
+
+/**
+ * Decide on items whose change goes into the draft (or comes out of it), one after the other, on the saved text and
+ * with typing held. The draft on screen is replaced once, by the text of the last answer, also when a later one fails.
+ */
+export async function takeIn(ids: string[], on: TakeIn): Promise<Decided[]> {
+  const done: Decided[] = [];
+  on.hold(true);
+  try {
+    if (!(await on.settle())) throw new Error('The draft is not saved');
+    try {
+      for (const id of ids) done.push(await on.decide(id));
+    } finally {
+      const last = done[done.length - 1];
+      if (last) on.adopt(last.html, last.stamp);
+    }
+    return done;
+  } finally {
+    on.hold(false);
+  }
 }
