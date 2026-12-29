@@ -1,5 +1,5 @@
-"""Tests for a returned copy split into single edits: review.read, review.hunks and review.review, and what
-Documents.receive keeps of them.
+"""Tests for a returned copy split into single edits: review.read, review.hunks and review.review, what
+Documents.receive keeps of them, where Documents.marks draws them, and how Documents.decide applies and undoes one.
 
 Run:  litwik's Python:  python tests/test_review_inline.py   (or through tests/run_portable.py)
 
@@ -10,6 +10,7 @@ written here with a hand-written word/document.xml. Exit code 0 when every check
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import random
 import shutil
@@ -43,7 +44,7 @@ def make_wiki(name: str) -> Path:
 WIKI = make_wiki("a")
 os.environ["LITWIK_WIKI"] = str(WIKI)  # common.py reads the active wiki when it is imported
 
-from litwik import build, common, config, documents, review  # noqa: E402
+from litwik import build, common, config, documents, review, richdoc  # noqa: E402
 
 documents.coverage = lambda statement, passages, *args, **kwargs: [0.9 for _ in passages]  # no model
 
@@ -327,11 +328,316 @@ def test_untracked_flags() -> None:
           f"words typed without tracking into a paragraph that was sent empty are an edit ({items})")
 
 
+# ------------------------------------------------------------------------------------------ marks, accept and undo
+def received(draft: str, *changes: tuple[str, str], after: str = "") -> tuple[documents.Documents, str, list[dict]]:
+    """A document with this draft, sent, and a copy of the sent file taken in: each (old, new) is a replacement in its
+    document.xml, made once. `after` is XML put in after the first paragraph. Returns its items too."""
+    d = documents.Documents(config.load(WIKI))
+    doc = d.create("Marks")["id"]
+    (d.folder(doc) / "refs.json").write_text(json.dumps([{"id": "schneider-2014", "type": "article-journal", "title": "T", "container-title": "J",
+                                                          "author": [{"family": "Schneider", "given": "D"}, {"family": "Mooney", "given": "R"}],
+                                                          "issued": {"date-parts": [[2014]]}}]), encoding="utf-8")
+    d.save(doc, draft)
+    d.send(doc)
+    with zipfile.ZipFile(d.folder(doc) / "reviews" / "round-1" / "sent.docx") as z:
+        parts = {name: z.read(name) for name in z.namelist()}
+    xml = parts["word/document.xml"].decode("utf-8")
+    for old, new in changes:
+        assert xml.count(old) == 1, (old, xml.count(old), xml)
+        xml = xml.replace(old, new)
+    if after:
+        xml = xml.replace("</w:p>", "</w:p>" + after, 1)
+    parts["word/document.xml"] = xml.encode("utf-8")
+    back = T / "marked.docx"
+    with zipfile.ZipFile(back, "w") as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+    return d, doc, d.receive(doc, 1, "back.docx", back.read_bytes())["returned"][-1]["items"]
+
+
+def split(whole: str, at: str, put: str) -> tuple[str, str]:
+    """A change of `received`: in the run of the sent file whose text is `whole`, `put` (runs) stands for `at`."""
+    before, _, rest = whole.partition(at)
+    return f">{escape(whole)}</w:t></w:r>", f'>{escape(before)}</w:t></w:r>{put}{run(rest)}'
+
+
+def text_of(d: documents.Documents, doc: str) -> str:
+    return (d.folder(doc) / "draft.html").read_text(encoding="utf-8")
+
+
+def record(d: documents.Documents, doc: str) -> dict:
+    return json.loads((d.folder(doc) / "reviews" / "round-1" / "round.json").read_text(encoding="utf-8"))
+
+
+def refused(work) -> tuple[int, str]:
+    try:
+        work()
+    except documents.DocumentError as exc:
+        return exc.status, str(exc)
+    return 0, "not refused"
+
+
+def units_of(html: str, block: str) -> list[str]:
+    """The units of a block as the page counts them: characters, white space as one, and everything else as one."""
+    out: list[str] = []
+    for leaf, _ in richdoc.flatten(richdoc.text_holder(richdoc.path_to(richdoc.parse(html), block)[-1])):
+        for unit in leaf if isinstance(leaf, str) else ["\n" if leaf.tag == "br" else review.NOTE_MARK if richdoc.is_note(leaf) else richdoc.serialize(leaf, inner=False)]:
+            if isinstance(leaf, str) and unit in " \t\r\n":
+                if out and out[-1] not in (" ", "\n"):
+                    out.append(" ")
+            else:
+                out.append(unit)
+    return out[:-1] if out[-1:] == [" "] else out
+
+
+def drawn(units: list[str], mark: dict) -> list[str]:
+    for r in reversed(mark["runs"]):
+        units = [*units[:r["from"]], *r["new"], *units[r["to"]:]]
+    return units
+
+
+RICH = ('<p data-id="p1">Start 😀 <strong>bold words </strong> here <span data-cite="schneider-2014"></span> with <span data-math="x^2"></span>'
+        ' and a note<span data-footnote="true" data-id="f1">Its words.</span> then the end. </p>\n')
+FIELDS = {"block", "size", "runs", "whole", "after", "why"}
+
+
+def test_drawn_is_applied() -> None:
+    changes = (split("bold words ", "words", gone("words") + ins("letters")), split(" and a note", "a note", gone("a note") + ins("one")),
+               split(" then the end. ", "the", ins("at ") + run("the")))
+    d, doc, items = received(RICH, *changes)
+    check([i["kind"] for i in items] == ["edit"] * 3, f"three edits beside a citation, an equation, an emoji and a footnote ({items})")
+    before = units_of(text_of(d, doc), "p1")
+    for item in items:
+        got = d.marks(doc, 1, 0)
+        mark = got["marks"][item["id"]]
+        have = text_of(d, doc)
+        check(got["stamp"] == d.get(doc)["stamp"] and set(mark) == FIELDS and mark["block"] == "p1" and mark["size"] == len(units_of(have, "p1"))
+              and mark["why"] == "" and mark["runs"], f"an edit has its place ({mark})")
+        want = drawn(units_of(have, "p1"), mark)
+        after = d.decide(doc, 1, 0, item["id"], "accept")
+        check(after["outcome"] == "accepted" and units_of(after["html"], "p1") == want, f"what is drawn is what is applied ({want})")
+        done = d.marks(doc, 1, 0)["marks"][item["id"]]
+        check(done["block"] == "p1" and done["runs"] == [] and set(done) == FIELDS, f"a decided item has its block and no runs ({done})")
+        d.decide(doc, 1, 0, item["id"], "reopen")
+    check(units_of(text_of(d, doc), "p1") == before, "and each is undone")
+    note = split(" then the end. ", " then", '<w:ins w:id="1" w:author="A" w:date="2026-12-01T10:00:00Z"><w:r><w:footnoteReference w:id="1"/></w:r></w:ins>' + run(" then"))
+    d, doc, items = received(RICH, note)
+    mark = d.marks(doc, 1, 0)["marks"][items[0]["id"]]
+    check("a footnote added after" in mark["why"] and not any(review.NOTE_MARK in r["new"] for r in mark["runs"]), f"a footnote the reviewer added has no place ({mark})")
+    held = review.cells(richdoc.parse("<p> A <em> b</em> <br> c </p>").children[0])
+    check(review.edges(held) == [0, 0, 1, 2, 2, 3, 4, 5, 5, 6, 6], f"white space counts once, and not at the ends or after a line break ({review.edges(held)})")
+    held = review.cells(richdoc.parse("<p>He sat. </p>").children[0])
+    check(review.spots(held, "He sat. ", "He sat. More.")[0] == [{"from": 7, "to": 7, "new": " More."}], "a space at the end does before new words")
+
+
+def test_marks_follow_the_draft() -> None:
+    d, doc, items = received('<p data-id="p1">The cat sat.</p>\n<p data-id="p2">Two.</p>\n', split("The cat sat.", "cat", gone("cat") + ins("dog")))
+    at = lambda: d.marks(doc, 1, 0)["marks"]["i0"]  # noqa: E731
+    check(at()["runs"] == [{"from": 4, "to": 7, "new": "dog"}], f"an edit is drawn on its word ({at()})")
+    d.save(doc, text_of(d, doc).replace("The cat", "Then the old cat"))
+    check(at()["runs"] == [{"from": 13, "to": 16, "new": "dog"}], f"which it follows when the author writes before it ({at()})")
+    d.save(doc, '<p data-id="p2">Two.</p>\n')
+    check(at()["block"] is None and at()["runs"] == [] and "no longer in the draft" in at()["why"], f"with its paragraph gone it has no place ({at()})")
+    check(refused(lambda: d.marks(doc, 1, 5))[0] == 404 and refused(lambda: d.marks(doc, 3, 0))[0] == 404, "a copy or round that is not there is 404")
+    d, doc, items = received('<p data-id="p1">The rate and the rate.</p>\n<p data-id="p2">Taken out.</p>\n<div data-id="q1" data-math-display="x"></div>\n',
+                             split("Taken out.", "Taken out.", gone("Taken out.")), after=f'<w:p>{ins("New one.")}</w:p>')
+    marks = d.marks(doc, 1, 0)["marks"]
+    kinds = {i["kind"]: marks[i["id"]] for i in items}
+    check(kinds["added"] == {"block": "p1", "size": 22, "runs": [], "whole": False, "after": True, "why": ""}, f"an added paragraph is after its block ({kinds})")
+    check(kinds["removed"] == {"block": "p2", "size": 10, "runs": [], "whole": True, "after": False, "why": ""}, f"a removed one is its whole block ({kinds})")
+    d.save(doc, text_of(d, doc).replace("Taken out.", "Taken out, no."))
+    mark = d.marks(doc, 1, 0)["marks"][next(i["id"] for i in items if i["kind"] == "removed")]
+    check(mark["whole"] is False and "edited in the draft since" in mark["why"], f"not when it was edited since ({mark})")
+    held = review.cells(richdoc.parse("<p>The rate and the rate.</p>").children[0])
+    said = "The rate and the rate."
+    check([review.span(held, said, 17, 21), review.span(held, said, 4, 4), review.span(held, "Quite other", 0, 5)] == [(17, 21), (4, 4), None],
+          "a comment's place is where its words are; an empty one is a point; words that are not there give none")
+
+
+def test_marks_of_comments_and_equations() -> None:
+    d, doc, items = received(RICH + '<div data-id="q1" data-math-display="x"></div>\n')
+    here = d.folder(doc) / "reviews" / "round-1"
+    said = next(p["original"] for p in review.read(here / "sent.docx") if p["anchor"] == "p1")
+    state = record(d, doc)
+    x = said.index("then")
+    base = {"author": "A", "date": "", "untracked": True}
+    state["returned"][0]["items"] = [
+        {"id": "i0", "kind": "comment", "unit": "p1", "text": "?", "quote": "then", "start": x, "end": x + 4, **base},
+        {"id": "i1", "kind": "comment", "unit": "p1", "text": "?", "quote": "", "start": said.index("2014"), "end": said.index("2014") + 4, **base},
+        {"id": "i2", "kind": "equation", "unit": "p1", "index": 0, "sent": "x^2", "revised": "x^3", **base},
+        {"id": "i3", "kind": "equation", "unit": "q1", "index": 0, "sent": "x", "revised": "y", **base},
+        {"id": "i4", "kind": "equation", "unit": "q1", "index": 0, "sent": "z", "revised": "y", **base},
+        {"id": "i5", "kind": "added", "after": "p1", "text": "A note.", "note": True, **base},
+        {"id": "i6", "kind": "added", "after": None, "text": "First.", **base},
+        {"id": "i7", "kind": "edit", "unit": None, "sent": "a", "revised": "b", **base}]
+    (here / "round.json").write_text(json.dumps(state), encoding="utf-8")
+    marks, units = d.marks(doc, 1, 0)["marks"], units_of(text_of(d, doc), "p1")
+    size = len(units)
+    run_of = lambda k: "".join(units[marks[k]["runs"][0]["from"]:marks[k]["runs"][0]["to"]])  # noqa: E731
+    check(run_of("i0") == "then" and marks["i0"]["runs"][0]["new"] == "", f"a comment is on its words ({marks['i0']})")
+    check(marks["i1"]["runs"] == [{"from": size, "to": size, "new": ""}] and marks["i1"]["why"] == "", f"one on a formatted citation is at the end of the block ({marks['i1']})")
+    check("x^2" in run_of("i2") and marks["i3"]["whole"] and marks["i3"]["runs"] == [], "an equation is its own unit, or its whole block")
+    check(marks["i4"]["why"] == "this equation has changed in the draft since it was sent" and not marks["i4"]["whole"], f"unless it has changed ({marks['i4']})")
+    check(marks["i5"]["why"].startswith("this is a new footnote") and not marks["i5"]["after"], f"a new footnote is left to the author ({marks['i5']})")
+    check(marks["i6"] == {"block": None, "size": 0, "runs": [], "whole": False, "after": True, "why": ""}, f"a paragraph before the first block ({marks['i6']})")
+    check(marks["i7"]["block"] is None and "outside the paragraphs" in marks["i7"]["why"], f"an item with no paragraph ({marks['i7']})")
+
+
+def test_edit_on_a_citation_has_no_place() -> None:
+    d, doc, _ = received(RICH)
+    said = next(p["original"] for p in review.read(d.folder(doc) / "reviews" / "round-1" / "sent.docx") if p["anchor"] == "p1")
+    x = said.index("2014")
+    back = docx("cited", para(run(said[:x]) + gone("2014") + ins("2015") + run(said[x + 4:])))
+    item = next(i for i in d.receive(doc, 1, "back.docx", back.read_bytes())["returned"][-1]["items"] if i["kind"] == "edit")
+    mark = d.marks(doc, 1, 1)["marks"][item["id"]]
+    check('"2014" changed to "2015"' in mark["why"] and mark["runs"] == [] and mark["block"] == "p1", f"a year changed in a formatted citation has no place ({mark})")
+    before = text_of(d, doc)
+    got = d.decide(doc, 1, 1, item["id"], "accept")
+    check(got["outcome"] == "by hand" and got["why"] == mark["why"] and text_of(d, doc) == before, f"and accept leaves it to the author, in the same words ({got['why']})")
+    check(d.decide(doc, 1, 1, item["id"], "accept")["outcome"] == "by hand" and d.decide(doc, 1, 1, item["id"], "reject")["outcome"] == "rejected",
+          "what is not in the draft can be decided again")
+
+
+def test_accept_twice_refused() -> None:
+    d, doc, _ = received('<p data-id="p1">It suppresses responses.</p>\n', split("It suppresses responses.", "suppresses", ins("strongly ") + run("suppresses")))
+    d.decide(doc, 1, 0, "i0", "accept")
+    got = [refused(lambda how=how: d.decide(doc, 1, 0, "i0", how)) for how in ("accept", "reject", "resolve")]
+    check(got == [(409, "already accepted")] * 3, f"an accepted edit is not decided again ({got})")
+    kept = record(d, doc)["returned"][0]["decisions"]["i0"]
+    check(text_of(d, doc).count("strongly") == 1 and kept["outcome"] == "accepted" and kept["applied"] is True, f"it is in the draft once ({kept})")
+    shown = d.review_state(doc, 1)["returned"][0]["decisions"]["i0"]
+    check("was" in kept and "now" in kept and "was" not in shown and "now" not in shown and shown["applied"] is True, f"the text kept for the undo is not sent out ({shown})")
+
+
+def test_in_part() -> None:
+    draft = '<p data-id="p1">The cat sat.</p>\n'
+    for later in ("reopen", "resolve"):
+        d, doc, _ = received(draft, split("The cat sat.", "cat", gone("cat") + ins("dog")))
+        state = record(d, doc)
+        state["returned"][0]["items"][0] |= {"sent": "The cat sat (2014).", "revised": "The dog sat (2015)."}
+        (d.folder(doc) / "reviews" / "round-1" / "round.json").write_text(json.dumps(state), encoding="utf-8")
+        got = d.decide(doc, 1, 0, "i0", "accept")
+        check(got["outcome"] == "in part" and "dog" in got["html"], f"an edit goes in in part ({got})")
+        if later == "resolve":
+            check(d.decide(doc, 1, 0, "i0", "resolve")["outcome"] == "resolved" and refused(lambda: d.decide(doc, 1, 0, "i0", "accept"))[0] == 409,
+                  "it can be marked done, and is still in the draft")
+            d.save(doc, text_of(d, doc).replace("sat", "slept"))
+            check(refused(lambda: d.decide(doc, 1, 0, "i0", "reopen"))[0] == 409, "with the paragraph changed it is not undone")
+            d.save(doc, text_of(d, doc).replace("slept", "sat"))
+        check(d.decide(doc, 1, 0, "i0", "reopen")["html"] == draft, "with the paragraph as it was left, it is")
+
+
+def test_undo_gives_the_paragraph_back() -> None:
+    draft = ('<p data-id="p1"><em>a</em> <strong>b</strong> and <em>quite</em> so<span data-footnote="true" data-id="f1">Its <em>words</em>.</span>, then.</p>\n')
+    d, doc, _ = received(draft)
+    said = f"a b and quite so{review.NOTE_MARK}, then."
+    state = record(d, doc)
+    state["returned"][0]["items"] = [{"id": "i0", "kind": "edit", "unit": "p1", "sent": said, "revised": "a b and so, then.", "author": "A", "date": "", "untracked": False}]
+    (d.folder(doc) / "reviews" / "round-1" / "round.json").write_text(json.dumps(state), encoding="utf-8")
+    before = text_of(d, doc)
+    got = d.decide(doc, 1, 0, "i0", "accept")
+    check(got["outcome"] == "accepted" and "quite" not in got["html"] and "data-footnote" not in got["html"], f"a word and a footnote are taken out ({got['html']})")
+    got = d.decide(doc, 1, 0, "i0", "reopen")
+    check(text_of(d, doc) == before == got["html"] and got["why"] == "" and got["outcome"] == "", f"and come back, byte for byte ({text_of(d, doc)})")
+    check(record(d, doc)["returned"][0]["decisions"] == {}, "the item is open again")
+
+
+def two_edits() -> tuple[documents.Documents, str]:
+    whole = "The cat sat on the mat."
+    d, doc, _ = received(f'<p data-id="p1">{whole}</p>\n',
+                         (f">{whole}</w:t></w:r>", f'>The </w:t></w:r>{ins("big ")}{run("cat sat on the ")}{ins("red ")}{run("mat.")}'))
+    return d, doc
+
+
+def test_undo_first_of_two() -> None:
+    d, doc = two_edits()
+    d.decide(doc, 1, 0, "i0", "accept")
+    d.decide(doc, 1, 0, "i1", "accept")
+    got = d.decide(doc, 1, 0, "i0", "reopen")
+    check("The cat sat on the red mat." in got["html"] and got["why"] == "put back word by word: check its formatting", f"only the second edit stays ({got})")
+    got = d.decide(doc, 1, 0, "i0", "accept")
+    check(got["why"] == "" and "The big cat sat on the red mat." in got["html"], f"the undo is not taken for the author's own change ({got})")
+
+
+def test_undo_refused_when_changed() -> None:
+    d, doc = two_edits()
+    d.decide(doc, 1, 0, "i0", "accept")
+    d.save(doc, text_of(d, doc).replace("big", "huge"))
+    before, kept = text_of(d, doc), record(d, doc)
+    got = refused(lambda: d.decide(doc, 1, 0, "i0", "reopen"))
+    check(got == (409, "the paragraph has changed since: undo this by hand") and text_of(d, doc) == before and record(d, doc) == kept,
+          f"words the author rewrote are not taken out ({got})")
+    d.save(doc, '<p data-id="p9">Other.</p>\n')
+    check(refused(lambda: d.decide(doc, 1, 0, "i0", "reopen"))[0] == 409, "nor with the paragraph gone")
+
+
+def test_failed_save_changes_nothing() -> None:
+    d, doc = two_edits()
+    before, kept = text_of(d, doc), record(d, doc)
+
+    def full(*_args) -> None:
+        raise OSError("No space left on device")
+
+    d._save_round = full
+    got = refused(lambda: d.decide(doc, 1, 0, "i0", "accept"))
+    check(got[0] == 500 and "No space left" in got[1] and text_of(d, doc) == before and record(d, doc) == kept, f"a decision that cannot be recorded leaves the draft as it was ({got})")
+
+
+def test_added_paragraphs_keep_their_order() -> None:
+    draft = '<p data-id="p1">One.</p>\n<p data-id="p2">Two.</p>\n'
+    for order in (("i0", "i1"), ("i1", "i0")):
+        d, doc, items = received(draft, after=f'<w:p>{ins("First new.")}</w:p><w:p>{ins("Second new.")}</w:p>')
+        check([(i["kind"], i["after"]) for i in items] == [("added", "p1")] * 2, f"two paragraphs added at one place ({items})")
+        for k in order:
+            d.decide(doc, 1, 0, k, "accept")
+        text = richdoc.plain_text(richdoc.parse(text_of(d, doc))).split("\n")
+        check(text == ["One.", "First new.", "Second new.", "Two."], f"accepted as {order} they stand as in the copy ({text})")
+        for k in order:
+            d.decide(doc, 1, 0, k, "reopen")
+        check(text_of(d, doc) == draft, "and both are taken back out")
+    d.decide(doc, 1, 0, "i0", "accept")
+    d.save(doc, text_of(d, doc).replace("First new.", 'First new.<span data-footnote="true" data-id="f9">Mine.</span>'))
+    check(refused(lambda: d.decide(doc, 1, 0, "i0", "reopen"))[0] == 409 and "Mine." in text_of(d, doc), "not when the author put something in it")
+
+
+def test_reopen_removed_refused() -> None:
+    d, doc, _ = received('<p data-id="p1">One.</p>\n<p data-id="p2">Two.</p>\n', split("Two.", "Two.", gone("Two.")))
+    d.decide(doc, 1, 0, "i0", "accept")
+    got = refused(lambda: d.decide(doc, 1, 0, "i0", "reopen"))
+    check(got == (409, "restore it from Versions") and record(d, doc)["returned"][0]["decisions"]["i0"]["outcome"] == "accepted" and "Two." not in text_of(d, doc),
+          f"an accepted removal is not undone here ({got})")
+
+
+def test_old_record_still_works() -> None:
+    draft = '<p data-id="p1">The cat sat.</p>\n<p data-id="p2">Two.</p>\n'
+    d, doc, _ = received(draft)
+    state = record(d, doc)
+    state["returned"][0]["items"] = [
+        {"id": "i0", "kind": "edit", "unit": "p1", "sent": "The cat sat.", "revised": "The big cat slept.", "changes": [], "author": "A", "date": "",
+         "diff": [{"op": "same", "text": "The "}, {"op": "ins", "text": "big "}]},
+        {"id": "i1", "kind": "comment", "unit": "p2", "author": "A", "date": "", "text": "Why?", "quote": "Two"}]
+    file = d.folder(doc) / "reviews" / "round-1" / "round.json"
+    file.write_text(json.dumps(state), encoding="utf-8")
+    marks = d.marks(doc, 1, 0)["marks"]
+    check(marks["i0"]["runs"] == [{"from": 3, "to": 3, "new": " big"}, {"from": 8, "to": 11, "new": "slept"}]
+          and marks["i1"]["runs"] == [{"from": 4, "to": 4, "new": ""}], f"an older record has its places ({marks})")
+    check(d.decide(doc, 1, 0, "i0", "accept")["outcome"] == "accepted", "and is accepted")
+    state = record(d, doc)
+    state["returned"][0]["decisions"]["i0"] = {"outcome": "accepted", "why": "", "at": ""}  # as it was kept before
+    file.write_text(json.dumps(state), encoding="utf-8")
+    check(refused(lambda: d.decide(doc, 1, 0, "i0", "accept"))[0] == 409, "one accepted before is not accepted again")
+    got = d.decide(doc, 1, 0, "i0", "reopen")
+    check(got["html"] == draft and got["why"].startswith("put back word by word"), f"and is undone word by word ({got})")
+
+
 if __name__ == "__main__":
     for test in (test_two_edits_two_items, test_word_replaced_is_one_edit, test_space_of_a_deletion, test_untracked_edit_apart, test_no_join_across_untracked,
                  test_note_only_when_the_author_edited, test_repeat_left_out,
                  test_edits_rebuild_the_text, test_deleted_inside_untracked, test_comment_by_position, test_deletion_inside_insertion,
-                 test_untracked_flags):
+                 test_untracked_flags, test_drawn_is_applied, test_marks_follow_the_draft, test_marks_of_comments_and_equations,
+                 test_edit_on_a_citation_has_no_place, test_accept_twice_refused, test_in_part, test_undo_gives_the_paragraph_back,
+                 test_undo_first_of_two, test_undo_refused_when_changed, test_failed_save_changes_nothing,
+                 test_added_paragraphs_keep_their_order, test_reopen_removed_refused, test_old_record_still_works):
         try:
             test()
         except Exception as exc:  # noqa: BLE001 - one broken test is reported and the rest still run

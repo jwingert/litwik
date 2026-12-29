@@ -238,6 +238,10 @@ check(a1["text"] == "A paragraph the reviewer added." and a1["author"] == "Revie
 check(call(f"{D}/reviews/1/returned", {"name": "x.docx", "data": base64.b64encode(b"not a docx").decode()})[0] == 400
       and call(f"{D}/reviews/9/returned", {"name": "x.docx", "data": "UEs="})[0] == 404, "a file that is not a .docx, or an unknown round, is refused")
 
+status, places = call(f"{D}/reviews/1/marks?returned=0")
+check(status == 200 and set(places["marks"]) == {i["id"] for i in items} and call(f"{D}/reviews/1/marks?returned=9")[0] == 404,
+      f"the service gives a place in the draft for each item, and 404 for a copy that is not there ({status})")
+
 print("\n== 4. Deciding")
 first_half = decide(e1["id"], "accept")
 r = decide(e1b["id"], "accept")

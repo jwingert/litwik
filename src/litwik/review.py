@@ -24,12 +24,16 @@ as sent and the words that go there, and `review` lists them as the items the au
 Merging: `merge_inline(block, sent_text, revised_text)` carries the reviewer's changes from Word's plain text into
 the block of the draft, word by word, keeping its formatting. A change that falls on something the plain text does
 not have in the same form, such as a formatted citation, is not guessed at: it is named and left for the author.
+
+Drawing: `spots` gives the places where `merge_inline` would make those changes, and `span` the place of a comment, in
+units of the block (see `edges`), so that what the page shows is what Accept does.
 """
 
 from __future__ import annotations
 
 import collections
 import difflib
+import functools
 import itertools
 import re
 import zipfile
@@ -426,12 +430,10 @@ def _md_tokens(markdown: str) -> list[str]:
 UNPLACED = "on a citation, on formatting, or on words that are no longer in the draft"
 
 
-def plan(have: list[str], a: list[str], b: list[str]) -> tuple[list[tuple[int, int, list[str]]], list[str]]:
-    """Where a reviewer's changes go. `have` is the text as the draft holds it, in tokens (something Word shows
-    differently, such as a citation, is one token that matches nothing); `a` and `b` are the paragraph's plain text
-    in Word before and after the review. Returns the edits, each (start, end, new tokens) on `have`, and the
-    changes that have no certain place there, named. A change is never guessed at."""
-    # where each token of the plain text sits in the draft: only tokens the two share, in order
+@functools.lru_cache(maxsize=1024)
+def _aligned(a: tuple[str, ...], have: tuple[str, ...]) -> dict[int, int]:
+    """Where each token of the plain text `a` sits in the draft's tokens `have`: only tokens the two share, in order.
+    The answer is kept for the next call, so it is not to be changed."""
     to_have: dict[int, int] = {}
     for block in difflib.SequenceMatcher(None, a, have, autojunk=False).get_matching_blocks():
         if block.size == 1 and not a[block.a][0].isalnum() and not (block.a == block.b == 0) \
@@ -439,6 +441,25 @@ def plan(have: list[str], a: list[str], b: list[str]) -> tuple[list[tuple[int, i
             continue  # one stray space or full stop, with nothing matching beside it, is not a place to trust
         for k in range(block.size):
             to_have[block.a + k] = block.b + k
+    return to_have
+
+
+def _between(to_have: dict[int, int], i: int, a: int, have: int) -> int | None:
+    """Where words put in before token `i` of the plain text (`a` tokens) go among the draft's `have` tokens: before a
+    word that is in the draft, or after one, or at the very end."""
+    if i in to_have:
+        return to_have[i]
+    if i - 1 in to_have:
+        return to_have[i - 1] + 1
+    return have if i == a else None
+
+
+def plan(have: list[str], a: list[str], b: list[str]) -> tuple[list[tuple[int, int, list[str]]], list[str]]:
+    """Where a reviewer's changes go. `have` is the text as the draft holds it, in tokens (something Word shows
+    differently, such as a citation, is one token that matches nothing); `a` and `b` are the paragraph's plain text
+    in Word before and after the review. Returns the edits, each (start, end, new tokens) on `have`, and the
+    changes that have no certain place there, named. A change is never guessed at."""
+    to_have = _aligned(tuple(a), tuple(have))
     edits, skipped = [], []
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if op == "equal":
@@ -447,12 +468,8 @@ def plan(have: list[str], a: list[str], b: list[str]) -> tuple[list[tuple[int, i
         if i1 < i2:  # words replaced or removed: every one of them must be in the draft, side by side
             if all(i in to_have for i in range(i1, i2)) and to_have[i2 - 1] + 1 - to_have[i1] == i2 - i1:
                 place = (to_have[i1], to_have[i2 - 1] + 1)
-        elif i1 in to_have:  # words added: before a word that is in the draft, or after one, or at the very end
-            place = (to_have[i1], to_have[i1])
-        elif i1 - 1 in to_have:
-            place = (to_have[i1 - 1] + 1, to_have[i1 - 1] + 1)
-        elif i1 == len(a):
-            place = (len(have), len(have))
+        elif (at := _between(to_have, i1, len(a), len(have))) is not None:  # words added
+            place = (at, at)
         if place:
             edits.append((*place, b[j1:j2]))
             continue
@@ -476,33 +493,107 @@ def merge_parts(text: str, sent: str, revised: str) -> tuple[str, list[str]]:
     return "".join(have), skipped
 
 
+def cells(holder) -> list[tuple]:
+    """A block of the draft (a richdoc node whose children are its inline content) as the merge sees it, in order:
+    (token, the formatting around it, the citation, footnote, equation, picture or line break it stands for, or None)."""
+    from . import richdoc
+
+    out: list[tuple] = []
+    for leaf, marks in richdoc.flatten(holder):
+        if isinstance(leaf, str):
+            out += [(token, marks, None) for token in TOKEN.findall(re.sub(r"[ \t\r\n]+", " ", leaf))]
+        elif richdoc.is_note(leaf):
+            out.append((NOTE_MARK, marks, leaf))  # in Word's text the note's number reads as this mark, so the two match
+        else:
+            out.append((f"\ue000{len(out)}", marks, leaf))
+    return out
+
+
+def _changes(held: list[tuple], sent: str, revised: str) -> tuple[list[tuple[int, int, list[str]]], list[str]]:
+    """`plan` on cells, from the last edit to the first, and the changes with no certain place. A footnote the reviewer
+    added is one of those: where its number stands is known, its words are a paragraph of their own. A NOTE_MARK left
+    in an edit's new tokens is a footnote of the words it replaces."""
+    edits, skipped = plan([c[0] for c in held], TOKEN.findall(sent), TOKEN.findall(revised))
+    out = []
+    for start, end, new in sorted(edits, key=lambda e: e[0], reverse=True):
+        kept = sum(1 for c in held[start:end] if c[0] == NOTE_MARK and c[2] is not None)
+        fresh = []
+        for token in new:
+            if token == NOTE_MARK and not kept:
+                before = "".join(c[0] for c in held[max(0, start - 6):start] if c[2] is None).strip()[-40:]
+                skipped.append(f'a footnote added after "{before}"')
+                continue
+            kept -= token == NOTE_MARK
+            fresh.append(token)
+        out.append((start, end, fresh))
+    return out, [s.replace(NOTE_MARK, "[footnote]") for s in skipped]
+
+
 def merge_inline(holder, sent: str, revised: str) -> list[str]:
     """Carry a reviewer's changes into a block of the draft (a richdoc node whose children are its inline content),
     keeping its formatting: changed words take the formatting of the words they replace or follow. Citations and
     pictures are left as they are. Returns the changes that had no certain place; the block is changed in place."""
     from . import richdoc
 
-    cells: list[tuple] = []  # (token, the formatting around it, the citation or picture it stands for)
-    for leaf, marks in richdoc.flatten(holder):
-        if isinstance(leaf, str):
-            cells += [(token, marks, None) for token in TOKEN.findall(re.sub(r"[ \t\r\n]+", " ", leaf))]
-        elif richdoc.is_note(leaf):
-            cells.append((NOTE_MARK, marks, leaf))  # in Word's text the note's number reads as this mark, so the two match
+    held = cells(holder)
+    edits, skipped = _changes(held, sent, revised)
+    for start, end, new in edits:
+        marks = held[start][1] if start < end else held[start - 1][1] if start > 0 else held[start][1] if start < len(held) else ()
+        kept = [c for c in held[start:end] if c[0] == NOTE_MARK and c[2] is not None]  # footnotes inside the words replaced
+        held[start:end] = [kept.pop(0) if token == NOTE_MARK else (token, marks, None) for token in new]
+    holder.children = richdoc.rebuild([(atom if atom is not None else token, marks) for token, marks, atom in held])
+    return skipped
+
+
+# ------------------------------------------------------------------------------------------ places to draw
+def edges(held: list[tuple]) -> list[int]:
+    """How many units of the block come before each of its cells, and its size in units last. A character is one unit,
+    and so is a run of spaces, tabs and line ends, also across a change of formatting, and each citation, equation,
+    picture, footnote and line break. Such a run counts nothing at the start or end of the block and right after a line
+    break: the editor drops those spaces when it reads the draft."""
+    out, n = [0], 0
+    drop, last = True, False  # a space here counts nothing; the last unit counted is a space
+    for token, _, atom in held:
+        if atom is not None:
+            n, drop, last = n + 1, atom.tag == "br", False
         else:
-            cells.append((f"\ue000{len(cells)}", marks, leaf))
-    edits, skipped = plan([c[0] for c in cells], TOKEN.findall(sent), TOKEN.findall(revised))
-    for start, end, new in sorted(edits, key=lambda e: e[0], reverse=True):
-        marks = cells[start][1] if start < end else cells[start - 1][1] if start > 0 else cells[start][1] if start < len(cells) else ()
-        kept = [c for c in cells[start:end] if c[0] == NOTE_MARK and c[2] is not None]  # footnotes inside the words replaced
-        fresh: list[tuple] = []
-        for token in new:
-            if token != NOTE_MARK:
-                fresh.append((token, marks, None))
-            elif kept:
-                fresh.append(kept.pop(0))  # the same footnote, where the reviewer left its number
-            else:  # a footnote the reviewer added: where its number stands is known, its words are a paragraph of their own
-                before = "".join(c[0] for c in cells[max(0, start - 6):start] if c[2] is None).strip()[-40:]
-                skipped.append(f'a footnote added after "{before}"')
-        cells[start:end] = fresh
-    holder.children = richdoc.rebuild([(atom if atom is not None else token, marks) for token, marks, atom in cells])
-    return [s.replace(NOTE_MARK, "[footnote]") for s in skipped]
+            for char in token:
+                blank = char in " \t\r\n"
+                if not (blank and drop):
+                    n, last = n + 1, blank
+                drop = blank
+        out.append(n)
+    return [min(x, n - last) for x in out]
+
+
+def spots(held: list[tuple], sent: str, revised: str) -> tuple[list[dict], list[str]]:
+    """Where merge_inline would make a reviewer's changes in a block with the cells `held`: the runs {"from", "to",
+    "new"}, in units and in order, and the changes with no certain place."""
+    edits, skipped = _changes(held, sent, revised)
+    at, runs = edges(held), []
+
+    def blank(k: int) -> bool:
+        return 0 <= k < len(held) and held[k][2] is None and not held[k][0].strip(" \t\r\n")
+
+    for start, end, tokens in reversed(edits):
+        new = "".join(tokens)
+        # a space that counts nothing, at the end of the block or before its first word, does count beside new words
+        if new.strip() and blank(start - 1) and 0 < at[start] == at[-1] and new[0] != " ":
+            new = " " + new
+        if new.strip() and blank(end) and at[end] == at[end + 1] < at[-1] and new[-1] != " ":
+            new += " "
+        runs.append({"from": at[start], "to": at[end], "new": new})
+    return runs, skipped
+
+
+def span(held: list[tuple], sent: str, start: int, end: int) -> tuple[int, int] | None:
+    """The units of the block that sent[start:end] is on: from the first to the last word of it that is in the draft.
+    For an empty span, the place where words put in there would go. None when there is no such place."""
+    words = TOKEN.findall(sent)
+    to_have, at = _aligned(tuple(words), tuple(c[0] for c in held)), edges(held)
+    stops = [0, *itertools.accumulate(map(len, words))]
+    if start >= end:
+        place = _between(to_have, sum(1 for stop in stops[1:] if stop <= start), len(words), len(held))
+        return None if place is None else (at[place], at[place])
+    on = [to_have[i] for i in range(len(words)) if stops[i] < end and stops[i + 1] > start and i in to_have]
+    return (at[on[0]], at[on[-1] + 1]) if on else None
