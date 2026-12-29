@@ -161,8 +161,7 @@ export function ScheduleRow({
     void save(kind === 'library' ? { schedule: { library: now } } : { runs: { paused: !now } }).then(() => setPending(null));
   };
   const outside = on && plan?.outside ? `Outside run ${r.dateText(plan.outside)}` : '';
-  // "stopped" is on the last result, and an outside run stands in the next start's place
-  const why = on && pending === null && plan && !outside && plan.why !== 'stopped' ? plan.why : '';
+  const why = pending === null ? r.whyText(plan && { ...plan, on }) : '';
 
   return (
     <section className={`sched${on ? '' : ' sched--off'}`} aria-label={name}>

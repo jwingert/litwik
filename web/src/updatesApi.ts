@@ -175,7 +175,8 @@ export interface OwnSchedule {
   on: boolean;
   /** when it starts next (ISO 8601); null when it is off or cannot start */
   next: string | null;
-  /** why it does not start, or why its latest start did not work; '' otherwise */
+  /** why it does not start, or, with a next start, what its record says of the latest set time, which can hold no
+      longer (runs.ts whyText); '' otherwise */
   why: string;
   /** the pages': the day (YYYY-MM-DD) of the outside run that holds them back; '' without one */
   outside: string;

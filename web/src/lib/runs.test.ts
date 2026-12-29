@@ -42,6 +42,7 @@ import {
   useText,
   weekText,
   whenText,
+  whyText,
 } from './runs';
 
 const saved: RunsSettings = {
@@ -263,6 +264,18 @@ describe("litwik's own schedules", () => {
     expect(nextText({ on: false, next, why: 'paused' })).toBe('');
     expect(nextText({ on: true, next: null, why: 'no searches in its scope' })).toBe('');
     expect(nextText(undefined)).toBe('');
+  });
+
+  it('whyText: why it does not start, or how its latest start failed; no reason that no longer holds', () => {
+    const next = '2027-01-17T07:00:00-08:00';
+    const why = (text: string, at: string | null = next, outside = '', on = true): string => whyText({ on, next: at, why: text, outside });
+    for (const passed of ['switched off', 'paused', 'no searches in its scope', 'no knowledge base yet', 'stopped']) expect(why(passed)).toBe('');
+    expect(why('no searches in its scope', null)).toBe('no searches in its scope');
+    expect(why('no knowledge base yet', null)).toBe('no knowledge base yet');
+    expect(why('OSError: the disk is full')).toBe('OSError: the disk is full');
+    expect(why('outside run on 2027-01-02', next, '2027-01-02')).toBe('');
+    expect(why('paused', null, '', false)).toBe('');
+    expect(whyText(undefined)).toBe('');
   });
 
   it('scheduleProblem: an empty time, no weeks and a day that is none', () => {

@@ -129,6 +129,17 @@ export function nextText(plan: { on: boolean; next: string | null; why: string }
   return `Next ${new Date(plan.next).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}`;
 }
 
+/** Reasons for passing a set time over that hold only while there is no next start (schedule.py keeps them in its record
+    until the next set time), and "stopped", which stands on the last result. */
+const PASSED = ['switched off', 'paused', 'no searches in its scope', 'no knowledge base yet', 'search only: no pages', 'stopped'];
+
+/** Why a schedule that is on does not start, or why its latest start did not work; '' when it is off, when an outside
+    run stands in the next start's place, and when the reason no longer holds. */
+export function whyText(plan: { on: boolean; next: string | null; why: string; outside: string } | undefined): string {
+  if (!plan?.on || plan.outside) return '';
+  return plan.next && PASSED.includes(plan.why) ? '' : plan.why;
+}
+
 export function scheduleFormOf(kind: ScheduleKind, saved: ScheduleSettings): ScheduleForm {
   return { weeks: String(saved[`${kind}_weeks`]), day: saved[`${kind}_day`], time: saved[`${kind}_time`] };
 }
