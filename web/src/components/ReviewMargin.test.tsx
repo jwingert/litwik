@@ -1,9 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { Editor } from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
 import type { JSX, ReactNode, RefObject } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type Decided, documentsApi, type Mark, type ReturnedCopy, type ReviewDecision, type ReviewItem, type RoundRow } from '../documentsApi';
+import { BlockId, Citation } from '../editor/extensions';
+import { Footnote } from '../editor/footnote';
+import { MathDisplay, MathInline } from '../editor/math';
 import { ReviewBar } from './ReviewBar';
 import { ReviewMargin } from './ReviewMargin';
 import { ReviewPanel } from './ReviewPanel';
@@ -130,6 +135,33 @@ describe('cards in the margin', () => {
     expect(onOrder.mock.lastCall).toEqual([['i3', 'i1', 'i2', 'i0']]);
     expect(['i3', 'i1', 'i2', 'i0'].map((id) => card(id).style.top)).toEqual(['0px', '100px', '165px', '420px']);
     sheet.remove();
+  });
+
+  it('stands the card of a footnote or a display equation that is not drawn at its number or equation', () => {
+    const page = document.createElement('div');
+    page.innerHTML = '<div class="desk"><div class="sheet"></div><div id="here"></div></div>';
+    document.body.append(page);
+    const editor = new Editor({
+      element: page.querySelector<HTMLElement>('.sheet') ?? page,
+      extensions: [StarterKit, BlockId, Citation, MathInline, MathDisplay, Footnote.extend({ content: '(text | citation | mathInline)*' })],
+      content: '<p data-id="p1">A claim.<span data-id="n1" data-footnote="true">A note.</span></p><div data-id="q1" data-math-display="x"></div>',
+    });
+    // (an id given to the block later is followed too)
+    editor.state.doc.descendants((node, pos) => void (node.type.name === 'mathDisplay' && editor.view.dispatch(editor.state.tr.setNodeAttribute(pos, 'id', 'q2'))));
+    const tops: Record<string, number> = { p1: 100, n1: 110, q2: 400 };
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { top: tops[this.dataset.id ?? ''] ?? 0 } as DOMRect;
+    });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(57);
+    const copy = copyOf([item('i0', 'edit'), item('i1', 'equation')], { i1: decided('rejected') });
+    const { unmount } = render(<ReviewMargin {...base} showDecided copy={copy} marks={{ i0: mark({ block: 'n1', why: 'changed since' }), i1: mark({ block: 'q2' }) }} />, {
+      container: page.querySelector<HTMLElement>('#here') ?? page,
+    });
+    frame();
+    expect(['i0', 'i1'].map((id) => card(id).style.top)).toEqual(['110px', '400px']);
+    unmount();
+    editor.destroy();
+    page.remove();
   });
 
   /** a desk 500 x 400 px with the mark of `i0` and its card, each where `at` says */

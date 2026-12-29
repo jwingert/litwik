@@ -63,6 +63,7 @@ export class MathView implements NodeView {
     this.dom = document.createElement(display ? 'div' : 'span');
     this.dom.className = display ? 'math math--display' : 'math math--inline';
     this.dom.contentEditable = 'false';
+    this.identify();
     this.body = document.createElement('span');
     this.body.className = 'math__body';
     this.dom.append(this.body);
@@ -88,6 +89,12 @@ export class MathView implements NodeView {
 
   private display(): boolean {
     return this.node.type.name === 'mathDisplay';
+  }
+
+  /** a display equation's id on its element, as on every block: a review's card finds its place by it */
+  private identify(): void {
+    if (this.node.attrs.id) this.dom.dataset.id = String(this.node.attrs.id);
+    else delete this.dom.dataset.id;
   }
 
   private latex(): string {
@@ -189,6 +196,7 @@ export class MathView implements NodeView {
     if (node.type !== this.node.type) return false;
     const changed = node.attrs.latex !== this.node.attrs.latex;
     this.node = node;
+    this.identify();
     if (changed && !this.field) this.draw();
     // a change from outside the field (an agent's edit, a review, an undo) is shown in the open field, silently:
     // the field's next keystroke then starts from it instead of writing the old value back over it
