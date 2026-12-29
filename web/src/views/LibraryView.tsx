@@ -1,16 +1,17 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { List, Map as MapIcon } from 'lucide-react';
 import { type JSX, useEffect, useState } from 'react';
-import { useOutletContext, useSearchParams } from 'react-router-dom';
+import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
 
 import { api, type Stage, type WikiInfo, type WorkFilters } from '../api';
 import { Empty, ErrorNote, Spinner, Tag, WorkRow } from '../components/common';
 import { IdentifierHits } from '../components/IdentifierHits';
 import { ExtensionLink, MissingPdfs, PdfLinkButtons } from '../components/MissingPdfs';
 import { WorkMap } from '../components/WorkMap';
-import { isRemote } from '../lib/layout';
+import { isRemote, updatedText } from '../lib/layout';
 import { plural, splitTag } from '../lib/text';
 import { pdfsApi } from '../pdfsApi';
+import { updatesApi, updatesKey } from '../updatesApi';
 
 const PAGE = 50;
 
@@ -66,6 +67,8 @@ export function LibraryView(): JSX.Element {
   const tagData = useQuery({ queryKey: ['tags', wiki.name], queryFn: ({ signal }) => api.workTags(wiki.name, signal) });
   const stages = tagData.data?.counts.stages ?? wiki.works.stages; // (the fresher count, once it has come)
   const hasWiki = wiki.has_wiki !== false; // (a search-only wiki has no wiki stage to filter by)
+  const updates = useQuery({ queryKey: updatesKey(wiki.name), queryFn: ({ signal }) => updatesApi.get(wiki.name, signal), staleTime: 30_000, enabled: !remote });
+  const updated = remote ? '' : updatedText(updates.data?.history?.find((entry) => entry.state === 'done'));
   // which PDFs are missing, and what the service filed: asked again every few seconds while the filter is on, so a
   // paper leaves the list when its PDF has arrived
   const pdfs = useQuery({
@@ -110,6 +113,11 @@ export function LibraryView(): JSX.Element {
           : `${wiki.works.ingested} are read in full text`}
         ; the rest are known by title, abstract and tags.
       </p>
+      {updated ? (
+        <p className="sub">
+          <Link to={`/${wiki.name}/manage`}>{updated}</Link>
+        </p>
+      ) : null}
       <form
         className="filters"
         onSubmit={(e) => {

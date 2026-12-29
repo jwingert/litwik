@@ -1,4 +1,4 @@
-/* Pure helpers for what an update shows on the Database page: what a state is called, money, and the month's limit. */
+/* Pure helpers for what an update shows on Manage: what a state is called, money, and the month's limit. */
 
 import type { StepState, UpdateInfo } from '../updatesApi';
 import type { Tone } from './runs';

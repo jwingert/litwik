@@ -765,7 +765,7 @@ def setup(wiki: Wiki, loaded: dict | None = None) -> dict:
     add("Search", "wiki-layer", "The wiki's own pages in the search", "ok" if on_disk and indexed >= on_disk else "optional",
         f"{indexed} of {on_disk} pages indexed." if on_disk else "The wiki has no pages yet.",
         "the chat's \"The wiki\" choice, and searches that cover the wiki beside the papers",
-        "The Wiki page's Refresh does it, whenever pages were added or changed.")
+        "A library update (Manage, Run now) does it, whenever pages were added or changed.")
     # keys
     for slot in key_slots(wiki):
         have = slot["present"] or slot["in_environment"]

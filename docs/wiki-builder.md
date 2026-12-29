@@ -3,9 +3,9 @@
 Part of litwik's documentation; the short introduction is the [README](../README.md).
 
 Reading a paper into the wiki is a model's work: writing its claims and its page, reviewing them, repairing what
-was flagged. The **wiki builder** is the seat that does it, and `harness.py` is how litwik asks it. This is the
-ground for the app running that work itself; today the work is still started by the scheduled run ([Build, Database and Wiki](build.md)), and the
-steps of the ingest are not yet asked through it.
+was flagged. The **wiki builder** is the seat that does it, and `harness.py` is how litwik asks it. litwik
+starts the reading itself, on the wiki's own schedule; the outside run is the other way ([Build, Manage and
+Wiki](build.md)).
 
 **litwik holds the order of work.** Which paper, which step and which check comes after which live in litwik's own
 Python. A model is asked for one piece at a time (`harness.Piece`): a prompt that is complete in itself, the tools
@@ -91,6 +91,5 @@ Every try past the limits was refused on both. Each Claude session reports the w
 answer; a warning or a refused call has not been seen yet, so the pause is tested against the SDK's types only.
 The local route has not been tried with a real model.
 
-**Not built or not measured yet.** The ingest's steps as pieces of work (the order of work itself), the dollar
-budget of a run, going on after a pause, and the entry in the app. How well models other than Claude write claims
+**Not built or not measured yet.** Going on by itself after a pause. How well models other than Claude write claims
 that pass the checks, and whether a local model on this computer holds a whole paper, are not measured.

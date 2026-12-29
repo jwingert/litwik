@@ -1223,7 +1223,7 @@ def create_app(wikis: dict[str, config.Wiki], port: int = DEFAULT_PORT, file_inb
 
     def pressed(wiki: config.Wiki) -> bool:
         """Whether the person pressed Build on this wiki (buildtools.mark_started). With candidates in, or this, a
-        wiki's build has begun, as buildtools.start_state reads it: the app shows its Database and Wiki pages from then on."""
+        wiki's build has begun, as buildtools.start_state reads it: the app shows Manage and its Wiki page from then on."""
         try:
             start = json.loads((wiki.file("scope").parent / "start.json").read_text(encoding="utf-8"))
         except (OSError, ValueError, KeyError):

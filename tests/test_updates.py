@@ -995,7 +995,7 @@ call("/api/spend", {"monthly_limit_usd": round(spent_now, 2)}, "PUT")
 sent_before = len(SEEN)
 events = turn(chat["id"], "What does sleep do for memory?")
 errors = [e["message"] for e in events if e["type"] == "error"]
-check(status == 200 and len(SEEN) == sent_before and errors and "Not sent" in errors[0] and "monthly limit" in errors[0] and "(Database)" in errors[0],
+check(status == 200 and len(SEEN) == sent_before and errors and "Not sent" in errors[0] and "monthly limit" in errors[0] and "(Manage)" in errors[0],
       "at the limit a message to a model billed by use is not sent, and the chat says where the limit is raised")
 call("/api/spend", {"monthly_limit_usd": 5}, "PUT")
 events = turn(chat["id"], "What does sleep do for memory?")
@@ -1007,7 +1007,20 @@ status, free_chat = call(f"{R}/agent/sessions", {"agent": "local", "model": "fak
 turn(free_chat["id"], "And for a model on this computer?")
 check(abs(call("/api/spend")[1]["spent_usd"] - spent_now - 0.1) < 1e-9, "a model on this computer is not billed and not logged")
 
-print("\n== 11. Nothing outside the temp folder was touched")
+print("\n== 11. The page is called Manage everywhere")
+
+
+def test_no_database_page() -> None:
+    top = Path(__file__).resolve().parents[1]
+    files = [*(top / "src" / "litwik").rglob("*.py"), *(top / "docs").glob("*.md"), *(p for p in (top / "web" / "src").rglob("*") if p.is_file())]
+    old = [str(p.relative_to(top)) for p in files
+           if any(name in " ".join(p.read_text(encoding="utf-8", errors="replace").split()) for name in ("Database page", "Database tab", "Database view"))]
+    check(len(files) > 100 and not old, f"no text names the Database page, which is Manage now ({len(old)} of {len(files)} files do{': ' + ', '.join(old) if old else ''})")
+
+
+test_no_database_page()
+
+print("\n== 12. Nothing outside the temp folder was touched")
 check(all(((REAL_HOME / name).read_bytes() if (REAL_HOME / name).is_file() else None) == before for name, before in REAL_BEFORE.items()),
       "this machine's own list of wikis, its spending limit and its ledger are as they were")
 check(sorted(config.registry()) == ["real", "upd"] and all(T in p.parents for p in config.registry().values()) and call(f"{W}/updates")[1]["running"] is False,

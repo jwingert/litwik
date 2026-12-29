@@ -218,14 +218,14 @@ STEPS: list[dict] = [
      "asks": "It parses every paper fetched ahead of the wiki again and rebuilds its passages, legends and embeddings. On a large "
              "database that takes a long time.",
      "about": "Every paper of the full-text store is parsed and indexed again, not only the newly fetched. Wanted after the embedding "
-              "model changes, or when the index is to be made anew. An update runs it only when a rebuild was asked for (the app's "
-              "Database page, Rebuild from scratch)."},
+              "model changes, or when the index is to be made anew. An update runs it only when a rebuild was asked for (Rebuild "
+              "from scratch, on the app's Manage)."},
     {"id": "build", "line": "search", "label": "Rebuild the knowledge base", "argv": ["build"], "calls": [],
      "asks": "It parses every paper with a source page again and rebuilds their passages, legends and embeddings. On a large wiki that "
              "takes a long time, and claims whose quoted spans no longer match are flagged.",
      "about": "Parses every paper with a source page again and rebuilds the search index: passages, figure legends, embeddings. Wanted "
               "after the embedding model changes. Papers indexed ahead of the wiki are left as they are. An update runs it only when "
-              "a rebuild was asked for (the app's Database page, Rebuild from scratch)."},
+              "a rebuild was asked for (Rebuild from scratch, on the app's Manage)."},
     {"id": "cutoff", "line": "search", "label": "Set the cutoff for \"nothing close in the corpus\"", "argv": ["calibrate"], "calls": [],
      "about": "The writer's Check and the agents' draft check say a sentence is not covered when no passage scores above a cutoff. This "
               "sets it from the wiki's calibration statements (config/calibration.json: statements the corpus covers, and ones from the "

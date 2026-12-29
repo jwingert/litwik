@@ -54,7 +54,7 @@ export function Shell(): JSX.Element {
     setRailOpen(!railOpen);
   };
   useEffect(() => setText(shownQuery), [shownQuery]);
-  // a request prepared elsewhere in the app (the Wiki page's Refresh) opens the chat pane; the chat takes the text
+  // a request prepared elsewhere in the app (Ask on Manage) opens the chat pane; the chat takes the text
   useEffect(() => {
     const onAsk = (): void => {
       setAgentOpen(true);

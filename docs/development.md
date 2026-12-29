@@ -221,8 +221,8 @@ one that may make changes asks first, in words, a change that could not be saved
 Claude Code's questions to the person are shown and their answers handed back. And the draft Build starts: a setup run
 that saves the rules, searches and tags and writes the summary without one request to the person, example
 titles checked against what the tried searches returned, the numbers and cost the service gives for it, other
-answers applied in the same run, the build's beginning (and the app being told that it has started, so that the
-Database and Wiki pages appear), and a setup run changing nothing once candidates are in.
+answers applied in the same run, the build's beginning (and the app being told that it has started, so that
+Manage and the Wiki page appear), and a setup run changing nothing once candidates are in.
 
 ```
 litwik's Python:  python tests/test_setup.py

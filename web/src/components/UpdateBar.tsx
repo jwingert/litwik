@@ -6,7 +6,7 @@ import { ErrorNote } from './common';
 import type { Update } from './useUpdate';
 
 /**
- * An update on the Database and Wiki pages: the bar while it runs, and, when it failed or was stopped, where and why.
+ * An update on Manage: the bar while it runs, and, when it failed or was stopped, where and why.
  * Nothing is shown of an update that ended well.
  */
 export function UpdateBar({ u, compact = false }: { u: Update; compact?: boolean }): JSX.Element | null {

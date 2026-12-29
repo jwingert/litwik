@@ -239,5 +239,5 @@ export const runsApi = {
 /** The React Query key of what a wiki reads next. */
 export const aheadKey = (wiki: string): string[] => ['runs-ahead', wiki];
 
-/** The React Query key of a wiki's ingest queue, shared by the queue buttons and the Wiki page. */
+/** The React Query key of a wiki's ingest queue, shared by the queue buttons and Manage. */
 export const queueKey = (wiki: string): string[] => ['runs-queue', wiki];

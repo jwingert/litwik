@@ -1,7 +1,7 @@
 """An update: one chain, in a fixed order, that does what is due and skips what has nothing to do.
 
-Build (a wiki's first build) and Refresh (its Database and Wiki pages) run this chain on the wiki, and so does `litwik
-service` at the wiki's set times (schedule.py):
+Build (a wiki's first build) and Manage (Run now) run this chain on the wiki, and so does `litwik service` at the
+wiki's set times (schedule.py):
 
   Find new papers          seed, query (when a search is due, or asked for), links, fetch, abstracts, authors
   Screen them              the in-scope question, then the decision model's word on it (`litwik.screen accept`);
@@ -15,7 +15,7 @@ Each entry is a step of jobs.STEPS, started as its own process exactly as from a
 chain asks whether it is due, from what the knowledge base holds; a step with nothing to do is skipped, and the
 record says why. Previews and estimates are not steps: a billed tool estimates for itself and does what the
 month's limit has room for (spend.py). A full `litwik build` and `litwik snowball rank` are never in the chain.
-A rebuild is the one exception, and only on the person's yes (the Database page's "Rebuild from scratch"): the update
+A rebuild is the one exception, and only on the person's yes ("Rebuild from scratch" on Manage): the update
 then starts with `litwik build` and `litwik ahead index --all`, and goes on with the chain as always.
 
 The update does not ask. Every judgement is made by rule and recorded with its reason. What only the person can
@@ -25,9 +25,8 @@ names the line and the reason in words, and "Try again" goes on from that step.
 
 The screening needs no agent: the decision model in the wiki's seat settles it, and duplicate records are merged where
 the rules and the model are sure (the unsure ones stay apart). A search-only wiki's update is therefore whole. What an
-agent does is not started from here (Part 1): reading papers into the wiki, and, where someone began one, a
-re-read of titles and abstracts. It waits for the wiki's scheduled run, or goes into the chat as one
-request (`agent_work`).
+agent does is not started from here: reading papers into the wiki, which has a schedule of its own (pages.py), and,
+where someone began one, a re-read of titles and abstracts (`agent_work`).
 
 A wiki can name a core topic and let other work in only where the core literature is tied to it ("focus" in its scope
 file, ties.py). Its update then goes: the model's word; the reference lists of the works in scope (`ties collect`, when
@@ -1296,7 +1295,7 @@ def schedule(wiki: Wiki, state: dict | None = None, jobs: jobs_mod.Jobs | None =
 
 # ---------------------------------------------------------------------------------------------- what the page shows
 def overview(updates: Updates, name: str, wiki: Wiki, loaded: dict | None = None) -> dict:
-    """Everything the app shows of an update (Build, Database, the Wiki page): whether one is running, how far it is, the five lines with the last result of each,
+    """Everything the app shows of an update (Build, Manage, the Wiki page's line): whether one is running, how far it is, the five lines with the last result of each,
     what needs the person, what waits for an agent, the limits, the papers left out for the person, what is coming in."""
     state = updates.current(name, wiki)
     running = updates.running(name)

@@ -150,7 +150,7 @@ SPEC: dict[str, dict[str, dict]] = {
                           "about": "the most litwik's page reading may cost a week, in list-price dollars"},
     },
 }
-HEADS = {"runs": "the scheduled weekly run (a Claude desktop task); the app sets these on its Wiki page",
+HEADS = {"runs": "the scheduled weekly run (a Claude desktop task); the app sets these on Manage",
          "discovery": "new sources, searched for by the weekly run",
          "schedule": "when litwik itself updates this wiki; the app sets these"}
 COMMENT_AT = 29  # the column a key's comment starts in, when a table is first written
@@ -595,7 +595,7 @@ def estimates(runs: list[dict]) -> dict:
 
 
 def overview(wiki: config.Wiki, now: dt.datetime | None = None) -> dict:
-    """Everything the app shows of the scheduled run (the Wiki page): the settings and their limits, the estimates behind the
+    """Everything the app shows of the runs (Manage): the settings and their limits, the estimates behind the
     explanations, the wiki's use this week, the next run, when discovery is next due, the last run and the history."""
     now = now or _now()
     got = read(wiki)

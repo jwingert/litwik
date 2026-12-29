@@ -224,7 +224,9 @@ installed first from pytorch.org's index for a CUDA build. The models are loaded
 
 ## The weekly run on Linux (or without Claude desktop)
 
-On Windows the weekly run is a Claude desktop scheduled task. Elsewhere a timer starts Claude Code without a window
+No timer is needed while litwik runs: `litwik service` updates its wikis on their own schedules
+([Build, Manage and Wiki](build.md)). The weekly run is the other way, a run outside litwik. On Windows it is a Claude
+desktop scheduled task. Elsewhere a timer starts Claude Code without a window
 (`claude -p`) in the wiki's folder, on a prompt kept in that folder:
 
 1. Copy `examples/linux/weekly-run.md` into the wiki's folder (or put your Claude desktop task's prompt there).

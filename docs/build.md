@@ -1,8 +1,8 @@
-# Build, Database and Wiki: making a wiki and keeping it up to date
+# Build, Manage and Wiki: making a wiki and keeping it up to date
 
 Part of litwik's documentation; the short introduction is the [README](../README.md).
 
-Three pages (since 2026-11-25; before that Build had tabs: Updates, Scope and sources, Wikis, Setup, Advanced).
+Three pages (since 2026-11-25; Manage took the place of Database on 2026-12-28).
 The app shows state and leaves the explaining out: numbers, a bar, and words only for what needs you right then
 (a missing key, a limit reached, a failure with Try again). What stays hidden is the pipeline, not the scope:
 what goes into the wiki is all on Build, where it can be read and changed (since 2026-11-25, after the first
@@ -13,13 +13,15 @@ three pages proved too lean there). What is yours to decide:
 | the scope: the purpose, what is in and out, the searches of each source, the questions and the tags their answers assign, how sure the screening must be and, on a wiki that has one, the citation filter | Build |
 | Database, or Database + wiki | Build |
 | which model screens and tags, and which agent (the wiki builder) drafts and reads | Build |
-| what may be spent a month on services billed by use | Database |
-| how often new papers are looked for, and the wiki's share of the plan | Wiki |
+| when litwik looks for new papers and when it reads papers into the pages, and whether it does | Manage |
+| what may be spent: on page reading a week, through API keys a month | Manage |
+| which papers are read first, and which are passed over | Manage; **Ingest first** on a work |
 
-Two actions: **Refresh** (Database and Wiki) and **Rebuild from scratch** (Database; it asks first). Everything
-else runs by itself in the chain's fixed order. Behind the pages are `builder.py`, `tomlfile.py`, `jobs.py`,
-`updates.py`, `spend.py`, `runs.py` and `sources.py`, served under `/api/builder/...`,
-`/api/wikis/<wiki>/builder`, `/updates`, `/runs`, `/pipeline`, `/jobs` and `/api/spend`.
+Everything else runs by itself: litwik keeps a wiki up to date on its two **schedules** (below), **Run now** on Manage
+starts either at once, and **Rebuild from scratch** (Manage, More settings) asks first. Behind the pages are
+`builder.py`, `tomlfile.py`, `jobs.py`, `updates.py`, `schedule.py`, `pages.py`, `spend.py`, `runs.py` and
+`sources.py`, served under `/api/builder/...`, `/api/wikis/<wiki>/builder`, `/updates`, `/runs`, `/pipeline`, `/jobs`
+and `/api/spend`.
 
 - **Build.** The scope, then Database or Database + wiki, the decision model ("Screens and tags") and the wiki
   builder (for a database only it drafts the setup and is shown, as "Drafts the setup", until the build begins),
@@ -57,7 +59,7 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     rules, also when papers have answers to it; a question someone worded themselves is never reworded).
   - *Rebuilding from the current version.* On a wiki that is built, Build starts an update, and the update starts
     where the change is. The searches run again when a search or the purpose changed, and when nothing was
-    edited (Build then brings the wiki up to date, as Refresh does). A changed rule, question, tag, cut or
+    edited (Build then brings the wiki up to date, as a library update does). A changed rule, question, tag, cut or
     citation filter does not search again: the chain's own checks (`due`) find what the change made due, the
     papers a reworded question must be asked again, the tags, the cut, the ties. Papers the decision model has
     already taken in are judged again too, after a rule or the question is reworded and after the cut is raised:
@@ -67,35 +69,33 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     holds it.
   - Before the build has begun, a scope someone wrote by hand (rules, a search or a question changed) is built
     as it is; a changed purpose alone goes to the wiki builder to draft the rest from.
-- **Database** (once a build has started). Four numbers, in the order a paper passes them, each with a few
-  words on what it counts: **Found** (records the searches returned), **In scope** (kept by the screening),
-  **Searchable** (full text indexed; the one drawn in the accent colour, because it is what a question is
-  answered from) and **Passages** (paragraphs and legends, embedded). **Refresh** looks for new papers now,
-  screens them and indexes them: an update (below) with its search forced; while it runs the page shows the bar,
-  with Stop, and after a failure the reason and Try again.
-  - *Monthly limit*: dollars a month for everything billed by use on this computer (the spending limit, below),
-    with what is spent of it.
-  - *The record*: each update that has ended is one line (its day, and what it moved: "+26 in scope · +17
-    searchable"), marked when it failed or was stopped; opened, it says what each line of the update did.
-  - **Rebuild from scratch** asks, then starts an update that first parses and indexes every paper again
-    (`litwik build` for the papers with a source page, `litwik ahead index --all` for the ones fetched ahead of
-    the wiki) and goes on with the chain. It deletes no candidate and no decision. The route refuses it without
-    the yes (`POST /updates {"rebuild": true, "confirmed": true}`).
-- **Wiki** (for a wiki that builds pages, once a build has started). Above the pages, one strip: papers read of
-  those in scope, the next scheduled update, **Pause**, **Refresh**, and a button that opens the settings and the
-  record.
-  - *Settings*: how often new papers are looked for (`[discovery] every_weeks`) and the share of each week's plan
-    allowance the wiki's runs may use (`[runs] weekly_cap_percent`). The scheduled run's other limits stay in
-    `wiki.toml`.
-  - *The record*: the papers queued to be read first, the papers the full-text readers could not place (each
-    with **Take it in**), and each scheduled run as one line (its day and the papers it read) that opens to what
-    it made, what it stopped on, its cost and its digest.
-  - **Refresh** indexes and checks the pages (an update), and, when works in scope have no page yet, puts the
-    reading into the chat as one request, to be changed or sent from there: reading papers is an agent's work,
-    which the app does not start by itself yet.
-- **What needs you** is a line on the page it concerns, there only while it applies: a key (pasted in on the
-  line), a sign-in (a link to Agents), a piece missing on this computer (the line opens to what to do), the
-  month's limit reached (one click raises it), PDFs only you can get (a link to the Library).
+- **Manage** (once a build has started). From top to bottom:
+  - *Progress*: **Found** (records the searches returned), **In scope** (kept by the screening), **Searchable** (full
+    text indexed) and, for a wiki that builds pages, **In the wiki** (read into its pages), with one bar as long as what
+    is in scope. A lab server wiki shows this part only.
+  - *Schedules*: **Library updates**, and **Wiki pages** for a wiki that builds pages. Each has its switch, when it
+    starts (a click opens the interval, the day and the time), its next start, its last result, and **Run now**, which
+    is **Stop** while it runs. After a library update that failed it is **Try again**.
+  - *Needs you*, only while something does: a missing key or sign-in, a limit reached, PDFs only you can get, a
+    question the last run asked, the papers the full-text readers could not place (each with **Take it in**), and the
+    topic pages worth starting (**Ask** puts the request into the chat).
+  - *Reading queue*: the papers read next, each marked Requested, New or Backlog, and how many wait. **×** takes a
+    requested paper off the queue, and passes any other one over ("Schedules", below).
+  - *Spending*: the one place where the limits are set, each with what is used of it.
+  - *Activity*: every library update and every run that read papers, newest first, each as one line that opens to what
+    it did, what it stopped on, its cost and its digest.
+  - *More settings*: how many of the papers lab members requested most are read first, and from which served wiki; how
+    often the outside run searches; and **Rebuild from scratch**, which asks, then starts an update that first parses
+    and indexes every paper again (`litwik build` for the papers with a source page, `litwik ahead index --all` for the
+    ones fetched ahead of the wiki) and goes on with the chain. It deletes no candidate and no decision. The route
+    refuses it without the yes (`POST /updates {"rebuild": true, "confirmed": true}`).
+- **Wiki** (for a wiki that builds pages, once a build has started). The pages, under one line: the papers read of
+  those in scope, then `Reading`, `Paused`, the next start, or the day of the outside run that holds litwik back, and a
+  link to Manage. The Library has such a line too: the day of the latest library update that ended well and how many
+  works it brought into scope.
+- **What needs you** is a line there only while it applies: a key (pasted in on the line), a sign-in (a link to
+  Agents), a piece missing on this computer (the line opens to what to do), the month's limit reached (one click raises
+  it), PDFs only you can get (a link to the Library). Manage shows them all, Build all but the PDFs.
 - **What left the app** (2026-11-25), and where it is now:
   - *The list of wikis.* `~/.litwik/wikis.toml`. A new wiki is made on its own page ("New wiki…"), where a
     folder that is already a wiki is added too; to forget one, take its line out of that file (its folder and
@@ -151,14 +151,64 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     out of focus; and the merge of duplicate records). The optional extras are started the same way: a re-read
     of titles and abstracts by agents, from the likeliest down, whose decisions replace the model's
     (`python -m litwik.screen next`), and sending unsure duplicate pairs to checkers.
-- **An update.** What Build (after the draft) and Refresh run (2026-11-24: "the person using it doesn't have to
-  spend time deliberating between options we already found were nice").
+- **Schedules** (`schedule.py`). While `litwik service` runs, litwik keeps each of its wikis up to date by itself;
+  nothing has to be set up on the computer for it. `litwik service --no-schedule` starts nothing by the clock.
+  - *Two schedules a wiki.* **Library updates** look for new papers and take them into the library (an update, below,
+    always with its search). **Wiki pages** reads papers into the pages (`litwik pages run`, `pages.py`), on a wiki that
+    builds them. Both are on to begin with, for wikis made earlier too.
+  - *Settings.* Manage writes them into the wiki's `wiki.toml`:
+    ```
+    [schedule]
+    library = true               # false: a library update only when a person asks
+    library_weeks = 1            # from one library update to the next
+    library_day = "sunday"
+    library_time = "07:00"       # local time
+    pages_weeks = 1
+    pages_day = "sunday"
+    pages_time = "07:00"
+    pages_cap_usd = 100          # the most page reading may cost a week, in list-price dollars
+    [runs]
+    paused = false               # true: no papers are read into the pages, by litwik or by the outside run
+    ```
+  - *Times.* A schedule starts on its day at its time, by the local clock. One thing runs at a time over all the wikis
+    served, and a wiki's library comes before its pages. The first start is the next set day, never the moment litwik
+    is installed or a schedule is switched on.
+  - *Catch-up.* A start missed while litwik was not running is made once, when it runs again.
+  - *Second tries.* A start that failed, or was cut off when litwik stopped, is tried again an hour or more after it, at
+    most three starts at one set time. One you stopped is not tried again.
+  - *What is read.* Requested papers first, then newly found ones, then the backlog by importance (`litwik pages ahead`
+    lists them). A batch is as large as the week's limit has room for, 25 papers at most, counted at about $4 a paper
+    and $4 a topic page. Each paper gets its source page, and the topic pages it bears on are rewritten; a page is
+    archived before it is replaced.
+  - *Skipping.* **×** on a paper that nobody requested passes it over: litwik does not pick it again, it stays in
+    scope, and **Ingest first** brings it back. The requests of lab members do not.
+  - *What is left out.* Papers with no full text in PubMed Central stay in the Library and its list of missing PDFs. A
+    paper the reader finds out of scope is not taken in; one that could go either way waits on Manage. A rewritten topic
+    page that lost something the old one had, or kept a problem its review found, is not published; it is tried once more, then
+    named in the digest. New topic pages are suggested on Manage, not made.
+  - *Two limits*, both set under Spending on Manage:
+    - **Wiki pages**, a week, for each wiki ($100 to begin with): what every agent litwik ran on that wiki has cost since the
+      week's set time, at list prices, also when your Claude plan covers it and nothing is billed. Agents at work when
+      it is reached finish, so a week can pass it by what up to four agents cost. What is left is read the next time.
+    - **API keys**, a month, for all wikis on this computer ($10 to begin with): what litwik sends to services billed
+      by use, such as the decision model in a library update and a chat through a key ("The spending limit", below).
+      Page reading counts here too when the wiki builder works through a key.
+    - litwik works both out from tokens and list prices. A provider's own limit on a key is the firm one: set it there too.
+  - *The outside run* is the other way to have papers read ("The outside run", below). litwik reads no papers into the
+    pages of a wiki where one was recorded in the last 14 days, since both would write the same pages: Manage shows its
+    day in place of the next start. Library updates go on.
+  - *The record.* `<kb dir>/schedule.json` holds the set time last dealt with, the starts made at it and why one failed
+    or was passed over; `<kb dir>/pages/state.json` how far the latest reading has come. A reading that was cut off is
+    gone on with by the next one.
+- **An update.** What Build (after the draft), a library update and its **Run now** run (2026-11-24: "the person using
+  it doesn't have to spend time deliberating between options we already found were nice").
   - It is one chain on the wiki, in a fixed order (`updates.py`). Before each step it asks, from
     what the knowledge base holds, whether the step has anything to do; one that has not is skipped, and the
     record says why. The chain:
     1. *Find new papers*: `discover seed`; `discover query` when a search is due (every `[discovery]
        every_weeks`, counted from `last_run`, which an update writes like a scheduled run does) or asked for
-       (Build, and Database's Refresh); `snowball links` and `fetch` for included papers whose citations were not followed;
+       (Build, and every library update); `snowball links` and `fetch` for included papers whose citations were not
+       followed, or whose citing works were last looked up 28 days ago or more;
        `discover abstracts`, `discover authors`.
     2. *Screen them*: `facets ask --set screen --sample pool` for every undecided candidate without a
        probability; `python -m litwik.screen accept --json`, which takes the decision model's word: a paper
@@ -221,24 +271,22 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
   - **It does not ask.** Every judgement is made by rule and recorded with its reason. What only you can supply
     (a missing key or sign-in, a piece missing on this computer, PDFs only you can get, money past the limit)
     never stops an update: the steps that need it are skipped or do part, and the rest goes on. Papers the
-    full-text readers could not place (`<kb dir>/ingest/held.jsonl`) are left out and listed on the Wiki page,
+    full-text readers could not place (`<kb dir>/ingest/held.jsonl`) are left out and listed on Manage,
     each with **Take it in**, which queues the paper for the next run as your own choice.
   - **A failure** stops the update. The page names the stretch and the reason in words ("the knowledge
     base was busy: another program was writing to it"), and **Try again** goes on from that step; what was done
     before it is not done again. An update cut off by a restart of the service is picked up the same way.
-  - **The record.** Each ended update is one line on Database. The detail stays on file and behind the route
+  - **The record.** Each ended update is one line on Manage, under Activity. The detail stays on file and behind the route
     (`GET /updates/record/<line>`): what came in and from where; what the model took in and what it parked,
     each with its probability; the papers a reader left out, with the reason; the record pairs left apart; the
     works with no full text and what was tried; each step with its output. It is kept in `<kb dir>/updates/` (`state.json`, `history.jsonl`, `lines.json`,
     `marks.json`); the steps' output stays in `<kb dir>/jobs/`.
-  - **For an agent.** A search-only wiki's update needs no agent at all. Reading papers into the wiki is an
-    agent's work, and so is a re-read of titles and abstracts where someone began one. The app
-    does not start agent runs: the work waits for the wiki's scheduled run, or goes into the chat as one
-    combined request (the Wiki page's Refresh), to be changed or sent as it is. A wiki whose runs have recorded
-    nothing has no scheduled run, and its Wiki page shows no next date.
+  - **For an agent.** A library update needs no agent. Reading papers into the wiki is an agent's work, and has a
+    schedule of its own ("Schedules", above); a re-read of titles and abstracts, where someone began one, is asked for
+    in the chat or done by the outside run.
   - While an update runs, nothing else can be started on that wiki.
 - **The spending limit** (`spend.py`). One limit a month for everything billed by use on this computer: the
-  decision model, and any model reached with a key (the chat's metered models). Default $10; the Database page
+  decision model, and any model reached with a key (the chat's metered models). Default $10; Manage
   shows it with the month's running total and changes it; `python -m litwik.spend [--json]` shows it and
   `python -m litwik.spend limit DOLLARS` sets it. It is kept in `~/.litwik/spend.toml`, and every billed call is
   logged in `~/.litwik/spend.sqlite` with its wiki, tool, model, tokens and price.
@@ -272,19 +320,21 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
 
   The screening workflows (`src/litwik/workflows/`) take the wiki's topic as `args.topic`; without it their
   prompts are the AC wiki's, for which they were first written.
-- **The scheduled run.** A wiki can also be kept up to date by a scheduled run: a Claude desktop scheduled task
-  (on Linux, or without Claude desktop: a systemd timer or a cron line, under Install), Sundays at 07:00 local time (Claude desktop starts it a few minutes late on purpose), after the plan's weekly
-  allowance resets. It works through the backlog, ingests the next
-  batch and, every few weeks, searches for new sources. The app never starts it; the Wiki page shows its next
-  start, pauses it, sets two of the limits it keeps to and shows what it did (`runs.py`).
-  - The limits live in `wiki.toml`. The page writes `weekly_cap_percent`, `paused` and `every_weeks`, every other
+- **The outside run.** The other way to have papers read, from before litwik had schedules of its own: a scheduled run
+  outside litwik, as a Claude desktop scheduled task
+  (on Linux, or without Claude desktop: a systemd timer or a cron line, under [Install](install.md)), Sundays at 07:00
+  local time (Claude desktop starts it a few minutes late on purpose), after the plan's weekly allowance resets. It works
+  through the backlog, ingests the next batch and, every few weeks, searches for new sources. It also does what litwik's
+  own reading does not: it splits pages and carries out approved removals. The app never starts it; Manage sets two of
+  the limits it keeps to and shows what it did (`runs.py`).
+  - The limits live in `wiki.toml`. Manage writes `weekly_cap_percent`, `paused` and `every_weeks`, every other
     line of the file keeping its bytes; the other keys are set in the file:
     ```
     [runs]
     weekly_cap_percent = 50      # share of each week's plan allowance the wiki's runs may use; past it the run stops and asks the user
     total_ceiling_percent = 90   # a run step is not started if it would take the week's total use past this
     weekly_cost_cap_usd = 0      # optional weekly cap in list-price dollars; 0 = none; whichever limit is reached first applies
-    paused = false               # true: the scheduled run does nothing
+    paused = false               # true: the outside run does nothing, and litwik reads no papers into the pages
     [discovery]
     every_weeks = 4              # how often the weekly run also searches for new sources
     last_run = ""                # written by the run: the day it last searched (YYYY-MM-DD)
@@ -297,17 +347,17 @@ else runs by itself in the chain's fixed order. Behind the pages are `builder.py
     `<kb dir>/runs/`: `status.json` for the latest run (written when it starts and when it ends) and
     `history.jsonl`, one line per finished run, with the weekly use before and after, the list-price cost, the
     papers ingested and excluded, the pages made and split, the items flagged, whether it searched, what it
-    stopped on, its digest, and any question it has for you. The Wiki page shows the next start, a question
-    the last run has for you, and each run as one line.
+    stopped on, its digest, and any question it has for you. Manage shows that question and each run as one line.
+    litwik's own readings are recorded there too, marked `"by": "litwik"`.
   - The run's side: `litwik runs show --json` gives the limits as the run applies them, what the wiki's runs have
     used this week (since the last scheduled start) and what the caps leave, the points and dollars a paper,
     whether a search for new sources is due today (three days early counts, so a late run does not push it back a
     week), the last run and the next one; `litwik runs record FILE [--final]` writes `status.json`, adds a finished
     run to the history, and sets `last_run` when the run searched.
-  - **The ingest queue**: papers you want read first, whatever their priority. The run's batch selection
+  - **The ingest queue**: papers you want read first, whatever their priority. The batch selection of either run
     (`litwik batch select`) takes them before the papers it chooses itself, in queue order; a paper screened out of
-    scope is read too, and the full-text reader decides. **Ingest first** on a work queues it, and the Wiki page's record lists the
-    papers that wait, each with where it stands (queued, or being ingested) and Remove. From a terminal: `litwik runs queue add <OpenAlex id | DOI> [--note TEXT]`, `queue remove <id>`,
+    scope is read too, and the full-text reader decides. **Ingest first** on a work queues it, and Manage's Reading queue shows the papers that wait
+    at its top. From a terminal: `litwik runs queue add <OpenAlex id | DOI> [--note TEXT]`, `queue remove <id>`,
     `queue list [--json]`. The id is looked up among the wiki's candidates, and the record kept for the work is
     queued; a paper already in the wiki is refused. The queue is `<kb dir>/runs/queue.jsonl`, one event per line
-    (`add` or `remove`), and the run writes each paper's state to `queue-state.json`.
+    (`add`, `remove` or `skip`), and the run writes each paper's state to `queue-state.json`.

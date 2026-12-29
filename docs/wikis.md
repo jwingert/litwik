@@ -48,7 +48,7 @@ and a bar. One press of **Build** does the rest:
   are on topic, proposes tags with the questions that assign them, and saves each part as it goes. It asks
   nothing: open points are decided by the stated goal. Of what you wrote, the first sentence is the topic (told to
   the screening as "a knowledge base on ...") and the whole text is the brief the draft works from.
-- When the draft is ready the wiki's first update begins by itself ([Build, Database and Wiki](build.md)): the searches, the decision model's
+- When the draft is ready the wiki's first update begins by itself ([Build, Manage and Wiki](build.md)): the searches, the decision model's
   verdict, duplicates, tags, full text and the checks, each step when it is due. The bar's first stretch is the
   draft, the others the lines of the update; the stretch in hand glows while it runs, and the count of searches
   tried moves under it during the draft. Leaving the page does not stop it.
@@ -56,9 +56,9 @@ and a bar. One press of **Build** does the rest:
   titles on each side taken from the tried searches, at most three open choices, each with the option the rules
   already follow as its default); it is kept in `config/start.json` and marks the draft as ready, and the page does
   not show it. The defaults stand. What the draft wrote is on the page, in the parts under the purpose, and can be
-  changed there at any time ("Build, Database and Wiki", below) or through the chat, which has the setup as tools.
+  changed there at any time ([Build, Manage and Wiki](build.md)) or through the chat, which has the setup as tools.
 - The first screening is billed by use when the decision model is. Build does not stop for it: the month's limit
-  holds it (Database), and the page shows the month's spending beside the counts once there is any.
+  holds it (Manage), and the page shows the month's spending beside the counts once there is any.
 - A draft that fails, or a step of the update that fails, is one line under the bar, and the button reads
   **Try again**. Stop ends either.
 - The run is a chat mode of its own, `setup` (`agents.py`): only the setup's tools can change anything in it, they
@@ -89,7 +89,7 @@ pick, one or several, and a field for your own words; Skip has it ask in its rep
 would refuse (a badly named option, an unknown source) goes back to the agent with the reason and is not put to
 you. Your account of goal and coverage is kept in the scope file (`brief`) and is the purpose shown on Build.
 
-What only you can supply (a key for OpenAlex, a decision model's key) shows as one line on Build and on Database
+What only you can supply (a key for OpenAlex, a decision model's key) shows as one line on Build and on Manage
 while it is missing, with the field to paste it into, and never stops the rest.
 
 ## Running the tools

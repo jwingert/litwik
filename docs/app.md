@@ -24,10 +24,10 @@ npm run dev          # development: the app on port 5173, with /api passed to th
 What it has so far:
 
 - A wiki's own address opens its **Library**, or **Build** while nothing is built yet. The navigation shows
-  **Database** once a build has started, and **Wiki** too for a wiki that builds pages.
+  **Manage** once a build has started, and **Wiki** too for a wiki that builds pages.
 - **Library**: every work in scope, filtered by tag, year and kind, or ranked by closeness to a description. A work
-  not read in full yet has **Ingest first**, here, in Search's closest works and on its own page: it goes into the
-  scheduled run's ingest queue (the Wiki page lists it). Each work shows how far it has come, and the status filter keeps
+  not read in full yet has **Ingest first**, here, in Search's closest works and on its own page: it goes to
+  the head of the reading queue (Manage lists it). A line on top says when the library was last updated and links to Manage. Each work shows how far it has come, and the status filter keeps
   one stage: in the wiki, searchable but not in the wiki, full text on disk, or known by its abstract only
   ([Layers](layers.md)). **Missing PDFs** keeps the papers read in full text whose PDF the wiki does not have
   yet, the ones the topic pages cite most first, each with links to its publisher's page (Open source, through
@@ -50,10 +50,10 @@ What it has so far:
   What the search leaves out of a paper's file (its peer-review file and the replies, its back matter) is shown
   after the paper's own text, under headings that are closed and say it is not searched; a link by passage ID
   that leads into one opens it.
-- **Database**: what was built, as numbers; Refresh; the month's spending limit and how sure the screening must
-  be; each update as one line that opens; Rebuild from scratch (section "Build, Database and Wiki").
-- **Wiki**: the wiki's own pages, with links, callouts and embedded figures, under a strip that shows and steers
-  the wiki's update: how many papers are read, when the next update is, Pause, Refresh, and its two settings.
+- **Manage**: how far the wiki has come, its two schedules with Run now, what needs you, the papers read next, the
+  spending limits, and what was done ([Build, Manage and Wiki](build.md)).
+- **Wiki**: the wiki's own pages, with links, callouts and embedded figures, under a line that says how many
+  papers are read and when the next are, and links to Manage.
 - **Write**: documents that cite the corpus, written on a page as in Word. A toolbar sets paragraph styles, fonts,
   sizes, colours, alignment, indents, spacing and lists; dialogs set a paragraph's indents and spacing and the
   page's paper, margins, body text, header, footer and page numbers; there is no markup to type. The sheet shows
@@ -155,8 +155,8 @@ What it has so far:
   any other OpenAI-compatible endpoint, added, changed and removed here. Each connection shows which seats it can
   fill, where what a model reads is sent, and its models with prices.
 - **Build**: what the wiki is about, Database or Database + wiki, the two models, one button, and the build's
-  progress as a bar (section "Build, Database and Wiki").
+  progress as a bar ([Build, Manage and Wiki](build.md)).
 
-The app reads the wiki's pages and the knowledge base. It writes your documents and, from Build, Database and Wiki, a
+The app reads the wiki's pages and the knowledge base. It writes your documents and, from Build and Manage, a
 few of the wiki's settings; a Claude Code chat that you let make changes can change files after asking.
 Node.js is needed to build it, not to run it.

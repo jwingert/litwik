@@ -3,7 +3,7 @@
 Part of litwik's documentation; the short introduction is the [README](../README.md).
 
 ```
-litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES]
+litwik service [--port 8765] [--only NAME ...] [--open] [--online] [--idle MINUTES] [--no-schedule]
 litwik open [--print] [--port 8765]
 litwik stop [--force] [--port 8765]
 
@@ -29,6 +29,10 @@ computer only (127.0.0.1):
   agent that connects here shares the loaded models instead of starting its own copy.
 
 - `/`: the app ([The app](app.md)), when it has been built.
+
+**Keeping the wikis current.** While it runs, the service updates each wiki's library and reads papers into its pages at
+the wiki's set times; the rules stand in [Build, Manage and Wiki](build.md), under Schedules. `--no-schedule` starts
+nothing by the clock, for a second service on the same wikis.
 
 **Stopping it.** Closing the browser leaves the service running. `litwik stop`, or **Stop litwik** at the foot of the
 app's side bar, asks it to exit (`POST /api/service/stop`): open chats end and the inbox watcher closes, as with Ctrl+C.
@@ -208,7 +212,7 @@ text) is best for exact findings, numbers, methods and anything to cite.
   holds it to the choice: its search is kept to that layer, the other system's tools and files are refused.
   The choice never grants anything the chat's permissions would not.
 - The choice can change from one message to the next in the same chat. "The wiki" needs the wiki's pages indexed
-  (the Wiki page's Refresh does it); until then the agent lists and reads pages instead.
+  (a library update does it: Manage, Run now); until then the agent lists and reads pages instead.
 
 Either kind can change the documents you write, in a chat you let make changes: `document_outline` gives a draft
 block by block with ids, and `edit_document` inserts, rewrites or deletes blocks, adds a citation after given

@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { WikiInfo } from '../api';
-import type { Ended, Need, Progress } from '../updatesApi';
+import type { Ended, Need, PagesSchedule, Progress } from '../updatesApi';
 import type { DraftProgress } from './build';
-import { barParts, barState, builtNumbers, chatMoves, chosenPath, databaseStats, dayOf, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches } from './layout';
+import { barParts, barState, builtNumbers, chatMoves, chosenPath, databaseStats, draftPart, fraction, hasStarted, homeOf, movedText, navItems, needLink, needsFor, needText, pagesText, promptOf, promptParts, promptProblem, sentence, signed, stretchLabel, stretches, updatedText } from './layout';
 
 const wiki = (over: Partial<Pick<WikiInfo, 'started' | 'has_wiki'>> & { candidates?: number }): Pick<WikiInfo, 'started' | 'works' | 'has_wiki'> => ({
   works: { included: 0, ingested: 0, with_embedding: 0, candidates: over.candidates ?? 0 },
@@ -223,7 +223,31 @@ describe('what was built, and what an update moved', () => {
     expect(movedText(moved({}))).toBe('no change');
     expect(signed(1240)).toBe('+1,240');
     expect(signed(-4)).toBe('−4');
-    expect(dayOf('2026-11-25 10:02:11')).toBe('2026-11-25');
+  });
+});
+
+describe('the lines that link to Manage', () => {
+  beforeEach(() => void vi.useFakeTimers({ now: new Date('2026-12-28T12:00:00') })); // (a day of another year is shown with its year)
+  afterEach(() => void vi.useRealTimers());
+
+  it('updatedText: the day of an update, and what it moved in scope', () => {
+    const ended = (in_scope: number): Ended => ({
+      id: 'u', ended: '2026-12-27 07:12:00', state: 'done', lines: [],
+      moved: { candidates: 40, in_scope, searchable: 0, pages: 0 }, now: { candidates: 0, in_scope: 0, searchable: 0, pages: 0 },
+    });
+    expect(updatedText(ended(9))).toBe('Updated Dec 27 · 9 new');
+    expect(updatedText(ended(0))).toBe('Updated Dec 27');
+    expect(updatedText(ended(-4))).toBe('Updated Dec 27');
+    expect(updatedText(undefined)).toBe('');
+  });
+
+  it('pagesText: one state of page reading', () => {
+    const plan = (over: Partial<PagesSchedule> = {}): PagesSchedule => ({ on: true, next: '2027-01-03T12:00:00', why: '', outside: '', job: '', stage: '', spent_usd: 0, ...over });
+    expect(pagesText(plan({ job: 'j', on: false }))).toBe('Reading');
+    expect(pagesText(plan({ on: false, next: null, outside: '2026-12-27' }))).toBe('Paused');
+    expect(pagesText(plan())).toBe('Next Sun, Jan 3');
+    expect(pagesText(plan({ outside: '2026-12-27' }))).toBe('Outside run Dec 27');
+    expect(pagesText(undefined)).toBe('');
   });
 });
 
@@ -241,10 +265,9 @@ describe('a failure in words', () => {
 describe('what needs the person', () => {
   const need = (over: Partial<Need>): Need => ({ id: 'decision', kind: 'key', text: '', to: 'agents', ...over });
 
-  it('puts each thing on the page it concerns', () => {
+  it('leaves the PDFs to the pages that list them, on Build', () => {
     const all = [need({}), need({ id: 'pdfs', kind: 'pdfs', to: 'library' }), need({ id: 'money', kind: 'money', to: 'limit' }), need({ id: 'sign-in', kind: 'sign-in' })];
-    expect(needsFor('build', all).map((n) => n.id)).toEqual(['decision', 'money', 'sign-in']);
-    expect(needsFor('wiki', all).map((n) => n.id)).toEqual(['pdfs', 'sign-in']);
+    expect(needsFor(all).map((n) => n.id)).toEqual(['decision', 'money', 'sign-in']);
   });
 
   it('links to another page only for what is settled there', () => {

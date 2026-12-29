@@ -2,9 +2,10 @@
    brief, how far a build has come, and what an update moved. */
 
 import type { WikiInfo } from '../api';
-import type { Ended, Need, Progress, UpdateInfo } from '../updatesApi';
+import type { Ended, Need, PagesSchedule, Progress, UpdateInfo } from '../updatesApi';
 import type { DraftProgress } from './build';
 import { switchPath } from './chat';
+import { dateText, nextText } from './runs';
 
 export type NavItem = 'library' | 'manage' | 'wiki' | 'write' | 'agents' | 'servers' | 'build';
 
@@ -162,9 +163,19 @@ export function movedText(entry: Pick<Ended, 'moved'>): string {
   return entry.moved.candidates ? `${signed(entry.moved.candidates)} found` : 'no change';
 }
 
-/** The day of a recorded time ("2026-11-25 10:02:11" or ISO 8601): 2026-11-25. */
-export function dayOf(when: string): string {
-  return when.slice(0, 10);
+/** The Library's line on its latest update: "Updated Dec 27 · 9 new", the count only when works came into scope; '' without one. */
+export function updatedText(entry: Ended | undefined): string {
+  if (!entry) return '';
+  const added = entry.moved.in_scope;
+  return `Updated ${dateText(entry.ended)}${added > 0 ? ` · ${added.toLocaleString('en-US')} new` : ''}`;
+}
+
+/** The Wiki page's word on the reading of papers: at work, off, held back by an outside run, or when it starts next. */
+export function pagesText(plan: PagesSchedule | undefined): string {
+  if (!plan) return '';
+  if (plan.job) return 'Reading';
+  if (!plan.on) return 'Paused';
+  return plan.outside ? `Outside run ${dateText(plan.outside)}` : nextText(plan);
 }
 
 /** Where a thing only the person can supply is settled, when that is another page. Keys, models and missing pieces are
@@ -175,10 +186,9 @@ export function needLink(wiki: string, need: Pick<Need, 'to' | 'kind'>): { to: s
   return null;
 }
 
-/** Which of the things that need the person a page shows, beside Manage, which shows them all: PDFs and a sign-in
-    belong to the Wiki page, everything but the PDFs to Build. */
-export function needsFor(page: 'build' | 'wiki', needs: Need[]): Need[] {
-  return needs.filter((n) => (page === 'wiki' ? n.kind === 'pdfs' || n.kind === 'sign-in' : n.kind !== 'pdfs'));
+/** Which of the things that need the person Build shows: all but the PDFs. Manage shows them all. */
+export function needsFor(needs: Need[]): Need[] {
+  return needs.filter((n) => n.kind !== 'pdfs');
 }
 
 /** A need in a few words, for its line. */

@@ -185,7 +185,7 @@ export function BuildView(): JSX.Element {
     <div className="page lean">
       <h1>{wiki.title}</h1>
       <ScopeEditor wiki={name} saved={builder.data} focus={focus.data} draft={draft} locked={active || saving} onChange={setEdited} />
-      <Needs wiki={name} needs={needsFor('build', page?.needs ?? [])} />
+      <Needs wiki={name} needs={needsFor(page?.needs ?? [])} />
       {noAgent ? (
         <div className="needs">
           <div className="need">

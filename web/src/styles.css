@@ -4616,7 +4616,7 @@ mark {
   border-radius: var(--radius-sm);
 }
 
-/* ------------------------------------------------------------------ the lean pages: Build, the Wiki page's strip */
+/* ------------------------------------------------------------------ the lean pages: Build, the Wiki page's line */
 .lean {
   max-width: 760px;
 }
@@ -5736,11 +5736,6 @@ a.funnel__step:hover {
   margin-top: 8px;
 }
 
-.record {
-  margin-top: 16px;
-  overflow: hidden;
-}
-
 .record__line + .record__line {
   border-top: 1px solid var(--border);
 }
@@ -5815,7 +5810,7 @@ a.funnel__step:hover {
   flex: 1;
 }
 
-/* Wiki: the strip above the pages */
+/* Wiki: the line above the pages */
 .wikiview {
   display: flex;
   flex-direction: column;
@@ -5829,64 +5824,19 @@ a.funnel__step:hover {
 }
 
 .strip {
-  padding: 8px 20px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-
-.strip__row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
   font-size: 13px;
 }
 
 .strip__count b {
   font-size: 15px;
   font-variant-numeric: tabular-nums;
-}
-
-.strip__space {
-  flex: 1;
-}
-
-.strip .lean__progress,
-.strip .needs {
-  margin-top: 8px;
-}
-
-.strip__settings {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 22px;
-  margin-top: 10px;
-  font-size: 13px;
-}
-
-.strip__settings label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-2);
-}
-
-.strip__settings .input {
-  width: 64px;
-  padding: 3px 6px;
-}
-
-.strip__record {
-  max-height: 40vh;
-  margin-top: 8px;
-  overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-
-.strip__record:empty {
-  display: none;
 }
 
 /* a new wiki */

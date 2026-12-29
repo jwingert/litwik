@@ -21,8 +21,8 @@ const HEADINGS: Record<string, string> = {
   meta: 'Lists and maps',
 };
 
-/** Wiki: the wiki's own pages, readable here as in Obsidian, under the strip that shows and steers its update (a lab
-    server wiki has no strip: it is updated on the server). */
+/** Wiki: the wiki's own pages, readable here as in Obsidian, under a line on its reading that links to Manage (a
+    lab server wiki has no such line: it is updated on the server). */
 export function WikiView(): JSX.Element {
   const wiki = useOutletContext<WikiInfo>();
   const { slug } = useParams();
