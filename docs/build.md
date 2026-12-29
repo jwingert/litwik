@@ -182,8 +182,8 @@ and `/api/spend`.
     archived before it is replaced.
   - *Skipping.* **×** on a paper that nobody requested passes it over: litwik does not pick it again, it stays in
     scope, and **Ingest first** brings it back. The requests of lab members do not.
-  - *What is left out.* Papers with no full text in PubMed Central stay in the Library and its list of missing PDFs. A
-    paper the reader finds out of scope is not taken in; one that could go either way waits on Manage. A rewritten topic
+  - *What is left out.* Papers with no full text in PubMed Central are not read: they stay in the Library, under
+    **Missing full text** while only their abstract is known. A paper the reader finds out of scope is not taken in; one that could go either way waits on Manage. A rewritten topic
     page that lost something the old one had, or kept a problem its review found, is not published; it is tried once more, then
     named in the digest. New topic pages are suggested on Manage, not made.
   - *Two limits*, both set under Spending on Manage:
