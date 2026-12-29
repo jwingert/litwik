@@ -76,8 +76,6 @@ got = review.review([blank | {"anchor": "p1", "original": "One.", "revised": "On
                     [{"id": "p1", "kind": "paragraph"}])
 check([(i["kind"], i.get("structural", False)) for i in got] == [("comment", True), ("added", False)] and got[1]["text"] == "Retyped without tracking.",
       "a joined paragraph is reported; an unanchored paragraph that was sent is not an addition, a new one is")
-check([(d["op"], d["text"]) for d in review.inline_diff("a b c", "a x c")] == [("same", "a "), ("del", "b"), ("ins", "x"), ("same", " c")],
-      "a word-level diff for display")
 M = review.NOTE_MARK  # how a footnote's number reads in a paragraph's text from Word
 NOTED = ('<p data-id="p1">Movement <strong>suppresses</strong> responses<span data-footnote="true" data-id="f1">In <em>mouse</em> cortex.</span> during locomotion.</p>')
 NOTED_SENT = f"Movement suppresses responses{M} during locomotion."
@@ -222,17 +220,18 @@ print("\n== 3. Reading a reviewed copy")
 status, state = upload(T / "from-a.docx", "Round trip - Reviewer A.docx", 1)
 items = state["returned"][0]["items"] if status == 200 else []
 kinds = [(i["kind"], i.get("unit") or i.get("after")) for i in items]
-check(status == 200 and kinds == [("edit", "p1"), ("comment", "p2"), ("added", "p2"), ("removed", "p3"), ("edit", "l1"), ("edit", "c2")],
+check(status == 200 and kinds == [("edit", "p1"), ("edit", "p1"), ("comment", "p2"), ("added", "p2"), ("removed", "p3"), ("edit", "l1"), ("edit", "c2")],
       f"the reviewer's work is read as items in order; the reference list is not taken for additions: {kinds}")
-if len(items) != 6:
+if len(items) != 7:
     print("\nthe items are not as expected, so the rest cannot run")
     server.should_exit = True
     sys.exit(1)
-e1, c1, a1, r1, e2, e3 = items
-check(e1["revised"] == "Movement strongly suppresses tone-evoked responses in mouse auditory cortex (Schneider et al. 2014)."
-      and e1["author"] == "Reviewer A" and e1["date"] == "2026-11-20" and not e1["untracked"] and e1["where"].startswith("Movement suppresses"),
-      "an edited paragraph gives the text before and after, who, when, and where it is")
-check([(d["op"], d["text"].strip()) for d in e1["diff"] if d["op"] != "same"] == [("ins", "strongly"), ("del", "A second sentence follows here.")], "and a diff to show")
+e1, e1b, c1, a1, r1, e2, e3 = items
+check(e1["revised"] == "Movement strongly suppresses tone-evoked responses in mouse auditory cortex (Schneider et al. 2014). A second sentence follows here."
+      and e1b["revised"] == "Movement suppresses tone-evoked responses in mouse auditory cortex (Schneider et al. 2014)."
+      and all(e["author"] == "Reviewer A" and e["date"] == "2026-11-20" and not e["untracked"] and e["where"].startswith("Movement suppresses") for e in (e1, e1b)),
+      "each edit of a paragraph gives the text before and after it alone, who, when, and where it is")
+check([e["diff"] for e in (e1, e1b)] == [[{"op": "ins", "text": "strongly "}], [{"op": "del", "text": " A second sentence follows here."}]], "and a diff to show")
 check(a1["text"] == "A paragraph the reviewer added." and a1["author"] == "Reviewer A" and c1["text"] == "Both excitatory and inhibitory?"
       and c1["quote"].startswith("Locomotion scales down") and r1["sent"] == "This paragraph will be removed by the reviewer." and r1["tracked"],
       "an added paragraph, a comment with the text it is on, and a removed paragraph")
@@ -240,10 +239,11 @@ check(call(f"{D}/reviews/1/returned", {"name": "x.docx", "data": base64.b64encod
       and call(f"{D}/reviews/9/returned", {"name": "x.docx", "data": "UEs="})[0] == 404, "a file that is not a .docx, or an unknown round, is refused")
 
 print("\n== 4. Deciding")
-r = decide(e1["id"], "accept")
-check(r["outcome"] == "accepted" and f'<p data-id="p1" style="text-align: justify">Movement strongly <strong>suppresses</strong> tone-evoked responses in mouse auditory cortex '
+first_half = decide(e1["id"], "accept")
+r = decide(e1b["id"], "accept")
+check(first_half["outcome"] == r["outcome"] == "accepted" and f'<p data-id="p1" style="text-align: justify">Movement strongly <strong>suppresses</strong> tone-evoked responses in mouse auditory cortex '
       f'<span data-cite="{KEY}#p7"></span>.</p>' in draft() and r["html"] == draft() and r["stamp"] != saved["stamp"],
-      "accepting an edit changes the draft, with its formatting, the citation and the passage it rests on intact")
+      "accepting both edits changes the draft, with its formatting, the citation and the passage it rests on intact")
 r = decide(a1["id"], "accept")
 check(re.search(r'to layer 2/3 neurons\.</p>\n<p data-id="\w+">A paragraph the reviewer added\.</p>\n<p data-id="p3">', draft()), "an added paragraph goes in after the one it followed, with an id of its own")
 r = decide(r1["id"], "accept")
@@ -255,7 +255,7 @@ check(r["outcome"] == "accepted" and '<td><p data-id="c2">cell two edited</p></t
 decide(c1["id"], "resolve")
 status, state = call(f"{D}/reviews/1")
 decisions = {k: v["outcome"] for k, v in state["returned"][0]["decisions"].items()}
-check(decisions == {e1["id"]: "accepted", a1["id"]: "accepted", r1["id"]: "accepted", e2["id"]: "rejected", e3["id"]: "accepted", c1["id"]: "resolved"}
+check(decisions == {e1["id"]: "accepted", e1b["id"]: "accepted", a1["id"]: "accepted", r1["id"]: "accepted", e2["id"]: "rejected", e3["id"]: "accepted", c1["id"]: "resolved"}
       and call(f"{D}/reviews")[1][0]["open"] == 0, "each decision is recorded, and the round shows nothing left open")
 decide(e2["id"], "reopen")
 check(call(f"{D}/reviews")[1][0]["open"] == 1 and call(f"{D}/reviews/1/decide", {"returned": 0, "item": "nope", "decision": "accept"})[0] == 404
@@ -340,15 +340,20 @@ try {
     check(status == 200 and state["n"] == 2, "a copy sent in without naming its round is filed under the round it was made from")
     w_items = state["returned"][0]["items"] if status == 200 else []
     w_kinds = sorted((i["kind"], i.get("unit") or i.get("after") or "") for i in w_items)
-    check(status == 200 and [k for k, _ in w_kinds] == ["added", "comment", "edit"], f"Word's own tracked changes and comment are read, and nothing else: {w_kinds}")
-    edit = next((i for i in w_items if i["kind"] == "edit"), None)
-    if edit:
-        r = decide(edit["id"], "accept", 0, 2)
-        check(r["outcome"] == "in part" and "their Fig. 2" in r["why"] and "citation" in r["why"]
+    check(status == 200 and [k for k, _ in w_kinds] == ["added", "comment", "edit", "edit"], f"Word's own tracked changes and comment are read, and nothing else: {w_kinds}")
+    w_edits = [i for i in w_items if i["kind"] == "edit"]
+    if len(w_edits) == 2:
+        word, cited = w_edits
+        r = decide(word["id"], "accept", 0, 2)
+        check(r["outcome"] == "accepted"
               and f'Movement robustly <strong>suppresses</strong> tone-evoked responses in mouse auditory cortex <span data-cite="{KEY}#p7"></span>.' in draft(),
-              f"accepting Word's edit changes the prose, and leaves the change inside the citation to the author: {r['why'][:80]}...")
-        check(call(f"{D}/reviews")[1][1]["returned"][0]["open"] == 3, "an edit applied in part stays open until it is finished by hand")
-        check(decide(edit["id"], "resolve", 0, 2)["outcome"] == "resolved" and call(f"{D}/reviews")[1][1]["returned"][0]["open"] == 2, "and can then be marked done")
+              f"accepting Word's edit of a word changes the prose: {r['outcome']}")
+        before = draft()
+        r = decide(cited["id"], "accept", 0, 2)
+        check(r["outcome"] == "by hand" and "their Fig. 2" in r["why"] and "citation" in r["why"] and draft() == before,
+              f"the change inside the citation is left to the author: {r['why'][:80]}...")
+        check(call(f"{D}/reviews")[1][1]["returned"][0]["open"] == 3, "an edit left to apply by hand stays open until it is finished")
+        check(decide(cited["id"], "resolve", 0, 2)["outcome"] == "resolved" and call(f"{D}/reviews")[1][1]["returned"][0]["open"] == 2, "and can then be marked done")
     added = next((i for i in w_items if i["kind"] == "added"), None)
     if added:
         r = decide(added["id"], "accept", 0, 2)

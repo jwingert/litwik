@@ -18,6 +18,9 @@ text has changed.
 Reading: `read(path)` gives every paragraph with the text as sent ("original": deletions kept, insertions left out)
 and as the reviewer left it ("revised"), the tracked changes, and the comments.
 
+Splitting: `hunks(sent, kept, changes)` makes single edits of what was done to a paragraph, each a place in the text
+as sent and the words that go there, and `review` lists them as the items the author decides on, one by one.
+
 Merging: `merge_inline(block, sent_text, revised_text)` carries the reviewer's changes from Word's plain text into
 the block of the draft, word by word, keeping its formatting. A change that falls on something the plain text does
 not have in the same form, such as a formatted citation, is not guessed at: it is named and left for the author.
@@ -27,9 +30,11 @@ from __future__ import annotations
 
 import collections
 import difflib
+import itertools
 import re
 import zipfile
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from pathlib import Path
 
 from .docxread import part  # a part of a Word file, refused when it would unpack to too much
@@ -86,13 +91,14 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
 
     {"anchor": "lwb3" or None, "original": text as sent, "revised": text as the reviewer left it,
      "changes": [{"kind": "ins" | "del", "text", "author", "date", "at": position in "original"}],
-     "comments": [{"id", "author", "date", "text", "quote": the text commented on}],
+     "comments": [{"id", "author", "date", "text", "quote": the text commented on, "start", "end": its place in "original"}],
      "inserted": the whole paragraph is new, "deleted": the whole paragraph was removed,
      "note": the paragraph is a footnote's text, "equations": the XML of each of its equations (see _equations)}
 
     The paragraphs of the body come first, then those of the footnotes. In a paragraph's text, a footnote's number
     reads as NOTE_MARK. Changes by an author in `accept` are taken as made: their insertions are plain text, their
-    deletions are gone.
+    deletions are gone. Text one person put in and another took out again was never sent and is not in the result, so
+    it is in neither text.
     """
     with zipfile.ZipFile(path) as z:
         comments = _comments(z)
@@ -101,7 +107,7 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
     out: list[dict] = []
     if body is None:
         return out
-    open_comments: dict[str, list[str]] = {}  # a comment's range can run across paragraphs
+    open_comments: dict[str, dict] = {}  # a comment's range can run across paragraphs: {"para", "start", "words"}
     found = [(p, False) for p in body.iter(f"{W}p")]
     for note in notes.iter(f"{W}footnote") if notes is not None else []:
         if _attr(note, "type") in ("", "normal"):  # not the rule that separates the notes from the text
@@ -111,6 +117,15 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
                 "joined": None, "note": in_note, "equations": _equations(p)}
         seen: list[str] = []
 
+        def comment(cid: str) -> None:
+            """The comment `cid` ends here: at the end of its range, or at its reference when it has no range."""
+            if cid in comments and cid not in seen:
+                seen.append(cid)
+                end = len(para["original"])
+                was = open_comments.pop(cid, {"para": para, "start": end, "words": []})
+                para["comments"].append(comments[cid] | {"quote": "".join(was["words"]).strip(),
+                                                         "start": was["start"] if was["para"] is para else 0, "end": end})
+
         def walk(node, state: tuple[str, str, str] | None) -> None:
             tag = node.tag
             if tag in (f"{W}ins", f"{W}moveTo"):
@@ -118,7 +133,8 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
             elif tag in (f"{W}del", f"{W}moveFrom"):
                 if _attr(node, "author") in accept:
                     return  # an accepted deletion: this text is no longer part of the document
-                state = ("del", _attr(node, "author"), _attr(node, "date")[:10])
+                # put in by one person and taken out by another: no text of it is read, but a comment in it is
+                state = ("gone" if state and state[0] in ("ins", "gone") else "del", _attr(node, "author"), _attr(node, "date")[:10])
             elif tag == f"{W}pPr":
                 # a tracked paragraph mark lives here; the text runs tell us what changed, except for one case:
                 # a deleted mark with the text on both sides kept means two paragraphs were joined
@@ -131,19 +147,13 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
                 if para["anchor"] is None and name.startswith(BOOKMARK) and len(name) > len(BOOKMARK):
                     para["anchor"] = name[len(BOOKMARK):]
             elif tag == f"{W}commentRangeStart":
-                open_comments[_attr(node, "id")] = []
-            elif tag == f"{W}commentRangeEnd":
-                cid = _attr(node, "id")
-                if cid in comments and cid not in seen:
-                    seen.append(cid)
-                    para["comments"].append(comments[cid] | {"quote": "".join(open_comments.pop(cid, [])).strip()})
-            elif tag == f"{W}commentReference":
-                cid = _attr(node, "id")
-                if cid in comments and cid not in seen:  # a comment with no range of its own
-                    seen.append(cid)
-                    para["comments"].append(comments[cid] | {"quote": "".join(open_comments.pop(cid, [])).strip()})
+                open_comments[_attr(node, "id")] = {"para": para, "start": len(para["original"]), "words": []}
+            elif tag in (f"{W}commentRangeEnd", f"{W}commentReference"):
+                comment(_attr(node, "id"))
             text = {f"{W}t": node.text or "", f"{W}delText": node.text or "", f"{W}tab": "\t", f"{W}br": "\n",
                     f"{W}noBreakHyphen": "-", f"{W}footnoteReference": NOTE_MARK}.get(tag)
+            if state and state[0] == "gone":
+                text = None
             if text and in_note and not para["original"] and not para["revised"]:
                 text = text.lstrip()  # the space Word puts between a note's number and its words
             if text:
@@ -159,8 +169,8 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
                     para["original"] += text
                 if kind != "del":
                     para["revised"] += text
-                    for quote in open_comments.values():
-                        quote.append(text)
+                    for c in open_comments.values():
+                        c["words"].append(text)
             for child in node:
                 walk(child, state)
 
@@ -173,17 +183,126 @@ def read(path: str | Path, accept: set[str] | frozenset[str] = frozenset()) -> l
     return out
 
 
+def shared(a: str, b: str) -> int:
+    """How many characters the two texts have in common from their start."""
+    return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+
+
+def without_repeat(sent: str, kept: str) -> int:
+    """Where the text that only repeats the paragraph's own ending starts in `kept`; len(kept) when there is none."""
+    if sent == kept:
+        return len(kept)
+
+    def score(text: str) -> int:
+        return min(shared(sent, text) + shared(sent[::-1], text[::-1]), len(sent), len(text)) - abs(len(text) - len(sent))
+
+    most = shared(sent[::-1], kept[::-1])
+    fits = [n for n in range(1, most + 1) if kept[:-n].endswith(kept[len(kept) - min(n, 10):])]
+    best = max([0, *fits], key=lambda n: (score(kept[:len(kept) - n]), -n))
+    return len(kept) - best if kept[len(kept) - best:].strip() else len(kept)
+
+
+def _opcodes(a: str, b: str) -> list[tuple[str, int, int, int, int]]:
+    """How text `a` becomes text `b`, token by token, as SequenceMatcher's opcodes in character positions."""
+    x, y = TOKEN.findall(a), TOKEN.findall(b)
+    at_x, at_y = [0, *itertools.accumulate(map(len, x))], [0, *itertools.accumulate(map(len, y))]
+    return [(op, at_x[i1], at_x[i2], at_y[j1], at_y[j2])
+            for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, x, y, autojunk=False).get_opcodes()]
+
+
+def hunks(sent: str, kept: str, changes: list[dict]) -> tuple[list[dict], str, Callable[[int], int]]:
+    """The single edits a reviewer made to one paragraph.
+
+    `sent` is the paragraph as sent; `kept` its text in the returned copy with deletions kept and insertions left out
+    (read()'s "original"); `changes` its tracked changes. Returns
+      the edits, in order: {"start", "end", "new", "author", "date", "untracked"}, sent[start:end] is replaced by "new";
+      the text at the end of `kept` that only repeats the paragraph's own ending ("" when there is none);
+      a function that gives the position in `sent` for a position in `kept`.
+    Where `kept` differs from `sent`, something was changed without tracking: that is an edit with no author. A tracked
+    deletion that touches such words belongs to that edit, so that no edit takes out words that were never sent. No
+    two edits overlap, except where the repeated ending was itself edited.
+    """
+    cut = without_repeat(sent, kept)
+    ops = _opcodes(sent, kept[:cut])
+
+    def at(x: int) -> int:
+        if x > cut:
+            return max(0, len(sent) - (len(kept) - x))
+        for op, i1, i2, j1, j2 in ops:
+            if x <= j2:
+                return i1 + (x - j1) if op == "equal" else i1 if x == j1 else i2
+        return len(sent)
+
+    found = [(i1, i2, j1, j2) for op, i1, i2, j1, j2 in ops if op != "equal" and (sent[i1:i2].strip() or kept[j1:j2].strip())]
+    gone = [(c["at"], c["at"] + len(c["text"])) for c in changes if c["kind"] == "del"]
+    taken: set[int] = set()  # where the tracked deletions start that are part of a region
+    grown = []
+    for i1, i2, j1, j2 in found:
+        for x, y in ((x, min(y, cut)) for x, y in gone):
+            if x < j2 and y > j1:
+                taken.add(x)
+                i1, i2, j1, j2 = min(i1, at(x)), max(i2, at(y)), min(j1, x), max(j2, y)
+        grown.append((i1, i2, j1, j2))
+    regions: list[tuple[int, int, int, int]] = []
+    for r in sorted(grown, key=lambda r: (r[2], r[0])):
+        if regions and (r[2] < regions[-1][3] or r[0] < regions[-1][1]):
+            last = regions.pop()
+            r = (min(last[0], r[0]), max(last[1], r[1]), min(last[2], r[2]), max(last[3], r[3]))
+        regions.append(r)
+
+    edits: list[dict] = []
+    for i1, i2, j1, j2 in regions:
+        put = collections.defaultdict(str)
+        for c in changes:
+            if c["kind"] == "ins":
+                put[c["at"]] += c["text"]
+        new = "".join((put[x] if x > j1 else "") + ("" if any(a <= x < b for a, b in gone) else kept[x]) for x in range(j1, j2))
+        edits.append({"start": i1, "end": i2, "new": new, "author": "", "date": "", "untracked": True})
+    before: dict | None = None  # the tracked edit before this one
+    for c in changes:
+        x = c["at"]
+        if x in taken if c["kind"] == "del" else any(j1 < x < j2 for _, _, j1, j2 in regions):
+            continue
+        start = end = at(x)
+        if c["kind"] == "del":
+            end = at(x + len(c["text"]))
+            if x == cut and x + len(c["text"]) < len(kept):  # inside the repeated ending: the same words of the ending as sent
+                start = max(0, len(sent) - (len(kept) - x))
+            # words taken out without tracking just before these are an edit of their own
+            start = max([start, *(i2 for i1, i2, j1, j2 in regions if j1 == j2 == x and i1 == start)])
+            end = max(start, end)
+        text = c["text"] if c["kind"] == "ins" else ""
+        if before and before["author"] == c["author"] and start >= before["end"] and re.fullmatch(r"\w*", sent[before["end"]:start]) \
+                and not any(i1 < start and i2 > before["end"] for i1, i2, _, _ in regions):
+            before["new"] += sent[before["end"]:start] + text
+            before["end"], before["date"] = end, max(before["date"], c["date"])
+            continue
+        before = {"start": start, "end": end, "new": text, "author": c["author"], "date": c["date"], "untracked": False}
+        edits.append(before)
+    edits = sorted((e for e in edits if e["new"] != sent[e["start"]:e["end"]]), key=lambda e: (e["start"], e["end"]))
+    # words taken out from between two spaces take one of them along, unless another edit touches them: the two
+    # together could then join words
+    for e in edits:
+        if not e["new"] and e["start"] and sent[e["start"] - 1] == " " == sent[e["end"]:e["end"] + 1] \
+                and not any(o is not e and (o["start"] == e["end"] or o["end"] == e["start"]) for o in edits):
+            e["end"] += 1
+    return edits, kept[cut:], at
+
+
 def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[dict]:
     """What a reviewer did, as items the author decides on, in document order.
 
     `sent` and `returned` are read() of the file that went out and of the one that came back; `units` are the
     anchored units of the draft as sent. An item is one of:
-      {"kind": "edit", "unit": id, "sent": text, "revised": text, "changes": [...], "untracked": bool}
+      {"kind": "edit", "unit": id or None, "sent": text, "revised": the text with only this edit made, "start", "end",
+       "old": sent[start:end], "new": what replaces it, "author", "date"}
       {"kind": "added", "after": unit id or None, "text": ..., "author", "date"}
       {"kind": "removed", "unit": id, "sent": text, "tracked": bool}
-      {"kind": "comment", "unit": id or None, "author", "date", "text", "quote"}
+      {"kind": "comment", "unit": id or None, "author", "date", "text", "quote", "start", "end": its place in the text as sent}
       {"kind": "equation", "unit": id, "index": k, "sent_xml": ..., "revised_xml": ...}   the k-th equation changed
       {"kind": "equation", "unit": id, "index": None}   equations were added to or removed from the paragraph
+    Every item but a comment has "untracked": whether any of it was done without change tracking. A paragraph that came
+    back with its own ending repeated has that text as p["repeat"] in `returned`; the repeat is no item.
     """
     def flat(text: str) -> str:
         return " ".join(text.split())
@@ -214,41 +333,44 @@ def review(sent: list[dict], returned: list[dict], units: list[dict]) -> list[di
         unit = p["anchor"] if p["anchor"] in known else None
         who = {"author": ", ".join(sorted({c["author"] for c in p["changes"] if c["author"]})),
                "date": max((c["date"] for c in p["changes"]), default="")}
-        if p.get("note"):
-            who["note"] = True  # the item is about a footnote's text
+        note = {"note": True} if p.get("note") else {}  # the item is about a footnote's text
+        who |= note
         if unit:
             found.add(unit)
             last = unit
+        placed: list[tuple[int, int, dict]] = []  # (where it is in the paragraph, edits before comments, the item)
+        at = None
+        if unit or p["loose"]:
             was = sent_text.get(unit, p["original"])
-            untracked = flat(was) != flat(p["original"])
-            if p["deleted"]:
-                items.append({"kind": "removed", "unit": unit, "sent": was, "tracked": True} | who)
-            elif p["changes"] or untracked:
-                items.append({"kind": "edit", "unit": unit, "sent": was, "revised": p["revised"], "changes": p["changes"],
-                              "untracked": untracked} | who)
-            before, after = sent_equations.get(unit, []), p.get("equations", [])
-            if not p["deleted"] and unit in sent_equations and before != after:
-                if len(before) == len(after):
-                    items += [{"kind": "equation", "unit": unit, "index": k, "sent_xml": x, "revised_xml": y} | who
-                              for k, (x, y) in enumerate(zip(before, after)) if x != y]
-                else:
-                    items.append({"kind": "equation", "unit": unit, "index": None} | who)
-        elif p["loose"]:
-            if p["changes"]:  # a change in a table, code, a caption or the reference list: shown, applied by hand
-                items.append({"kind": "edit", "unit": None, "sent": p["original"], "revised": p["revised"], "changes": p["changes"],
-                              "untracked": False} | who)
+            edits, p["repeat"], at = hunks(was, p["original"], p["changes"])
+            if unit and p["deleted"]:
+                items.append({"kind": "removed", "unit": unit, "sent": was, "tracked": True, "untracked": False} | who)
+            else:  # in a table, code, a caption or the reference list (no unit): shown, applied by hand
+                placed += [(e["start"], 0, {"kind": "edit", "unit": unit, "sent": was, "revised": was[:e["start"]] + e["new"] + was[e["end"]:],
+                                            "old": was[e["start"]:e["end"]]} | e | note) for e in edits]
         elif p["revised"].strip():
-            items.append({"kind": "added", "after": last, "text": p["revised"].strip()} | who)
+            items.append({"kind": "added", "after": last, "text": p["revised"].strip(), "untracked": not p["inserted"]} | who)
+        close = len(sent_text.get(unit or last, ""))  # the end of the paragraph that a comment with no place of its own names
+        for c in p["comments"]:
+            end = at(c["end"]) if unit else close
+            start = min(at(c["start"]), end) if unit else close
+            placed.append((start, 1, {"kind": "comment", "unit": unit or last, "author": c["author"], "date": c["date"], "text": c["text"],
+                                      "quote": c["quote"], "start": start, "end": end} | note))
+        items += [item for _, _, item in sorted(placed, key=lambda x: x[:2])]
+        before, after = sent_equations.get(unit, []), p.get("equations", [])
+        if unit in sent_equations and not p["deleted"] and before != after:
+            if len(before) == len(after):
+                items += [{"kind": "equation", "unit": unit, "index": k, "sent_xml": x, "revised_xml": y, "untracked": True} | who
+                          for k, (x, y) in enumerate(zip(before, after)) if x != y]
+            else:
+                items.append({"kind": "equation", "unit": unit, "index": None, "untracked": True} | who)
         if p["joined"] and not p["deleted"] and not p["inserted"]:
             items.append({"kind": "comment", "unit": unit or last, "author": p["joined"]["author"], "date": p["joined"]["date"],
                           "text": "This paragraph was joined with the one after it (a tracked change to the paragraph break).",
-                          "quote": "", "structural": True})
-        for c in p["comments"]:
-            items.append({"kind": "comment", "unit": unit or last, "author": c["author"], "date": c["date"], "text": c["text"], "quote": c["quote"]}
-                         | ({"note": True} if p.get("note") else {}))
+                          "quote": "", "start": close, "end": close, "structural": True})
     for unit in (u["id"] for u in units if u["id"] not in found):
         if sent_text.get(unit, "").strip():
-            items.append({"kind": "removed", "unit": unit, "sent": sent_text[unit], "tracked": False, "author": "", "date": ""})
+            items.append({"kind": "removed", "unit": unit, "sent": sent_text[unit], "tracked": False, "untracked": True, "author": "", "date": ""})
     for i, item in enumerate(items):
         item["id"] = f"i{i}"
     return items
@@ -348,18 +470,3 @@ def merge_inline(holder, sent: str, revised: str) -> list[str]:
         cells[start:end] = fresh
     holder.children = richdoc.rebuild([(atom if atom is not None else token, marks) for token, marks, atom in cells])
     return [s.replace(NOTE_MARK, "[footnote]") for s in skipped]
-
-
-def inline_diff(sent: str, revised: str) -> list[dict]:
-    """The two texts as runs for display: {"op": "same" | "del" | "ins", "text"}."""
-    a, b = TOKEN.findall(sent), TOKEN.findall(revised)
-    out: list[dict] = []
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        if op == "equal":
-            out.append({"op": "same", "text": "".join(a[i1:i2])})
-        else:
-            if i1 < i2:
-                out.append({"op": "del", "text": "".join(a[i1:i2])})
-            if j1 < j2:
-                out.append({"op": "ins", "text": "".join(b[j1:j2])})
-    return out

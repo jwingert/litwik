@@ -1697,7 +1697,8 @@ class Documents:
 
     @_holding
     def receive(self, doc: str, n: int, name: str, data: bytes, shared: str = "") -> dict:
-        """Read a reviewed copy that came back: its tracked changes, added and removed paragraphs, comments.
+        """Read a reviewed copy that came back: its single edits, added and removed paragraphs, comments. Text at the
+        end of a paragraph that only repeats the paragraph's own ending is left out, and listed in "repeats".
         With n = 0 the copy is filed under the round whose text it starts from (the latest, when they are equal).
         `shared` is the sha256 of a share-file snapshot (check_shared): it is stamped as taken in that round."""
         if not data[:2] == b"PK":
@@ -1728,10 +1729,12 @@ class Documents:
         where = {p["anchor"]: " ".join(p["original"].split()) for p in sent if p["anchor"]}
         for item in items:
             if item["kind"] == "edit":
-                item["diff"] = review.inline_diff(item["sent"], item["revised"])
+                runs = [{"op": "del", "text": item.pop("old")}, {"op": "ins", "text": item.pop("new")}]
+                item["diff"] = [run for run in runs if run["text"]]
             item["where"] = where.get(item.get("unit") or item.get("after") or "", "")[:160]  # the paragraph it is at
         state["returned"].append({"file": saved.name, "name": Path(name).name or saved.name, "received": time.strftime("%Y-%m-%d %H:%M"),
-                                  "items": items, "decisions": {}})
+                                  "items": items, "decisions": {},
+                                  "repeats": [{"unit": p["anchor"], "text": p["repeat"]} for p in back if p.get("repeat")]})
         if shared and "shared" in state:
             state["shared"]["taken"].append(shared)
         self._save_round(here, state)
