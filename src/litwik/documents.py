@@ -1955,8 +1955,8 @@ class Documents:
 
     @classmethod
     def _place(cls, root: richdoc.Node, as_sent: richdoc.Node | None, item: dict, back: dict) -> tuple[list[richdoc.Node] | None, str]:
-        """The path to the block an item of the copy `back` is about (for an added paragraph, the one it follows; None
-        before the first block), and why the item cannot be applied, "" when it can. A block is found by its id, which
+        """The path to the block an item of the copy `back` is about (for an added paragraph, the one it goes after;
+        None before the first block), and why the item cannot be applied, "" when it can. A block is found by its id, which
         stays with it while it is edited."""
         gone = "this paragraph is no longer in the draft, so the change has no certain place"
         if item["kind"] == "added":
@@ -1964,10 +1964,8 @@ class Documents:
             if item.get("note"):
                 return path, ("this is a new footnote. Its number is marked in the paragraph it was added to; put the note in there "
                               "yourself (Insert, Footnote) and paste these words")
-            if path is None and item.get("after"):  # the paragraph is gone, but one added after it may be there
-                path = cls._sibling(root, item, back)
-                return path, "" if path else gone
-            return path, ""
+            path = cls._sibling(root, item, back) or path
+            return path, gone if path is None and item.get("after") else ""
         if not item.get("unit"):
             return None, "this change is outside the paragraphs of the draft (in the reference list, say), so it is not matched to the draft"
         path = richdoc.path_to(root, item["unit"])
@@ -1997,7 +1995,6 @@ class Documents:
             return False, refused, "by hand", {}
         if item["kind"] == "added":
             new = richdoc.Node("p", {"data-id": richdoc.new_id()}, [item["text"]])
-            path = cls._sibling(root, item, back) or path
             if path:
                 richdoc.insert_after(path, new)
             else:
@@ -2025,19 +2022,23 @@ class Documents:
             back["left"][item["unit"]] = " ".join(richdoc.inline_text(target).split())
         return True, note, outcome, kept
 
-    @staticmethod
-    def _undo(root: richdoc.Node, item: dict, decision: dict, left_as: dict[str, str]) -> tuple[bool, str]:
+    @classmethod
+    def _undo(cls, root: richdoc.Node, item: dict, decision: dict, left_as: dict[str, str]) -> tuple[bool, str]:
         """Take the change of an accepted item back out of the draft's tree. Returns whether the tree changed, and a note.
         An edit's paragraph becomes what it was when it still is as the edit left it (but for spaces the editor drops
-        when it saves); otherwise the edit is undone word by word. An edit that is no longer in the paragraph (an
-        earlier version was restored, say) leaves the tree as it is, so its words are not put back twice. An undo with
-        no certain place is refused. `left_as` is the copy's "left" (see _apply)."""
+        when it saves); otherwise the edit is undone word by word. A change that is no longer in the draft (an earlier
+        version was restored, say) leaves the tree as it is, so no words are put back twice. An undo with no certain
+        place is refused. `left_as` is the copy's "left" (see _apply)."""
         changed = DocumentError("the paragraph has changed since: undo this by hand", 409)
         if item["kind"] in ("removed", "equation"):
+            if not cls._place(root, None, item, {})[1]:  # the paragraph is back, or the equation is as it was sent
+                return False, ""
             raise DocumentError("restore it from Versions", 409)
         block = decision.get("block") if item["kind"] == "added" else item["unit"]
         path = richdoc.path_to(root, block) if block else None
         if path is None:
+            if item["kind"] == "added" and block:
+                return False, ""
             raise changed
         target = richdoc.text_holder(path[-1])
         text = " ".join(richdoc.inline_text(target).split())
@@ -2052,12 +2053,14 @@ class Documents:
         was, now = (richdoc.parse(f"<p>{decision[k]}</p>").children[0] if k in decision else None for k in ("was", "now"))
         if now and review.content(target) == review.content(now):
             target.children = was.children
+        elif was and review.content(target) == review.content(was):
+            return False, ""
         elif decision["outcome"] != "accepted":
             raise changed
         else:
             sent, revised = (review.without_lost_spaces(item[k]) for k in ("sent", "revised"))
             reads = review.reads_as(review.cells(target), sent, revised)
-            if reads == "sent" or (was and review.content(target) == review.content(was)):
+            if reads == "sent":
                 return False, ""
             if reads == "both" or review.merge_inline(target, revised, sent):
                 raise changed

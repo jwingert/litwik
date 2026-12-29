@@ -665,6 +665,46 @@ def test_undo_after_an_earlier_version() -> None:
     before, kept = text_of(d, doc), record(d, doc)
     got = refused(lambda: d.decide(doc, 1, 0, "i0", "reopen"))
     check(got[0] == 409 and text_of(d, doc) == before and record(d, doc) == kept, f"words that stand there between other new words are not put in twice ({got})")
+    whole = "The cells were small. The ferrets were trained on the task every day. The neurons were recorded later."
+    draft = f'<p data-id="p1">{whole}</p>\n'
+    d, doc = edited(draft, whole, "The cells were small. The neurons were recorded later.")
+    d.decide(doc, 1, 0, "i0", "accept")
+    d.save(doc, draft.replace("every", "each").replace("The neurons", "Some neurons"))
+    before = text_of(d, doc)
+    got = refused(lambda: d.decide(doc, 1, 0, "i0", "reopen"))
+    check(got[0] == 409 and text_of(d, doc) == before, f"nor a sentence with one word changed since ({got})")
+
+
+def test_undo_beside_a_new_sentence() -> None:
+    whole = "Ferrets were trained daily. The task was easy. Neurons were recorded in the cortex."
+    d, doc = edited(f'<p data-id="p1">{whole}</p>\n', whole, "Ferrets were trained daily. The task was easy.")
+    d.decide(doc, 1, 0, "i0", "accept")
+    d.save(doc, text_of(d, doc).replace("easy.", "easy. We then recorded neurons."))
+    got = d.decide(doc, 1, 0, "i0", "reopen")
+    check("easy. Neurons were recorded in the cortex. We then recorded neurons.</p>" in got["html"],
+          f"a deletion is undone with another sentence written where it was ({got})")
+
+
+def test_open_again_when_no_longer_in_the_draft() -> None:
+    draft = '<p data-id="p1">One.</p>\n<p data-id="p2">Two.</p>\n<div data-id="q1" data-math-display="x"></div>\n'
+    d, doc, _ = received(draft, split("Two.", "Two.", gone("Two.")), after=f'<w:p>{ins("New one.")}</w:p>')
+    state = record(d, doc)
+    items = state["returned"][0]["items"]
+    items.append({"id": "q", "kind": "equation", "unit": "q1", "index": 0, "sent": "x", "revised": "y", "author": "A", "date": ""})
+    items.append({"id": "part", "kind": "edit", "unit": "p1", "sent": "One (2014).", "revised": "Ones (2015).", "author": "A", "date": "", "untracked": False})
+    (d.folder(doc) / "reviews" / "round-1" / "round.json").write_text(json.dumps(state), encoding="utf-8")
+    check(sorted(i["kind"] for i in items) == ["added", "edit", "equation", "removed"], f"one item of each kind ({items})")
+    for item in items:
+        got = d.decide(doc, 1, 0, item["id"], "accept")
+        taken = got["html"]
+        check(taken != draft and got["outcome"] == ("in part" if item["id"] == "part" else "accepted"), f"{item['kind']} is accepted ({got})")
+        d.save(doc, draft)
+        got = d.decide(doc, 1, 0, item["id"], "reopen")
+        check(got["html"] == draft and got["why"] == "" and record(d, doc)["returned"][0]["decisions"] == {}, f"{item['kind']} is open again, the draft stays ({got})")
+        again = d.decide(doc, 1, 0, item["id"], "accept")["html"]
+        check(richdoc.plain_text(richdoc.parse(again)) == richdoc.plain_text(richdoc.parse(taken)) and again != draft, f"{item['kind']} can be accepted again")
+        d.save(doc, draft)
+        d.decide(doc, 1, 0, item["id"], "reopen")
 
 
 def test_failed_save_changes_nothing() -> None:
@@ -684,8 +724,11 @@ def test_added_paragraphs_keep_their_order() -> None:
     for order in (("i0", "i1"), ("i1", "i0")):
         d, doc, items = received(draft, after=f'<w:p>{ins("First new.")}</w:p><w:p>{ins("Second new.")}</w:p>')
         check([(i["kind"], i["after"]) for i in items] == [("added", "p1")] * 2, f"two paragraphs added at one place ({items})")
-        for k in order:
-            d.decide(doc, 1, 0, k, "accept")
+        d.decide(doc, 1, 0, order[0], "accept")
+        if order[0] == "i0":
+            marks = d.marks(doc, 1, 0)["marks"]
+            check(marks["i1"]["block"] == record(d, doc)["returned"][0]["decisions"]["i0"]["block"], f"the second is drawn after the first ({marks})")
+        d.decide(doc, 1, 0, order[1], "accept")
         text = richdoc.plain_text(richdoc.parse(text_of(d, doc))).split("\n")
         check(text == ["One.", "First new.", "Second new.", "Two."], f"accepted as {order} they stand as in the copy ({text})")
         for k in order:
@@ -733,7 +776,8 @@ if __name__ == "__main__":
                  test_untracked_flags, test_drawn_is_applied, test_two_changes_at_one_place, test_marks_follow_the_draft, test_marks_of_comments_and_equations,
                  test_edit_on_a_citation_has_no_place, test_accept_twice_refused, test_in_part, test_footnote_alone_is_in_part,
                  test_undo_after_the_editor_dropped_a_space, test_undo_gives_the_paragraph_back,
-                 test_undo_first_of_two, test_undo_refused_when_changed, test_undo_after_an_earlier_version, test_failed_save_changes_nothing,
+                 test_undo_first_of_two, test_undo_refused_when_changed, test_undo_after_an_earlier_version,
+                 test_undo_beside_a_new_sentence, test_open_again_when_no_longer_in_the_draft, test_failed_save_changes_nothing,
                  test_added_paragraphs_keep_their_order, test_reopen_removed_refused, test_old_record_still_works):
         try:
             test()

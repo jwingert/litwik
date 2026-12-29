@@ -548,10 +548,10 @@ def merge_inline(holder, sent: str, revised: str) -> list[str]:
 
 def reads_as(held: list[tuple], sent: str, revised: str) -> str:
     """Which text a block with the cells `held` has at the places where the two differ: "sent" or "revised" when it is
-    that one, and not the other, at every such place; "both" when words that `revised` takes out still stand in the
-    block all the same, and "" when it is unclear. A place is the differing words with the word before and the
-    word after them, side by side. A citation, equation or picture of the draft can stand for that word before or
-    after, and a place with no differing words at the start or end of the text is there in the block too."""
+    that one, and not the other, at every such place; "both" when at least half of the words that `revised` takes out
+    still stand in the block all the same, and "" when it is unclear. A place is the differing words with the word
+    before and the word after them, side by side. A citation, equation or picture of the draft can stand for that word
+    before or after, and a place with no differing words at the start or end of the text is there in the block too."""
     def tokens(all_of: list[str]) -> list[str]:  # white space as one space, and none at the start and end
         out: list[str] = []
         for token in all_of:
@@ -587,9 +587,10 @@ def reads_as(held: list[tuple], sent: str, revised: str) -> str:
         return "sent"
     in_a = _aligned(tuple(a), tuple(have))
     for (_, as_revised), (i1, i2, j1, j2) in zip(found, places):
-        left = [in_a.get(k) for k in range(i1, i2) if a[k] != " "]
-        # a single word can match elsewhere in a paragraph that has the change; words only taken out do not, all of them
-        if any(x is not None for x in left) and (not as_revised or (j1 == j2 and None not in left)):
+        out = [k for k in range(i1, i2) if a[k][0].isalnum()] or [k for k in range(i1, i2) if a[k] != " "]
+        still = sum(k in in_a for k in out)
+        # a few words can match elsewhere in the block, and the author can have changed a few: half of them decide
+        if still and 2 * still >= len(out) and (not as_revised or j1 == j2):
             return "both"
     return "revised" if set(found) == {(False, True)} else ""
 
