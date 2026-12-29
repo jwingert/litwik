@@ -1836,7 +1836,7 @@ class Documents:
         elif decision == "accept" and item["kind"] != "comment":
             root = richdoc.parse(draft.read_text(encoding="utf-8"))
             as_sent = richdoc.parse((here / "sent.html").read_text(encoding="utf-8")) if (here / "sent.html").is_file() else None
-            changed, why, outcome = self._apply(root, as_sent, item)
+            changed, why, outcome = self._apply(root, as_sent, item, state.setdefault("left", {}))
             if changed:
                 self._keep_if_stale(folder, "review", 120)
                 self._write(draft, richdoc.serialize(root))
@@ -1846,9 +1846,11 @@ class Documents:
         return {"item": item_id, "outcome": outcome, "why": why, "stamp": self._stamp(draft), "html": draft.read_text(encoding="utf-8")}
 
     @staticmethod
-    def _apply(root: richdoc.Node, as_sent: richdoc.Node | None, item: dict) -> tuple[bool, str, str]:
+    def _apply(root: richdoc.Node, as_sent: richdoc.Node | None, item: dict, left_as: dict[str, str]) -> tuple[bool, str, str]:
         """Apply one accepted item to the draft's tree. Returns whether the tree changed, a note, and the outcome:
-        "accepted", "in part" or "by hand". A block is found by its id, which stays with it while it is edited."""
+        "accepted", "in part" or "by hand". A block is found by its id, which stays with it while it is edited.
+        `left_as` is the round's record of the text that its last accepted item left in each block, updated here: a
+        block with that text was changed by the review only, not by its author."""
         gone = "this paragraph is no longer in the draft, so the change has no certain place"
         since = "applied to the paragraph as it now stands in the draft, which has been edited since it was sent: check the result"
         if item["kind"] == "added" and item.get("note"):
@@ -1871,7 +1873,9 @@ class Documents:
             return False, gone, "by hand"
         target = richdoc.text_holder(path[-1])
         before = richdoc.path_to(as_sent, item["unit"]) if as_sent is not None else None
-        same = before is None or richdoc.inline_text(richdoc.text_holder(before[-1])) == richdoc.inline_text(target)
+        was = richdoc.inline_text(target)
+        same = before is None or richdoc.inline_text(richdoc.text_holder(before[-1])) == was
+        ours = same or left_as.get(item["unit"]) == " ".join(was.split())
         if item["kind"] == "equation":
             if item.get("index") is None:
                 return False, "equations were added or removed in Word", "by hand"
@@ -1882,18 +1886,21 @@ class Documents:
                 return False, "the returned equation could not be read", "by hand"
             node = held[item["index"]]
             node.attrs["data-math-display" if richdoc.is_display_math(node) else "data-math"] = item["revised"]
+            if ours:
+                left_as[item["unit"]] = " ".join(richdoc.inline_text(target).split())
             return True, "", "accepted"
         if item["kind"] == "removed":
             if not same:
                 return False, "this paragraph has been edited in the draft since it was sent: remove it by hand if you agree", "by hand"
             richdoc.remove(path)
             return True, "", "accepted"
-        was = richdoc.inline_text(target)
         skipped = review.merge_inline(target, item["sent"], item["revised"])
         left = f"{'; '.join(skipped)} ({'these fall' if len(skipped) > 1 else 'this falls'} {review.UNPLACED})" if skipped else ""
         if skipped and richdoc.inline_text(target) == was:
             return False, left, "by hand"
-        note = ". ".join(x for x in (f"left for you: {left}" if left else "", "" if same else since) if x)
+        if ours:
+            left_as[item["unit"]] = " ".join(richdoc.inline_text(target).split())
+        note = ". ".join(x for x in (f"left for you: {left}" if left else "", "" if ours else since) if x)
         return True, note, "in part" if skipped else "accepted"
 
     @staticmethod

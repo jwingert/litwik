@@ -147,6 +147,46 @@ def test_untracked_edit_apart() -> None:
           f"words missing without tracking, just before a tracked deletion, are not taken into it ({items})")
 
 
+def test_no_join_across_untracked() -> None:
+    sent = "In awake mice we find that movement strongly suppresses responses."
+    theirs = "In awake mice we find that movement clearly reduces responses."
+    back = para(run("In awake mice we find that movement ") + gone("strongly ") + run("clearly ") + gone("suppresses ") + ins("reduces ") + run("responses."))
+    items = items_of([sent], [back])
+    check([(i["untracked"], i["old"], i["new"]) for i in items] == [(False, "strongly ", ""), (True, "", "clearly "), (False, "suppresses ", "reduces ")],
+          f"one author's edits are not joined across words added without tracking ({items})")
+    check(applied(sent, items) == theirs, f"and together they give the reviewer's text ({applied(sent, items)!r})")
+    d = documents.Documents(config.load(WIKI))
+    for order in (1, -1):
+        doc = d.create("Not joined")["id"]
+        d.save(doc, f'<p data-id="p1">{sent}</p>\n')
+        d.send(doc)
+        d.receive(doc, 1, "back.docx", docx("apart", back).read_bytes())
+        got = [d.decide(doc, 1, 0, i["id"], "accept") for i in items[::order]]
+        check([g["outcome"] for g in got] == ["accepted"] * 3 and theirs in got[-1]["html"], f"accepted one by one they give it too ({got[-1]})")
+
+
+def test_note_only_when_the_author_edited() -> None:
+    d = documents.Documents(config.load(WIKI))
+    sent = "The cat sat on the mat and slept."
+    back = docx("three", para(run("The ") + ins("big ") + run("cat sat on the ") + ins("red ") + run("mat and ") + ins("then ") + run("slept."))).read_bytes()
+
+    def start() -> str:
+        doc = d.create("Notes")["id"]
+        d.save(doc, f'<p data-id="p1">{sent}</p>\n')
+        d.send(doc)
+        d.receive(doc, 1, "back.docx", back)
+        return doc
+
+    doc = start()
+    got = [d.decide(doc, 1, 0, f"i{k}", "accept") for k in range(3)]
+    check([(g["outcome"], g["why"]) for g in got] == [("accepted", "")] * 3, f"edits accepted before are not taken for the author's own ({got})")
+    doc = start()
+    first = d.decide(doc, 1, 0, "i0", "accept")
+    d.save(doc, first["html"].replace("slept", "dozed"))
+    got = [d.decide(doc, 1, 0, f"i{k}", "accept") for k in (1, 2)]
+    check(first["why"] == "" and all("edited since it was sent" in g["why"] for g in got), f"a paragraph the author changed himself says so at each accept ({got})")
+
+
 def test_repeat_left_out() -> None:
     d = documents.Documents(config.load(WIKI))
     sent = "The cat sat on the mat. It slept all day."
@@ -232,7 +272,8 @@ def test_untracked_flags() -> None:
 
 
 if __name__ == "__main__":
-    for test in (test_two_edits_two_items, test_word_replaced_is_one_edit, test_untracked_edit_apart, test_repeat_left_out,
+    for test in (test_two_edits_two_items, test_word_replaced_is_one_edit, test_untracked_edit_apart, test_no_join_across_untracked,
+                 test_note_only_when_the_author_edited, test_repeat_left_out,
                  test_edits_rebuild_the_text, test_deleted_inside_untracked, test_comment_by_position, test_deletion_inside_insertion,
                  test_untracked_flags):
         try:

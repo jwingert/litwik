@@ -259,6 +259,7 @@ def hunks(sent: str, kept: str, changes: list[dict]) -> tuple[list[dict], str, C
         new = "".join((put[x] if x > j1 else "") + ("" if any(a <= x < b for a, b in gone) else kept[x]) for x in range(j1, j2))
         edits.append({"start": i1, "end": i2, "new": new, "author": "", "date": "", "untracked": True})
     before: dict | None = None  # the tracked edit before this one
+    ended = 0  # where that one ends in `kept`
     for c in changes:
         x = c["at"]
         if x in taken if c["kind"] == "del" else any(j1 < x < j2 for _, _, j1, j2 in regions):
@@ -273,11 +274,13 @@ def hunks(sent: str, kept: str, changes: list[dict]) -> tuple[list[dict], str, C
             end = max(start, end)
         text = c["text"] if c["kind"] == "ins" else ""
         if before and before["author"] == c["author"] and start >= before["end"] and re.fullmatch(r"\w*", sent[before["end"]:start]) \
-                and not any(i1 < start and i2 > before["end"] for i1, i2, _, _ in regions):
+                and not any(i1 < start and i2 > before["end"] or ended <= j1 < j2 <= x for i1, i2, j1, j2 in regions):
             before["new"] += sent[before["end"]:start] + text
             before["end"], before["date"] = end, max(before["date"], c["date"])
+            ended = x + (len(c["text"]) if c["kind"] == "del" else 0)
             continue
         before = {"start": start, "end": end, "new": text, "author": c["author"], "date": c["date"], "untracked": False}
+        ended = x + (len(c["text"]) if c["kind"] == "del" else 0)
         edits.append(before)
     edits = sorted((e for e in edits if e["new"] != sent[e["start"]:e["end"]]), key=lambda e: (e["start"], e["end"]))
     # words taken out from between two spaces take one of them along, unless another edit touches them: the two
