@@ -7,7 +7,8 @@ text/ (readable text for the readers), read-args.json, keys-in.txt (papers in sc
 
 Selection (adopted 2026-11-22, the human's choice: the most on-topic and essential works first, working outwards):
   1. the user's queue (<kb dir>/runs/queue.jsonl, written by `litwik runs queue` and the app), in queue order, without
-     the papers whose full text was out of scope, unless queued again since;
+     the papers whose full text was out of scope, unless queued again since. A paper the user skipped (the last event
+     of its work in that file) is passed over here and below until it is queued again;
   2. new papers (`is_new`: added after the wiki's first week, and published last year or later), best first;
   3. the other kept primary articles with PMC full text. The AC wiki (a scope file without a topic) scores papers by
      `priority`: focus on the wiki's question (animal auditory physiology
@@ -16,6 +17,8 @@ Selection (adopted 2026-11-22, the human's choice: the most on-topic and essenti
      senses or methods, 3 = the rest) is reported, not used to order. Every other wiki scores them by
      `general_priority`: the screening's probability times that importance.
   Only papers whose JATS XML is in NCBI's PMC dataset on AWS are taken (the ingest reads XML).
+
+`reading_order` gives this order without writing anything or asking NCBI; `litwik pages ahead` shows it.
 
 Usage, from inside the wiki:
   litwik batch select <batch> [--n N] [--kinds primary,review] [--weekly --allowance-now P]
@@ -53,6 +56,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import datetime as dt
 import glob
 import json
@@ -60,6 +64,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -68,8 +73,9 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
-from . import ties
+from . import common, ties
 from .common import KB_DIR, SOURCES, VAULT, connect, migrate_candidates
 
 WORK = KB_DIR / "ingest"
@@ -203,17 +209,26 @@ def kind_of(row: dict) -> str:
     return row["paper_kind"] or ("review" if row["type"] == "review" else "primary")
 
 
-def queued() -> dict[str, str]:
-    """The user's ingest queue: openalex ids added and not removed since, oldest first (a re-add moves to the end), each
-    with the time it was added."""
-    path, order = RUNS / "queue.jsonl", {}
+def _events() -> list[dict]:
+    """The lines of queue.jsonl, oldest first, without those that are not one event."""
+    path, events = RUNS / "queue.jsonl", []
     if not path.exists():
-        return {}
+        return []
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
             e = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if isinstance(e, dict):
+            events.append(e)
+    return events
+
+
+def queued() -> dict[str, str]:
+    """The user's ingest queue: openalex ids added and not removed since, oldest first (a re-add moves to the end), each
+    with the time it was added."""
+    order: dict[str, str] = {}
+    for e in _events():
         oa = e.get("openalex") or ""
         order.pop(oa, None)
         if e.get("op") == "add" and oa:
@@ -234,6 +249,21 @@ def queued_as(conn) -> dict[str, list[str]]:
         for work in {oa, kept.get(oa) or oa}:
             out.setdefault(work, []).append(oa)
     return out
+
+
+def kept_record(cand: dict[str, dict], oa: str) -> str:
+    """The record kept for the work of this one, through as many merges as there were."""
+    seen = {oa}
+    while (onward := (cand.get(oa) or {}).get("duplicate_of")) and onward in cand and onward not in seen:
+        seen.add(onward)
+        oa = onward
+    return oa
+
+
+def skipped(cand: dict[str, dict]) -> set[str]:
+    """The works the user passed over, by the record kept now: those whose last event in the queue's file is a skip."""
+    last = {kept_record(cand, e.get("openalex") or ""): e.get("op") for e in _events()}
+    return {oa for oa, op in last.items() if op == "skip"}
 
 
 def put_out(added: str, state: dict | None) -> bool:
@@ -271,6 +301,107 @@ def s3_listing(pmcid: str):
                    "imgs": sum(k.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".tif")) for k in f)}
 
 
+CAND_COLS = ("openalex, doi, pmid, pmcid, title, year, venue, cited_by, species, areas, themes, first_author, reason, "
+             "paper_kind, type, decision, citekey, duplicate_of, found_via, added, score")
+READ = {"candidates": (*CAND_COLS.split(", "), "expanded"), "papers": ("citekey", "doi", "pmid", "pmcid", "openalex"),
+        "verified_findings": ("citekey",)}  # what the order and the suggested topics read
+
+
+@contextlib.contextmanager
+def read_only():
+    """The knowledge base opened read only, for a wiki of any age: a column or table of READ that it lacks reads as empty."""
+    path = common.DB_PATH.resolve()
+    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=120) if path.is_file() else sqlite3.connect(":memory:")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA temp_store = MEMORY")
+        for table, cols in READ.items():
+            have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+            lacking = ", ".join(f"NULL AS {c}" for c in cols if c not in have)
+            if lacking:  # a view of this connection alone, which stands before the table
+                conn.execute(f"CREATE TEMP VIEW {table} AS SELECT " + (f"*, {lacking} FROM main.{table}" if have else f"{lacking} WHERE 0"))
+        yield conn
+    finally:
+        conn.close()
+
+
+class Order(NamedTuple):
+    papers: list[dict]              # the candidates, next first
+    why: dict[str, tuple]           # openalex id -> (queue, new or priority; tier; citations per year)
+    score: dict[str, float]         # openalex id -> its priority; none for a queued paper
+    pool: list[dict]                # those of `papers` that nobody queued
+    wanted: dict[str, list[str]]    # queued_as
+    no_fulltext: list[str]          # queued ids of papers without PMC full text
+
+
+def reading_order(kinds: list[str], conn: sqlite3.Connection | None = None) -> Order:
+    """The papers still to be read, next first (the three groups above). Writes nothing and asks no network. `conn`: a
+    connection of `read_only`; without one, its own."""
+    with contextlib.nullcontext(conn) if conn else read_only() as conn:
+        fac = {oa: d.get("facets") or {} for oa, d in facet_rows().items()}
+        done = set()
+        # a paper indexed ahead of the wiki (litwik ahead) has no source page: it is still to be ingested
+        paged = " WHERE coalesce(source_page, '') != ''" if "source_page" in {r[1] for r in conn.execute("PRAGMA table_info(papers)")} else ""
+        for doi, pmcid, oa in conn.execute(f"SELECT doi, pmcid, openalex FROM papers{paged}"):
+            done |= {(doi or "").lower(), (pmcid or "").upper(), (oa or "").upper()} - {""}
+        cand = {r["openalex"]: dict(r) for r in conn.execute(f"SELECT {CAND_COLS} FROM candidates")}
+        days = [r["added"] or "" for r in cand.values()]
+        first = min(days, default="")  # '' when any record has no day
+
+        pages = {p.stem for p in SOURCES.glob("*.md")}
+
+        passed, wanted, skips = held(), queued_as(conn), skipped(cand)
+        def taken(r) -> bool:
+            """In the wiki: indexed, or with a source page. A citekey alone doesn't count: a paper removed from the wiki
+            keeps its citekey, and is picked again when it is included again (2026-11-23)."""
+            ids = {(r["doi"] or "").lower(), (r["openalex"] or "").upper()}
+            if r["pmcid"]:
+                ids.add("PMC" + re.sub(r"\D", "", r["pmcid"]))
+            return bool(ids & done) or (r["openalex"] in passed and r["openalex"] not in wanted) or (r["citekey"] or "") in pages
+
+        year_now = int(time.strftime("%Y"))
+        order, why, without, refused = [], {}, [], set()
+        states = load(RUNS / "queue-state.json") if (RUNS / "queue-state.json").exists() else {}
+        for oa, added in queued().items():  # the user's queue first, whatever the screening said: the full-text reader decides
+            r = cand.get(oa)
+            if r is None or taken(r) or kept_record(cand, oa) in skips:
+                continue
+            if r["duplicate_of"]:  # merged into another record since it was queued: that one is read
+                r = cand.get(r["duplicate_of"]) or r
+                if taken(r):
+                    continue
+            if put_out(added, states.get(oa)) or put_out(added, states.get(r["openalex"])):  # and it has decided
+                refused.add(r["openalex"])
+                continue
+            if not r["pmcid"]:
+                without.append(oa)
+                continue
+            if r["openalex"] in why:  # queued under two records of the same work
+                continue
+            order.append(r)
+            why[r["openalex"]] = ("queue", 0, 0.0)
+        outside = ties.out_of_focus(conn)  # what the wiki's focus leaves out (ties.py); a paper the user queued is taken all the same
+        pool = [r for r in cand.values() if r["decision"] == "include" and not r["duplicate_of"] and r["pmcid"]
+                and kind_of(r) in kinds and (r["type"] in (None, "", "article", "review")) and not taken(r)
+                and r["openalex"] not in why and r["openalex"] not in outside and r["openalex"] not in refused
+                and r["openalex"] not in skips]
+        score, general = {}, bool(topic())
+        for r in pool:
+            cites = (r["cited_by"] or 0) / max(1, year_now + 1 - (r["year"] or year_now))
+            f = fac.get(r["openalex"], {})
+            links = len(set(re.findall(r"(?:cites|refs):(W\d+)", r["found_via"] or "")))
+            why[r["openalex"]] = ("new" if is_new(r, first, year_now) else "priority", tier(f), cites)
+            score[r["openalex"]] = general_priority(r["score"], cites, links) if general else priority(f, cites, links)
+
+        def newest(r) -> tuple:
+            """New papers have few citations or none, so many score 0: the probability orders those, then the later id."""
+            oa = r["openalex"]
+            return score[oa], 0.5 if r["score"] is None else r["score"], len(oa), oa
+        order += sorted((r for r in pool if why[r["openalex"]][0] == "new"), key=newest, reverse=True)
+        order += sorted((r for r in pool if why[r["openalex"]][0] == "priority"), key=lambda r: -score[r["openalex"]])
+        return Order(order, why, score, pool, wanted, without)
+
+
 def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None = None, weekly: bool = False) -> int:
     from . import runs
     from .common import WIKI
@@ -293,69 +424,10 @@ def cmd_select(batch: str, n: int, kinds: list[str], allowance_now: float | None
         print(f"queued from lab requests: {len(usage.queue_top(WIKI, requested, served=served))}")
     conn = connect()
     migrate_candidates(conn)
-    fac = {oa: d.get("facets") or {} for oa, d in facet_rows().items()}
-    done = set()
-    # a paper indexed ahead of the wiki (litwik ahead) has no source page: it is still to be ingested
-    paged = " WHERE coalesce(source_page, '') != ''" if "source_page" in {r[1] for r in conn.execute("PRAGMA table_info(papers)")} else ""
-    for doi, pmcid, oa in conn.execute(f"SELECT doi, pmcid, openalex FROM papers{paged}"):
-        done |= {(doi or "").lower(), (pmcid or "").upper(), (oa or "").upper()} - {""}
-    cols = "openalex, doi, pmid, pmcid, title, year, venue, cited_by, species, areas, themes, first_author, reason, " \
-           "paper_kind, type, decision, citekey, duplicate_of, found_via, added, score"
-    cand = {r["openalex"]: dict(r) for r in conn.execute(f"SELECT {cols} FROM candidates")}
-    days = [r["added"] or "" for r in cand.values()]
-    first = min(days, default="")  # '' when any record has no day
-
-    pages = {p.stem for p in SOURCES.glob("*.md")}
-
-    passed, wanted = held(), queued_as(conn)
-    def taken(r) -> bool:
-        """In the wiki: indexed, or with a source page. A citekey alone doesn't count: a paper removed from the wiki
-        keeps its citekey, and is picked again when it is included again (2026-11-23)."""
-        ids = {(r["doi"] or "").lower(), (r["openalex"] or "").upper()}
-        if r["pmcid"]:
-            ids.add("PMC" + re.sub(r"\D", "", r["pmcid"]))
-        return bool(ids & done) or (r["openalex"] in passed and r["openalex"] not in wanted) or (r["citekey"] or "") in pages
-
-    year_now = int(time.strftime("%Y"))
-    order, why, qstate, refused = [], {}, {}, set()
-    states = load(RUNS / "queue-state.json") if (RUNS / "queue-state.json").exists() else {}
-    for oa, added in queued().items():  # the user's queue first, whatever the screening said: the full-text reader decides
-        r = cand.get(oa)
-        if r is None or taken(r):
-            continue
-        if r["duplicate_of"]:  # merged into another record since it was queued: that one is read
-            r = cand.get(r["duplicate_of"]) or r
-            if taken(r):
-                continue
-        if put_out(added, states.get(oa)) or put_out(added, states.get(r["openalex"])):  # and it has decided
-            refused.add(r["openalex"])
-            continue
-        if not r["pmcid"]:
-            qstate[oa] = {"state": "no-fulltext", "batch": batch, "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                          "why": "no PMC full text; its PDF can't be read yet"}
-            continue
-        if r["openalex"] in why:  # queued under two records of the same work
-            continue
-        order.append(r)
-        why[r["openalex"]] = ("queue", 0, 0.0)
-    outside = ties.out_of_focus(conn)  # what the wiki's focus leaves out (ties.py); a paper the user queued is taken all the same
-    pool = [r for r in cand.values() if r["decision"] == "include" and not r["duplicate_of"] and r["pmcid"]
-            and kind_of(r) in kinds and (r["type"] in (None, "", "article", "review")) and not taken(r)
-            and r["openalex"] not in why and r["openalex"] not in outside and r["openalex"] not in refused]
-    score, general = {}, bool(topic())
-    for r in pool:
-        cites = (r["cited_by"] or 0) / max(1, year_now + 1 - (r["year"] or year_now))
-        f = fac.get(r["openalex"], {})
-        links = len(set(re.findall(r"(?:cites|refs):(W\d+)", r["found_via"] or "")))
-        why[r["openalex"]] = ("new" if is_new(r, first, year_now) else "priority", tier(f), cites)
-        score[r["openalex"]] = general_priority(r["score"], cites, links) if general else priority(f, cites, links)
-
-    def newest(r) -> tuple:
-        """New papers have few citations or none, so many score 0: the probability orders those, then the later id."""
-        oa = r["openalex"]
-        return score[oa], 0.5 if r["score"] is None else r["score"], len(oa), oa
-    order += sorted((r for r in pool if why[r["openalex"]][0] == "new"), key=newest, reverse=True)
-    order += sorted((r for r in pool if why[r["openalex"]][0] == "priority"), key=lambda r: -score[r["openalex"]])
+    conn.close()
+    order, why, score, pool, wanted, without = reading_order(kinds)
+    qstate = {oa: {"state": "no-fulltext", "batch": batch, "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                   "why": "no PMC full text; its PDF can't be read yet"} for oa in without}
     picked, i, silent = [], 0, 0
     with ThreadPoolExecutor(8) as ex:
         while len(picked) < n and i < len(order):

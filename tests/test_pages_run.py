@@ -798,11 +798,164 @@ def test_stopped_by_signal() -> None:
             check(seen.read_text() == "cancelled" and end.get("done") == ["select", "fetch", "scope", "index"], "the workflow was cancelled, its stage not done")
 
 
+def candidates(*rows: tuple) -> None:
+    """The knowledge base with these candidates: (id, year, the day it was added)."""
+    from litwik import build, claims, common
+    with contextlib.closing(common.connect(KB / "kb.sqlite")) as conn:
+        conn.executescript(build.SCHEMA)
+        build.migrate_papers(conn)
+        conn.executescript(common.CANDIDATES_DDL)
+        common.migrate_candidates(conn)
+        claims.migrate(conn)
+        conn.executemany("INSERT INTO candidates (openalex, title, year, added, pmcid, type, decision, paper_kind, found_via, cited_by) "
+                         "VALUES (?, 'Title of ' || ?1, ?, ?, substr(?1, 2), 'article', 'include', 'primary', '', 5)", rows)
+        conn.commit()
+
+
+def files() -> dict[str, tuple]:
+    return {str(p): (p.stat().st_mtime_ns, p.read_bytes()) for folder in (ROOT, KB) for p in folder.rglob("*") if p.is_file()}
+
+
+def six_papers():
+    """A wiki with one requested paper, two new ones and three of the backlog; four sources carry a tag without a page."""
+    w, year = make_wiki(), dt.date.today().year
+    candidates(("W1", 2010, "2020-01-01"), ("W2", 2011, "2020-01-01"), ("W3", 2012, "2020-01-01"), ("W4", 2013, "2020-01-01"),
+               ("W5", year, "2020-03-01"), ("W6", year, "2020-03-01"))
+    put(KB / "runs" / "queue.jsonl", json.dumps({"op": "add", "openalex": "W1", "when": "2020-03-01"}) + "\n")
+    with contextlib.closing(sqlite3.connect(KB / "kb.sqlite")) as conn, conn:
+        for i in range(4):
+            put(ROOT / "wiki" / "sources" / f"s{i}.md", f"---\ntype: source\ncitekey: s{i}\ntags: [state/nap]\n---\n")
+            conn.executemany("INSERT INTO general_findings (citekey, gid, verified_evidence, verified_support) VALUES (?, ?, 1, 1)", [(f"s{i}", f"G{n}") for n in range(3)])
+    return w
+
+
+def test_ahead() -> None:
+    from litwik import pages
+    w = six_papers()
+    before = files()
+    done = subprocess.run([sys.executable, "-m", "litwik", "--wiki", str(w.config_path), "pages", "ahead", "--json", "--n", "4"],
+                          capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120)
+    got = json.loads(done.stdout) if done.returncode == 0 else {}
+    check(done.returncode == 0 and [p["source"] for p in got["papers"]] == ["queue", "new", "new", "priority"] and got["total"] == 6,
+          f"the first 4 of 6: one requested, two new, one of the backlog {done.stderr[-300:]}")
+    check(got.get("papers", [{}])[0] == {"openalex": "W1", "title": "Title of W1", "year": 2010, "source": "queue"}, "each with its id, title, year and source")
+    check(got.get("suggested") == [{"tag": "state/nap", "findings": 12, "papers": 4}], f"and the suggested topic page ({got.get('suggested')})")
+    check(files() == before, "no file of the wiki changed")
+    check(pages.ahead(w, 4) == got and len(pages.ahead(w)["papers"]) == 6, "pages.ahead gives the same, 8 papers when no number is given")
+    refused = [subprocess.run([sys.executable, "-m", "litwik", "--wiki", str(w.config_path), "pages", "ahead", "--json", "--n", n], capture_output=True, timeout=120).returncode
+               for n in ("0", "51", "x")]
+    check(refused == [2, 2, 2], "a number outside 1 to 50 is refused")
+    (KB / "kb.sqlite").unlink()
+    before = files()
+    check(pages.ahead(w) == {"papers": [], "total": 0, "suggested": []} and files() == before, "a wiki without a database: the empty answer, and none is made")
+    with contextlib.closing(sqlite3.connect(KB / "kb.sqlite")) as conn, conn:
+        conn.execute("CREATE TABLE candidates (openalex TEXT PRIMARY KEY, title TEXT, year INTEGER, pmcid TEXT, decision TEXT)")
+        conn.execute("INSERT INTO candidates VALUES ('W9', 'Old', 2001, '9', 'include')")
+    before = files()
+    check(pages.ahead(w) == {"papers": [{"openalex": "W9", "title": "Old", "year": 2001, "source": "priority"}], "total": 1, "suggested": []} and files() == before,
+          "one not yet migrated gives what it can, and stays as it is")
+
+
+def test_ahead_kept() -> None:
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from litwik import config, pages, runs
+    w, real, asked = six_papers(), subprocess.run, []
+
+    def counted(command, *args, **more):
+        asked.append(command)
+        return real(command, *args, **more)
+    pages.subprocess.run = counted
+    try:
+        wikis = {"pagestest": w}
+        client = TestClient(Starlette(routes=runs.routes(wikis)))
+
+        def get() -> dict:
+            answer = client.get("/api/wikis/pagestest/runs/ahead")
+            return answer.json() if answer.status_code == 200 else {"status": answer.status_code}
+        first = get()
+        check(first["total"] == 6 and get() == first and len(asked) == 1, f"two requests, {len(asked)} process")
+        client.post("/api/wikis/pagestest/runs/queue/skip", json={"id": "W5"})
+        after = get()
+        check(len(asked) == 2 and after["total"] == 5 and "W5" not in [p["openalex"] for p in after["papers"]], f"a skip shows at once, by a second process ({len(asked)})")
+        touched = {"the database": KB / "kb.sqlite", "queue-state.json": KB / "runs" / "queue-state.json", "the scope file": ROOT / "config" / "scope.json",
+                   "the facet tags": ROOT / "discovery" / "facet-tags.jsonl", "the held papers": KB / "ingest" / "held.jsonl", "a page": topic_page("sleep")}
+        pages.subprocess.run = lambda command, *a, **k: asked.append(command) or subprocess.CompletedProcess(command, 0, json.dumps(first), "")
+        for path in touched.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            n = len(asked)
+            with path.open("a", encoding="utf-8"):
+                pass
+            os.utime(path, ns=(1, path.stat().st_mtime_ns + 1_000_000))
+            get(), get()
+            check(len(asked) == n + 1, f"asked again, once, after a change of {path.name}")
+        n, now = len(asked), runs._now
+        runs._now = lambda: now() + dt.timedelta(days=1)
+        get(), get()
+        runs._now = now
+        check(len(asked) == n + 1, "and on another day")
+        for what, code, out, problem in (("a failing command", 1, "working\nno room\n\n", "no room"), ("output that is no answer", 0, "[]\n", "[]")):
+            pages.subprocess.run = lambda command, *a, **k: asked.append(command) or subprocess.CompletedProcess(command, code, out, "")
+            os.utime(KB / "kb.sqlite", ns=(1, time.time_ns()))
+            n, bad = len(asked), get()
+            check(bad == {"papers": [], "total": 0, "suggested": [], "problem": problem}, f"{what}: 200 with its last line ({bad})")
+            get()
+            check(len(asked) == n + 2, "and the next request asks again")
+        (ROOT / "wiki.toml").write_text((ROOT / "wiki.toml").read_text(encoding="utf-8").replace("wiki = true", "wiki = false"), encoding="utf-8")
+        wikis["pagestest"], n = config.load(ROOT / "wiki.toml"), len(asked)
+        check(get() == {"papers": [], "total": 0, "suggested": []} and len(asked) == n, "a wiki that builds no pages: the empty answer, without a process")
+        check(client.get("/api/wikis/nowhere/runs/ahead").status_code == 404, "a wiki not served is not found")
+    finally:
+        pages.subprocess.run = real
+
+
+def test_pages_stage() -> None:
+    from litwik import jobs, pages, updates
+    w, s = make_wiki(cap=52), Stand(["a"], {"sleep": ["a"]})
+    held: list[str] = []
+
+    def seen(work):
+        def call(*args):
+            now = read(KB / "pages" / "state.json").get("stage")
+            if now not in held[-1:]:
+                held.append(now)
+            return work(*args)
+        return call
+    with contextlib.redirect_stdout(io.StringIO()):
+        end = pages.run(w, seen(s.tool), seen(s.flow))
+    check(end["state"] == "done" and held == ["Choosing papers", "Reading", "Writing pages", "Checking"], f"the state file holds each part in its turn ({held})")
+    check(list(pages.STAGE_NAMES) == list(pages.STAGES), "every stage has its name")
+
+    tools = T / "stage-tools"
+    tools.mkdir()
+    put(tools / "waits_here.py", "import time\ntime.sleep(60)\n")
+    path, step, js = os.environ["PYTHONPATH"], jobs.STEP["pages"], jobs.Jobs()
+    os.environ["PYTHONPATH"] = os.pathsep.join([str(tools), path])
+    jobs.STEP["pages"] = step | {"module": "waits_here", "argv": []}
+
+    def shown() -> tuple[str, str]:
+        own = updates.schedule(w, jobs=js, name="other-name")["pages"]
+        return own["job"], own["stage"]
+    try:
+        check(shown() == ("", ""), "no job at work: neither a job nor a stage")
+        job = js.start("other-name", w, "pages", confirmed=True)["id"]
+        check(shown() == (job, ""), "a job started by hand is named; the state of the run before it gives no stage")
+        put(KB / "pages" / "state.json", {"state": "running", "started": (dt.datetime.now().astimezone() + dt.timedelta(seconds=1)).isoformat(), "stage": "Reading"})
+        check(shown() == (job, "Reading"), "its own state gives the stage")
+        js.stop(job)
+        check(shown() == ("", ""), "ended: neither, whatever the state file says")
+    finally:
+        js.stop_all()
+        jobs.STEP["pages"] = step
+        os.environ["PYTHONPATH"] = path
+
+
 for test in (test_estimate_and_fit, test_whole_run, test_real_commands_exist, test_cap_leaves_rest, test_groups_under_the_cap,
              test_not_started, test_refused_paper, test_number_taken, test_gone_entries, test_scope_goes_on, test_page_refused_before_import,
              test_history_counts_the_run, test_links_and_lint, test_unreadable_input, test_no_text_twice, test_page_left_out, test_unfixed_review,
              test_pages_past_the_room, test_second_run_refused, test_unreadable_state, test_quick_starts, test_goes_on, test_good_pages_first, test_out_of_scope_batch, test_unread_papers_named, test_no_money, test_paused_by_the_plan,
-             test_not_ready, test_stopped_by_signal):
+             test_not_ready, test_stopped_by_signal, test_ahead, test_ahead_kept, test_pages_stage):
     print(f"\n== {test.__name__}")
     try:
         test()

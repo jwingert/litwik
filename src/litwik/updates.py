@@ -1251,19 +1251,36 @@ def needs_you(name: str, wiki: Wiki, state: dict | None, loaded: dict | None = N
     return out
 
 
-def schedule(wiki: Wiki, state: dict | None = None, jobs: jobs_mod.Jobs | None = None) -> dict:
+def _pages_at_work(wiki: Wiki, name: str, jobs: jobs_mod.Jobs | None) -> dict:
+    """The pages job at work on the wiki served as `name`, whoever started it, and the stage it is at; "" without one."""
+    from . import pages
+
+    job = jobs.running(name) if jobs else None
+    if not job or job["step"] != "pages":
+        return {"job": "", "stage": ""}
+    state = pages.state(wiki) or {}
+    began, since = runs._when(state.get("started")), runs._when(job.get("started"))
+    its_own = state.get("state") == "running" and not (began and since and began < since)  # else an earlier run's, cut off
+    return {"job": job["id"], "stage": str(state.get("stage") or "") if its_own else ""}
+
+
+def schedule(wiki: Wiki, state: dict | None = None, jobs: jobs_mod.Jobs | None = None, name: str = "") -> dict:
     """The wiki's scheduled run, when it has one (a wiki whose runs have recorded nothing has none set up), and litwik's
     own two schedules, under "library" and "pages". `state`: the wiki's latest update as Updates.current gives it, which
     knows one that was cut off; without it, the update as it is on disk. `jobs`: the service's, which know whether a pages
-    run it started is at work; without them, the run's own state file says how it ended."""
+    run it started is at work; without them, the run's own state file says how it ended. `name`: the name the wiki is
+    served by, when that is not its own. "pages" also has `job`, the id of the pages job at work whoever started it, and
+    `stage`, what that is doing; "" without one."""
+    at_work = _pages_at_work(wiki, name or wiki.name, jobs)
     try:
         o, at = runs.overview(wiki), runs._now()
         state = state or _read(folder(wiki) / "state.json", None)
         latest = {"library": state if isinstance(state, dict) else None, "pages": schedule_mod.pages_job(wiki, jobs, at) if jobs else None}
         own = {kind: schedule_mod.shown(wiki, kind, at, latest[kind]) for kind in schedule_mod.KINDS}
+        own["pages"] |= at_work
     except runs.RunsError as exc:
         return {"scheduled": False, "problem": str(exc), "paused": False,
-                **{kind: {"on": False, "next": None, "why": str(exc), "outside": ""} for kind in schedule_mod.KINDS}}
+                **{kind: {"on": False, "next": None, "why": str(exc), "outside": ""} | (at_work if kind == "pages" else {}) for kind in schedule_mod.KINDS}}
     scheduled = bool(o["history"])
     return {"scheduled": scheduled, "next_run": o["next_run"] if scheduled else None, "paused": o["settings"]["runs"]["paused"],
             "every_weeks": o["settings"]["discovery"]["every_weeks"], "last_search": o["settings"]["discovery"]["last_run"],
@@ -1292,7 +1309,7 @@ def overview(updates: Updates, name: str, wiki: Wiki, loaded: dict | None = None
                       "steps": steps, "summary": line_summary(line["id"], state, steps) if state and active else "",
                       "last": {"when": last.get("when", ""), "summary": last.get("summary", "")},
                       "numbers": [{"label": k, "value": v} for k, v in counted[line["id"]]]})
-    sched = schedule(wiki, state, updates.jobs)
+    sched = schedule(wiki, state, updates.jobs, name)
     c = builder.counts(wiki)
     questions = _questions(wiki, "screen")
     return {"wiki": name, "title": wiki.title, "builds_wiki": builds, "has_kb": wiki.db_path.is_file(), "running": running,

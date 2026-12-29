@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import io
 import json
 import math
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -715,6 +717,127 @@ def test_no_year() -> None:
     check(batch.keys_in(b) == keys and all((SOURCES / f"{k}.md").is_file() for k in keys), "and drafts writes its page")
 
 
+@contextlib.contextmanager
+def small_wiki(rows: list[dict], events: tuple = ()):
+    """A wiki with a topic: a knowledge base, a queue and a sources folder of its own, in the year 2026. Yields the
+    database and a function that runs select."""
+    folder = Path(tempfile.mkdtemp(dir=T))
+    kept = common.DB_PATH, batch.RUNS, batch.SOURCES, batch.WORK, batch.time, common.WIKI
+    (folder / "scope.json").write_text(json.dumps({"topic": "tones", "rules": "Tones."}), encoding="utf-8")
+    common.WIKI = dataclasses.replace(common.WIKI, kb_dir=folder, db_path=folder / "small.sqlite", files={**common.WIKI.files, "scope": folder / "scope.json"})
+    common.DB_PATH, batch.RUNS, batch.SOURCES, batch.WORK = folder / "small.sqlite", folder / "runs", folder / "sources", folder / "ingest"
+    batch.time = types.SimpleNamespace(strftime=lambda form, *a: "2026" if form == "%Y" else time.strftime(form, *a))
+    batch.RUNS.mkdir()
+    batch.SOURCES.mkdir()
+    (batch.RUNS / "queue.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+    db = common.connect()
+    db.executescript(build.SCHEMA)
+    build.migrate_papers(db)
+    db.executescript(common.CANDIDATES_DDL)
+    for i, r in enumerate(rows, 1):
+        r = {"doi": f"10.1/{r['openalex']}", "pmcid": str(i), "title": "Tones", "type": "article", "decision": "include", "paper_kind": "primary",
+             "found_via": "", "cited_by": 0, **r}
+        db.execute(f"INSERT INTO candidates ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", list(r.values()))
+    db.commit()
+
+    def select(name: str) -> list[dict]:
+        quiet(batch.cmd_select, name, 20, ["primary"])
+        return batch.load(batch.WORK / name / "selected.json")
+    try:
+        yield db, select
+    finally:
+        db.close()
+        common.DB_PATH, batch.RUNS, batch.SOURCES, batch.WORK, batch.time, common.WIKI = kept
+
+
+def event(op: str, oa: str, when: str = "2026-02-01T08:00:00-08:00") -> dict:
+    return {"op": op, "openalex": oa, "doi": "", "title": "", "when": when, "note": ""}
+
+
+# the rows of test_any_wiki.py's order tests, with a merged record, a refused one, one without full text and one in the wiki
+ORDER = [{"openalex": "W1", "year": 1995, "cited_by": 3, "score": 0.9, "added": "2026-01-31"},
+         {"openalex": "W2", "year": 2005, "cited_by": 500, "score": 0.9, "added": "2026-01-01", "found_via": "cites:W1;refs:W4"},
+         {"openalex": "W3", "year": 2026, "score": 0.6, "added": "2026-01-31"},
+         {"openalex": "W4", "year": 2010, "added": "2026-01-01", "decision": "exclude"},
+         *({"openalex": w, "year": 2026, "score": s, "added": "2026-01-31"} for w, s in (("W99", 0.7), ("W100", 0.7), ("W5", 0.95), ("W6", None))),
+         {"openalex": "W7", "year": 2026, "score": 0.1, "cited_by": 1, "added": "2026-01-31"},
+         {"openalex": "W8", "year": 2019, "cited_by": 9, "added": "2026-01-01"},
+         {"openalex": "W9", "year": 2018, "cited_by": 9, "added": "2026-01-01", "duplicate_of": "W8"},
+         {"openalex": "W10", "year": 2017, "cited_by": 90, "added": "2026-01-01"},
+         {"openalex": "W11", "year": 2017, "cited_by": 90, "added": "2026-01-01", "pmcid": None},
+         {"openalex": "W12", "year": 2017, "cited_by": 90, "added": "2026-01-01", "citekey": "in-2017-tones"},
+         {"openalex": "W13", "year": 2017, "cited_by": 90, "added": "2026-01-01", "paper_kind": "review"}]
+
+
+def test_order_unchanged() -> None:
+    """The order as the code gave it before it became a function of its own (commit 65c6dbe)."""
+    with small_wiki(ORDER, tuple(event("add", oa) for oa in ("W4", "W9", "W10", "W11", "W12"))) as (_, select):
+        (batch.SOURCES / "in-2017-tones.md").write_text("---\ntype: source\n---\n", encoding="utf-8")
+        batch.save(batch.RUNS / "queue-state.json", {"W10": {"state": "excluded", "batch": "1", "when": "2026-02-02T08:00:00-08:00", "why": "full text"}})
+        got = select("order")
+        file = (batch.WORK / "order" / "selected.json").read_bytes()
+        states = {oa: s["state"] for oa, s in batch.load(batch.RUNS / "queue-state.json").items()}
+    brief = [(p["openalex"], p["source"], p["priority"]) for p in got]
+    check(brief == ORDER_WAS, f"the same papers in the same order ({brief})")
+    check(hashlib.sha256(file).hexdigest() == ORDER_FILE_WAS, f"and selected.json is the same to the byte ({hashlib.sha256(file).hexdigest()})")
+    check(states == {"W10": "excluded", "W11": "no-fulltext", "W4": "selected", "W9": "selected"}, f"and so are the queue's states ({states})")
+
+
+ORDER_WAS = [("W4", "queue", 0.0), ("W8", "queue", 0.0), ("W7", "new", 0.069), ("W5", "new", 0.0), ("W100", "new", 0.0), ("W99", "new", 0.0),
+             ("W3", "new", 0.0), ("W6", "new", 0.0), ("W2", "priority", 4.275), ("W1", "priority", 0.081)]
+ORDER_FILE_WAS = "644361b26439c447adeb747ce17e091b9915151e17ec800a4ffb5dd0a910836f"
+
+
+def test_skip() -> None:
+    """A skipped paper is passed over among the new ones and in the backlog, until somebody asks for it."""
+    rows = [{"openalex": "S0", "year": 2020, "added": "2026-01-01"}, {"openalex": "S1", "year": 2026, "added": "2026-01-31"}]
+    with small_wiki([*rows, {"openalex": "S2", "year": 2019, "added": "2026-01-01"}]) as (db, select):
+        check([p["source"] for p in select("before")] == ["new", "priority", "priority"], "a new paper and two of the backlog")
+        for oa in ("S1", "S2"):
+            runs_mod.queue_skip(common.WIKI, oa)
+        check([p["openalex"] for p in select("skipped")] == ["S0"], "the new one and one of the backlog skipped: neither is chosen")
+        check([d for d, in db.execute("SELECT decision FROM candidates")] == ["include"] * 3, "both stay in scope")
+        runs_mod.queue_add(common.WIKI, "S2")
+        got = [(p["openalex"], p["source"]) for p in select("asked")]
+        check(got == [("S2", "queue"), ("S0", "priority")], f"requested afterwards, it is chosen first ({got})")
+
+
+def test_skip_merged() -> None:
+    """A skip is the work's: it holds when the record is merged into another later, in one step or two."""
+    rows = [{"openalex": oa, "year": 2020, "added": "2026-01-01"} for oa in ("P1", "K1", "L1")]
+    with small_wiki(rows[:2]) as (db, select):
+        runs_mod.queue_skip(common.WIKI, "P1")
+        db.execute("UPDATE candidates SET duplicate_of = 'K1' WHERE openalex = 'P1'")
+        db.commit()
+        got = select("merged")
+        check(got == [], f"neither the skipped record nor the one it was merged into: {len(got)} papers")
+        runs_mod.queue_add(common.WIKI, "P1")
+        check([p["openalex"] for p in select("asked")] == ["K1"], "a request for the work ends the skip")
+    with small_wiki(rows, (event("add", "P1"), event("skip", "K1"))) as (db, select):
+        db.execute("UPDATE candidates SET duplicate_of = 'K1' WHERE openalex = 'P1'")
+        db.commit()
+        check([p["openalex"] for p in select("later")] == ["L1"], "the kept record skipped after its merged one was requested: the skip is the last word")
+        db.execute("UPDATE candidates SET duplicate_of = 'L1' WHERE openalex = 'K1'")
+        db.commit()
+        check(select("twice") == [], "and it holds when that one is merged further")
+
+
+def test_order_reads_only() -> None:
+    """The order can be asked of a wiki that has no database, or one from before the newer columns, and changes nothing."""
+    with small_wiki([{"openalex": "O1", "year": 2020}]) as (db, _):
+        db.execute("DROP TRIGGER IF EXISTS candidates_added")
+        db.execute("DROP INDEX IF EXISTS candidates_duplicate_of")
+        for col in ("duplicate_of", "added"):
+            db.execute(f"ALTER TABLE candidates DROP COLUMN {col}")
+        db.execute("DROP TABLE papers")
+        db.commit()
+        before = common.DB_PATH.read_bytes()
+        check([r["openalex"] for r in batch.reading_order(["primary"]).papers] == ["O1"] and common.DB_PATH.read_bytes() == before,
+              "columns and a table that are missing read as empty, and are not added")
+        common.DB_PATH = common.DB_PATH.with_name("none.sqlite")
+        check(batch.reading_order(["primary"]).papers == [] and not common.DB_PATH.exists(), "no database: an empty order, and none is made")
+
+
 print("\n== 14. test_queued_out_of_scope")
 test_queued_out_of_scope()
 print("\n== 15. test_queued_then_merged")
@@ -727,6 +850,14 @@ print("\n== 18. test_no_year")
 test_no_year()
 print("\n== 19. test_select_without_answer")
 test_select_without_answer()
+print("\n== 20. test_order_unchanged")
+test_order_unchanged()
+print("\n== 21. test_skip")
+test_skip()
+print("\n== 22. test_skip_merged")
+test_skip_merged()
+print("\n== 23. test_order_reads_only")
+test_order_reads_only()
 
 conn.close()
 failed = [m for ok_, m in RESULTS if not ok_]

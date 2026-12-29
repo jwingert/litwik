@@ -2,6 +2,9 @@
 
   litwik pages run              pick a batch, read it, write its source pages, update the topic pages
   litwik pages status [--json]  the latest run
+  litwik pages ahead [--json] [--n 8]   the papers read next, and the topic pages worth starting. It writes nothing and asks
+                                nobody: a run may pass some over (NCBI has no text for them) or put works lab members
+                                asked for (queue_requested) before them
 
 litwik does here by itself what the README of the workflows describes for an outside session. Each step is one of
 litwik's own tools (`batch`, `claims`, `findings`, `topics`), run as its own process, or a workflow of agents
@@ -42,7 +45,9 @@ from typing import Any
 from . import config, flows, harness, runs, schedule
 from .config import Wiki
 
-STAGES = ("select", "fetch", "scope", "index", "ingest", "repair", "link", "topics", "wrap")
+STAGE_NAMES = {"select": "Choosing papers", "fetch": "Choosing papers", "scope": "Choosing papers", "index": "Choosing papers", "ingest": "Reading",
+               "repair": "Writing pages", "link": "Writing pages", "topics": "Writing pages", "wrap": "Checking"}  # as people see them
+STAGES = tuple(STAGE_NAMES)
 PAPER_USD = PAGE_USD = 4.0  # what a paper and a topic page cost on the AC wiki: about $3.78 and $4
 PAGES_A_PAPER = 7  # topic pages one paper is routed to, at most, for the estimate
 MOST_PAPERS = 25
@@ -280,7 +285,7 @@ class Run:
         goes_on = bool(before.get("batch")) and before.get("state") != "done"
         fresh = {"done": [], "keys": [], "notes": [], "read": {}, "pages": {}, "fetch_tries": 0, "first_read": False}
         self.state = {"id": uuid.uuid4().hex[:12], "batch": before["batch"] if goes_on else self._next_batch(),
-                      "started": self.began.isoformat(), "ended": "", "state": "running", "why": "",
+                      "started": self.began.isoformat(), "ended": "", "state": "running", "stage": "", "why": "",
                       **{k: before.get(k, v) if goes_on else v for k, v in fresh.items()},
                       "waiting": before.get("waiting") or {}, "left_pages": before.get("left_pages") or {},
                       "to_publish": before.get("to_publish") or [], "usd": 0.0}
@@ -384,7 +389,7 @@ class Run:
             for stage in STAGES:
                 if stage in self.state["done"]:
                     continue
-                self.stage = stage
+                self.stage, self.state["stage"] = stage, STAGE_NAMES[stage]
                 print(f"== batch {self.batch}: {stage}", flush=True)
                 self.save()
                 getattr(self, stage)()
@@ -796,7 +801,94 @@ def run(wiki: Wiki, tool: Tool | None = None, flow: Flow | None = None) -> dict:
         return this.go()
 
 
+# --------------------------------------------------------------------------------------------------- what is read next
+AHEAD = 8  # papers shown
+AHEAD_MOST = 50
+AHEAD_SECONDS = 60
+_AHEAD: dict[str, tuple[tuple, dict]] = {}  # wiki.toml -> (what the answer was read from, the answer)
+_AHEAD_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _nothing() -> dict:
+    return {"papers": [], "total": 0, "suggested": []}
+
+
+def _look_ahead(wiki: Wiki, n: int) -> dict:
+    """The first papers of the order a batch is picked in, on the active wiki of this process."""
+    from . import batch
+
+    topics = _topics(wiki)
+    with batch.read_only() as conn:
+        order = batch.reading_order(["primary"], conn)
+        return {"papers": [{"openalex": r["openalex"], "title": r["title"] or "", "year": r["year"], "source": order.why[r["openalex"]][0]}
+                           for r in order.papers[:n]],
+                "total": len(order.papers), "suggested": topics.suggestions(conn)}
+
+
+def ahead(wiki: Wiki, n: int = AHEAD) -> dict:
+    """What `litwik pages ahead --json` says of the wiki, asked of a process of its own; with `problem`, when it fails."""
+    if not wiki.builds_wiki():
+        return _nothing()
+    env = {k: v for k, v in os.environ.items() if k != "LITWIK_WIKI"} | {"LITWIK_WIKI": str(wiki.config_path), "PYTHONIOENCODING": "utf-8"}
+    try:
+        done = subprocess.run([sys.executable, "-m", "litwik.pages", "ahead", "--json", "--n", str(n)], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", env=env, cwd=str(wiki.root), timeout=AHEAD_SECONDS, stdin=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _nothing() | {"problem": _last(f"{type(exc).__name__}: {exc}")}
+    with contextlib.suppress(ValueError):
+        found = json.loads(done.stdout) if done.returncode == 0 else None
+        if (isinstance(found, dict) and isinstance(found.get("papers"), list) and isinstance(found.get("total"), int)
+                and isinstance(found.get("suggested"), list)):
+            return found
+    return _nothing() | {"problem": _last(done.stdout + done.stderr)}
+
+
+def _read_from(wiki: Wiki) -> tuple:
+    """The state of everything the order is read from: the files, and the day (what counts as a new paper)."""
+    def at(path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+    wal = at(wiki.db_path.with_name(wiki.db_path.name + "-wal"))
+    files = (wiki.db_path, runs.queue_file(wiki), runs.queue_state_file(wiki), wiki.file("scope"),
+             wiki.root / "discovery" / "facet-tags.jsonl", wiki.kb_dir / "ingest" / "held.jsonl")
+    return (runs._now().date(), wal if wal and wal[1] else None, *(at(p) for p in files),
+            *((str(p), at(p)) for p in sorted((wiki.root / "wiki").rglob("*.md"))))
+
+
+def ahead_now(wiki: Wiki) -> dict:
+    """`ahead`, kept until something it was read from changes. One caller at a time works it out for a wiki, and the
+    others wait for the answer. A failure is not kept."""
+    if not wiki.builds_wiki():
+        return _nothing()
+    key = str(wiki.config_path)
+    with _AHEAD_LOCKS.setdefault(key, threading.Lock()):
+        now = _read_from(wiki)  # before the process reads: a change meanwhile asks again
+        kept = _AHEAD.get(key)
+        if kept and kept[0] == now:
+            return kept[1]
+        found = ahead(wiki)
+        if "problem" not in found:
+            _AHEAD[key] = now, found
+        return found
+
+
 # ---------------------------------------------------------------------------------------------------- the command line
+def _count(text: str) -> int:
+    if not text.isdecimal() or not 1 <= int(text) <= AHEAD_MOST:
+        raise argparse.ArgumentTypeError(f"a number from 1 to {AHEAD_MOST}")
+    return int(text)
+
+
+def describe_ahead(found: dict) -> str:
+    lines = [f"{found['total']} papers to read" + (", next first:" if found["papers"] else "")]
+    lines += [f"  {p['source']:<8} {p['openalex']}  {p['year'] or '-'}  {p['title'][:90]}" for p in found["papers"]]
+    return "\n".join(lines + [f"  topic    {s['tag']}: {s['findings']} findings, {s['papers']} papers" for s in found["suggested"]])
+
+
 def describe(found: dict | None) -> str:
     if not found:
         return "no run yet"
@@ -814,6 +906,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run", help="read a batch of papers, or go on with the one that was not finished")
     sub.add_parser("status", help="the latest run").add_argument("--json", action="store_true")
+    ahead_p = sub.add_parser("ahead", help="the papers read next, and the topic pages worth starting")
+    ahead_p.add_argument("--json", action="store_true")
+    ahead_p.add_argument("--n", type=_count, default=AHEAD, help=f"how many papers, 1 to {AHEAD_MOST}")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -821,6 +916,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "status":
         found = state(wiki)
         print(json.dumps(found, indent=1, ensure_ascii=False) if args.json else describe(found))
+        return 0
+    if args.cmd == "ahead":
+        coming = _look_ahead(wiki, args.n) if wiki.builds_wiki() else _nothing()
+        print(json.dumps(coming, ensure_ascii=False) if args.json else describe_ahead(coming))
         return 0
     if threading.current_thread() is threading.main_thread():
         SIGNALS.take()

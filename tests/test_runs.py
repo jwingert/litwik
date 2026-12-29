@@ -627,6 +627,27 @@ done = subprocess.run([sys.executable, "-m", "litwik.runs", "queue", "list"], en
 check(done.returncode == 0 and "1. W5  no-fulltext (no PMC full text), batch 4" in done.stdout, "and says it in words")
 done = subprocess.run([sys.executable, "-m", "litwik", "runs", "queue", "list"], env=env_served, capture_output=True, text=True, encoding="utf-8", timeout=120)
 check(done.returncode == 0 and "W5" in done.stdout, "`litwik runs ...` works through litwik's own command")
+
+
+def test_skip_refused() -> None:
+    """POST .../runs/queue/skip: what it refuses writes nothing."""
+    path, before = "/api/wikis/served/runs/queue/skip", runs.queue_file(served).read_bytes()
+    for what, body, expect_code, expect in [("a paper in the wiki", {"id": "W4"}, 409, "already in the wiki, as lee-2017-thing"),
+                                            ("an unknown id", {"id": "W999"}, 404, "not among this wiki's candidates"),
+                                            ("no id", {}, 400, "OpenAlex id"), ("an empty id", {"id": " "}, 400, "OpenAlex id"),
+                                            ("an id that is not text", {"id": 5}, 400, "OpenAlex id"), ("no object", [], 400, "OpenAlex id")]:
+        code, answer = call(path, body, "POST")
+        check(code == expect_code and expect in answer.get("error", "") and runs.queue_file(served).read_bytes() == before, f"skip refuses {what} ({code}), and writes nothing")
+    check("OpenAlex id" in raises(lambda: runs.queue_skip(served, None)), "so does queue_skip itself")
+    code, q = call(path, {"id": "W2"}, "POST")
+    check(code == 200 and [i["openalex"] for i in q["items"]] == ["W5", "W3"] and (q["skipped"]["op"], q["skipped"]["openalex"]) == ("skip", "W1"),
+          "a skip answers with the queue and the event, by the record kept for the work")
+    event = json.loads(runs.queue_file(served).read_text(encoding="utf-8").splitlines()[-1])
+    check(event == q["skipped"] and set(event) == {"op", "openalex", "doi", "title", "when", "note"}, "one line in queue.jsonl, with the fields of the others")
+    check(batch.queue() == ["W5", "W3"], "and the run's reader has it out of the queue too")
+
+
+test_skip_refused()
 server.should_exit = True
 
 failed = [m for ok, m in RESULTS if not ok]

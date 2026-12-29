@@ -81,10 +81,11 @@ a run that started late does not push the next search back a week.
 The ingest queue: papers the user wants ingested first, whatever their priority. The run's batch selection
 (`litwik batch select`) takes them first, in queue order.
 
-    <kb dir>/runs/queue.jsonl        append-only, one event per line: {"op": "add" | "remove", "openalex": "W...",
-                                     "doi": "...", "title": "...", "when": ISO 8601, "note": "..."}. The queue is
-                                     the papers added and not removed since, oldest first; a re-add moves a paper to
-                                     the end.
+    <kb dir>/runs/queue.jsonl        append-only, one event per line: {"op": "add" | "remove" | "skip", "openalex":
+                                     "W...", "doi": "...", "title": "...", "when": ISO 8601, "note": "..."}. The queue
+                                     is the papers added and not removed or skipped since, oldest first; a re-add moves
+                                     a paper to the end. A paper whose last event is a skip is not read, though it stays
+                                     in scope, until it is added again.
     <kb dir>/runs/queue-state.json   written by the run: {openalex: {"state": "selected" | "ingested" | "excluded" |
                                      "no-fulltext", "batch", "when", "why"}}. A paper with no state is "queued".
 
@@ -850,12 +851,27 @@ def queue_remove(wiki: config.Wiki, ident: str) -> dict:
     return event
 
 
+def queue_skip(wiki: config.Wiki, ident: str) -> dict:
+    """Pass a paper over, by OpenAlex id or DOI: no run reads it until it is queued again (batch.skipped). It stays in
+    scope and in the library. A paper already in the wiki is refused."""
+    if not isinstance(ident, str):
+        raise RunsError("give an OpenAlex id (W...) or a DOI (10....)")
+    row = resolve(wiki, ident)
+    if row.get("citekey"):
+        raise RunsError(f"{row['openalex']} is already in the wiki, as {row['citekey']}", 409)
+    event = {"op": "skip", "openalex": row["openalex"], "doi": row.get("doi") or "", "title": row.get("title") or "",
+             "when": _now().isoformat(timespec="seconds"), "note": ""}
+    _append(queue_file(wiki), event)
+    return event
+
+
 # ---------------------------------------------------------------------------------------- the service's routes
 def routes(wikis: dict[str, config.Wiki]) -> list:
     """GET and PUT /api/wikis/{wiki}/runs (everything the tab shows; PUT takes the changed settings and answers
     the same), GET /api/wikis/{wiki}/runs/status (the runs alone), and the ingest queue: GET and POST
     /api/wikis/{wiki}/runs/queue, DELETE /api/wikis/{wiki}/runs/queue/{key} (a candidate's key: an OpenAlex id, or
-    DOI:... or PMID:... for records OpenAlex did not give). `wikis` is the service's own dict, so wikis it adopts
+    DOI:... or PMID:... for records OpenAlex did not give), and POST /api/wikis/{wiki}/runs/queue/skip, which passes a
+    paper over. GET /api/wikis/{wiki}/runs/ahead: the papers read next (pages.ahead_now). `wikis` is the service's own dict, so wikis it adopts
     later are served too."""
     from starlette.concurrency import run_in_threadpool
     from starlette.responses import JSONResponse
@@ -936,6 +952,34 @@ def routes(wikis: dict[str, config.Wiki]) -> list:
         except RunsError as exc:
             return fail(exc.status, str(exc))
 
+    async def post_skip(request):
+        """Pass a paper over: JSON {"id": OpenAlex id or DOI}."""
+        body = await request.body()
+        wiki = wikis.get(request.path_params["wiki"])
+        if wiki is None:
+            return missing(request.path_params["wiki"])
+        if len(body) > MAX_BODY:
+            return fail(413, "the request is too large")
+        try:
+            data = json.loads(body or b"{}")
+        except ValueError:
+            return fail(400, "the body is not JSON")
+        if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+            return fail(400, 'send {"id": an OpenAlex id or a DOI}')
+        try:
+            event = await run_in_threadpool(queue_skip, wiki, data["id"])
+            return JSONResponse(await run_in_threadpool(queue, wiki) | {"skipped": event})
+        except RunsError as exc:
+            return fail(exc.status, str(exc))
+
+    async def get_ahead(request):
+        from . import pages  # it imports this module
+
+        wiki = wikis.get(request.path_params["wiki"])
+        if wiki is None:
+            return missing(request.path_params["wiki"])
+        return JSONResponse(await run_in_threadpool(pages.ahead_now, wiki))
+
     async def delete_queued(request):
         wiki = wikis.get(request.path_params["wiki"])
         if wiki is None:
@@ -949,6 +993,7 @@ def routes(wikis: dict[str, config.Wiki]) -> list:
     base = "/api/wikis/{wiki}/runs"
     return [Route(base, get_overview), Route(base, put_settings, methods=["PUT"]), Route(f"{base}/status", get_status),
             Route(f"{base}/queue", get_queue), Route(f"{base}/queue", post_queue, methods=["POST"]),
+            Route(f"{base}/queue/skip", post_skip, methods=["POST"]), Route(f"{base}/ahead", get_ahead),
             Route(f"{base}/queue/{{key:path}}", delete_queued, methods=["DELETE"])]  # keys such as DOI:10.1101/... hold a slash
 
 
