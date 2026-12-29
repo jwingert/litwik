@@ -162,7 +162,7 @@ export function ScheduleRow({
   };
   const outside = on && plan?.outside ? `Outside run ${r.dateText(plan.outside)}` : '';
   // "stopped" is on the last result, and an outside run stands in the next start's place
-  const why = on && plan && !outside && plan.why !== 'stopped' ? plan.why : '';
+  const why = on && pending === null && plan && !outside && plan.why !== 'stopped' ? plan.why : '';
 
   return (
     <section className={`sched${on ? '' : ' sched--off'}`} aria-label={name}>

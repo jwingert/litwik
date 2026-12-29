@@ -5645,6 +5645,10 @@ a.funnel__step:hover {
   width: 84px;
 }
 
+.manage__input .input[inputmode='text'] {
+  width: 150px;
+}
+
 .manage__field .flag {
   flex-basis: 100%;
   margin: 0;
@@ -5685,13 +5689,19 @@ a.funnel__step:hover {
 }
 
 .manage__what {
-  flex: 1;
+  flex: 1 1 170px;
   min-width: 0;
 }
 
 .manage__cost {
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
+}
+
+/* the time opens its fields, so it looks like something to press */
+.sched__when .linklike {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* a line that opens says so with a small arrow */
