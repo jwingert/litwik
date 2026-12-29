@@ -432,7 +432,8 @@ the .docx XML directly):
   draft, when an edit was applied only in part and its paragraph has changed at all since, when a new paragraph's text
   is no longer the reviewer's, and for a removed paragraph or an equation, which come back through Versions. When the
   change is no longer in the draft, after an earlier version was restored, say, the item is opened and the draft left as
-  it is; for an edit, only while its paragraph is still in the draft.
+  it is; for an edit, only while its paragraph is still in the draft, and for an equation, only when it is again as it
+  was sent.
 
 Tracked revisions need Microsoft Word.
 
