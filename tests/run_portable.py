@@ -39,7 +39,6 @@ PORTABLE = [
 # but they do not fail the run. Each entry says why, and goes when its cause is fixed. (From the first CI run, 2026-11-26.)
 KNOWN = {
     "linux": {
-        "test_topics.py": "`topics compile` rewrites a page with the system's line endings, so a CRLF page comes out LF on Linux",
         "test_removal_tool.py": "15 of 198 checks failed on Ubuntu; which ones was not printed then (they are now)",
     },
     "win32": {
