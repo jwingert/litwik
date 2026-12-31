@@ -43,6 +43,16 @@ describe('a text box in the editor', () => {
     expect(html).toContain('data-math-display="x"');
   });
 
+  it('test_only_the_handle_takes_a_press_as_a_move', () => {
+    const editor = make('<div data-text-box="true"><p>a</p></div>');
+    const taken: string[] = []; // the presses the editor acts on; the others are the browser's, which selects text
+    editor.setOptions({ editorProps: { handleDOMEvents: { mousedown: (_view, event) => taken.push((event.target as HTMLElement).className) > 0 } } });
+    for (const part of ['.textbox', '.textbox__body', '.textbox__grip', '.textbox__handle']) {
+      editor.view.dom.querySelector(part)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    }
+    expect(taken).toEqual(['textbox__handle']);
+  });
+
   it('test_box_top_level_only', () => {
     const editor = make('<ul><li><div data-text-box="true"><p>a</p></div></li></ul>');
     let inList = false;

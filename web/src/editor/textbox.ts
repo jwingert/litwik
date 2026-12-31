@@ -186,7 +186,9 @@ export const TextBox = Node.create({
           draw(next);
           return true;
         },
-        stopEvent: (event) => event.target === grip,
+        // Only the handle moves the box. A press on its edge or margin is the browser's own, which selects text from
+        // there; the editor would take it as the start of moving the box, as it does for any draggable node.
+        stopEvent: (event) => event.target === grip || (event.type === 'mousedown' && (event.target === dom || event.target === body)),
         ignoreMutation: (mutation) => !body.contains(mutation.target),
       };
     };
