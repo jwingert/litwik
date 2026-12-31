@@ -4921,12 +4921,14 @@ mark {
   color: var(--text);
 }
 
-/* The panel's tabs, the docked chat's buttons and the × in one row: a narrow row leaves out the tabs' icons */
+/* The panel's tabs, the docked chat's buttons and the × in one row, also with a count of two
+   digits on Files: where they do not fit, the tabs' icons are left out */
 .write__side .sidehead {
   container: sidehead / inline-size;
 }
 
 .write__side .sidehead .tabs [role='tab'] {
+  gap: 4px;
   padding: 6px;
 }
 
@@ -4947,9 +4949,26 @@ mark {
   border: 0;
 }
 
-@container sidehead (max-width: 399px) {
+@container sidehead (max-width: 406px) {
   .write__side .sidehead .tabs [role='tab'] svg {
     display: none;
+  }
+}
+
+/* over the page the × stands beside the chat's buttons */
+@media (max-width: 1100px) {
+  @container sidehead (max-width: 438px) {
+    .write__side .sidehead .tabs [role='tab'] svg {
+      display: none;
+    }
+  }
+}
+
+@container write (max-width: 1604px) {
+  @container sidehead (max-width: 438px) {
+    .write__body--marking .write__side .sidehead .tabs [role='tab'] svg {
+      display: none;
+    }
   }
 }
 
