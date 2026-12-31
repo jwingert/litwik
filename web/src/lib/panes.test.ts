@@ -48,6 +48,14 @@ describe('a kept width', () => {
     expect(keptPane('write')).toBeNull();
   });
 
+  it('test_over_the_page_has_its_own_width', () => {
+    keepPane('over', 520);
+    keepPane('write', 390);
+    expect(keptPane('over')).toBe(520);
+    expect(keptPane('write')).toBe(390);
+    expect(PANES.over).toBe(280);
+  });
+
   it('is dropped when the pane gets its own width back, and a word that is no width counts as none', () => {
     keepPane('chat', 512);
     keepPane('chat', null);

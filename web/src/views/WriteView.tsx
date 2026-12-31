@@ -719,6 +719,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           }
         />
         <Splitter pane="write" side="right" label="Width of the side panel" />
+        <Splitter pane="over" side="right" label="Width of the side panel" />
         <aside className="reader__side write__side">
           {reviewing ? (
             <>

@@ -1,9 +1,10 @@
 /* Panes whose width the person sets by dragging the line between them (components/Splitter.tsx): the chat beside a
-   page, the writer's side panel, the reader's, the list of wiki pages. A width is kept per pane, in this browser.
+   page, the writer's side panel (`write` beside the page, `over` where it slides over the page: two widths, kept apart), the
+   reader's, the list of wiki pages. A width is kept per pane, in this browser.
    The stylesheet says how much room a pane must leave the one beside it; here is only the least width of each. */
 
 /** The least width of each pane that can be dragged, in pixels. The stylesheet's column rules name the same numbers. */
-export const PANES = { chat: 300, write: 280, reader: 260, wiki: 160 } satisfies Record<string, number>;
+export const PANES = { chat: 300, write: 280, over: 280, reader: 260, wiki: 160 } satisfies Record<string, number>;
 
 export type PaneName = keyof typeof PANES;
 

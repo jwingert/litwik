@@ -514,6 +514,18 @@ h4 {
   outline: none;
 }
 
+/* what shows where to take hold of the chat's edge and the writer's side panel's: on the pane's left edge */
+.splitter__grip {
+  position: absolute;
+  top: calc(50% - 22px);
+  left: 0;
+  width: 6px;
+  height: 44px;
+  border-radius: 3px;
+  background: var(--border-strong);
+  pointer-events: none;
+}
+
 body.is-resizing {
   cursor: col-resize;
 }
@@ -2031,6 +2043,11 @@ mark {
 
 .write__body--page > .splitter {
   right: calc(var(--side) - 7px);
+}
+
+/* the line of the panel where it slides over the page: it shows only there */
+.write__body--page > .splitter--over {
+  display: none;
 }
 
 .writer {
@@ -4840,8 +4857,14 @@ mark {
     bottom: 0;
     z-index: 30;
     display: flex;
-    width: min(400px, 94%);
+    width: min(var(--pane-over, 400px), 94%);
     box-shadow: -10px 0 30px rgb(0 0 0 / 35%);
+  }
+
+  .write__body--drawer > .splitter--over {
+    right: calc(min(var(--pane-over, 400px), 94%) - 7px);
+    z-index: 31;
+    display: block;
   }
 
   .write__side .sidehead .tabs .write__sideclose {
@@ -4873,8 +4896,14 @@ mark {
     bottom: 0;
     z-index: 30;
     display: flex;
-    width: min(400px, 94%);
+    width: min(var(--pane-over, 400px), 94%);
     box-shadow: -10px 0 30px rgb(0 0 0 / 35%);
+  }
+
+  .write__body--marking.write__body--drawer > .splitter--over {
+    right: calc(min(var(--pane-over, 400px), 94%) - 7px);
+    z-index: 31;
+    display: block;
   }
 
   .write__body--marking .write__side .sidehead .tabs .write__sideclose {

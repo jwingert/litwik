@@ -2,6 +2,9 @@ import { type JSX, type KeyboardEvent, type PointerEvent, useLayoutEffect, useRe
 
 import { draggedWidth, keepPane, keptPane, PANES, type PaneName, paneWidth } from '../lib/panes';
 
+/** The panes whose line shows a grip, in the middle of its height. */
+const GRIPPED: PaneName[] = ['chat', 'write', 'over'];
+
 /**
  * The line between two panes: dragged, it gives the pane named `pane` more or less of the room; the arrow keys move
  * it too, and a double click gives the pane its own width back. The width is kept for the next visit.
@@ -93,6 +96,8 @@ export function Splitter({ pane, side, label }: { pane: PaneName; side: 'left' |
       onPointerCancel={end}
       onDoubleClick={() => settle(null)}
       onKeyDown={onKey}
-    />
+    >
+      {GRIPPED.includes(pane) ? <span className="splitter__grip" /> : null}
+    </div>
   );
 }
