@@ -9,14 +9,16 @@ import { autoOpen, chosenModel, EFFORT_LABEL, modelChoices, sentEffort } from '.
 import { bridge, usePlace } from '../lib/bridge';
 import { type Block, KNOWLEDGE, lastAnswer, questionAnswers, reportsChange, selectionNote, toolName, toolSummary } from '../lib/chat';
 import { linkPassageIds, renderPage } from '../lib/markdown';
+import { ChatMoves } from './ChatMoves';
 import { useChat, useTabs } from './ChatProvider';
 import { Spinner } from './common';
 import { PastChats } from './PastChats';
 
 /**
  * The chat pane: the conversation with the chosen agent about the open wiki (ChatProvider holds it). It stands beside
- * the page in most views; while a document is open it is a tab of the writer's side panel (`embedded`), where it also
- * shows what is selected in the document and offers the usual requests about it.
+ * the page in most views (`onClose`), or inside another frame that has its own buttons (`embedded`): the writer's side
+ * panel while a document is open, or the floating window. While a document is open it also shows what is selected in it
+ * and offers the usual requests about it.
  */
 export function AgentPane({ onClose, embedded = false }: { onClose?: () => void; embedded?: boolean }): JSX.Element {
   const chat = useChat();
@@ -200,9 +202,12 @@ export function AgentPane({ onClose, embedded = false }: { onClose?: () => void;
           <Plus size={13} /> New
         </button>
         {onClose ? (
-          <button type="button" className="btn small" title="Close the pane (the conversation is kept)" onClick={onClose} aria-label="Close the chat pane">
-            <X size={13} />
-          </button>
+          <span className="agent__moves">
+            <ChatMoves />
+            <button type="button" className="chatbtn" title="Close the pane (the conversation is kept)" onClick={onClose} aria-label="Close the chat pane">
+              <X size={14} />
+            </button>
+          </span>
         ) : null}
       </header>
       <div className="agent__tabs" role="tablist" aria-label="Chats">
@@ -451,16 +456,18 @@ function BlockView({
         )}
       </div>
     );
-  if (block.kind === 'question') return <Questions block={block} onReply={onReply} />;
+  if (block.kind === 'question') return <Questions key={block.requestId} block={block} onReply={onReply} />;
   if (block.kind === 'error') return <div className="error" style={{ margin: 0 }}>{block.message}</div>;
   if (block.kind === 'line') return <div className="muted" style={{ fontSize: 12 }}>{block.text}</div>;
   return block.note ? <div className="muted" style={{ fontSize: 12 }}>{block.note}</div> : null;
 }
 
+/** What is picked and typed for questions not answered yet, by request id: it outlives the pane, which goes away when the chat moves. */
+const unanswered = new Map<string, { picked: Record<string, string[]>; typed: Record<string, string> }>();
+
 /** The agent's questions to the person: options to pick, or their own words; answered together. */
 function Questions({ block, onReply }: { block: Extract<Block, { kind: 'question' }>; onReply: (requestId: string, answers: Answers | null) => void }): JSX.Element {
-  const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [{ picked, typed }, setGiven] = useState(() => unanswered.get(block.requestId) ?? { picked: {}, typed: {} });
   if (block.answers !== undefined)
     return (
       <div className="ask askq">
@@ -476,10 +483,20 @@ function Questions({ block, onReply }: { block: Extract<Block, { kind: 'question
       </div>
     );
   const { answers, ready } = questionAnswers(block.questions, picked, typed);
+  const give = (next: { picked: Record<string, string[]>; typed: Record<string, string> }): void => {
+    unanswered.set(block.requestId, next);
+    setGiven(next);
+  };
   const pick = (question: string, label: string, many: boolean): void => {
     const now = picked[question] ?? [];
-    setPicked({ ...picked, [question]: many ? (now.includes(label) ? now.filter((l) => l !== label) : [...now, label]) : [label] });
-    if (!many) setTyped({ ...typed, [question]: '' });
+    give({
+      picked: { ...picked, [question]: many ? (now.includes(label) ? now.filter((l) => l !== label) : [...now, label]) : [label] },
+      typed: many ? typed : { ...typed, [question]: '' },
+    });
+  };
+  const answer = (given: Answers | null): void => {
+    unanswered.delete(block.requestId);
+    onReply(block.requestId, given);
   };
   return (
     <div className="ask askq" aria-label="The agent's questions">
@@ -502,15 +519,15 @@ function Questions({ block, onReply }: { block: Extract<Block, { kind: 'question
             aria-label={`${q.question}: in your own words`}
             placeholder={q.multiSelect ? 'Something else, in your own words' : 'Or in your own words'}
             value={typed[q.question] ?? ''}
-            onChange={(e) => setTyped({ ...typed, [q.question]: e.target.value })}
+            onChange={(e) => give({ picked, typed: { ...typed, [q.question]: e.target.value } })}
           />
         </div>
       ))}
       <div className="agent__actions">
-        <button type="button" className="btn small primary" disabled={!ready} onClick={() => onReply(block.requestId, answers)}>
+        <button type="button" className="btn small primary" disabled={!ready} onClick={() => answer(answers)}>
           Answer
         </button>
-        <button type="button" className="btn small" title="The agent then asks in its reply, and you answer in the message box" onClick={() => onReply(block.requestId, null)}>
+        <button type="button" className="btn small" title="The agent then asks in its reply, and you answer in the message box" onClick={() => answer(null)}>
           Skip
         </button>
       </div>

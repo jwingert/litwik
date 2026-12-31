@@ -4,11 +4,13 @@ import { type FormEvent, type JSX, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { api } from '../api';
+import { closeChat, currentSpot, isAway, showChat, useChatSpot } from '../lib/chatspot';
 import { chosenPath, type NavItem, navItems } from '../lib/layout';
 import { AgentPane } from './AgentPane';
 import { BuildRunner } from './BuildRunner';
 import { ErrorNote, Spinner } from './common';
 import { Lamp } from './Flame';
+import { FloatingChat } from './FloatingChat';
 import { Logo } from './Logo';
 import { Splitter } from './Splitter';
 import { StopService } from './StopService';
@@ -42,11 +44,7 @@ export function Shell(): JSX.Element {
   const onDocument = useMatch('/:wiki/write/:doc') !== null; // the writer shows the chat in its own side panel
   const shownQuery = onSearch ? (params.get('q') ?? '') : '';
   const [text, setText] = useState(shownQuery);
-  const [agentOpen, setAgentOpen] = useState(() => localStorage.getItem('litwik.agent.open') === '1');
-  const toggleAgent = (open: boolean): void => {
-    setAgentOpen(open);
-    localStorage.setItem('litwik.agent.open', open ? '1' : '0');
-  };
+  const spot = useChatSpot();
   // the rail can be put away, to give the page the whole width
   const [railOpen, setRailOpen] = useState(() => localStorage.getItem('litwik.rail') !== '0');
   const toggleRail = (): void => {
@@ -54,14 +52,15 @@ export function Shell(): JSX.Element {
     setRailOpen(!railOpen);
   };
   useEffect(() => setText(shownQuery), [shownQuery]);
-  // a request prepared elsewhere in the app (Ask on Manage) opens the chat pane; the chat takes the text
+  // a request prepared elsewhere in the app (Ask on Manage) opens the chat, which takes the text; the other calls for it
+  // come from an open document (and from the minimized tab), and open it here only when the writer does not hold it
   useEffect(() => {
-    const onAsk = (): void => {
-      setAgentOpen(true);
-      localStorage.setItem('litwik.agent.open', '1');
+    const onCall = (event: Event): void => {
+      if (event.type === 'litwik:ask' || isAway(currentSpot())) showChat();
     };
-    window.addEventListener('litwik:ask', onAsk);
-    return () => window.removeEventListener('litwik:ask', onAsk);
+    const calls = ['litwik:ask', 'litwik:chat', 'litwik:send'];
+    calls.forEach((call) => window.addEventListener(call, onCall));
+    return () => calls.forEach((call) => window.removeEventListener(call, onCall));
   }, []);
 
   const current = wikis.data?.find((w) => w.name === wiki);
@@ -82,7 +81,8 @@ export function Shell(): JSX.Element {
   // on the first start the models are downloaded (a few GB): the state says how far, as "downloading 1.2 GB of 2.3 GB"
   const downloading = states.find((s) => s.startsWith('downloading'));
 
-  const beside = agentOpen && !onDocument; // the chat's own column; with a document open the writer holds the chat
+  const chatShows = spot.open && !spot.minimized;
+  const beside = chatShows && spot.place === 'docked' && !onDocument; // the chat's own column; with a document open the writer holds the docked chat
   return (
     <div className={`shell${beside ? ' shell--agent' : ''}${railOpen ? '' : ' shell--norail'}`}>
       <aside className="rail">
@@ -162,17 +162,17 @@ export function Shell(): JSX.Element {
               aria-label="Search full text"
             />
           </form>
-          {onDocument ? (
+          {onDocument && !isAway(spot) ? (
             <button type="button" className="btn" title="Chat with an agent about this document: it is the Chat tab beside the page" onClick={() => window.dispatchEvent(new CustomEvent('litwik:chat', { detail: 'toggle' }))}>
               <MessageSquare size={15} /> <span className="label">Chat</span>
             </button>
           ) : (
             <button
               type="button"
-              className={`btn${agentOpen ? ' primary' : ''}`}
-              aria-pressed={agentOpen}
+              className={`btn${chatShows ? ' primary' : ''}`}
+              aria-pressed={chatShows}
               title="Chat with an agent about this wiki, its papers and what you have open"
-              onClick={() => toggleAgent(!agentOpen)}
+              onClick={chatShows ? closeChat : showChat}
             >
               <MessageSquare size={15} /> <span className="label">Chat</span>
             </button>
@@ -198,7 +198,8 @@ export function Shell(): JSX.Element {
         </main>
       </div>
       {beside && current ? <Splitter pane="chat" side="right" label="Width of the chat" /> : null}
-      {beside && current ? <AgentPane onClose={() => toggleAgent(false)} /> : null}
+      {beside && current ? <AgentPane onClose={closeChat} /> : null}
+      {current ? <FloatingChat /> : null}
       {current ? <BuildRunner wiki={current.name} /> : null}
     </div>
   );

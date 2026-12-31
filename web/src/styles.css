@@ -516,10 +516,13 @@ h4 {
 
 body.is-resizing {
   cursor: col-resize;
+}
+
+body:is(.is-resizing, .is-moving) {
   user-select: none;
 }
 
-body.is-resizing iframe {
+body:is(.is-resizing, .is-moving) iframe {
   pointer-events: none;
 }
 
@@ -3449,6 +3452,14 @@ mark {
   flex-basis: 80px;
 }
 
+/* the docked chat's ways out, at the end of the header: they stay together */
+.agent__moves {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+}
+
 /* and its past chats, under their button */
 .agent__head .pop {
   flex: none;
@@ -4584,6 +4595,215 @@ mark {
 .agent__access .input {
   width: auto;
   padding: 2px 6px;
+}
+
+/* The chat away from its side (components/FloatingChat.tsx): over the writer's panel (30), under the lightbox (50) */
+.chatbtn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.chatbtn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.chatbtn__float {
+  transform: scaleY(-1); /* the front window at the top right */
+}
+
+.chatbtn__low {
+  transform: translateY(4px); /* the line at the foot, as window buttons have it */
+}
+
+/* no overflow: hidden here: the Past chats list may reach out of the window */
+.chatwindow {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 28%);
+}
+
+.chatwindow__bar {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  align-items: center;
+  height: 36px;
+  padding: 0 12px 0 10px;
+  border-bottom: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
+  background: var(--surface-3);
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+}
+
+.chatwindow__bar .chatbtn:hover {
+  background: var(--surface);
+}
+
+.chatwindow__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* over the edges below, which would else take their clicks */
+.chatwindow__grip,
+.chatwindow__buttons {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  flex: none;
+}
+
+.chatwindow__buttons {
+  gap: 6px;
+  cursor: default;
+}
+
+.chatwindow__grip {
+  padding: 4px 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-2);
+  cursor: move;
+}
+
+.chatwindow > .agent {
+  border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
+}
+
+/* the mark of the corner that sizes it */
+.chatwindow::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 10px;
+  height: 10px;
+  border: solid var(--border-strong);
+  border-width: 0 2px 2px 0;
+  border-radius: 0 0 6px;
+  pointer-events: none;
+}
+
+.chatwindow__edge {
+  position: absolute;
+  z-index: 1;
+  touch-action: none;
+}
+
+.chatwindow__edge--n,
+.chatwindow__edge--s {
+  right: 13px;
+  left: 13px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.chatwindow__edge--e,
+.chatwindow__edge--w {
+  top: 13px;
+  bottom: 13px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.chatwindow__edge:is(.chatwindow__edge--ne, .chatwindow__edge--nw, .chatwindow__edge--se, .chatwindow__edge--sw) {
+  width: 14px;
+  height: 14px;
+}
+
+.chatwindow__edge--ne,
+.chatwindow__edge--sw {
+  cursor: nesw-resize;
+}
+
+.chatwindow__edge--nw,
+.chatwindow__edge--se {
+  cursor: nwse-resize;
+}
+
+/* (-1px: from the outer side of the window's border) */
+.chatwindow__edge:is(.chatwindow__edge--n, .chatwindow__edge--ne, .chatwindow__edge--nw) {
+  top: -1px;
+}
+
+.chatwindow__edge:is(.chatwindow__edge--s, .chatwindow__edge--se, .chatwindow__edge--sw) {
+  bottom: -1px;
+}
+
+.chatwindow__edge:is(.chatwindow__edge--e, .chatwindow__edge--ne, .chatwindow__edge--se) {
+  right: -1px;
+}
+
+.chatwindow__edge:is(.chatwindow__edge--w, .chatwindow__edge--nw, .chatwindow__edge--sw) {
+  left: -1px;
+}
+
+.chattab {
+  position: fixed;
+  right: 20px;
+  bottom: 0;
+  z-index: 45;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 250px;
+  max-width: calc(100vw - 40px);
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--surface);
+  box-shadow: 0 0 24px rgb(0 0 0 / 22%);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chattab:hover {
+  background: var(--surface-2);
+}
+
+.chattab svg {
+  flex: none;
+}
+
+.chattab__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media print {
+  .chatwindow,
+  .chattab {
+    display: none;
+  }
 }
 
 /* the effort picker beside the model's: as wide as its words, so the model keeps the room */
