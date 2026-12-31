@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, FileCode2, FileText, FolderOpen, FolderPlus, History, ImagePlus, MessageSquare, Upload, X } from 'lucide-react';
+import { ArrowLeft, BookMarked, Download, FileCheck2, FileDiff, FileCode2, FileText, FolderOpen, FolderPlus, History, ImagePlus, MessageSquare, PanelRight, Upload, X } from 'lucide-react';
 import { type FormEvent, type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 
 import { headersFor } from '../lib/request';
 import { api, type WikiInfo } from '../api';
 import { AgentPane } from '../components/AgentPane';
+import { ChatMoves } from '../components/ChatMoves';
 import { Empty, ErrorNote, Spinner, StatusBadge } from '../components/common';
 import { ReviewBar } from '../components/ReviewBar';
 import { ReviewMargin } from '../components/ReviewMargin';
@@ -13,9 +14,11 @@ import { ReviewPanel } from '../components/ReviewPanel';
 import { RichEditor, type RichEditorHandle } from '../components/RichEditor';
 import { Splitter } from '../components/Splitter';
 import { useReview } from '../components/useReview';
+import { useSidePanel } from '../components/useSidePanel';
 import { type CheckReport, type DocumentFull, documentsApi, type ExportResult, type Imported, type LinkedFile, type LinkedFolder, type Support } from '../documentsApi';
 import { connectDocument, setPlace } from '../lib/bridge';
 import { placeContext, REWORD_REQUEST, VERIFY_REQUEST } from '../lib/chat';
+import { dockChat } from '../lib/chatspot';
 import { citeLabel, citesIn, citeValue, citeValues, noteStats, type StyledCitations, sentenceVerdict, wordCount } from '../lib/draft';
 import { paperPath } from '../lib/follow';
 import type { PageSetup } from '../lib/page';
@@ -218,20 +221,6 @@ const DOCX_COPY: Record<Exclude<DocumentFull['docx_copy_state'], 'off'>, { label
   failed: { label: 'copy failed', tone: 'bad' },
 };
 
-type Panel = 'chat' | 'cite' | 'figures' | 'files' | 'check';
-const PANELS: Panel[] = ['chat', 'cite', 'figures', 'files', 'check'];
-const PANEL_KEPT = 'litwik.write.panel';
-
-/** The side panel last used, or the chat. */
-function keptPanel(): Panel {
-  try {
-    const kept = localStorage.getItem(PANEL_KEPT) as Panel | null;
-    return kept && PANELS.includes(kept) ? kept : 'chat';
-  } catch {
-    return 'chat';
-  }
-}
-
 function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const queryClient = useQueryClient();
   const editor = useRef<RichEditorHandle>(null);
@@ -240,23 +229,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
   const [loadError, setLoadError] = useState<unknown>(null);
   const [text, setText] = useState('');
   const [state, showState] = useState<SaveState>('saved');
-  const [panel, showPanel] = useState<Panel>(keptPanel);
-  // in a narrow window the side panel slides over the page when it is called for, and is put away again
-  const [drawer, setDrawer] = useState(false);
-  // Share & review stands in the side panel's place while it is open; closing it brings back the tab that was there
-  const [reviewing, setReviewing] = useState(false);
-  const shown = useRef({ panel, drawer, reviewing });
-  shown.current = { panel, drawer, reviewing };
-  const setPanel = useCallback((next: Panel): void => {
-    showPanel(next);
-    setReviewing(false);
-    setDrawer(true);
-    try {
-      localStorage.setItem(PANEL_KEPT, next);
-    } catch {
-      /* remembering the panel is a convenience only */
-    }
-  }, []);
+  const { tab, away, drawer, reviewing, setPanel, setDrawer, showReview } = useSidePanel();
   const [claim, setClaim] = useState({ text: '', n: 0 });
   // the part of the draft a check was asked for (Verify on a selection, or on the paragraph the cursor is in)
   const [part, setPart] = useState<CheckPart | null>(null);
@@ -420,23 +393,6 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
     return () => window.removeEventListener('litwik:insert', onInsert);
   }, []);
 
-  // the chat was called for (the Chat button, "Ask the agent" on a selection, a prepared request): bring its tab forward
-  useEffect(() => {
-    const onChat = (event: Event): void => {
-      // the Chat button of the top bar puts the panel away again when the chat is already showing
-      if ((event as CustomEvent<string>).detail === 'toggle' && shown.current.drawer && !shown.current.reviewing && shown.current.panel === 'chat') setDrawer(false);
-      else setPanel('chat');
-    };
-    window.addEventListener('litwik:chat', onChat);
-    window.addEventListener('litwik:ask', onChat);
-    window.addEventListener('litwik:send', onChat);
-    return () => {
-      window.removeEventListener('litwik:chat', onChat);
-      window.removeEventListener('litwik:ask', onChat);
-      window.removeEventListener('litwik:send', onChat);
-    };
-  }, [setPanel]);
-
   // leaving the page: write what is not saved yet. A wiki switch keeps the page (the document is the same), so this
   // runs on a document change or on leaving only; it reads the wiki at that moment, and a switch leaves the text to the
   // autosave, which holds the stamp (a save here would change the file under that stamp: a false conflict).
@@ -584,10 +540,6 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
 
   if (loadError) return <div className="page"><ErrorNote error={loadError} /></div>;
   if (!loaded) return <div className="page"><Spinner /></div>;
-  const showReview = (open: boolean): void => {
-    setReviewing(open);
-    setDrawer(open);
-  };
   const flush = (): Promise<void> => (live.current.state === 'unsaved' ? save() : Promise.resolve());
 
   return (
@@ -700,7 +652,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
           {exported.warnings.length ? ` · ${plural(exported.warnings.length, 'warning')}: ${exported.warnings.slice(0, 2).join(' ')}` : ''}
         </div>
       ) : null}
-      <div className={`write__body write__body--page${drawer ? ' write__body--drawer' : ''}${review.at ? ' write__body--marking' : ''}`}>
+      <div className={`write__body write__body--page${drawer ? ' write__body--drawer' : ''}${away ? ' write__body--away' : ''}${review.at ? ' write__body--marking' : ''}`}>
         <RichEditor
           ref={editor}
           value={text}
@@ -794,31 +746,36 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
             <>
               <div className="sidehead">
                 <div className="tabs" role="tablist">
-                  <button type="button" role="tab" aria-selected={panel === 'chat'} onClick={() => setPanel('chat')} title="Chat with an agent about this document, or have it draft and change text">
+                  <button type="button" role="tab" aria-selected={tab === 'chat'} onClick={() => (away ? dockChat() : setPanel('chat'))} title="Chat with an agent about this document, or have it draft and change text">
                     <MessageSquare size={13} /> Chat
                   </button>
-                  <button type="button" role="tab" aria-selected={panel === 'cite'} onClick={() => setPanel('cite')}>
+                  <button type="button" role="tab" aria-selected={tab === 'cite'} onClick={() => setPanel('cite')}>
                     <BookMarked size={13} /> Cite
                   </button>
-                  <button type="button" role="tab" aria-selected={panel === 'figures'} onClick={() => setPanel('figures')}>
+                  <button type="button" role="tab" aria-selected={tab === 'figures'} onClick={() => setPanel('figures')}>
                     <ImagePlus size={13} /> Figures
                   </button>
-                  <button type="button" role="tab" aria-selected={panel === 'files'} onClick={() => setPanel('files')} title="Folders of your own working files (figures, analysis code, notes) for this document and its chat">
+                  <button type="button" role="tab" aria-selected={tab === 'files'} onClick={() => setPanel('files')} title="Folders of your own working files (figures, analysis code, notes) for this document and its chat">
                     <FolderOpen size={13} /> Files{loaded.folders.length ? <span className="count">{loaded.folders.length}</span> : null}
                   </button>
-                  <button type="button" role="tab" aria-selected={panel === 'check'} onClick={() => setPanel('check')}>
+                  <button type="button" role="tab" aria-selected={tab === 'check'} onClick={() => setPanel('check')}>
                     <FileCheck2 size={13} /> Check
                   </button>
+                  {tab === 'chat' ? (
+                    <span className="write__moves">
+                      <ChatMoves />
+                    </span>
+                  ) : null}
                   <button type="button" className="write__sideclose" title="Put the panel away" aria-label="Put the panel away" onClick={() => setDrawer(false)}>
                     <X size={14} />
                   </button>
                 </div>
               </div>
-              {panel === 'chat' ? <AgentPane embedded /> : null}
-              <div className="scroll" hidden={panel === 'chat'}>
-                {panel === 'chat' ? null : panel === 'cite' ? (
+              {tab === 'chat' ? <AgentPane embedded /> : null}
+              <div className="scroll" hidden={tab === 'chat'}>
+                {tab === 'chat' ? null : tab === 'cite' ? (
                   <CitePanel wiki={wiki.name} doc={doc} claim={claim} onCite={(cites) => editor.current?.cite(cites)} onChanged={() => void refresh()} />
-                ) : panel === 'figures' ? (
+                ) : tab === 'figures' ? (
                   <FigurePanel
                     wiki={wiki.name}
                     doc={doc}
@@ -827,7 +784,7 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
                     onInsert={(src, caption, width) => editor.current?.insertFigure(src, caption, width)}
                     onChanged={() => void refresh()}
                   />
-                ) : panel === 'files' ? (
+                ) : tab === 'files' ? (
                   <FilesPanel
                     wiki={wiki.name}
                     doc={doc}
@@ -850,6 +807,11 @@ function Editor({ wiki, doc }: { wiki: WikiInfo; doc: string }): JSX.Element {
             </>
           )}
         </aside>
+        {away && !drawer ? (
+          <button type="button" className="write__sideopen" title="Show the side panel" aria-label="Show the side panel" onClick={() => setDrawer(true)}>
+            <PanelRight size={15} />
+          </button>
+        ) : null}
       </div>
     </div>
   );

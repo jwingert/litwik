@@ -4882,6 +4882,77 @@ mark {
   }
 }
 
+/* While the chat floats or is minimized the panel is closed at every width, until it is called for: then it stands as
+   it does at that width, and can be put away again */
+.write__body--away:not(.write__body--drawer) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.write__body--away:not(.write__body--drawer) > .splitter,
+.write__body--away:not(.write__body--drawer) .write__side {
+  display: none;
+}
+
+.write__body--away .write__side .sidehead .tabs .write__sideclose {
+  display: inline-flex;
+}
+
+/* what brings it back, on the page's right edge beside its scroll bar */
+.write__sideopen {
+  position: absolute;
+  top: 128px;
+  right: 15px;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-right: 0;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.write__sideopen:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+/* The panel's tabs, the docked chat's buttons and the × in one row: a narrow row leaves out the tabs' icons */
+.write__side .sidehead {
+  container: sidehead / inline-size;
+}
+
+.write__side .sidehead .tabs [role='tab'] {
+  padding: 6px;
+}
+
+.write__moves {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.write__side .sidehead .tabs .write__moves + .write__sideclose {
+  margin-left: 0;
+}
+
+.write__side .sidehead .tabs .chatbtn {
+  display: inline-grid;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+@container sidehead (max-width: 399px) {
+  .write__side .sidehead .tabs [role='tab'] svg {
+    display: none;
+  }
+}
+
 /* The selection bubble's actions show their key, and the check of a selection says something about every sentence */
 .bubble__action kbd,
 .panel kbd {
