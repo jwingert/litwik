@@ -116,10 +116,11 @@ What it has so far:
   arrow keys move it and Shift with them sizes it. It stays whole inside litwik's window. **Minimize** leaves a tab at
   the bottom right with the chat's name, a dot while a chat works, and "Waits for you" when one needs an answer; a
   click on it brings the chat back to where it was, with the cursor in the message box. **Dock** in the floating
-  window puts the chat back at its side. × closes the chat and leaves no tab; the Chat button opens it again where it
-  stood. An answer goes on through all of this, and what is typed or picked and not sent yet stays. The browser keeps
-  whether the chat is open, docked, floating or minimized, and the window's place and size. Chats are tabs in a row above the conversation: **New** opens one, × on a tab
-  ends it, and a click shows it; a tab marks a chat that is working and one that waits for an answer from you. A
+  window puts the chat back at its side. × on the window, or on the pane beside a page, closes the chat and leaves no
+  tab; the Chat button opens it again where it stood. An answer goes on through all of this, and what is typed or
+  picked and not sent yet stays. The browser keeps whether the chat is open, docked, floating or minimized, and the
+  window's place and size. Chats are tabs in a row above the conversation: **New** opens one, × on a tab ends it, and
+  a click shows it; a tab marks a chat that is working and one that waits for an answer from you. A
   Build view's setup run shows in its own "Build setup" tab. Each tab goes on as you move between views, and closing
   the pane keeps them; reloading the page closes them. **Past chats** lists the chats begun on this wiki and reopens
   one with its messages, also after its tab was closed or litwik restarted; a lab server wiki's chat reopens on the
