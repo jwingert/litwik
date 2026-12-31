@@ -4644,6 +4644,7 @@ mark {
 
 /* no overflow: hidden here: the Past chats list may reach out of the window */
 .chatwindow {
+  container: chatwindow / inline-size;
   position: fixed;
   z-index: 45;
   display: flex;
@@ -4707,6 +4708,24 @@ mark {
 
 .chatwindow > .agent {
   border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
+}
+
+/* in a narrow window the Past chats list goes by the header's right end, not its button's: else it would reach out at
+   the left, also past the browser's edge */
+@container chatwindow (max-width: 380px) {
+  .chatwindow .agent__head {
+    position: relative;
+  }
+
+  .chatwindow .agent__head .pop {
+    position: static;
+  }
+
+  .chatwindow .popover.menu.pastchats {
+    top: auto;
+    right: 9px;
+    margin-top: 32px;
+  }
 }
 
 /* the mark of the corner that sizes it */

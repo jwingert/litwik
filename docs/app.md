@@ -82,7 +82,9 @@ What it has so far:
   shorten, expand or check the selection; continue, review or outline the document); an answer goes into the page
   at the cursor or in place of the selection with one click, or the agent makes the change itself: in Manual each
   one is put to you in words first, in Auto Claude Code's safety check decides. In a narrow window the side panel slides over the page
-  from the Chat button. The **Share & review** button of the document's toolbar opens in the side panel's place:
+  from the Chat button. When the chat floats or is minimized (**Chat** below), the side panel closes and the page has
+  its room; the button at the page's right edge opens the panel, × in its row of tabs closes it, and its Chat tab
+  docks the chat again. The **Share & review** button of the document's toolbar opens in the side panel's place:
   it makes a Word copy (a round) for you to send to co-authors and takes in the copies that come back. A copy you
   upload there, or click in the list of its round, is drawn over the draft: words taken out are struck, words put in
   stand beside them, commented words are yellow, and a change made without tracking is amber with a dashed line. None
@@ -109,7 +111,14 @@ What it has so far:
   rebuild left out.
 - A paper's reader shows where to get its PDF when it has none ([PDFs the scripts cannot fetch](pdfs.md)).
 - **Chat**: a chat pane beside every view, opened with the Chat button; while a document is open it is a tab of
-  the writer's side panel instead. Chats are tabs in a row above the conversation: **New** opens one, × on a tab
+  the writer's side panel instead. Docked there, it has two buttons to leave its side. **Float** makes it a window over
+  the page, dragged by its title bar and sized by its edges and corners; with the grip in the title bar focused, the
+  arrow keys move it and Shift with them sizes it. It stays whole inside litwik's window. **Minimize** leaves a tab at
+  the bottom right with the chat's name, a dot while a chat works, and "Waits for you" when one needs an answer; a
+  click on it brings the chat back to where it was, with the cursor in the message box. **Dock** in the floating
+  window puts the chat back at its side. × closes the chat and leaves no tab; the Chat button opens it again where it
+  stood. An answer goes on through all of this, and what is typed or picked and not sent yet stays. The browser keeps
+  whether the chat is open, docked, floating or minimized, and the window's place and size. Chats are tabs in a row above the conversation: **New** opens one, × on a tab
   ends it, and a click shows it; a tab marks a chat that is working and one that waits for an answer from you. A
   Build view's setup run shows in its own "Build setup" tab. Each tab goes on as you move between views, and closing
   the pane keeps them; reloading the page closes them. **Past chats** lists the chats begun on this wiki and reopens
@@ -135,7 +144,9 @@ What it has so far:
   navigation) away and brings it back, so a page can have the whole width; and at its right the lamp, the logo's
   flame. Lit, the app is on its light ground; a click puts the flame out and the lights with it (the dark ground).
   Until the lamp is clicked the app follows the system's setting. The line between two panes can be dragged: the
-  chat beside a page, the writer's side panel, the reader's, and the list of wiki pages. A pane grows only as far
+  chat beside a page, the writer's side panel, the reader's, and the list of wiki pages; the first two show a grip on
+  it. The writer's side panel can be dragged where it slides over the page too, up to nearly the whole width, and has a
+  width of its own there. Beside a page, a pane grows only as far
   as the one beside it keeps a width that can be read; the arrow keys move a line that has the focus, and a double
   click gives the pane its own width back. The rail's state, the lamp and each width are kept in the browser. The
   same flame burns at the head of a running progress bar and wherever the app waits. With the lights out the
